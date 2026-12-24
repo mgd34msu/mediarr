@@ -108,12 +108,7 @@ fn cover_url(settings: &MusicSettings, detail: &TitleDetail, file: &MediaFile) -
     }
     let album = album_of_file(detail, file)?;
     let album = detail.items.iter().find(|i| i.id == album)?;
-    album
-        .data
-        .get("images")
-        .and_then(Value::as_array)?
-        .iter()
-        .find(|i| i.get("kind").and_then(Value::as_str) == Some("cover"))
+    data::image_of(&album.data, &["cover"])
         .and_then(|i| i.get("url"))
         .and_then(Value::as_str)
         .filter(|u| !u.is_empty())

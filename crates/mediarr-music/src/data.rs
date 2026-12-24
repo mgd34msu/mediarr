@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, NaiveDate, Utc};
 use mediarr_core::media::library::{Item, NewItem, Title, TitleDetail};
-use mediarr_metadata::model::{Album, Artist, ArtistCredit, ImageKind, Release, Track};
+use mediarr_metadata::model::{Album, Artist, ArtistCredit, Image, ImageKind, Release, Track};
 use mediarr_releases::naming::{NamingAlbum, NamingMedium, NamingTitle, NamingTrack};
 use serde_json::{Value, json};
 
@@ -62,6 +62,33 @@ fn mbid_of(ids: &BTreeMap<String, String>) -> Option<String> {
     ids.get("musicbrainz").map(|v| v.trim().to_ascii_lowercase()).filter(|v| !v.is_empty())
 }
 
+/// The pictures of an artist or album as they are stored: of each kind the best liked one of
+/// the provider that comes first. The rest would only make every list of artists longer.
+pub fn images_data(images: &[Image]) -> Vec<Value> {
+    let score = |image: &Image| image.score.unwrap_or(0.0);
+    let mut kept: Vec<&Image> = Vec::new();
+    for image in images.iter().filter(|i| i.kind != ImageKind::Other) {
+        match kept.iter_mut().find(|k| k.kind == image.kind) {
+            Some(best) if best.source == image.source && score(image) > score(best) => *best = image,
+            Some(_) => {}
+            None => kept.push(image),
+        }
+    }
+    kept.into_iter().map(|i| json!({ "kind": image_kind(i.kind), "url": i.url, "local": i.local })).collect()
+}
+
+/// The stored pictures in the data of an artist or album.
+pub fn stored_images(data: &Value) -> &[Value] {
+    data.get("images").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default()
+}
+
+/// The first stored picture of one of the kinds.
+pub fn image_of<'a>(data: &'a Value, kinds: &[&str]) -> Option<&'a Value> {
+    stored_images(data)
+        .iter()
+        .find(|i| i.get("kind").and_then(Value::as_str).is_some_and(|kind| kinds.contains(&kind)))
+}
+
 /// Upstream's `ArtistStatusType`: `continuing`, `ended`, or `deleted` once MusicBrainz no
 /// longer knows the artist.
 pub fn status_of(artist: &Artist) -> &'static str {
@@ -77,11 +104,6 @@ pub fn title_data(artist: &Artist) -> Value {
         .iter()
         .map(|r| (r.source.clone(), json!({ "value": r.value, "votes": r.votes })))
         .collect();
-    let images: Vec<Value> = artist
-        .images
-        .iter()
-        .map(|i| json!({ "kind": image_kind(i.kind), "url": i.url, "local": i.local }))
-        .collect();
     json!({
         "mbId": mbid_of(&artist.ids),
         "artistType": artist.kind,
@@ -95,7 +117,7 @@ pub fn title_data(artist: &Artist) -> Value {
         "end": artist.end,
         "genres": artist.genres,
         "ratings": ratings,
-        "images": images,
+        "images": images_data(&artist.images),
         "links": artist.links.iter().map(|l| json!({ "name": l.kind, "url": l.url })).collect::<Vec<_>>(),
         "alternateTitles": artist.aliases.iter().map(|a| json!({ "title": a.title, "language": a.language })).collect::<Vec<_>>(),
         "sources": artist.sources,
@@ -145,7 +167,7 @@ pub fn album_data(album: &Album) -> Value {
         "overview": album.overview,
         "genres": album.genres,
         "ratings": ratings,
-        "images": album.images.iter().map(|i| json!({ "kind": image_kind(i.kind), "url": i.url })).collect::<Vec<_>>(),
+        "images": images_data(&album.images),
         "links": album.links.iter().map(|l| json!({ "name": l.kind, "url": l.url })).collect::<Vec<_>>(),
         "artistCredit": credit_text(&album.artists),
         "artistMbIds": album.artists.iter().filter_map(|a| mbid_of(&a.ids)).collect::<Vec<_>>(),

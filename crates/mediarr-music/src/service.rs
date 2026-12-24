@@ -9,7 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use chrono::{DateTime, Duration, Utc};
 use mediarr_core::announce::{Body, DeleteReason};
@@ -345,12 +345,14 @@ pub struct AlbumRefresh {
 pub struct ArtistService {
     core: Core,
     profiles: MetadataProfiles,
+    /// Until when no covers are asked for, because the last time nobody answered.
+    covers_rest: Arc<Mutex<Option<DateTime<Utc>>>>,
 }
 
 impl ArtistService {
     pub fn new(core: Core) -> Self {
         let profiles = MetadataProfiles::new(core.clone());
-        Self { core, profiles }
+        Self { core, profiles, covers_rest: Arc::default() }
     }
 
     pub fn core(&self) -> &Core {
@@ -794,6 +796,12 @@ impl ArtistService {
             Err(other) => return Err(other),
         };
         let mut new_data = data::title_data(&artist);
+        if data::stored_images(&new_data).is_empty()
+            && let Some(images) = self.pictures(Scope::Title, &mbid).await
+        {
+            new_data["images"] = json!(images);
+        }
+        keep_images(&mut new_data, &title.data);
         new_data["lastInfoSync"] = json!(now_text());
         if let (Some(object), Some(old)) = (new_data.as_object_mut(), title.data.as_object()) {
             for (key, value) in old {
@@ -814,6 +822,7 @@ impl ArtistService {
         };
         self.core.library().update_title(title_id, change).await?;
         let outcome = self.refresh_albums(title_id, &artist, force_albums).await?;
+        self.show_newest_cover(title_id).await?;
         tracing::info!(
             artist = %artist.name,
             added = outcome.added,
@@ -845,6 +854,62 @@ impl ArtistService {
             self.finish_add(title_id, &options).await?;
         }
         Ok(self.core.library().get_title(title_id).await?.title)
+    }
+
+    /// The pictures the providers have of an artist or album; nothing when they could not be
+    /// asked.
+    async fn pictures(&self, scope: Scope, mbid: &str) -> Option<Vec<Value>> {
+        let gateway = self.gateway().ok()?;
+        match gateway.artwork(MEDIA_TYPE, scope, "musicbrainz", mbid).await {
+            Ok((images, _)) => Some(data::images_data(&images)),
+            Err(error) => {
+                tracing::debug!(%mbid, %error, "no provider of pictures answered");
+                None
+            }
+        }
+    }
+
+    /// The pictures of an album. After nobody answered, no more are asked for during ten
+    /// minutes: an artist can have hundreds of albums, and each would wait for the timeout.
+    async fn covers(&self, mbid: &str) -> Option<Vec<Value>> {
+        let rest = *self.covers_rest.lock().unwrap_or_else(PoisonError::into_inner);
+        if rest.is_some_and(|until| Utc::now() < until) {
+            return None;
+        }
+        let found = self.pictures(Scope::Item, mbid).await;
+        let until = found.is_none().then(|| Utc::now() + Duration::minutes(10));
+        *self.covers_rest.lock().unwrap_or_else(PoisonError::into_inner) = until;
+        found
+    }
+
+    /// Shows an artist nobody has a picture of with the cover of its newest album, a studio
+    /// album when one has a cover.
+    async fn show_newest_cover(&self, title_id: i64) -> Result<()> {
+        let detail = self.detail(title_id).await?;
+        let old = &detail.title.data;
+        let mut images: Vec<Value> = data::stored_images(old)
+            .iter()
+            .filter(|i| i.get("kind").and_then(Value::as_str) != Some("cover"))
+            .cloned()
+            .collect();
+        if data::image_of(old, &["poster", "thumb"]).is_none() {
+            let studio = |album: &Item| {
+                data::text(&album.data, "albumType").as_deref() == Some("Album")
+                    && data::strings(&album.data, "secondaryTypes").is_empty()
+            };
+            let newest = data::albums(&detail)
+                .into_iter()
+                .filter_map(|album| Some((album, data::image_of(&album.data, &["cover"])?)))
+                .max_by_key(|(album, _)| (studio(album), data::release_date(album)));
+            images.extend(newest.map(|(_, cover)| cover.clone()));
+        }
+        if images != data::stored_images(old) {
+            let mut kept = old.clone();
+            kept["images"] = json!(images);
+            let change = TitleChange { data: Some(kept), ..Default::default() };
+            self.core.library().update_title(title_id, change).await?;
+        }
+        Ok(())
     }
 
     /// What an artist was added with, once its albums are known and its folder scanned
@@ -972,14 +1037,33 @@ impl ArtistService {
         // Every album that is due, with its releases.
         let detail = self.detail(title_id).await?;
         let now = Utc::now();
+        let mut covers = Vec::new();
         for album in data::albums(&detail) {
             let fresh = !data::releases_of(&detail, album.id).is_empty();
             if !force && fresh && !should_refresh_album(album, now) {
+                if data::moment(&album.data, "lastImageSync").is_none()
+                    && let Some(mbid) = &album.foreign_id
+                    && let Some(images) = self.covers(mbid).await
+                {
+                    covers.push((album.id, images));
+                }
                 continue;
             }
             if let Err(error) = self.refresh_album(title_id, album.id, true).await {
                 tracing::warn!(album = %album.name, %error, "an album could not be refreshed");
             }
+        }
+        // The covers of albums that are not due and were never asked for, or without an answer.
+        if !covers.is_empty() {
+            let detail = self.detail(title_id).await?;
+            let mut changes = Vec::new();
+            for (id, images) in covers {
+                let Some(album) = detail.items.iter().find(|i| i.id == id) else { continue };
+                let mut new_data = album.data.clone();
+                put_covers(&mut new_data, Some(images));
+                changes.push(ItemChange { id, data: Some(new_data), ..Default::default() });
+            }
+            library.update_items(title_id, &changes).await?;
         }
         Ok(outcome)
     }
@@ -1009,7 +1093,8 @@ impl ArtistService {
             .ok_or_else(|| Error::not_found(format!("album {album_id}")))?;
         let mbid =
             album_item.foreign_id.clone().ok_or_else(|| Error::invalid("the album has no MusicBrainz id"))?;
-        let album = self.fetch_album(&mbid, Mode::Refresh).await?;
+        let (album, covers) = tokio::join!(self.fetch_album(&mbid, Mode::Refresh), self.covers(&mbid));
+        let album = album?;
         let profile = self.profiles.of_title(&detail.title).await?;
         let mut kept: Vec<&Release> =
             album.releases.iter().filter(|r| profile.keeps_release(r.status.as_deref())).collect();
@@ -1020,6 +1105,7 @@ impl ArtistService {
         let mut album_data = data::album_data(&album);
         keep_own(&mut album_data, &album_item.data);
         album_data["lastInfoSync"] = json!(now_text());
+        put_covers(&mut album_data, covers);
         library
             .update_items(
                 title_id,
@@ -1654,13 +1740,39 @@ impl ArtistService {
 
 /// Keeps what is the library's own in an item's data when MusicBrainz's is written over it.
 fn keep_own(new: &mut Value, old: &Value) {
-    for key in ["anyReleaseOk", "addedManually", "lastInfoSync", "lastSearchTime"] {
+    for key in ["anyReleaseOk", "addedManually", "lastInfoSync", "lastImageSync", "lastSearchTime"] {
         if let Some(value) = old.get(key) {
             new[key] = value.clone();
         }
     }
+    keep_images(new, old);
     if new.get("anyReleaseOk").is_none() {
         new["anyReleaseOk"] = json!(true);
+    }
+}
+
+/// Keeps the stored pictures when there are no new ones.
+fn keep_images(new: &mut Value, old: &Value) {
+    if data::stored_images(new).is_empty() && !data::stored_images(old).is_empty() {
+        new["images"] = old["images"].clone();
+    }
+}
+
+/// Puts the pictures found into an album's data, with when they were asked for. Without an
+/// answer the next refresh of the artist asks again.
+fn put_covers(album: &mut Value, covers: Option<Vec<Value>>) {
+    match covers {
+        Some(images) => {
+            if !images.is_empty() {
+                album["images"] = json!(images);
+            }
+            album["lastImageSync"] = json!(now_text());
+        }
+        None => {
+            if let Some(object) = album.as_object_mut() {
+                object.remove("lastImageSync");
+            }
+        }
     }
 }
 
