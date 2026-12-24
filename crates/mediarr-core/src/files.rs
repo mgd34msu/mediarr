@@ -5,8 +5,9 @@
 //! the import pipeline's work; it records what it did here, and every change is announced as
 //! a `mediaFile` or `extraFile` event.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use chrono::{DateTime, Utc};
 use mediarr_db::Db;
@@ -192,21 +193,55 @@ fn ids(value: &serde_json::Value) -> Vec<i64> {
 /// The whole path of a file below a version's folder.
 pub fn join_path(folder: &str, relative: &str) -> String {
     let mut path = PathBuf::from(folder);
-    for part in relative.split(['/', '\\']).filter(|p| !p.is_empty()) {
+    // On Windows either slash separates folders; elsewhere a backslash is a letter of a name.
+    let separates = |c: char| c == '/' || (cfg!(windows) && c == '\\');
+    for part in relative.split(separates).filter(|p| !p.is_empty()) {
         path.push(part);
     }
     path.display().to_string()
 }
 
-/// The path of `path` below `folder`, with `/` between folders; `None` when it is not below it.
+/// The path of `path` below `folder`, with `/` between folders; `None` when it is not below it,
+/// or when a name on the way is not UTF-8: what is recorded is text, and any other text would
+/// name a file that is not there.
 pub fn relative_to(folder: &str, path: &Path) -> Option<String> {
     let rel = path.strip_prefix(folder).ok()?;
-    let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+    let mut parts = Vec::new();
+    for part in rel.components() {
+        let Some(part) = part.as_os_str().to_str() else {
+            tell_not_text(path);
+            return None;
+        };
+        parts.push(part);
+    }
     (!parts.is_empty()).then(|| parts.join("/"))
 }
 
-fn check_relative(relative: &str) -> Result<String> {
-    let relative = relative.trim().replace('\\', "/");
+/// Says that a file is passed over for its name, once for each file.
+fn tell_not_text(path: &Path) {
+    static TOLD: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+    let mut told = TOLD.lock().unwrap_or_else(|e| e.into_inner());
+    // Limited, so that the list cannot grow without end.
+    if told.len() < 10_000 && told.insert(path.to_path_buf()) {
+        tracing::warn!(
+            path = %path.display(),
+            "a file is passed over because its name is not valid UTF-8; rename it to have it in the library"
+        );
+    }
+}
+
+/// A path below a version's folder as it is recorded, with `/` between folders.
+///
+/// What was read from the disk is kept letter by letter: a space at either end is part of a
+/// name, and so is a backslash outside Windows. A path that was written elsewhere, such as one
+/// brought over from an install on Windows, is told from it by naming nothing in `folder`: it
+/// is then read with backslashes between its folders and without the spaces around it.
+async fn as_recorded(folder: &str, given: &str) -> Result<String> {
+    let mut relative = if cfg!(windows) { given.replace('\\', "/") } else { given.to_string() };
+    let tidied = relative.trim().replace('\\', "/");
+    if tidied != relative && tokio::fs::symlink_metadata(Path::new(folder).join(&relative)).await.is_err() {
+        relative = tidied;
+    }
     let bad = relative.is_empty()
         || relative.starts_with('/')
         || relative.split('/').any(|p| p.is_empty() || p == "." || p == "..")
@@ -241,6 +276,11 @@ impl MediaFiles {
             }
         }
         Ok(out)
+    }
+
+    /// The folder of a version; empty when there is no such version.
+    async fn folder(&self, version_id: i64) -> Result<String> {
+        Ok(self.folders(&[version_id]).await?.remove(&version_id).unwrap_or_default())
     }
 
     async fn views(&self, rows: Vec<media_file::Model>) -> Result<Vec<MediaFile>> {
@@ -338,7 +378,7 @@ impl MediaFiles {
 
     /// Records a media file.
     pub async fn add(&self, new: NewMediaFile) -> Result<MediaFile> {
-        let relative = check_relative(&new.relative_path)?;
+        let relative = as_recorded(&self.folder(new.version_id).await?, &new.relative_path).await?;
         let now = mediarr_db::now();
         let new = &new;
         let relative = &relative;
@@ -396,7 +436,16 @@ impl MediaFiles {
     pub async fn update_many(&self, changes: Vec<(i64, NewMediaFile)>) -> Result<Vec<MediaFile>> {
         let mut checked = Vec::with_capacity(changes.len());
         for (id, new) in changes {
-            let relative = check_relative(&new.relative_path)?;
+            let row = media_file::Entity::find_by_id(id)
+                .one(self.db.conn())
+                .await?
+                .ok_or_else(|| Error::not_found(format!("media file {id}")))?;
+            // The path that is recorded already stays as it is, also while its disk is away.
+            let relative = if new.relative_path == row.relative_path {
+                row.relative_path
+            } else {
+                as_recorded(&self.folder(row.version_id).await?, &new.relative_path).await?
+            };
             checked.push((id, new, relative));
         }
         let rows = &checked;
@@ -532,7 +581,7 @@ impl MediaFiles {
 
     /// Records an extra file, or updates the record of the one at the same place.
     pub async fn put_extra(&self, new: NewExtraFile) -> Result<ExtraFile> {
-        let relative = check_relative(&new.relative_path)?;
+        let relative = as_recorded(&self.folder(new.version_id).await?, &new.relative_path).await?;
         let extension = Path::new(&relative)
             .extension()
             .map(|e| e.to_string_lossy().to_ascii_lowercase())
@@ -584,11 +633,11 @@ impl MediaFiles {
 
     /// Moves the record of an extra file to another path below the same folder.
     pub async fn move_extra(&self, id: i64, relative: &str) -> Result<()> {
-        let relative = check_relative(relative)?;
         let row = extra_file::Entity::find_by_id(id)
             .one(self.db.conn())
             .await?
             .ok_or_else(|| Error::not_found(format!("extra file {id}")))?;
+        let relative = as_recorded(&self.folder(row.version_id).await?, relative).await?;
         let mut active: extra_file::ActiveModel = row.into();
         active.relative_path = Set(relative);
         active.updated_at = Set(mediarr_db::now());
