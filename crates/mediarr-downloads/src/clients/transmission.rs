@@ -610,9 +610,10 @@ impl DownloadClient for Transmission {
             item.peers = torrent.peers_getting_from_us;
             item.fetching_metadata = torrent.metadata_percent_complete.is_some_and(|m| m < 1.0);
             if torrent.eta >= 0 {
-                // Some versions give milliseconds; anything beyond a year cannot be seconds.
+                // Some versions give milliseconds. As seconds, a number this large would be
+                // more than three thousand years.
                 item.remaining_time =
-                    Some(if torrent.eta > 365 * 24 * 3600 { torrent.eta / 1000 } else { torrent.eta });
+                    Some(if torrent.eta > 100_000_000_000 { torrent.eta / 1000 } else { torrent.eta });
             }
             item.status = if !torrent.error_string.trim().is_empty() {
                 item.message =

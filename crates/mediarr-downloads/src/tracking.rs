@@ -1538,7 +1538,12 @@ impl Downloads {
             size: tracked.item.total_size,
             size_left: tracked.item.remaining_size,
             time_left: tracked.item.remaining_time,
-            estimated_completion: tracked.item.remaining_time.map(|s| now + Duration::seconds(s)),
+            // A client can name a time no date holds.
+            estimated_completion: tracked
+                .item
+                .remaining_time
+                .and_then(Duration::try_seconds)
+                .and_then(|left| now.checked_add_signed(left)),
             seed_ratio: tracked.item.seed_ratio,
             added: grab.map(|g| g.grabbed_at).unwrap_or(tracked.first_seen),
             status: tracked.item.status,
