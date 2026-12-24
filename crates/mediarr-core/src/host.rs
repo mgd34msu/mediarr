@@ -466,13 +466,16 @@ pub fn changelog() -> Vec<ChangelogEntry> {
     entries
 }
 
+/// Whether this process runs in a container. Docker and Podman leave a file in the
+/// container's root; Kubernetes, with whatever runtime, tells a pod where its API is.
+pub fn in_container() -> bool {
+    ["/.dockerenv", "/run/.containerenv"].iter().any(|mark| std::path::Path::new(mark).exists())
+        || std::env::var_os("KUBERNETES_SERVICE_HOST").is_some()
+}
+
 /// How this build is updated, from how it was packaged.
 pub fn update_mechanism() -> &'static str {
-    if std::path::Path::new("/.dockerenv").exists() {
-        "docker"
-    } else {
-        option_env!("MEDIARR_PACKAGE").unwrap_or("external")
-    }
+    if in_container() { "docker" } else { option_env!("MEDIARR_PACKAGE").unwrap_or("external") }
 }
 
 pub fn version_info() -> VersionInfo {
