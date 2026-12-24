@@ -313,6 +313,8 @@ pub struct Candidate {
     pub formats: Vec<CustomFormat>,
     /// Their score in the profile.
     pub format_score: i32,
+    /// The scores of the release profiles' preferred terms its name contains, added up.
+    pub preferred_score: i32,
 }
 
 /// The languages of a release or file of a title, with what its name leaves open filled in
@@ -353,7 +355,13 @@ impl Candidate {
             scene_mapping: None,
             formats: Vec::new(),
             format_score: 0,
+            preferred_score: 0,
         };
+        candidate.preferred_score = ctx
+            .release_profiles_for(candidate.indexer.id)
+            .into_iter()
+            .map(|p| terms::preferred_score(std::slice::from_ref(p), candidate.title()))
+            .sum();
         candidate.match_formats(ctx);
         candidate
     }

@@ -35,6 +35,10 @@ fn format_score(x: &Decision, y: &Decision) -> Ordering {
     x.candidate.format_score.cmp(&y.candidate.format_score)
 }
 
+fn preferred_terms(x: &Decision, y: &Decision) -> Ordering {
+    x.candidate.preferred_score.cmp(&y.candidate.preferred_score)
+}
+
 fn protocol(ctx: &DecisionContext, x: &Decision, y: &Decision) -> Ordering {
     let preferred = ctx.delay_profile().preferred_protocol;
     (x.candidate.protocol == preferred).cmp(&(y.candidate.protocol == preferred))
@@ -196,6 +200,7 @@ pub fn compare(ctx: &DecisionContext, x: &Decision, y: &Decision) -> Ordering {
     match ctx.kind {
         ReleaseKind::Movie => quality(ctx, x, y)
             .then_with(|| format_score(x, y))
+            .then_with(|| preferred_terms(x, y))
             .then_with(|| protocol(ctx, x, y))
             .then_with(|| indexer_priority(x, y))
             .then_with(|| indexer_flags(ctx, x, y))
@@ -204,6 +209,7 @@ pub fn compare(ctx: &DecisionContext, x: &Decision, y: &Decision) -> Ordering {
             .then_with(|| size(ctx, x, y)),
         ReleaseKind::Episode => quality(ctx, x, y)
             .then_with(|| format_score(x, y))
+            .then_with(|| preferred_terms(x, y))
             .then_with(|| protocol(ctx, x, y))
             .then_with(|| episode_count(ctx, x, y))
             .then_with(|| episode_number(ctx, x, y))
@@ -213,6 +219,7 @@ pub fn compare(ctx: &DecisionContext, x: &Decision, y: &Decision) -> Ordering {
             .then_with(|| size(ctx, x, y)),
         ReleaseKind::Music => quality(ctx, x, y)
             .then_with(|| format_score(x, y))
+            .then_with(|| preferred_terms(x, y))
             .then_with(|| year_match(ctx, x, y))
             .then_with(|| protocol(ctx, x, y))
             .then_with(|| indexer_priority(x, y))
