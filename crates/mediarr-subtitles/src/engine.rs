@@ -751,9 +751,12 @@ impl Subtitles {
     pub(crate) async fn search_providers(&self, video: &Video, languages: &[SubLang]) -> Result<Answers> {
         let settings = self.settings();
         let (usable, paused) = self.usable(video.kind).await?;
+        let asks = |info: &providers::ProviderInfo, l: &SubLang| {
+            info.has_language(&l.language) && info.has_variant(l)
+        };
         let reached = if usable.is_empty() && !paused.is_empty() {
             Reached::AllPaused
-        } else if usable.iter().any(|(p, _)| languages.iter().any(|l| p.info().has_language(&l.language))) {
+        } else if usable.iter().any(|(p, _)| languages.iter().any(|l| asks(&p.info(), l))) {
             Reached::Asked
         } else {
             Reached::Nobody
@@ -778,8 +781,7 @@ impl Subtitles {
         let tasks = usable.into_iter().map(|(provider, cx)| {
             let video = video.clone();
             let info = provider.info();
-            let wanted: Vec<SubLang> =
-                languages.iter().copied().filter(|l| info.has_language(&l.language)).collect();
+            let wanted: Vec<SubLang> = languages.iter().copied().filter(|l| asks(&info, l)).collect();
             async move {
                 if wanted.is_empty() {
                     return (info, Ok((Vec::new(), wanted)));
@@ -909,7 +911,8 @@ impl Subtitles {
             return false;
         }
         match entry.hi {
-            HiMode::Required if found.hi_verifiable && !found.hearing_impaired => return false,
+            // Without the mark it would be saved as the regular one, and the entry stay missing.
+            HiMode::Required if !found.hearing_impaired => return false,
             HiMode::Excluded if found.hi_verifiable && found.hearing_impaired => return false,
             _ => {}
         }
@@ -1127,8 +1130,9 @@ impl Subtitles {
                 let fallback_on =
                     if movie { settings.whisper_fallback.movies } else { settings.whisper_fallback.episodes };
                 if fallback_on && (!on_import || settings.whisper_fallback.on_import) {
-                    let whisper =
-                        found.iter().find(|f| f.provider == "whisperai" && f.language == entry.language);
+                    // A transcript holds all the speech: it is no forced subtitle, and not one for
+                    // the hearing impaired.
+                    let whisper = found.iter().find(|f| f.provider == "whisperai" && Self::fits(f, entry));
                     if let Some(f) = whisper
                         && !self.left_alone(&f.provider, &refused).await?
                     {
@@ -1212,7 +1216,13 @@ impl Subtitles {
             .filter(file::Column::Language.eq(source))
             .all(self.db().conn())
             .await?;
-        let Some(track) = tracks.into_iter().find(|t| t.path.is_some() && !t.forced) else { return Ok(None) };
+        // A translation has the lines of what it was made from: all of them give no forced
+        // subtitle, and none for the hearing impaired comes out of regular ones.
+        let Some(track) = tracks.into_iter().find(|t| {
+            t.path.is_some() && t.forced == entry.forced && (entry.hi != HiMode::Required || t.hi)
+        }) else {
+            return Ok(None);
+        };
         let Some(target) = entry.search_lang() else { return Ok(None) };
         let result = self.translate_track(track.id, &target.key()).await?;
         Ok(Some(result.message))

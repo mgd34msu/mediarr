@@ -150,6 +150,37 @@ impl SubtitleProviderField {
     }
 }
 
+/// The providers whose sites say which subtitles are forced (foreign parts only).
+const TELLS_FORCED: &[&str] = &[
+    "altyazidb",
+    "animetosho",
+    "animetosho_net",
+    "embeddedsubtitles",
+    "legendasnet",
+    "opensubtitlescom",
+    "subdl",
+    "subsource",
+    "supersubtitles",
+    "tsukihime",
+];
+/// The providers whose sites say which subtitles are for the hearing impaired.
+const TELLS_HEARING_IMPAIRED: &[&str] = &[
+    "addic7ed",
+    "altyazidb",
+    "embeddedsubtitles",
+    "opensubtitlescom",
+    "prijevodionline",
+    "subdl",
+    "subsarr",
+    "subscenter",
+    "subsdump",
+    "subsource",
+    "subvault",
+    "tsukihime",
+    "turkcealtyaziorg",
+    "yifysubtitles",
+];
+
 /// What a provider is.
 #[derive(Debug, Clone)]
 pub struct ProviderInfo {
@@ -262,6 +293,14 @@ impl ProviderInfo {
     /// Whether it has the language.
     pub fn has_language(&self, language: &Language) -> bool {
         self.languages.is_empty() || self.languages.contains(&language.code2)
+    }
+
+    /// Whether it can be asked for this kind of subtitle. Any provider has plain ones. A site
+    /// that does not say which are forced or for the hearing impaired is not asked for those:
+    /// its ordinary subtitle would be saved under the mark.
+    pub fn has_variant(&self, wanted: &SubLang) -> bool {
+        (!wanted.forced || TELLS_FORCED.contains(&self.key))
+            && (!wanted.hi || TELLS_HEARING_IMPAIRED.contains(&self.key))
     }
 }
 
