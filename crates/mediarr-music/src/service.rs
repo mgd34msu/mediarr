@@ -593,7 +593,8 @@ impl ArtistService {
         }
         let options = if request.options.is_object() { request.options.clone() } else { json!({}) };
         let monitor = MonitorType::of(&options);
-        let profile = match data::int(&options, "metadataProfileId") {
+        // 0 is the setting's own default, which a form sends when nobody chose another one.
+        let profile = match data::int(&options, "metadataProfileId").filter(|id| *id != 0) {
             Some(id) => self.profiles.get(id).await?,
             None => self.profiles.default_profile().await?,
         };
@@ -767,7 +768,10 @@ impl ArtistService {
         let root_folder_id = request
             .root_folder_id
             .ok_or_else(|| Error::invalid("the artist is not in the library yet: a root folder is needed"))?;
-        let none = self.profiles.none_profile().await?;
+        let metadata_profile_id = match request.metadata_profile_id.filter(|id| *id != 0) {
+            Some(id) => id,
+            None => self.profiles.none_profile().await?.id,
+        };
         let search = request.search && request.monitored;
         let to_monitor = if request.monitored { vec![album_mbid.clone()] } else { Vec::new() };
         let artist = AddFromSource {
@@ -785,7 +789,7 @@ impl ArtistService {
             options: json!({
                 "monitor": "none",
                 "albumsToMonitor": to_monitor,
-                "metadataProfileId": request.metadata_profile_id.unwrap_or(none.id),
+                "metadataProfileId": metadata_profile_id,
                 "searchForMissingAlbums": search,
             }),
         };

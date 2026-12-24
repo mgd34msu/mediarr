@@ -19,6 +19,9 @@ export const metadataProfilesQuery = () =>
     queryFn: ({ signal }) => apiGet<MetadataProfile[]>("/metadataprofile", signal),
   });
 
+/** The profile an artist gets when none is chosen: the first that keeps something, as the server takes it. */
+export const defaultMetadataProfile = (profiles: MetadataProfile[]): MetadataProfile | undefined => profiles.find((profile) => profile.name !== "None") ?? profiles[0];
+
 const schemaQuery = () =>
   queryOptions({
     queryKey: ["metadataProfile", "schema"],
