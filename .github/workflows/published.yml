@@ -1,11 +1,13 @@
-# When a release is published by hand: points the image tags `latest` and `X.Y` at its image, each
-# only if it is the newest published release they stand for. A fix of an older version and a
-# pre-release leave `latest` where it is.
+# When a release is published by hand, or a pre-release is turned into a release: points the image
+# tags `latest` and `X.Y` at its image, each only if it is the newest published release they stand
+# for. A fix of an older version and a pre-release leave `latest` where it is.
 name: Published release
 
 on:
   release:
-    types: [published]
+    # Sent for both, and not for a pre-release. `published` is not sent a second time when a
+    # published pre-release becomes a release.
+    types: [released]
 
 permissions:
   contents: read
