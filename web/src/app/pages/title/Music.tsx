@@ -19,16 +19,17 @@ import { metadataProfilesQuery } from "../settings/profiles/MetadataProfiles";
 import { t, tn } from "@/lib/i18n";
 
 const card = "rounded-xl border border-line bg-surface";
-const REFRESH = ["title", "mediaFile", "artistStatistics"];
+const REFRESH = ["title", "mediaFile"];
 
 /** Whether a media type's items are grouped as music's are: one of their kinds is chosen among its siblings (an album's releases). */
 export function hasChosenItems(type: MediaTypeDescriptor): boolean {
   return type.itemKinds.some((kind) => kind.exclusive);
 }
 
+// Counted from the files, and so read again whenever they change.
 const statisticsQuery = (titleId: number) =>
   queryOptions({
-    queryKey: ["artistStatistics", titleId],
+    queryKey: ["mediaFile", "artistStatistics", titleId],
     queryFn: ({ signal }) => apiGet<ArtistStatistics[]>(`/artist/${titleId}/statistics`, signal),
   });
 
