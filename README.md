@@ -91,8 +91,10 @@ TMDB and TVmaze.
 - **Local copies:**
   - Mediarr can keep a whole copy of TMDB, TVmaze, TheXEM and Anime-Lists in indexed SQLite files
     on your machine, adult titles included. An option hides adult titles; it is off by default.
-  - The copies fill and update themselves daily, within each source's rate limits, and each
-    source can be read *local first* or *local only*.
+  - The copies are on from the first start: TVmaze, TheXEM and Anime-Lists are fetched at once,
+    TMDB once your key is entered. A full TMDB copy takes a day or more and several gigabytes.
+  - They fill and update themselves daily, within each source's rate limits. Settings › Metadata
+    reads each source *local first*, *local only* or *live*, without a copy.
   - For MusicBrainz, point Mediarr at your own MusicBrainz server.
 
 ### Running it

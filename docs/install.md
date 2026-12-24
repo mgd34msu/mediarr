@@ -24,6 +24,11 @@ machine). The first visit asks you to create the owner account. Then add root fo
 indexers and download clients under Settings, or import an existing setup
 ([migration.md](migration.md)).
 
+From the first start Mediarr also fetches [local copies](configuration.md#local-copies) of TVmaze,
+TheXEM and Anime-Lists, and of TMDB once you have entered a key. They take about a day or more to
+fill and grow to gigabytes: on a metered connection or a small disk, set them to Live in
+Settings › Metadata.
+
 - [Docker](#docker)
 - [Docker Compose](#docker-compose)
 - [Linux with systemd](#linux-with-systemd)

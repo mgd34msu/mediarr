@@ -431,30 +431,38 @@ source. Each source is set in Settings › Metadata, Local copies:
 
 | Mode | Behaviour |
 |---|---|
-| Live (default) | Every question goes to the source. |
+| Live | Every question goes to the source. |
 | Local first | What the copy holds is answered from it; the rest is asked of the source and kept in the copy. |
 | Local only | The source is never asked when something is looked up; only the update of the copy reads from it. |
 
-| Source | How it is copied |
-|---|---|
-| TMDB | Every movie and series, whole, adult titles included: first an index from TMDB's daily export of identifiers, then each title, then only what TMDB's change lists name. |
-| TVmaze | Every show, whole: TVmaze's list of shows, then each show, then the shows it lists as updated. |
-| TheXEM, Anime-Lists | Small; read whole at every update. |
-| MusicBrainz | Too large to copy here. Run your own MusicBrainz server (the official `musicbrainz-docker` setup loads MusicBrainz's database and keeps it current) and give its address; Mediarr asks it in place of musicbrainz.org, without the limit of one request a second. |
+**Copies are on from the first start.** A new installation is set as below and begins to fill its
+copies as soon as it runs, before anything is set up, in safe mode too:
+
+| Source | Set to | How it is copied |
+|---|---|---|
+| TMDB | Local first | Every movie and series, whole, adult titles included: first an index from TMDB's daily export of identifiers, then each title, then only what TMDB's change lists name. It needs your TMDB key: once one is entered, it starts at the next start or daily update, or with **Start filling**. Over a million titles at 20 requests a second take a day or more and several gigabytes. |
+| TVmaze | Local first | Every show, whole: TVmaze's list of shows, then each show, then the shows it lists as updated. It needs no key and starts at once. The list alone is some 200 MB within minutes; the shows and their episodes add to it for about a day. |
+| TheXEM, Anime-Lists | Local only | Small; read whole at every update. No key. |
+| MusicBrainz | Live | Too large to copy here. Run your own MusicBrainz server (the official `musicbrainz-docker` setup loads MusicBrainz's database and keeps it current) and give its address; Mediarr asks it in place of musicbrainz.org, without the limit of one request a second. |
+
+On a metered connection or a small disk, change this as soon as the owner account exists. Setting
+a source to **Live** ends the use of its copy and stops a fill that is running. **Pause the daily
+update** stops the requests of the update and goes on reading what the copy holds. Neither removes
+the file; **Delete the copy** frees its space.
 
 Copies update themselves once a day, at every start and when their settings change, fetching
-side by side within each source's rate limit. A first fill of TMDB or TVmaze takes a long time
-and stops and resumes where it left off; until a copy has been filled once it is not relied
-on, and what it lacks is asked of the source in either mode. Each copy can be updated now,
-paused (it is still read, but not brought up to date) or deleted. Each is a database file of its
-own in `copies/` in the data directory, or the folder set as *Folder of the copies*, so it can
-live on another disk and be thrown away whole.
+side by side within each source's rate limit. A first fill stops with Mediarr and resumes where
+it left off; until a copy has been filled once it is not relied on, and what it lacks is asked of
+the source in either mode. Each copy can be updated now. Each is a database file of its own in
+`copies/` in the data directory, or the folder set as *Folder of the copies*, so it can live on
+another disk and be thrown away whole.
 
 ## Outgoing requests
 
 Mediarr sends nothing about you or your installation anywhere: no telemetry, no crash reports,
 no update checks. It talks only to the services you set up and the metadata sources and lists
-you use.
+you use. On a new installation these include TVmaze, TheXEM and Anime-Lists from the first start,
+for their [local copies](#local-copies).
 
 - **Proxy.** The proxy set in Settings › General carries every outgoing request, not only
   those of indexers. An indexer that shares a tag with one of the proxies under Indexers ›
