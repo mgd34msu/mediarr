@@ -85,8 +85,12 @@ impl Tvdb {
 
 fn picture(kind: ImageKind, url: Option<String>) -> Option<Image> {
     let url = url?;
-    // Older records hold a path instead of an address.
-    let url = if url.starts_with("http") { url } else { format!("https://artworks.thetvdb.com{url}") };
+    // Older records hold a path instead of an address, with or without the slash at its start.
+    let url = if url.starts_with("http") {
+        url
+    } else {
+        format!("https://artworks.thetvdb.com/{}", url.trim_start_matches('/'))
+    };
     Some(Image::new(kind, url, ID))
 }
 
