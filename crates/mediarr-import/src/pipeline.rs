@@ -655,9 +655,33 @@ impl Pipeline {
             tracing::debug!(file = %local.path.display(), "the quality of the grabbed release differs from the file's");
         }
         let mut rejections = specs::evaluate(local, &ctx).await;
+        if !local.existing_file {
+            match self.folder_refusal(version).await {
+                Ok(refused) => rejections.extend(refused),
+                Err(error) => rejections.push(Rejection::temporary("rootFolderUnknown", error.to_string())),
+            }
+        }
         let naming = self.releases.naming(&detail.title.media_type).await.ok();
         rejections.extend(handler.reject(detail, local, items, &ctx.existing, naming.as_ref()));
         rejections
+    }
+
+    /// Why nothing can be put into the folder of a version, if so. While the disk of its root
+    /// folder is away (upstream's "Root folder was not found") the import waits: files put there
+    /// would lie on the disk below it, hidden once it is back.
+    async fn folder_refusal(&self, version: &Version) -> Result<Option<Rejection>> {
+        let root = self.core.root_folders().state_of(version.root_folder_id, &version.path).await?;
+        // A title whose folder is no longer in a root folder Mediarr manages takes no files
+        // (upstream Lidarr's `ArtistPathInRootFolderSpecification`).
+        if version.path.is_empty() || (version.root_folder_id.is_some() && root.id.is_none()) {
+            return Ok(Some(Rejection::permanent(
+                "notInRootFolder",
+                format!("Destination folder {} is not in a root folder", version.path),
+            )));
+        }
+        let refusal = self.core.root_folders().refusal(version.root_folder_id, &version.path).await?;
+        Ok(refusal
+            .map(|why| Rejection::temporary("rootFolderNotFound", format!("Not imported for now: {why}"))))
     }
 
     /// The name a file of a title gets below its version's folder.
@@ -943,18 +967,6 @@ impl Pipeline {
         let existing = self.core.files().of_version(version.id).await?;
         let mut rejections = self.decide(&local, detail, &version, &items, &existing, request.manual).await;
         rejections.extend(of_group);
-        // A title whose folder is no longer in a root folder Mediarr manages takes no files
-        // (upstream Lidarr's `ArtistPathInRootFolderSpecification`).
-        let in_root = match version.root_folder_id {
-            Some(id) => self.core.root_folders().get(id).await.is_ok(),
-            None => !version.path.is_empty(),
-        };
-        if !in_root {
-            rejections.push(Rejection::permanent(
-                "notInRootFolder",
-                format!("Destination folder {} is not in a root folder", version.path),
-            ));
-        }
         if !rejections.is_empty() {
             return Ok(ImportResult::refused(&item.path, rejections));
         }
