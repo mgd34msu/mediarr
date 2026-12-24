@@ -120,6 +120,7 @@ impl CommandHandler for AvailabilityCommand {
         let changed = self.0.refresh_availability().await.map_err(|e| e.to_string())?;
         // For albums whose tracks came while nobody was listening.
         self.0.search_read_albums().await.map_err(|e| e.to_string())?;
+        self.0.name_titles().await.map_err(|e| e.to_string())?;
         Ok(Some(format!("{changed} {} changed", if changed == 1 { "request" } else { "requests" })))
     }
 }

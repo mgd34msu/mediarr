@@ -35,6 +35,7 @@ pub mod marks;
 pub mod media;
 pub mod migrations;
 pub mod model;
+pub mod names;
 pub mod notify;
 pub mod oidc;
 pub mod permissions;
