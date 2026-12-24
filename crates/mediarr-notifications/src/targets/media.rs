@@ -680,12 +680,19 @@ fn plex_choices(name: &str, connection: &Value) -> Vec<Value> {
     vec![choice(named.as_deref().unwrap_or(address), true), choice(address, false)]
 }
 
-/// `path` with the start `from` replaced by `to`, when it starts with it.
+/// What follows `folder` in `path`, when `path` is that folder or lies in it: `/data/tv-anime`
+/// only begins like `/data/tv`.
+fn below<'a>(path: &'a str, folder: &str) -> Option<&'a str> {
+    let rest = path.strip_prefix(folder.trim_end_matches(['/', '\\']))?;
+    (rest.is_empty() || rest.starts_with(['/', '\\'])).then_some(rest)
+}
+
+/// `path` with the folder `from` replaced by `to`, when it is in it.
 fn mapped(path: &str, from: &str, to: &str) -> String {
     if from.is_empty() || to.is_empty() {
         return path.to_string();
     }
-    match path.strip_prefix(from.trim_end_matches(['/', '\\'])) {
+    match below(path, from) {
         Some(rest) => {
             let rest = if to.contains('\\') && !to.contains('/') {
                 rest.replace('/', "\\")
@@ -734,13 +741,9 @@ impl Plex {
                 .as_array()
                 .map(|l| l.iter().filter_map(|l| l["path"].as_str()).collect())
                 .unwrap_or_default();
-            let target = if locations.iter().any(|l| path.starts_with(l.trim_end_matches(['/', '\\']))) {
-                Some(path.clone())
-            } else {
-                locations.first().filter(|_| false).map(|_| String::new())
-            };
-            if let Some(target) = target {
-                self.get(ctx, &format!("/library/sections/{key}/refresh"), &[("path", target)]).await?;
+            if locations.iter().any(|location| below(&path, location).is_some()) {
+                let query = [("path", path.clone())];
+                self.get(ctx, &format!("/library/sections/{key}/refresh"), &query).await?;
                 done = true;
             }
         }
