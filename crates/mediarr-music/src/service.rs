@@ -982,6 +982,7 @@ impl ArtistService {
                 Some(current) => {
                     let mut new_data = data::album_data(album);
                     keep_own(&mut new_data, &current.data);
+                    keep_unlisted(&mut new_data, &current.data);
                     changes.push(ItemChange {
                         id: current.id,
                         name: Some(album.title.clone()),
@@ -1764,6 +1765,17 @@ fn keep_own(new: &mut Value, old: &Value) {
     keep_images(new, old);
     if new.get("anyReleaseOk").is_none() {
         new["anyReleaseOk"] = json!(true);
+    }
+}
+
+/// The list of an artist's albums says nothing of who an album is credited to or what it
+/// links to; only the album itself does, which is not read at every refresh of the artist.
+fn keep_unlisted(new: &mut Value, old: &Value) {
+    for key in ["artistCredit", "artistMbIds", "links", "overview"] {
+        let empty = new[key].is_null() || new[key].as_array().is_some_and(Vec::is_empty);
+        if empty && let Some(value) = old.get(key) {
+            new[key] = value.clone();
+        }
     }
 }
 
