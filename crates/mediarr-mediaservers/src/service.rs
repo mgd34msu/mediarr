@@ -115,6 +115,9 @@ pub struct TitleWatches {
     /// nobody did.
     pub unread: Vec<String>,
     pub accounts: Vec<AccountWatch>,
+    /// When the servers themselves last saw it played. This knows of what was started and not
+    /// finished, which the accounts' history may not.
+    pub last_played_at: Option<DateTime<Utc>>,
 }
 
 /// What the service is built from.
@@ -1064,6 +1067,7 @@ impl MediaServers {
                 continue;
             }
             out.watch_known = true;
+            out.last_played_at = out.last_played_at.max(entry.last_played_at);
             let watches: HashMap<String, watch::Model> = watch::Entity::find()
                 .filter(watch::Column::ServerId.eq(row.id))
                 .filter(watch::Column::ItemExternalId.eq(entry.external_id.clone()))

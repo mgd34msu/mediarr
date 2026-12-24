@@ -644,6 +644,32 @@ impl ServerApi for Jellyfin {
                     slot.last_played_at = last;
                 }
             }
+            // Something started and not finished was played too, though it counts as no play.
+            let query: Vec<(&str, String)> = vec![
+                ("Recursive", "true".into()),
+                ("Filters", "IsResumable".into()),
+                ("IncludeItemTypes", "Movie,Episode".into()),
+                ("Fields", "SeriesId".into()),
+                ("EnableUserData", "true".into()),
+            ];
+            let started = self.paged(&format!("/Users/{}/Items", account.external_id), &query).await?;
+            for entry in &started {
+                let top = match text(entry, "Type").as_deref() {
+                    Some("Movie") => text(entry, "Id"),
+                    Some("Episode") => text(entry, "SeriesId"),
+                    _ => None,
+                };
+                let Some(top) = top else { continue };
+                let last = time(&entry["UserData"], "LastPlayedDate");
+                let slot = by_top.entry(top.clone()).or_insert_with(|| UserWatch {
+                    account_id: account.external_id.clone(),
+                    item_external_id: top,
+                    ..UserWatch::default()
+                });
+                if last > slot.last_played_at {
+                    slot.last_played_at = last;
+                }
+            }
             watches.extend(by_top.into_values());
         }
         Ok((accounts, watches))

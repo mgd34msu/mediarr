@@ -134,7 +134,7 @@ pub fn matches(
             if now - newest <= Duration::days(days) {
                 return None;
             }
-            let last = w.accounts.iter().filter_map(|a| a.last_played_at).max();
+            let last = w.accounts.iter().filter_map(|a| a.last_played_at).chain(w.last_played_at).max();
             match last {
                 Some(last) if now - last <= Duration::days(days) => None,
                 Some(last) => Some(format!("last played {} days ago", (now - last).num_days())),
