@@ -2,9 +2,16 @@
 
 use std::collections::{BTreeSet, HashSet};
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
 use crate::{Entry, Fs, Mutation, Result, io};
+
+/// How long is waited to hear where a link leads (see [`Fs::copy_link`]).
+const LINK_ANSWER_TIME: Duration = Duration::from_secs(2);
+/// How many links may be asked where they lead at the same time, counting those that never
+/// answer.
+const LINKS_ASKED: usize = 16;
 
 /// What is in a folder, as far as one look says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,19 +97,84 @@ fn one_place(a: &Path, b: &Path) -> bool {
         && a.ancestors().skip(1).find(|folder| folder.is_dir()).is_some_and(ignores_case)
 }
 
+/// `base` followed by `rest`, without the separator that joining an empty path adds.
+pub(crate) fn onto(base: &Path, rest: &Path) -> PathBuf {
+    if rest.as_os_str().is_empty() { base.to_path_buf() } else { base.join(rest) }
+}
+
 /// The path without `.` and `..`, on paper: links are not looked at.
 fn tidy(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for part in path.components() {
         match part {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
+            Component::CurDir => {}
+            Component::ParentDir => {
                 out.pop();
             }
             other => out.push(other.as_os_str()),
         }
     }
     out
+}
+
+/// Whether the relative path `path`, walked from the folder `start`, never leaves the folder
+/// `folder` on the way. Such a path means the same in a copy of the folder.
+fn stays_inside(start: &Path, path: &Path, folder: &Path) -> bool {
+    let mut at = start.to_path_buf();
+    at.starts_with(folder)
+        && path.components().all(|part| {
+            match part {
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    at.pop();
+                }
+                other => at.push(other.as_os_str()),
+            }
+            at.starts_with(folder)
+        })
+}
+
+/// Where a link leads.
+enum LeadsTo {
+    /// Into the folder that was asked about, to this place in it.
+    Inside(PathBuf),
+    /// To this place outside the folder.
+    Elsewhere(PathBuf),
+}
+
+/// See [`Fs::leads_to`].
+fn leads_to(whole: &Path, folder: &Path) -> LeadsTo {
+    // The first part of the path that is in the folder counts, and the rest stays as it is
+    // written: what follows can be another link of the folder, which is made anew as well.
+    let mut walked = PathBuf::new();
+    let mut parts = whole.components();
+    while let Some(part) = parts.next() {
+        walked.push(part.as_os_str());
+        let rest = parts.as_path();
+        if let Ok(inside) = real(&walked).strip_prefix(folder)
+            && stays_inside(&folder.join(inside), rest, folder)
+        {
+            return LeadsTo::Inside(onto(inside, rest));
+        }
+    }
+    // On paper `..` leads back to the folder above. Behind a link it leads elsewhere.
+    let tidied = tidy(whole);
+    let end = real(whole);
+    LeadsTo::Elsewhere(if real(&tidied) == end { tidied } else { end })
+}
+
+/// See [`Fs::real_path`].
+fn real(path: &Path) -> PathBuf {
+    // Also through a link that leads to something that is not there.
+    let followed = crate::resolve(path).unwrap_or_else(|_| path.to_path_buf());
+    for there in followed.ancestors() {
+        // The operating system writes a path in one way only; on Windows that is not the way
+        // it is usually written.
+        if let (Ok(real), Ok(rest)) = (std::fs::canonicalize(there), followed.strip_prefix(there)) {
+            return onto(&real, rest);
+        }
+    }
+    followed
 }
 
 /// What [`Fs::files_below`] found.
@@ -309,20 +381,7 @@ impl Fs {
     /// anything is there. Has no time limit of its own.
     pub async fn real_path(&self, path: &Path) -> PathBuf {
         let asked = path.to_path_buf();
-        tokio::task::spawn_blocking(move || {
-            // Also through a link that leads to something that is not there.
-            let followed = crate::resolve(&asked).unwrap_or(asked);
-            for there in followed.ancestors() {
-                // The operating system writes a path in one way only; on Windows that is not
-                // the way it is usually written.
-                if let (Ok(real), Ok(rest)) = (std::fs::canonicalize(there), followed.strip_prefix(there)) {
-                    return if rest.as_os_str().is_empty() { real } else { real.join(rest) };
-                }
-            }
-            followed
-        })
-        .await
-        .unwrap_or_else(|_| path.to_path_buf())
+        tokio::task::spawn_blocking(move || real(&asked)).await.unwrap_or_else(|_| path.to_path_buf())
     }
 
     /// Whether two paths are one file or folder on disk. Paths that differ only in upper and
@@ -337,8 +396,9 @@ impl Fs {
     /// are moved to `to_folder` file by file. The link at `link` stays.
     ///
     /// The new link leads to the same place as the old one: a relative link that leads out of
-    /// the folder becomes a whole path. When that place is in the folder itself, the new link
-    /// leads to where it is moved to. A link that leads nowhere is made anew as well.
+    /// the folder becomes a whole path. When that place is in the folder itself, by whatever
+    /// way the link goes there, the new link leads to where it is moved to. A link that leads
+    /// nowhere is made anew as well.
     pub async fn copy_link(
         &self,
         link: &Path,
@@ -349,13 +409,43 @@ impl Fs {
         let written = self.read_link(link).await?;
         // `..` in a link starts from where the folder that holds it really is.
         let holder = self.real_path(link.parent().unwrap_or(from_folder)).await;
-        let leads_to = tidy(&holder.join(&written));
         let from_folder = self.real_path(from_folder).await;
-        let target = match leads_to.strip_prefix(&from_folder) {
-            Ok(_) if written.is_relative() => written,
-            Ok(inside) => to_folder.join(inside),
-            Err(_) => leads_to,
+        let target = if written.is_relative() && stays_inside(&holder, &written, &from_folder) {
+            written
+        } else {
+            let whole = holder.join(&written);
+            match self.leads_to(&whole, &from_folder).await {
+                LeadsTo::Inside(place) => onto(to_folder, &place),
+                LeadsTo::Elsewhere(place) if written.is_relative() => place,
+                LeadsTo::Elsewhere(_) => written,
+            }
         };
         self.symlink(&target, to).await
+    }
+
+    /// Where a link leads that was written as the path `whole`, seen from the folder `folder`,
+    /// a path without links.
+    ///
+    /// The link may lead to a share whose server is away. That one is not waited for: what is
+    /// in the folder, which is being read at this moment, answers at once. Without an answer
+    /// the path is taken as it is written.
+    async fn leads_to(&self, whole: &Path, folder: &Path) -> LeadsTo {
+        static ASKING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(LINKS_ASKED);
+        let on_paper = tidy(whole);
+        let on_paper = match on_paper.strip_prefix(folder) {
+            Ok(inside) => LeadsTo::Inside(inside.to_path_buf()),
+            Err(_) => LeadsTo::Elsewhere(on_paper),
+        };
+        // All used up by links that got no answer; more would only use up the threads.
+        let Ok(asking) = ASKING.try_acquire() else { return on_paper };
+        let (whole, folder) = (whole.to_path_buf(), folder.to_path_buf());
+        let question = tokio::task::spawn_blocking(move || {
+            let _asking = asking;
+            leads_to(&whole, &folder)
+        });
+        match tokio::time::timeout(LINK_ANSWER_TIME, question).await {
+            Ok(Ok(answer)) => answer,
+            _ => on_paper,
+        }
     }
 }
