@@ -393,6 +393,12 @@ impl Migrator {
             return self.finish(run_id, report, Tally::default()).await;
         }
 
+        // What will keep the import itself from being made, for a dry run to say.
+        let mut hindrances: Vec<String> = Vec::new();
+        if dry_run && let Err(e) = self.core.check_safe_mode_can_be_marked() {
+            hindrances.push(e.to_string());
+        }
+
         // Reading.
         let tell = |source: &str, kind: &str, done: u64, total: u64| {
             let progress = Progress {
@@ -535,6 +541,10 @@ impl Migrator {
                 report.status = "failed".into();
                 report.message = format!("the import stopped: {e}");
             }
+        }
+        if !hindrances.is_empty() {
+            let why = hindrances.join("; ");
+            report.message.push_str(&format!("; the import itself will be refused: {why}"));
         }
         ctx.progress("done", "", "", 1, 1);
         self.finish(run_id, report, tally).await
