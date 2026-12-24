@@ -205,24 +205,48 @@ pub async fn lift_safe_mode(overrides: &Overrides) -> Result<Lifted, StartError>
         }
         Err(e) => return Err(e.into()),
     };
-    let db_lock = match mediarr_db::lock_instance(&database, &fs).await {
+    // Take the mark off the data directory now, while its lock is held. Safe mode refuses to
+    // open a database that lives outside the data directory, so the database must be reached by
+    // a gate that is no longer in safe mode; lifting the data directory's own mark first is what
+    // lets such a gate be built. The data directory is the application's own, so this needs no
+    // gate of its own.
+    let data_dir = match mediarr_fs::lift_safe_mode_mark(fs.app_data()) {
+        Ok(lifted) => lifted,
+        Err(e) => {
+            drop(held);
+            return Err(StartError::DataDir(e));
+        }
+    };
+    // A second gate, not in safe mode, for the database and the mark beside it: the data
+    // directory no longer forces safe mode now its mark is gone, but the database file itself
+    // may live outside the data directory, where the first gate would still refuse it.
+    #[allow(clippy::disallowed_methods)] // A gate held by nothing, only to reach the database while lifting.
+    let open_fs =
+        Fs::new(mediarr_fs::FsConfig { safe_mode: false, app_data: fs.app_data().to_path_buf() });
+    let db_lock = match mediarr_db::lock_instance(&database, &open_fs).await {
         Ok(held) => held,
         Err(mediarr_db::Error::InUse(who)) => {
+            drop(held);
             return Err(StartError::Core(mediarr_core::Error::AlreadyRunning(format!(
                 "{who}; stop it first"
             ))));
         }
-        Err(e) => return Err(StartError::Core(e.into())),
+        Err(e) => {
+            drop(held);
+            return Err(StartError::Core(e.into()));
+        }
     };
     let lifted = async {
         // A database that is not there carries no mark, and is not made just to look.
         let exists = match &database {
-            mediarr_db::DbConfig::Sqlite { path } => fs.exists(&fs.database_file(path)?).await,
+            mediarr_db::DbConfig::Sqlite { path } => open_fs.exists(&open_fs.database_file(path)?).await,
             mediarr_db::DbConfig::Postgres { .. } => true,
         };
+        // If this fails the database keeps its mark, so the command can simply be run again.
         let in_database = match exists {
             true => {
-                let db = mediarr_db::Db::connect(&database, &fs).await.map_err(mediarr_core::Error::from)?;
+                let db =
+                    mediarr_db::Db::connect(&database, &open_fs).await.map_err(mediarr_core::Error::from)?;
                 let lifted = db.lift_safe_mode_mark().await.map_err(mediarr_core::Error::from);
                 if let Err(e) = db.close().await {
                     tracing::warn!(error = %e, "the database did not close cleanly");
@@ -231,12 +255,11 @@ pub async fn lift_safe_mode(overrides: &Overrides) -> Result<Lifted, StartError>
             }
             false => false,
         };
-        let data_dir = mediarr_fs::lift_safe_mode_mark(fs.app_data())?;
         // The mark beside a SQLite database that lives in a directory of its own.
         let beside_database = match &database {
-            mediarr_db::DbConfig::Sqlite { path } => match fs.database_file(path)?.parent() {
+            mediarr_db::DbConfig::Sqlite { path } => match open_fs.database_file(path)?.parent() {
                 Some(folder)
-                    if mediarr_fs::resolve(folder).ok() != mediarr_fs::resolve(fs.app_data()).ok() =>
+                    if mediarr_fs::resolve(folder).ok() != mediarr_fs::resolve(open_fs.app_data()).ok() =>
                 {
                     mediarr_fs::lift_safe_mode_mark(folder)?
                 }
