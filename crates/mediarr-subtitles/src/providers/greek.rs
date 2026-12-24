@@ -332,6 +332,22 @@ fn node_text(node: roxmltree::Node<'_, '_>) -> String {
     node.descendants().filter(|n| n.is_text()).filter_map(|n| n.text()).collect::<String>().trim().to_string()
 }
 
+/// XML that is not well formed only for an ampersand written as itself, made readable. A
+/// document that reads as it is stays untouched.
+fn with_ampersands_escaped(text: String) -> String {
+    if roxmltree::Document::parse(&text).is_ok() {
+        return text;
+    }
+    re(r"&(amp;|lt;|gt;|quot;|apos;|#[0-9]+;|#x[0-9A-Fa-f]+;)?")
+        .replace_all(
+            &text,
+            |c: &regex::Captures| {
+                if c.get(1).is_some() { c[0].to_string() } else { "&amp;".to_string() }
+            },
+        )
+        .into_owned()
+}
+
 impl XSubs {
     async fn login(&self, cx: &Cx) -> PResult<()> {
         let (user, pass) = (cx.text("username"), cx.text("password"));
@@ -366,12 +382,14 @@ impl XSubs {
     }
 
     async fn xml(&self, cx: &Cx, path: &str) -> PResult<String> {
-        cx.text_of(
-            cx.get(&format!("{XSUBS}{path}"))?
-                .header("User-Agent", "Subliminal/2.1")
-                .timeout(Duration::from_secs(10)),
-        )
-        .await
+        let text = cx
+            .text_of(
+                cx.get(&format!("{XSUBS}{path}"))?
+                    .header("User-Agent", "Subliminal/2.1")
+                    .timeout(Duration::from_secs(10)),
+            )
+            .await?;
+        Ok(with_ampersands_escaped(text))
     }
 
     async fn show_ids(&self, cx: &Cx) -> PResult<Vec<(String, i64)>> {
