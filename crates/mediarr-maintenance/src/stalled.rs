@@ -147,7 +147,15 @@ pub fn parse_samples(stored: &serde_json::Value) -> Vec<Sample> {
     serde_json::from_value(stored.clone()).unwrap_or_default()
 }
 
-/// The queue's downloads by key.
+/// The queue's downloads by key. One that several versions wait for is in the queue once for
+/// each of them: an entry that still downloads stands for it, when there is one.
 pub fn by_key(items: &[QueueItem]) -> BTreeMap<String, &QueueItem> {
-    items.iter().map(|item| (key_of(item), item)).collect()
+    let mut out = BTreeMap::new();
+    for item in items {
+        let kept = out.entry(key_of(item)).or_insert(item);
+        if !active(kept) && active(item) {
+            *kept = item;
+        }
+    }
+    out
 }
