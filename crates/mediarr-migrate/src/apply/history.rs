@@ -206,8 +206,8 @@ pub async fn history(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             continue;
         };
         let version_id = ctx.mapped(src, "version", &owner);
-        ctx.tally.imported(&src.key, "history");
         if ctx.dry_run {
+            ctx.tally.imported(&src.key, "history");
             continue;
         }
         let (event, other) = event_of(app, v::get(record, "eventType"));
@@ -243,18 +243,31 @@ pub async fn history(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         };
         batch.push((Ctx::key(src, "history", &id), row));
         if batch.len() >= BATCH {
-            write_history(ctx, std::mem::take(&mut batch)).await?;
+            write_history(ctx, src, std::mem::take(&mut batch)).await;
         }
     }
     if !batch.is_empty() {
-        write_history(ctx, batch).await?;
+        write_history(ctx, src, batch).await;
     }
     ctx.progress("importing", &src.key, "history", total, total);
     Ok(())
 }
 
-async fn write_history(ctx: &mut Ctx, batch: Vec<(MapKey, history_row::ActiveModel)>) -> Result<()> {
-    let rows = &batch;
+/// Writes a batch of history records. When the database refuses the batch they are written
+/// one by one, so that one it cannot hold does not keep the others out.
+async fn write_history(ctx: &mut Ctx, src: &SourceData, batch: Vec<(MapKey, history_row::ActiveModel)>) {
+    if insert_history(ctx, &batch).await.is_ok() {
+        return batch.iter().for_each(|_| ctx.tally.imported(&src.key, "history"));
+    }
+    for one in &batch {
+        match insert_history(ctx, std::slice::from_ref(one)).await {
+            Ok(()) => ctx.tally.imported(&src.key, "history"),
+            Err(e) => ctx.tally.failed(&src.key, "history", one.1.source_title.as_ref(), e.to_string()),
+        }
+    }
+}
+
+async fn insert_history(ctx: &mut Ctx, rows: &[(MapKey, history_row::ActiveModel)]) -> Result<()> {
     let written: Vec<(MapKey, i64)> = ctx
         .core
         .db()
@@ -306,8 +319,8 @@ pub async fn blocklist(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             continue;
         }
         let version_id = owner.as_deref().and_then(|o| ctx.mapped(src, "version", o));
-        ctx.tally.imported(&src.key, "blocklist");
         if ctx.dry_run {
+            ctx.tally.imported(&src.key, "blocklist");
             continue;
         }
         let row = block_row::ActiveModel {
@@ -335,17 +348,29 @@ pub async fn blocklist(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         };
         batch.push((Ctx::key(src, "blocklist", &id), row));
         if batch.len() >= BATCH {
-            write_blocks(ctx, std::mem::take(&mut batch)).await?;
+            write_blocks(ctx, src, std::mem::take(&mut batch)).await;
         }
     }
     if !batch.is_empty() {
-        write_blocks(ctx, batch).await?;
+        write_blocks(ctx, src, batch).await;
     }
     Ok(())
 }
 
-async fn write_blocks(ctx: &mut Ctx, batch: Vec<(MapKey, block_row::ActiveModel)>) -> Result<()> {
-    let rows = &batch;
+/// As [`write_history`], for blocklist entries.
+async fn write_blocks(ctx: &mut Ctx, src: &SourceData, batch: Vec<(MapKey, block_row::ActiveModel)>) {
+    if insert_blocks(ctx, &batch).await.is_ok() {
+        return batch.iter().for_each(|_| ctx.tally.imported(&src.key, "blocklist"));
+    }
+    for one in &batch {
+        match insert_blocks(ctx, std::slice::from_ref(one)).await {
+            Ok(()) => ctx.tally.imported(&src.key, "blocklist"),
+            Err(e) => ctx.tally.failed(&src.key, "blocklist", one.1.source_title.as_ref(), e.to_string()),
+        }
+    }
+}
+
+async fn insert_blocks(ctx: &mut Ctx, rows: &[(MapKey, block_row::ActiveModel)]) -> Result<()> {
     let written: Vec<(MapKey, i64)> = ctx
         .core
         .db()
