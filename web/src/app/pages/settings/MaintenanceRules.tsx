@@ -40,6 +40,7 @@ import { SelectField, Switch, TextField } from "@/ui/form";
 import { Pagination } from "@/ui/Pagination";
 import { t } from "@/lib/i18n";
 import { ChoiceList, type Option } from "./ChoiceList";
+import { NumberField } from "./NumberField";
 import { keepEnter } from "./inputs";
 
 /** The sources whose ratings the metadata stores with titles. */
@@ -224,21 +225,23 @@ function RuleForm({ rule, kind, status, onClose }: { rule: MaintenanceRule | nul
             </Banner>
           ) : null}
           <div className="grid gap-4 sm:grid-cols-2">
-            <TextField
+            <NumberField
               label={t("Run every (minutes)")}
-              type="number"
               min={5}
               max={43200}
+              required
+              empty={0}
               value={draft.intervalMinutes}
-              onChange={(event) => set("intervalMinutes", Number(event.target.value) || 0)}
+              onChange={(value) => set("intervalMinutes", value)}
             />
-            <TextField
+            <NumberField
               label={t("Grace period (hours)")}
               help={t("How long something must keep matching before anything is done to it.")}
-              type="number"
               min={0}
+              required
+              empty={0}
               value={draft.graceHours}
-              onChange={(event) => set("graceHours", Number(event.target.value) || 0)}
+              onChange={(value) => set("graceHours", value)}
             />
           </div>
         </section>
@@ -255,13 +258,14 @@ function RuleForm({ rule, kind, status, onClose }: { rule: MaintenanceRule | nul
               <OptionalNumber label={t("No seeds or peers for (minutes)")} value={stalled.noPeersMinutes} onChange={(value) => setStalled({ noPeersMinutes: value })} min={1} />
               <OptionalNumber label={t("Stuck fetching metadata for (minutes)")} value={stalled.metadataMinutes} onChange={(value) => setStalled({ metadataMinutes: value })} min={1} />
               <OptionalNumber label={t("Slower than (KiB/s)")} value={stalled.slowBelowKib} onChange={(value) => setStalled({ slowBelowKib: value })} min={1} />
-              <TextField
+              <NumberField
                 label={t("Speed averaged over (minutes)")}
-                type="number"
                 min={1}
+                required
+                empty={0}
                 value={stalled.slowMinutes}
                 disabled={stalled.slowBelowKib === null}
-                onChange={(event) => setStalled({ slowMinutes: Number(event.target.value) || 0 })}
+                onChange={(value) => setStalled({ slowMinutes: value })}
               />
               <Switch label={t("Import failed")} help={t("Finished, but the import is blocked or failed.")} checked={stalled.failedImport} onChange={(value) => setStalled({ failedImport: value })} />
             </div>

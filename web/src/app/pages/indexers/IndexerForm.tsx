@@ -23,6 +23,7 @@ import { Dialog } from "@/ui/Dialog";
 import { Badge, Banner } from "@/ui/feedback";
 import { SelectField, Switch, TextField } from "@/ui/form";
 import { FieldInput, InfoBlocks } from "./fields";
+import { NumberField } from "@/app/pages/settings/NumberField";
 import { t } from "@/lib/i18n";
 
 const REFRESH = ["indexer", "indexerStatus"];
@@ -154,15 +155,16 @@ export function IndexerForm({ source, onClose }: { source: IndexerSchema | Index
             <FieldInput field={field} value={draft.values[field.name] ?? (field.type === "multiselect" ? [] : "")} error={problems.get(field.name)} onChange={(value) => set(field.name, value)} />
           </div>
         ))}
-        <TextField
+        <NumberField
           label={t("Priority")}
-          type="number"
           inputMode="numeric"
           min={1}
           max={50}
+          required
+          empty={25}
           help={t("From 1 to 50; when two indexers find the same release, the one with the lower number is preferred.")}
-          value={String(draft.priority)}
-          onChange={(event) => setDraft({ ...draft, priority: Number(event.target.value) || 25 })}
+          value={draft.priority}
+          onChange={(priority) => setDraft((current) => ({ ...current, priority }))}
         />
         <SelectField
           label={t("App profile")}
