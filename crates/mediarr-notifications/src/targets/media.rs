@@ -871,8 +871,8 @@ pub const MEDIA_BROWSER: Kind = Kind {
             Field::checkbox(
                 "notify",
                 "Send Notifications",
-                "Have MediaBrowser send notifications to configured providers",
-                true,
+                "Have Emby send notifications to configured providers. Not supported on Jellyfin.",
+                false,
             ),
             Field::checkbox(
                 "updateLibrary",
@@ -925,21 +925,31 @@ impl MediaBrowser {
             return Ok(());
         }
         let payload = json!({ "Name": title, "Description": text, "ImageUrl": "", "Level": level });
-        let request = self.authorised(
-            built(Request::post(&self.url("/Notifications/Admin")))?.json(&payload).map_err(Error::from)?,
-        )?;
-        net::send(ctx, "Emby / Jellyfin", request).await.map(drop)
+        // A shorter wait than a delivery may take, so that a server that never answers this does
+        // not make the library update before it count as not sent.
+        let request = self
+            .authorised(
+                built(Request::post(&self.url("/Notifications/Admin")))?
+                    .json(&payload)
+                    .map_err(Error::from)?,
+            )?
+            .timeout(std::time::Duration::from_secs(30));
+        let answer = net::exchange(ctx, "Emby / Jellyfin", request).await?;
+        match answer.status.as_u16() {
+            // Asking for what the server does not have is a mistake in the settings, which must
+            // not count as a failure of the server.
+            404 => Err(Error::invalid(
+                "the server has no function for messages (404 Not Found). Jellyfin removed it in \
+                 version 10.9: turn off 'Send Notifications'",
+            )),
+            _ if answer.status.is_success() => Ok(()),
+            _ => Err(net::failure("Emby / Jellyfin", answer.status, &answer.body)),
+        }
     }
 
-    async fn update(&self, ctx: &Ctx, updates: Vec<(String, &str)>) -> Result<()> {
+    async fn update(&self, ctx: &Ctx, path: &str, kind: &str) -> Result<()> {
         let c = &self.0;
-        if !c.flag("updateLibrary") || updates.is_empty() {
-            return Ok(());
-        }
-        let list: Vec<Value> = updates
-            .into_iter()
-            .map(|(path, kind)| json!({ "Path": mapped(&path, c.str("mapFrom"), c.str("mapTo")), "UpdateType": kind }))
-            .collect();
+        let list = [json!({ "Path": mapped(path, c.str("mapFrom"), c.str("mapTo")), "UpdateType": kind })];
         let request = self.authorised(
             built(Request::post(&self.url("/Library/Media/Updated")))?
                 .json(&json!({ "Updates": list }))
@@ -958,19 +968,25 @@ impl Target for MediaBrowser {
             Body::HealthIssue { .. } => "Warning",
             _ => "Normal",
         };
-        let notified = self.notify(ctx, &note.branded, &note.body, level).await;
-        let path = |t: &TitleInfo| t.path.clone().unwrap_or_default();
-        let library = match &announcement.body {
-            Body::Download { title, is_upgrade, .. } => {
-                self.update(ctx, vec![(path(title), if *is_upgrade { "Modified" } else { "Created" })]).await
+        let changed = match &announcement.body {
+            Body::Download { title, is_upgrade: false, .. } | Body::ImportComplete { title, .. } => {
+                Some((title, "Created"))
             }
-            Body::ImportComplete { title, .. } => self.update(ctx, vec![(path(title), "Created")]).await,
-            Body::Rename { title, .. } => self.update(ctx, vec![(path(title), "Modified")]).await,
-            Body::FileDelete { title, .. } => self.update(ctx, vec![(path(title), "Modified")]).await,
-            Body::TitleDelete { title, .. } => self.update(ctx, vec![(path(title), "Deleted")]).await,
-            _ => Ok(()),
+            Body::Download { title, .. } | Body::Rename { title, .. } | Body::FileDelete { title, .. } => {
+                Some((title, "Modified"))
+            }
+            Body::TitleDelete { title, .. } => Some((title, "Deleted")),
+            _ => None,
         };
-        notified.and(library)
+        let Some((title, kind)) = changed.filter(|_| self.0.flag("updateLibrary")) else {
+            return self.notify(ctx, &note.branded, &note.body, level).await;
+        };
+        // The library comes first and alone decides: a message neither delays nor fails it.
+        let updated = self.update(ctx, title.path.as_deref().unwrap_or_default(), kind).await;
+        if let Err(error) = self.notify(ctx, &note.branded, &note.body, level).await {
+            tracing::warn!(%error, "Emby / Jellyfin did not take a message");
+        }
+        updated
     }
 
     async fn test(&self, ctx: &Ctx) -> Result<()> {
