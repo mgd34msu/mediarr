@@ -21,9 +21,11 @@ import { Badge, EmptyState } from "@/ui/feedback";
 import { SelectField, Switch, TextField } from "@/ui/form";
 import { Icon } from "@/ui/Icon";
 import { PageHeader } from "@/ui/PageHeader";
+import { defaultsOf, VersionFieldInput } from "./AddToLibrary";
 import { AreaUnknown, useArea } from "./Library";
 import { NotFound } from "./NotFound";
 import { ReleaseSearch } from "./ReleaseSearch";
+import { qualityProfilesQuery } from "./settings/profiles/common";
 import { TitleSubtitles } from "./subtitles/TitleSubtitles";
 import { hasChosenItems, MusicAlbums } from "./title/Music";
 import { DeleteTitleDialog, RenameDialog, scanText, TitleAlternateTitles, TitleCast, TitleFacts, TitleFiles, TitleHero, TitleHistory } from "./title/LibraryTitle";
@@ -141,6 +143,18 @@ function TagsEditor({
   );
 }
 
+/** The settings of a version that its media type declares; those of a new one are the defaults. */
+function versionSettings(
+  type: MediaTypeDescriptor,
+  version: Version | undefined,
+): Record<string, unknown> {
+  const stored = version?.data;
+  return {
+    ...defaultsOf(type.versionFields),
+    ...(stored !== null && typeof stored === "object" ? stored : {}),
+  };
+}
+
 function VersionForm({
   title,
   type,
@@ -149,7 +163,7 @@ function VersionForm({
 }: {
   title: TitleDetail;
   type: MediaTypeDescriptor;
-  /** The version to rename; a new one is made when there is none. */
+  /** The version to change; a new one is made when there is none. */
   version: Version | undefined;
   onClose: () => void;
 }) {
@@ -166,6 +180,12 @@ function VersionForm({
   // The first folder until another is chosen; the folders may arrive after the form opened.
   const [picked, setPicked] = useState("");
   const folder = picked || (folders[0] ? String(folders[0].id) : "");
+  const profiles = useQuery(qualityProfilesQuery(type.id));
+  const [pickedProfile, setPickedProfile] = useState<number | null>(null);
+  // A version without a profile is held to the media type's first.
+  const profileId =
+    pickedProfile ?? version?.profileId ?? profiles.data?.[0]?.id ?? null;
+  const [data, setData] = useState(() => versionSettings(type, version));
   const taken = title.versions.some(
     (other) =>
       other.id !== version?.id &&
@@ -174,23 +194,33 @@ function VersionForm({
   const save = useAction(
     () =>
       version
-        ? apiPut<Version>(`/version/${version.id}`, { name: name.trim() })
+        ? apiPut<Version>(`/version/${version.id}`, {
+            name: name.trim(),
+            profileId,
+            data,
+          })
         : apiPost<Version>(`/title/${title.id}/version`, {
             name: name.trim(),
             rootFolderId: Number(folder),
+            profileId,
+            data,
             monitored: true,
           }),
     {
       refresh: REFRESH,
       failed: version
-        ? t("The version was not renamed.")
+        ? t("The version was not changed.")
         : t("The version was not added."),
       onDone: onClose,
     },
   );
   const formId = "version-form";
+  // A new version waits for the profiles: added without one it would get the media type's
+  // first, whatever that allows, and nobody would have seen it.
   const ready =
-    name.trim() !== "" && !taken && (version !== undefined || folder !== "");
+    name.trim() !== "" &&
+    !taken &&
+    (version !== undefined || (folder !== "" && profiles.data !== undefined));
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (ready) save.mutate();
@@ -199,7 +229,7 @@ function VersionForm({
     <Dialog
       open
       title={
-        version ? t("Rename {name}", { name: version.name }) : t("Add a version of {name}", { name: title.name })
+        version ? t("Edit {name}", { name: version.name }) : t("Add a version of {name}", { name: title.name })
       }
       onClose={onClose}
       footer={
@@ -212,7 +242,7 @@ function VersionForm({
             busy={save.isPending}
             disabled={!ready}
           >
-            {version ? t("Rename") : t("Add version")}
+            {version ? t("Save") : t("Add version")}
           </Button>
         </>
       }
@@ -266,8 +296,60 @@ function VersionForm({
             }
           </QueryView>
         )}
+        <QueryView
+          query={profiles}
+          loading={t("Loading quality profiles")}
+          failure={t("The quality profiles could not be loaded.")}
+          compact
+        >
+          {(list) => (
+            <SelectField
+              label={t("Quality profile")}
+              value={profileId ?? ""}
+              onChange={(event) => setPickedProfile(Number(event.target.value))}
+            >
+              {list.map((profile) => (
+                <option key={profile.id} value={profile.id}>
+                  {profile.name}
+                </option>
+              ))}
+            </SelectField>
+          )}
+        </QueryView>
+        {type.versionFields.map((field) => (
+          <VersionFieldInput
+            key={field.key}
+            field={field}
+            value={data[field.key]}
+            onChange={(value) => setData({ ...data, [field.key]: value })}
+          />
+        ))}
       </form>
     </Dialog>
+  );
+}
+
+/** The name of the quality profile a version is held to. */
+function VersionProfile({ version, mediaType }: { version: Version; mediaType: string }) {
+  const profiles = useQuery(qualityProfilesQuery(mediaType));
+  return (
+    <QueryView
+      query={profiles}
+      loading={t("Loading quality profiles")}
+      failure={t("The quality profiles could not be loaded.")}
+      compact
+    >
+      {(list) => {
+        // A version without a profile is held to the media type's first.
+        const profile =
+          version.profileId === null
+            ? list[0]
+            : list.find((candidate) => candidate.id === version.profileId);
+        return profile ? (
+          <p className="mt-1 text-sm">{t("Quality profile: {name}", { name: profile.name })}</p>
+        ) : null;
+      }}
+    </QueryView>
   );
 }
 
@@ -321,11 +403,12 @@ function Versions({
                 <p className="mt-1 text-sm wrap-anywhere text-ink-muted">
                   {version.path}
                 </p>
+                <VersionProfile version={version} mediaType={type.id} />
               </div>
               <div className="flex shrink-0">
                 <IconButton
                   icon="edit"
-                  label={t("Rename {name}", { name: version.name })}
+                  label={t("Edit {name}", { name: version.name })}
                   onClick={() => setEditing(version)}
                 />
                 <IconButton
