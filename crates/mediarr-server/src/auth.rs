@@ -57,6 +57,10 @@ pub fn rule_for(method: &Method, path: &str) -> Rule {
         },
         "me" | "discover" | "request" | "issue" | "events" | "avatarproxy" => Rule::SignedIn,
         "media" => Rule::Any(&[p::MANAGE_REQUESTS]),
+        // A backup holds the whole database, password hashes and the configuration file's
+        // secrets included, and restoring one replaces every account. Only an administrator may
+        // read, create or restore one.
+        "backup" => Rule::Any(&[p::ADMIN]),
         "user" => match second {
             "permissions" | "roles" => Rule::SignedIn,
             _ => USERS,
@@ -72,6 +76,11 @@ pub fn rule_for(method: &Method, path: &str) -> Rule {
         // comes from decides what code runs. Both are for administrators.
         "system" if second == "update" => Rule::Any(&[p::ADMIN]),
         "settings" if second == "updates" => Rule::Any(&[p::ADMIN]),
+        // The sign-in settings decide who reaches the server and as whom: the method, whether
+        // sign-in is waived, the trusted proxies, and the single sign-on secret. Turning
+        // sign-in off, or editing these, crosses into owning the instance, so only an
+        // administrator may read or change them.
+        "settings" if matches!(second, "auth" | "authSecrets") => Rule::Any(&[p::ADMIN]),
         // How dates and lists are shown is read by every page.
         "settings" if reads && second == "ui" => Rule::SignedIn,
         "mediatype" => Rule::SignedIn,
