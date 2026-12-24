@@ -40,14 +40,7 @@ pub fn movies(feed: Vec<FeedItem>) -> Vec<ListItem> {
             }
             let (title, year) = util::split_year(&item.title);
             let imdb_id = util::imdb_id(&item.link).or_else(|| util::imdb_id(&item.guid));
-            let item = ListItem {
-                others: Default::default(),
-                parts: Vec::new(),
-                tmdb_id: None,
-                imdb_id,
-                title,
-                year,
-            };
+            let item = ListItem { tmdb_id: None, imdb_id, title, year, ..ListItem::default() };
             item.is_valid().then_some(item)
         })
         .collect()

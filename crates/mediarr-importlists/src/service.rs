@@ -557,7 +557,7 @@ impl ImportLists {
                     });
                 }
                 if let Some(id) = id {
-                    self.inner.store.record_success(id, false).await?;
+                    self.inner.store.record_success(id).await?;
                 }
             }
             Err(error) => {
@@ -661,6 +661,10 @@ impl ImportLists {
         let mut order: Vec<String> = Vec::new();
         for row in items.into_iter().filter(|i| enabled.contains(&i.list_id)) {
             let links: BTreeMap<String, String> = store::links_of(&row.links).into_iter().collect();
+            // Nothing can be done with a title that could not be identified.
+            if links.is_empty() {
+                continue;
+            }
             let key = links
                 .get("tmdb")
                 .map(|v| format!("tmdb:{v}"))
@@ -711,7 +715,10 @@ impl ImportLists {
             .into_iter()
             .map(|row| {
                 let links = store::links_of(&row.links);
-                ListItem::from_links(&links, row.title, row.year)
+                let mut item = ListItem::from_links(&links, row.title, row.year);
+                item.parts = row.parts.and_then(|p| serde_json::from_value(p).ok()).unwrap_or_default();
+                item.asked_at = row.asked_at;
+                item
             })
             .collect())
     }

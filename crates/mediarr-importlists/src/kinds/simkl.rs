@@ -76,12 +76,11 @@ fn parse(answer: &Value, kind: ListKind) -> Vec<ListItem> {
     let mut push = |props: &Value| {
         let ids = &props["ids"];
         let item = ListItem {
-            others: Default::default(),
-            parts: Vec::new(),
             tmdb_id: int(&ids["tmdb"]).filter(|id| *id > 0),
             imdb_id: Some(string(&ids["imdb"])).filter(|id| !id.is_empty()),
             title: string(&props["title"]),
             year: int(&props["year"]).map(|y| y as i32),
+            ..ListItem::default()
         }
         .with("tvdb", int(&ids["tvdb"]))
         .with("mal", int(&ids["mal"]))

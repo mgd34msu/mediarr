@@ -59,6 +59,9 @@ pub mod status {
         pub last_error: Option<String>,
         /// When the list was last read in full.
         pub last_sync: Option<DateTimeUtc>,
+        /// Why the titles stored for the list are not all it holds, when they are not.
+        #[sea_orm(column_type = "Text", nullable)]
+        pub incomplete: Option<String>,
     }
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
@@ -87,6 +90,8 @@ pub mod item {
         /// Whether each part of the title is monitored, as `[[number, monitored], ...]`, when
         /// the list says.
         pub parts: Option<Json>,
+        /// When the metadata providers were last asked for the title and did not know it.
+        pub asked_at: Option<DateTimeUtc>,
     }
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

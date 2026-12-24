@@ -6,7 +6,54 @@ use mediarr_db::sea_orm_migration::prelude::*;
 use mediarr_db::sea_orm_migration::schema::*;
 
 pub fn all() -> Vec<Box<dyn MigrationTrait>> {
-    vec![Box::new(Lists), Box::new(Items), Box::new(Exclusions), Box::new(ItemParts)]
+    vec![Box::new(Lists), Box::new(Items), Box::new(Exclusions), Box::new(ItemParts), Box::new(WholeLists)]
+}
+
+/// Whether what is stored for a list is all the list holds, and which of its titles the
+/// metadata providers do not know.
+#[derive(Debug)]
+pub struct WholeLists;
+
+impl MigrationName for WholeLists {
+    fn name(&self) -> &str {
+        "importlists_0005_whole_lists"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for WholeLists {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.alter_table(
+            Table::alter().table("import_list_status").add_column(text_null("incomplete")).to_owned(),
+        )
+        .await?;
+        m.alter_table(
+            Table::alter()
+                .table("import_list_item")
+                .add_column(timestamp_with_time_zone_null("asked_at"))
+                .to_owned(),
+        )
+        .await?;
+        // What is stored until now can lack titles without saying so: every list counts as
+        // not read yet. The errors kept can name the address that was asked, with its key.
+        m.exec_stmt(
+            Query::update()
+                .table("import_list_status")
+                .value("last_sync", Expr::null())
+                .value("last_error", Expr::null())
+                .to_owned(),
+        )
+        .await?;
+        // Artists can be stored under the id of another who has an album of the same name,
+        // and what is stored is where a later reading takes the ids from.
+        m.exec_stmt(
+            Query::delete()
+                .from_table("import_list_item")
+                .and_where(Expr::col("media_type").eq("artist"))
+                .to_owned(),
+        )
+        .await
+    }
 }
 
 /// What a list says of the monitoring of a title's parts (another Sonarr's seasons).

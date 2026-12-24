@@ -49,6 +49,10 @@ pub struct Health {
     pub disabled_till: Option<DateTime<Utc>>,
     #[schema(required = true)]
     pub last_error: Option<String>,
+    /// Why the titles that are known of the list are not all it holds, when they are not.
+    /// Until they are, titles of the library are not handled as being on no list.
+    #[schema(required = true)]
+    pub incomplete: Option<String>,
 }
 
 /// An import list, as the API gives it out: secrets masked.
@@ -194,6 +198,7 @@ impl Stored {
                 last_failure: status.and_then(|s| s.most_recent_failure),
                 disabled_till: status.and_then(|s| s.disabled_till),
                 last_error: status.filter(|s| s.escalation_level > 0).and_then(|s| s.last_error.clone()),
+                incomplete: status.and_then(|s| s.incomplete.clone()),
             },
             created_at: self.row.created_at,
             updated_at: self.row.updated_at,
@@ -392,8 +397,18 @@ impl Store {
             .await
     }
 
-    /// Records that the list was read: one step back from being left alone, and the time.
-    pub async fn record_success(&self, id: i64, synced: bool) -> Result<()> {
+    /// Records that the list was read and its titles stored: one step back from being left
+    /// alone, the time, and why the titles are not all the list holds, when they are not.
+    pub async fn record_sync(&self, id: i64, incomplete: Option<String>) -> Result<()> {
+        self.record_answer(id, Some(incomplete)).await
+    }
+
+    /// Records that the list answered, without its titles being stored (a test).
+    pub async fn record_success(&self, id: i64) -> Result<()> {
+        self.record_answer(id, None).await
+    }
+
+    async fn record_answer(&self, id: i64, synced: Option<Option<String>>) -> Result<()> {
         let now = mediarr_db::now();
         let before = status::Entity::find_by_id(id).one(self.db.conn()).await?;
         let mut level = before.as_ref().map(|s| s.escalation_level).unwrap_or(0);
@@ -406,7 +421,10 @@ impl Store {
                 error = None;
             }
         }
-        let last_sync = if synced { Some(now) } else { before.as_ref().and_then(|s| s.last_sync) };
+        let (last_sync, incomplete) = match synced {
+            Some(incomplete) => (Some(now), incomplete),
+            None => before.as_ref().map(|s| (s.last_sync, s.incomplete.clone())).unwrap_or_default(),
+        };
         let row = status::ActiveModel {
             list_id: Set(id),
             initial_failure: Set(before.as_ref().and_then(|s| s.initial_failure)),
@@ -415,6 +433,7 @@ impl Store {
             disabled_till: Set(till),
             last_error: Set(error),
             last_sync: Set(last_sync),
+            incomplete: Set(incomplete),
         };
         self.upsert_status(row).await
     }
@@ -461,7 +480,8 @@ impl Store {
             escalation_level: Set(level),
             disabled_till: Set(disabled_till),
             last_error: Set(Some(error.chars().take(2000).collect())),
-            last_sync: Set(before.and_then(|s| s.last_sync)),
+            last_sync: Set(before.as_ref().and_then(|s| s.last_sync)),
+            incomplete: Set(before.and_then(|s| s.incomplete)),
         };
         self.upsert_status(row).await
     }
@@ -477,6 +497,7 @@ impl Store {
                         status::Column::DisabledTill,
                         status::Column::LastError,
                         status::Column::LastSync,
+                        status::Column::Incomplete,
                     ])
                     .to_owned(),
             )
@@ -502,6 +523,7 @@ impl Store {
                             title: Set(i.title.clone()),
                             year: Set(i.year),
                             parts: Set((!i.parts.is_empty()).then(|| serde_json::json!(i.parts))),
+                            asked_at: Set(i.asked_at),
                             ..Default::default()
                         });
                         item::Entity::insert_many(rows).exec_without_returning(&*txn).await?;

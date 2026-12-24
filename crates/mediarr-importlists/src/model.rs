@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 /// What a list is made of, which decides the media types it can add to. Each media type that
@@ -129,6 +130,8 @@ pub struct ListItem {
     /// Whether each part of the title is monitored, by its number (a series' seasons), when
     /// the list says: the title is added with these monitored and the others not.
     pub parts: Vec<(i32, bool)>,
+    /// When the metadata providers were last asked for the title and did not know it.
+    pub asked_at: Option<DateTime<Utc>>,
 }
 
 impl ListItem {
@@ -191,7 +194,7 @@ impl ListItem {
             title,
             year,
             others,
-            parts: Vec::new(),
+            ..Self::default()
         }
     }
 

@@ -67,9 +67,7 @@ impl Error {
     pub fn from_http(what: &str, error: mediarr_http::Error) -> Self {
         let why = match error {
             mediarr_http::Error::Refused { reason, .. } => {
-                return Error::SafeMode(format!(
-                    "a request to {what} that is not allowed here ({reason})"
-                ));
+                return Error::SafeMode(format!("a request to {what} that is not allowed here ({reason})"));
             }
             mediarr_http::Error::Transport(error) => {
                 let error = error.without_url();
