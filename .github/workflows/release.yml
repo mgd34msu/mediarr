@@ -36,7 +36,7 @@ jobs:
           [ "${GITHUB_REF_NAME}" = "v${version}" ] || { echo "tag ${GITHUB_REF_NAME} but Cargo.toml says ${version}" >&2; exit 1; }
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.3"
+          bun-version: "1.3.x"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
