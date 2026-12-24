@@ -73,6 +73,12 @@ fn doubtful(encoding: &'static Encoding, bytes: &[u8]) -> Option<usize> {
     (strange * 200 <= text.chars().count().max(1)).then_some(strange)
 }
 
+/// Whether the bytes hold as many zero bytes as UTF-16 gives a subtitle: its numbers, times and
+/// line ends are ASCII, so at least every tenth character has one.
+fn may_be_utf16(bytes: &[u8]) -> bool {
+    bytes.iter().filter(|b| **b == 0).count() * 20 > bytes.len()
+}
+
 /// Whether most of what `bytes` give beyond ASCII is half-width katakana, which subtitles
 /// hardly use: Japanese in EUC-JP reads as Shift_JIS that way.
 fn mostly_half_width(encoding: &'static Encoding, bytes: &[u8]) -> bool {
@@ -107,6 +113,9 @@ pub fn guess(bytes: &[u8], language: Option<&Language>) -> &'static Encoding {
     let fitting = language_encodings(bytes, language)
         .iter()
         .filter_map(|label| Encoding::for_label(label.as_bytes()))
+        // Any bytes read as UTF-16 give letters of some script, so that a control character in
+        // text of another encoding would count for nothing there.
+        .filter(|encoding| *encoding != encoding_rs::UTF_16LE || may_be_utf16(bytes))
         .filter_map(|encoding| Some((doubtful(encoding, bytes)?, encoding)))
         .min_by_key(|(strange, encoding)| (mostly_half_width(encoding, bytes), *strange));
     if let Some((_, encoding)) = fitting {
