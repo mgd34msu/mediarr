@@ -912,7 +912,9 @@ impl Subtitles {
                 skipped.push(format!("{} (until {})", info.name, until.format("%Y-%m-%d %H:%M")));
                 continue;
             }
-            if info.integration == Some("anidb") && !settings.anidb.enabled {
+            // AnimeTosho needs the AniDB number of the episode, which only AniDB itself gives. The
+            // other anime providers go by what public lists say.
+            if info.key.starts_with("animetosho") && !settings.anidb.enabled {
                 continue;
             }
             let cx = self.inner.pool.context(provider.as_ref(), &config, &settings, &secrets, &tools);
@@ -938,12 +940,17 @@ impl Subtitles {
         };
         let mut video = video.clone();
         let strm = video.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("strm"));
-        if settings.anidb.enabled
-            && usable.iter().any(|(p, _)| p.info().integration == Some("anidb"))
-            && let Err(error) =
-                crate::anidb::refine(self.core().http(), &self.inner.anidb, &settings.anidb, &mut video).await
-        {
-            tracing::warn!(%error, "the AniDB ids of the episode were not found");
+        if usable.iter().any(|(p, _)| p.info().integration == Some("anidb")) {
+            // AniDB itself is only asked when the user turned it on.
+            let mut anidb = settings.anidb.clone();
+            if !anidb.enabled {
+                anidb.client.clear();
+            }
+            if let Err(error) =
+                crate::anidb::refine(self.core().http(), &self.inner.anidb, &anidb, &mut video).await
+            {
+                tracing::warn!(%error, "the anime ids were not found");
+            }
         }
         if !settings.skip_hashing && !strm {
             let mut families: Vec<&'static str> =
