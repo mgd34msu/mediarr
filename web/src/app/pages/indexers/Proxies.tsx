@@ -12,7 +12,6 @@ import { type Column, DataList } from "@/ui/DataList";
 import { ConfirmDialog, Dialog } from "@/ui/Dialog";
 import { Banner, EmptyState } from "@/ui/feedback";
 import { TextField } from "@/ui/form";
-import { useToast } from "@/ui/toast";
 import { FieldInput, InfoBlocks } from "./fields";
 import { locale, t } from "@/lib/i18n";
 
@@ -111,7 +110,6 @@ export function ProxiesPage() {
   const proxies = useQuery(proxiesQuery());
   const kinds = useQuery(proxySchemaQuery());
   const tags = useQuery(tagListQuery());
-  const toast = useToast();
   const [picking, setPicking] = useState(false);
   const [editing, setEditing] = useState<{ source: ProxyResource; added: boolean } | null>(null);
   const [removing, setRemoving] = useState<ProxyResource | null>(null);
@@ -134,23 +132,24 @@ export function ProxiesPage() {
     },
     {
       refresh: [],
-      failed: t("The proxy could not be tested."),
-      onDone: (result, proxy) => {
-        setTesting(null);
-        toast.show(result.ok ? "ok" : "danger", `${proxy.name}: ${result.message}`);
+      done: (result, proxy) => {
+        const message = `${proxy.name}: ${result.message}`;
+        return result.ok ? message : { failure: message };
       },
+      failed: t("The proxy could not be tested."),
+      onDone: () => setTesting(null),
     },
   );
   const testAll = useAction(() => apiPost<TestOutcome[]>("/indexerproxy/testall"), {
     refresh: [],
-    done: (results) => (results.every((result) => result.ok) ? t("All {length} proxies work", { length: results.length.toLocaleString(locale()) }) : undefined),
+    done: (results) => {
+      const failed = results.filter((result) => !result.ok).length;
+      return failed === 0 ? t("All {length} proxies work", { length: results.length.toLocaleString(locale()) }) : { failure: t("{length} of {length2} proxies failed the test", { length: failed.toLocaleString(locale()), length2: results.length.toLocaleString(locale()) }) };
+    },
     failed: t("The proxies could not be tested."),
     onDone: (results) => {
       const failed = results.filter((result) => !result.ok);
-      if (failed.length > 0) {
-        toast.show("danger", t("{length} of {length2} proxies failed the test", { length: failed.length.toLocaleString(locale()), length2: results.length.toLocaleString(locale()) }));
-        setFailures(failed);
-      }
+      if (failed.length > 0) setFailures(failed);
     },
   });
 
