@@ -18,7 +18,7 @@ use mediarr_downloads::Downloads;
 use mediarr_downloads::import::{ImportJob, ImportOutcome, ImportedFile, Importer};
 use mediarr_fs::Program;
 use mediarr_releases::ReleaseKind;
-use mediarr_releases::custom_formats::CustomFormat;
+use mediarr_releases::custom_formats::{CustomFormat, original_language_of};
 use mediarr_releases::decision::DecisionSettings;
 use mediarr_releases::language::Language;
 use mediarr_releases::naming::{NamingCustomFormat, NamingFile, NamingMediaInfo, build_file_name};
@@ -355,12 +355,7 @@ impl Pipeline {
         let kind = local.file_info.kind;
         let formats = self.releases.custom_formats(media_type).await.unwrap_or_default();
         let profile = self.profile_of(media_type, version).await;
-        let original = detail
-            .title
-            .data
-            .get("originalLanguage")
-            .and_then(serde_json::Value::as_str)
-            .and_then(Language::by_name);
+        let original = original_language_of(&detail.title);
         local.score(kind, &formats, profile.as_ref(), original, detail.title.year);
         formats
     }
