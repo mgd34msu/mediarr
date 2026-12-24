@@ -20,10 +20,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
+use mediarr_core::entity::{item, title};
 use mediarr_core::events::{Action, EventBus};
 use mediarr_core::settings::SettingsStore;
 use mediarr_db::Db;
-use mediarr_db::sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+use mediarr_db::sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 use mediarr_fs::Fs;
 use mediarr_http::HttpClient;
 
@@ -92,6 +93,20 @@ impl Title {
             // A provider answers in the shape of the kind it was asked for.
             _ => {}
         }
+    }
+
+    /// Fills what is empty with what another provider knows, but for the seasons and episodes
+    /// of a series that has none: those of another provider count differently.
+    fn complete(&mut self, mut other: Title) {
+        if let (Title::Series(into), Title::Series(from)) = (&*self, &mut other) {
+            if into.seasons.is_empty() {
+                from.seasons.clear();
+            }
+            if into.episodes.is_empty() {
+                from.episodes.clear();
+            }
+        }
+        self.merge(other);
     }
 }
 
@@ -190,6 +205,8 @@ pub struct Gateway {
     media: Vec<MediaType>,
     /// Media types a question was asked about while none of their providers could be used.
     starved: Mutex<BTreeSet<String>>,
+    /// Providers without a key that a title of the library was to be read from again.
+    key_wanted: Mutex<BTreeSet<&'static str>>,
 }
 
 impl std::fmt::Debug for Gateway {
@@ -319,6 +336,7 @@ impl Gateway {
             runtimes,
             media: parts.media,
             starved: Mutex::new(BTreeSet::new()),
+            key_wanted: Mutex::new(BTreeSet::new()),
         };
         for media in &gateway.media {
             gateway.check_order(media, &SourceOrder::from(&media.needs)).map_err(|problem| {
@@ -700,6 +718,19 @@ impl Gateway {
         }
     }
 
+    /// Notes whether a title could not be read again because the provider it comes from has no
+    /// key, for the health page.
+    fn note_key_wanted(&self, runtime: &Runtime, wanted: bool) {
+        let changed = {
+            let mut known = self.key_wanted.lock().unwrap_or_else(|e| e.into_inner());
+            if wanted { known.insert(runtime.id()) } else { known.remove(runtime.id()) }
+        };
+        if changed {
+            let body = serde_json::json!({ "provider": runtime.id(), "usable": !wanted });
+            self.shared.events.publish(SOURCE_EVENT, Action::Updated, None, &body);
+        }
+    }
+
     /// The error for a question no provider answered.
     fn unanswered(&self, media: &MediaType, what: &str, reports: Vec<SourceReport>) -> Error {
         self.note_served(media, &reports);
@@ -919,8 +950,71 @@ impl Gateway {
         Err(self.unanswered(media, &format!("a title by the {scheme} identifier {id}"), reports))
     }
 
+    /// What one provider knows about a title.
+    async fn details(
+        &self,
+        runtime: &Runtime,
+        session: &Session,
+        kind: Kind,
+        ids: &mut Ids,
+    ) -> Result<Title> {
+        let provider = runtime.provider.as_ref();
+        let own = self.own_id(runtime, session, kind, ids).await?;
+        let none = || Error::invalid(format!("{} has no details of this kind", provider.info().name));
+        Ok(match kind {
+            Kind::Movie => {
+                Title::Movie(Box::new(provider.movies().ok_or_else(none)?.movie(session, &own).await?))
+            }
+            Kind::Series => {
+                Title::Series(Box::new(provider.series().ok_or_else(none)?.series(session, &own).await?))
+            }
+            Kind::Music => {
+                Title::Artist(Box::new(provider.music().ok_or_else(none)?.artist(session, &own).await?))
+            }
+        })
+    }
+
+    /// What the providers of a media type know about a title, in the order of the settings. The
+    /// provider called `asked` has been asked already.
+    async fn all_details(
+        &self,
+        media: &MediaType,
+        asked: Option<&str>,
+        mode: Mode,
+        ids: &mut Ids,
+        reports: &mut Vec<SourceReport>,
+    ) -> Vec<Title> {
+        let mut titles = Vec::new();
+        let kind = media.needs.kind;
+        for runtime in self.ordered(&self.order(media).lookup) {
+            if !has_details(runtime.provider.as_ref(), kind) || asked == Some(runtime.id()) {
+                continue;
+            }
+            if let Some(report) = self.unusable(&runtime).await {
+                reports.push(report);
+                continue;
+            }
+            let session = self.session(&runtime, mode);
+            match self.details(&runtime, &session, kind, ids).await {
+                Ok(found) => {
+                    reports.push(used(&session));
+                    for (scheme, id) in found.ids() {
+                        ids.entry(scheme.clone()).or_insert_with(|| id.clone());
+                    }
+                    titles.push(found);
+                }
+                Err(error) => reports.push(failed(&runtime, &error)),
+            }
+        }
+        titles
+    }
+
     /// One title in full, put together from the providers of its media type (see
     /// [`crate::merge`]). `source` says which provider's identifier `id` is.
+    ///
+    /// The first provider that knows the title is its primary source, so a series can come
+    /// back with other seasons and episodes than before when another provider answers first.
+    /// What reads a title of the library again uses [`Gateway::title_from`].
     pub async fn title(
         &self,
         media_type: &str,
@@ -929,55 +1023,12 @@ impl Gateway {
         mode: Mode,
     ) -> Result<(Title, Freshness)> {
         let media = self.media(media_type)?;
-        let kind = media.needs.kind;
         let mut ids = crate::model::id(source, id);
-        let mut title: Option<Title> = None;
         let mut reports = Vec::new();
-        for runtime in self.ordered(&self.order(media).lookup) {
-            let provider = runtime.provider.as_ref();
-            if !has_details(provider, kind) {
-                continue;
-            }
-            if let Some(report) = self.unusable(&runtime).await {
-                reports.push(report);
-                continue;
-            }
-            let session = self.session(&runtime, mode);
-            let found = match self.own_id(&runtime, &session, kind, &mut ids).await {
-                Ok(own) => match kind {
-                    Kind::Movie => match provider.movies() {
-                        Some(movies) => movies.movie(&session, &own).await.map(|m| Title::Movie(Box::new(m))),
-                        None => continue,
-                    },
-                    Kind::Series => match provider.series() {
-                        Some(series) => {
-                            series.series(&session, &own).await.map(|s| Title::Series(Box::new(s)))
-                        }
-                        None => continue,
-                    },
-                    Kind::Music => match provider.music() {
-                        Some(music) => music.artist(&session, &own).await.map(|a| Title::Artist(Box::new(a))),
-                        None => continue,
-                    },
-                },
-                Err(error) => Err(error),
-            };
-            match found {
-                Ok(found) => {
-                    reports.push(used(&session));
-                    for (scheme, id) in found.ids() {
-                        ids.entry(scheme.clone()).or_insert_with(|| id.clone());
-                    }
-                    match &mut title {
-                        Some(primary) => primary.merge(found),
-                        None => title = Some(found),
-                    }
-                }
-                Err(error) => reports.push(failed(&runtime, &error)),
-            }
-        }
-        match title {
-            Some(title) => {
+        let mut titles = self.all_details(media, None, mode, &mut ids, &mut reports).await.into_iter();
+        match titles.next() {
+            Some(mut title) => {
+                titles.for_each(|other| title.merge(other));
                 self.note_served(media, &reports);
                 Ok((title, freshness(reports)))
             }
@@ -985,6 +1036,60 @@ impl Gateway {
                 Err(self.unanswered(media, &format!("the title with the {source} identifier {id}"), reports))
             }
         }
+    }
+
+    /// One title in full as the provider called `primary` has it, which is the one the library
+    /// took the title from. The other providers of the media type only fill what it leaves
+    /// empty, and never its seasons or episodes, because every provider counts them its own
+    /// way. When `primary` cannot be asked or does not answer the question fails, whatever the
+    /// others know, so that what is in the library stays as it is. `Error::NotFound` means that
+    /// `primary` was asked with its own identifier and has no such title any more.
+    ///
+    /// `source` says which provider's identifier `id` is.
+    pub async fn title_from(
+        &self,
+        media_type: &str,
+        primary: &str,
+        source: &str,
+        id: &str,
+        mode: Mode,
+    ) -> Result<(Title, Freshness)> {
+        let media = self.media(media_type)?;
+        let runtime = self.runtime(primary).cloned().map_err(|error| Error::invalid(error.to_string()))?;
+        let name = runtime.provider.info().name;
+        if !has_details(runtime.provider.as_ref(), media.needs.kind) {
+            return Err(Error::invalid(format!("{name} has no {}", media.plural.to_lowercase())));
+        }
+        let mut ids = crate::model::id(source, id);
+        let session = self.session(&runtime, mode);
+        let found = match self.unusable(&runtime).await {
+            Some(report) => Err(report),
+            None => match self.details(&runtime, &session, media.needs.kind, &mut ids).await {
+                Ok(found) => Ok(found),
+                Err(Error::NotFound(_)) if source == primary => {
+                    return Err(Error::not_found(format!("the title with the {source} identifier {id}")));
+                }
+                Err(error) => Err(failed(&runtime, &error)),
+            },
+        };
+        let lacks_key = matches!(&found, Err(report) if report.outcome == Outcome::NoKey);
+        self.note_key_wanted(&runtime, lacks_key);
+        let mut title = match found {
+            Ok(title) => title,
+            Err(report) => {
+                let reason = report.detail.clone().unwrap_or_default();
+                return Err(Error::Unavailable { reason, sources: vec![report] });
+            }
+        };
+        let mut reports = vec![used(&session)];
+        for (scheme, id) in title.ids() {
+            ids.entry(scheme.clone()).or_insert_with(|| id.clone());
+        }
+        for other in self.all_details(media, Some(primary), mode, &mut ids, &mut reports).await {
+            title.complete(other);
+        }
+        self.note_served(media, &reports);
+        Ok((title, freshness(reports)))
     }
 
     /// One item below a title that is looked up on its own: an album, with its releases.
@@ -1361,6 +1466,73 @@ impl Gateway {
 
     // ----- for the health page ---------------------------------------------------------------
 
+    /// How many series of the library take their seasons and episodes from a provider that
+    /// needs a key and has none, by the name of the provider. They are not read again until
+    /// there is a key.
+    pub async fn series_without_key(&self) -> Result<Vec<(&'static str, usize)>> {
+        let mut lacking: BTreeMap<&'static str, usize> = BTreeMap::new();
+        for runtime in &self.runtimes {
+            if !runtime.configured()
+                && runtime.provider.series().is_some()
+                && !self.shared.copies.can_answer(runtime.id()).await
+            {
+                lacking.insert(runtime.id(), 0);
+            }
+        }
+        let types: Vec<&str> = self
+            .media
+            .iter()
+            .filter(|media| media.needs.kind == Kind::Series)
+            .map(|media| media.id.as_str())
+            .collect();
+        let mut after = 0;
+        while !lacking.is_empty() {
+            let page: Vec<(i64, serde_json::Value)> = title::Entity::find()
+                .select_only()
+                .columns([title::Column::Id, title::Column::Data])
+                .filter(title::Column::MediaType.is_in(types.iter().copied()))
+                .filter(title::Column::Id.gt(after))
+                .order_by_asc(title::Column::Id)
+                .limit(200)
+                .into_tuple()
+                .all(self.shared.db.conn())
+                .await?;
+            let Some((last, _)) = page.last() else { break };
+            after = *last;
+            // A series brought over from another application does not say where it is from, but
+            // its episodes carry the identifiers of the provider.
+            let mut unsaid = Vec::new();
+            for (id, data) in &page {
+                match data["sources"][0].as_str() {
+                    Some(source) => {
+                        if let Some(count) = lacking.get_mut(source) {
+                            *count += 1;
+                        }
+                    }
+                    None => unsaid.push(*id),
+                }
+            }
+            for (provider, count) in &mut lacking {
+                let titles: Vec<i64> = item::Entity::find()
+                    .select_only()
+                    .column(item::Column::TitleId)
+                    .distinct()
+                    .filter(item::Column::TitleId.is_in(unsaid.iter().copied()))
+                    .filter(item::Column::ForeignId.starts_with(format!("{provider}:")))
+                    .into_tuple()
+                    .all(self.shared.db.conn())
+                    .await?;
+                *count += titles.len();
+            }
+        }
+        let name = |id: &str| self.runtime(id).map(|runtime| runtime.provider.info().name);
+        Ok(lacking
+            .into_iter()
+            .filter(|(_, count)| *count > 0)
+            .filter_map(|(id, count)| Some((name(id).ok()?, count)))
+            .collect())
+    }
+
     /// Media types in use none of whose providers of details can be asked, each with why.
     /// A type is in use when the library holds titles of it, or when a question about it
     /// went unanswered for that reason since the application started.
@@ -1388,7 +1560,6 @@ impl Gateway {
     }
 
     async fn has_titles(&self, media_type: &str) -> bool {
-        use mediarr_core::entity::title;
         let found = title::Entity::find()
             .filter(title::Column::MediaType.eq(media_type))
             .one(self.shared.db.conn())

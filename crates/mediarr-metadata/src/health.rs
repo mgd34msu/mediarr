@@ -70,6 +70,46 @@ impl HealthCheck for NoUsableProviderCheck {
     }
 }
 
+/// Series of the library stay as they are, because the provider they come from has no key.
+#[derive(Debug)]
+pub struct SeriesWithoutKeyCheck(pub Arc<Gateway>);
+
+#[async_trait::async_trait]
+impl HealthCheck for SeriesWithoutKeyCheck {
+    fn name(&self) -> &'static str {
+        "MetadataSeriesWithoutKey"
+    }
+
+    fn triggers(&self) -> Vec<&'static str> {
+        TRIGGERS.to_vec()
+    }
+
+    async fn check(&self) -> Vec<HealthIssue> {
+        let lacking = match self.0.series_without_key().await {
+            Ok(lacking) => lacking,
+            Err(error) => {
+                tracing::warn!(%error, "the series whose provider has no key could not be counted");
+                return Vec::new();
+            }
+        };
+        lacking
+            .into_iter()
+            .map(|(name, count)| {
+                let which = match count {
+                    1 => "One series takes its seasons and episodes".to_string(),
+                    _ => format!("{count} series take their seasons and episodes"),
+                };
+                HealthIssue::new(
+                    Level::Warning,
+                    format!(
+                        "{which} from {name}, which needs a key, and none is set. Nothing about them is read again until there is one, because other providers number seasons and episodes in their own way. Enter a key for {name} in the metadata settings."
+                    ),
+                )
+            })
+            .collect()
+    }
+}
+
 /// A provider that asks for a contact was asked without one.
 #[derive(Debug)]
 pub struct ContactMissingCheck(pub Arc<Gateway>);
