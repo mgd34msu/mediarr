@@ -222,7 +222,8 @@ impl Indexer for HdSpace {
 
     fn requests(&self, query: &SearchQuery) -> Result<RequestTiers, IndexerError> {
         let term = query.sanitized_term();
-        let imdb = query.imdb_id.clone();
+        // The site searches for the digits of an IMDb id, without the `tt`.
+        let imdb = query.full_imdb_id().map(|id| id.trim_start_matches("tt").to_string());
         let request = match query.kind {
             SearchType::Movie => self.request(&term, &query.categories, imdb),
             SearchType::Tv => {
