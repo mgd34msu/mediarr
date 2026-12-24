@@ -817,6 +817,12 @@ pub fn cardigann_fields(def: &Definition) -> Vec<SchemaField> {
         };
         out.push(field);
     }
+    if def.login.as_ref().is_some_and(|l| l.captcha.is_some()) {
+        out.push(
+            SchemaField::new(CAPTCHA_FIELD, "Captcha", "textbox", json!(""))
+                .help("The text of the picture the site shows when signing in"),
+        );
+    }
     out.extend(common_fields(Protocol::Torrent));
     out
 }
@@ -957,6 +963,21 @@ impl Catalog {
 /// A built indexer with the row it was built from.
 type LiveIndexer = (indexer_row::Model, Arc<dyn Indexer>);
 
+/// How long the login a captcha was fetched for is kept for its answer.
+const CAPTCHA_KEPT: Duration = Duration::from_secs(10 * 60);
+
+/// The setting a Cardigann login reads the answer to its captcha from.
+const CAPTCHA_FIELD: &str = "cardigannCaptcha";
+
+/// A login a captcha was fetched for, until the indexer with its answer is saved.
+struct CaptchaLogin {
+    definition: String,
+    site: Url,
+    /// Holds the login page the captcha belongs to, and the session it was given.
+    account: Account,
+    fetched: std::time::Instant,
+}
+
 /// The client one indexer asks its site with, and so its session there: a cookie store of its
 /// own, kept while it stays signed in to the same site as the same user.
 #[derive(Clone)]
@@ -1001,6 +1022,7 @@ pub struct Indexers {
     secret: Arc<Mutex<Option<String>>>,
     /// The clients of the saved indexers, by indexer id.
     accounts: Arc<Mutex<HashMap<i64, Account>>>,
+    captchas: Arc<Mutex<Vec<CaptchaLogin>>>,
     /// What each media type declared about its use of the indexers, by media type id.
     uses: Arc<RwLock<Vec<(String, IndexerUse)>>>,
 }
@@ -1071,6 +1093,7 @@ impl Indexers {
             live: Arc::new(Mutex::new(HashMap::new())),
             secret: Arc::new(Mutex::new(None)),
             accounts: Arc::new(Mutex::new(HashMap::new())),
+            captchas: Arc::default(),
             uses: Arc::new(RwLock::new(Vec::new())),
         }
     }
@@ -1353,6 +1376,42 @@ impl Indexers {
             links.first().cloned()
         })?;
         Url::parse(&site).ok()
+    }
+
+    /// Keeps the account a captcha was fetched with, for the settings that bring its answer.
+    fn keep_captcha(&self, row: &indexer_row::Model, account: Account) {
+        let (Some(definition), Some(site)) = (row.definition.clone(), self.site_of(row)) else { return };
+        let mut captchas = self.captchas.lock().unwrap_or_else(|e| e.into_inner());
+        captchas
+            .retain(|c| c.fetched.elapsed() < CAPTCHA_KEPT && (c.definition != definition || c.site != site));
+        captchas.push(CaptchaLogin { definition, site, account, fetched: std::time::Instant::now() });
+    }
+
+    /// The account to sign these settings in with, when they answer a captcha fetched for
+    /// their definition and site: it becomes the account of these settings.
+    fn captcha_account(&self, row: &indexer_row::Model) -> Option<Account> {
+        field_text(&fields_from_json(&row.settings), CAPTCHA_FIELD).filter(|c| !c.trim().is_empty())?;
+        let site = self.site_of(row)?;
+        let captchas = self.captchas.lock().unwrap_or_else(|e| e.into_inner());
+        let kept = captchas.iter().find(|c| {
+            row.definition.as_deref() == Some(c.definition.as_str())
+                && c.site == site
+                && c.fetched.elapsed() < CAPTCHA_KEPT
+        })?;
+        Some(Account {
+            signed_in_as: self.account_of(&row.implementation, row.definition.as_deref(), &row.settings),
+            ..kept.account.clone()
+        })
+    }
+
+    /// Gives a saved indexer the account its captcha was answered with.
+    fn adopt_captcha_account(&self, row: &indexer_row::Model) {
+        let Some(account) = self.captcha_account(row) else { return };
+        self.accounts.lock().unwrap_or_else(|e| e.into_inner()).insert(row.id, account);
+        let site = self.site_of(row);
+        self.captchas.lock().unwrap_or_else(|e| e.into_inner()).retain(|c| {
+            row.definition.as_deref() != Some(c.definition.as_str()) || Some(&c.site) != site.as_ref()
+        });
     }
 
     async fn session(&self, row: &indexer_row::Model) -> Result<Session> {
@@ -1693,6 +1752,7 @@ impl Indexers {
         .insert(self.db.conn())
         .await
         .map_err(|e| conflict(e, &name))?;
+        self.adopt_captcha_account(&row);
         self.tags.set_for(RESOURCE, row.id, &input.tags).await?;
         let resource = self.get(row.id).await?;
         self.events.publish(RESOURCE, Action::Created, Some(row.id), &resource);
@@ -1730,6 +1790,7 @@ impl Indexers {
         if self.account_of(&saved.implementation, saved.definition.as_deref(), &saved.settings) != signed_in {
             self.accounts.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
             self.store_cookies(id, None).await?;
+            self.adopt_captcha_account(&saved);
         }
         self.tags.set_for(RESOURCE, id, &input.tags).await?;
         let resource = self.get(id).await?;
@@ -1845,9 +1906,11 @@ impl Indexers {
         let signs_in = self.account_of(&row.implementation, row.definition.as_deref(), &row.settings);
         let saved = existing
             .filter(|e| self.account_of(&e.implementation, e.definition.as_deref(), &e.settings) == signs_in);
-        let session = match &saved {
-            Some(_) => self.session(&row).await,
-            None => match self.new_account(&row) {
+        let answered = self.captcha_account(&row);
+        let session = match (&answered, &saved) {
+            (Some(account), _) => self.session_as(row.id, account, None).await,
+            (None, Some(_)) => self.session(&row).await,
+            (None, None) => match self.new_account(&row) {
                 Ok(account) => self.session_as(row.id, &account, None).await,
                 Err(e) => Err(e),
             },
@@ -1856,6 +1919,14 @@ impl Indexers {
             Ok(session) => session,
             Err(e) => return Ok(test_result(Err(e.to_string()))),
         };
+        // The answer to a captcha signs in before anything else is asked: a search would be
+        // sent on to the login page, and some sites make a new captcha each time it is opened.
+        if answered.is_some_and(|account| account.http.holds_page()) {
+            match built.login(&session).await {
+                Ok(login) => session.cookies = login.cookies.flatten(),
+                Err(e) => return Ok(test_result(Err(e.to_string()))),
+            }
+        }
         let outcome = test_indexer(built.as_ref(), &mut session).await;
         if saved.is_some() {
             self.keep_session(&row, &session, &outcome).await?;
@@ -1922,10 +1993,13 @@ impl Indexers {
                     added_at: Utc::now(),
                     capabilities: None,
                 };
-                let session = self.session_as(row.id, &self.new_account(&row)?, None).await?;
+                let account = self.new_account(&row)?;
+                let session = self.session_as(row.id, &account, None).await?;
+                session.http.hold_next_page();
                 match built.captcha(&session).await {
                     Ok(Some((content_type, image))) => {
                         use base64::Engine as _;
+                        self.keep_captcha(&row, account);
                         Ok(
                             json!({ "captchaRequest": { "type": "image", "contentType": content_type, "imageData": base64::engine::general_purpose::STANDARD.encode(image) } }),
                         )

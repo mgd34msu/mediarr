@@ -458,6 +458,21 @@ struct Shared {
     clearances: Arc<Mutex<HashMap<String, Clearances>>>,
 }
 
+/// How long a page is held for the login whose captcha was read from it.
+const PAGE_HELD: Duration = Duration::from_secs(10 * 60);
+
+/// A page that answers the next request for it. A captcha belongs to the login page it was
+/// read from, so the login that sends the answer has to read that page again, not fetch a new
+/// one with another captcha.
+#[derive(Debug, Default)]
+enum Held {
+    #[default]
+    Nothing,
+    /// The next page fetched is held.
+    Next,
+    Page(Box<HttpResponse>, Instant),
+}
+
 /// Sends indexer requests.
 #[derive(Debug, Clone)]
 pub struct IndexerHttp {
@@ -465,13 +480,14 @@ pub struct IndexerHttp {
     /// The route without a proxy of the indexer's own; FlareSolverr is asked on it.
     plain: Route,
     shared: Shared,
+    held: Arc<Mutex<Held>>,
     via: Option<FlareSolverr>,
 }
 
 impl IndexerHttp {
     pub fn new(client: HttpClient) -> Self {
         let route = Route::new(client);
-        Self { plain: route.clone(), route, shared: Shared::default(), via: None }
+        Self { plain: route.clone(), route, shared: Shared::default(), held: Arc::default(), via: None }
     }
 
     /// A client for one indexer: it sends with `client`, which has a cookie store of its own,
@@ -479,7 +495,7 @@ impl IndexerHttp {
     pub fn for_account(&self, client: HttpClient) -> Self {
         let route = Route::new(client);
         let shared = Shared { pace: self.shared.pace.clone(), ..Shared::default() };
-        Self { plain: route.clone(), route, shared, via: None }
+        Self { plain: route.clone(), route, shared, held: Arc::default(), via: None }
     }
 
     /// The same client, asking FlareSolverr to get past a site's challenge.
@@ -498,6 +514,37 @@ impl IndexerHttp {
 
     pub fn safe_mode(&self) -> bool {
         self.route.client.policy().safe_mode()
+    }
+
+    /// Holds the next page fetched, to answer the next request for it.
+    pub fn hold_next_page(&self) {
+        *self.held() = Held::Next;
+    }
+
+    /// Whether a page is held that was not asked for again yet.
+    pub fn holds_page(&self) -> bool {
+        matches!(&*self.held(), Held::Page(_, since) if since.elapsed() < PAGE_HELD)
+    }
+
+    fn held(&self) -> std::sync::MutexGuard<'_, Held> {
+        self.held.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The held page, when it is the one asked for; it answers once.
+    fn take_held(&self, req: &HttpRequest) -> Option<HttpResponse> {
+        if req.method != Method::GET {
+            return None;
+        }
+        let url = Url::parse(&req.url).ok()?;
+        let mut held = self.held();
+        match &*held {
+            Held::Page(page, since) if page.request_url == url && since.elapsed() < PAGE_HELD => {}
+            _ => return None,
+        }
+        match std::mem::take(&mut *held) {
+            Held::Page(page, _) => Some(*page),
+            _ => None,
+        }
     }
 
     fn prepare(&self, req: &HttpRequest) -> Result<Request, HttpError> {
@@ -530,6 +577,18 @@ impl IndexerHttp {
     /// opened by FlareSolverr, when the indexer has one, and asked again with the clearance it
     /// got, which is kept for the requests that follow.
     pub async fn send(&self, req: &HttpRequest) -> Result<HttpResponse, HttpError> {
+        if let Some(page) = self.take_held(req) {
+            return Ok(page);
+        }
+        let response = self.fetch(req).await?;
+        let mut held = self.held();
+        if matches!(*held, Held::Next) && req.method == Method::GET {
+            *held = Held::Page(Box::new(response.clone()), Instant::now());
+        }
+        Ok(response)
+    }
+
+    async fn fetch(&self, req: &HttpRequest) -> Result<HttpResponse, HttpError> {
         // In safe mode a redirect can lead to an address that is not registered yet.
         if self.via.is_none() && !self.safe_mode() {
             return self.transmit(&self.route, self.prepare(req)?, req.rate_limit).await;
