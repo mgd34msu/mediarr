@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { isCancelledError, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { QueryView } from "@/app/QueryView";
@@ -51,18 +51,29 @@ function useLookups(api: string, rootFolderId: number, folders: ImportCandidate[
   const asked = useRef(new Set<string>());
   const failures = useRef(0);
   const inSight = useRef<[number, number]>([0, 0]);
+  const open = useRef(true);
+  const all = useRef<string[]>([]);
+  // How many go through the folders now. They go on with those of a list that was read again,
+  // so that never more than so many are asked about at a time.
+  const workers = useRef(0);
   // As text, so that the same folders read again are the same. No name has a slash in it.
   const names = (folders ?? []).map((folder) => folder.name).join("/");
 
   useEffect(() => {
-    if (names === "") return undefined;
-    const all = names.split("/");
-    let over = false;
+    open.current = true;
+    return () => {
+      open.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    all.current = names === "" ? [] : names.split("/");
     const free = (name: string) => !asked.current.has(name);
     const work = async () => {
-      while (!over && failures.current < GIVE_UP_AFTER) {
-        const name = all.slice(...inSight.current).find(free) ?? all.find(free);
-        if (name === undefined) return;
+      workers.current += 1;
+      while (open.current && failures.current < GIVE_UP_AFTER) {
+        const name = all.current.slice(...inSight.current).find(free) ?? all.current.find(free);
+        if (name === undefined) break;
         asked.current.add(name);
         let answer: Answer;
         try {
@@ -70,17 +81,21 @@ function useLookups(api: string, rootFolderId: number, folders: ImportCandidate[
           answer = found ? { found } : { error: t("No answer came.") };
           failures.current = 0;
         } catch (error) {
+          // What is on its way is given up when the connection for live changes is made anew.
+          // Nothing was answered then, so the folder is asked about once more.
+          if (isCancelledError(error)) {
+            asked.current.delete(name);
+            continue;
+          }
           answer = { error: error instanceof Error ? error.message : String(error) };
           failures.current += 1;
           if (failures.current >= GIVE_UP_AFTER) setStopped(answer.error);
         }
         setAnswers((current) => new Map(current).set(name, answer));
       }
+      workers.current -= 1;
     };
-    for (let worker = 0; worker < AT_ONCE; worker++) void work();
-    return () => {
-      over = true;
-    };
+    for (let missing = AT_ONCE - workers.current; missing > 0; missing--) void work();
   }, [api, names, queryClient, rootFolderId, round]);
 
   /** Looks folders up anew, and goes on with those not looked up yet. */
