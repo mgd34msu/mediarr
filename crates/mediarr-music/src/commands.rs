@@ -550,8 +550,8 @@ impl ArtistSearch {
     }
 }
 
-/// Upstream's `AlbumSearch`: each album on its own, for each monitored version of its artist
-/// (for every version when a person asks and none is).
+/// Upstream's `AlbumSearch`: each album on its own, for the monitored versions of its artist that
+/// monitor it. When none does, a person who asks gets it for the default version.
 struct AlbumSearch(Core);
 
 #[async_trait::async_trait]
@@ -598,32 +598,28 @@ impl CommandHandler for AlbumSearch {
                 }
             };
             let versions = &detail.title.versions;
-            let any_monitored = versions.iter().any(|v| v.monitored);
-            let versions: Vec<i64> = versions
-                .iter()
-                .filter(|v| v.monitored || (!any_monitored && ctx.trigger == Trigger::Manual))
-                .map(|v| v.id)
-                .collect();
+            let default = versions.iter().min_by_key(|v| v.position).map(|v| v.id);
             for item in items {
                 if ctx.is_cancelled() {
                     break 'titles;
                 }
                 report(ctx, "Searching for albums", searched, wanted.len(), 10).await;
                 searched += 1;
-                let mut failed = None;
-                for &version_id in &versions {
-                    let request = SearchRequest {
-                        title_id,
-                        version_id: Some(version_id),
-                        item_ids: vec![item],
-                        protocol: None,
-                    };
-                    match search.automatic(&request, source(ctx)).await {
-                        Ok(result) => grabbed += result.grabbed.len(),
-                        Err(error) => failed = failed.or(Some(error)),
-                    }
-                }
-                tally.count("searching for an album", item, failed.map_or(Ok(()), Err));
+                let monitored_in = detail.items.iter().find(|i| i.id == item).map(|i| &i.monitored_in);
+                let wanted = versions
+                    .iter()
+                    .any(|v| v.monitored && monitored_in.is_some_and(|versions| versions.contains(&v.id)));
+                // With no version named, the search is for all that monitor the album, and asks
+                // the indexers once.
+                let request = SearchRequest {
+                    title_id,
+                    version_id: if wanted { None } else { default },
+                    item_ids: vec![item],
+                    protocol: None,
+                };
+                let found = search.automatic(&request, source(ctx)).await;
+                grabbed += found.as_ref().map_or(0, |result| result.grabbed.len());
+                tally.count("searching for an album", item, found);
             }
         }
         tally.of_searches("albums", grabbed)
