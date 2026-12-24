@@ -53,7 +53,8 @@
 //! # What a request cannot do
 //!
 //! A request cannot name its own `Host`, proxies from the environment are not used, and a
-//! redirect to another origin carries none of the caller's headers but the harmless ones.
+//! redirect to another origin carries none of the caller's headers but the harmless ones. A
+//! redirect from `http` to `https` on the same host and their usual ports is not one.
 //!
 //! # Cookies
 //!
@@ -976,7 +977,12 @@ impl HttpClient {
             let same_origin = next.scheme() == req.url.scheme()
                 && next.host_str() == req.url.host_str()
                 && next.port_or_known_default() == req.url.port_or_known_default();
-            if !same_origin {
+            // The same host asking to be spoken to securely is the same service: without
+            // the key an address entered with http would be answered as if the key were wrong.
+            let secured = (req.url.scheme(), req.url.port_or_known_default()) == ("http", Some(80))
+                && (next.scheme(), next.port_or_known_default()) == ("https", Some(443))
+                && next.host_str() == req.url.host_str();
+            if !same_origin && !secured {
                 // Services carry credentials in headers of their own invention; rather than
                 // know them all, another origin gets only the headers that say nothing.
                 let harmless = [ACCEPT, ACCEPT_ENCODING, ACCEPT_LANGUAGE, USER_AGENT, CONTENT_TYPE];
