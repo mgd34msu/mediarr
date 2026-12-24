@@ -4,8 +4,11 @@
 # hand. The image is pushed to ghcr.io/<owner>/mediarr with the full version as its only tag;
 # publishing the release moves `latest` to it (see published.yml).
 #
-# Run by hand (Actions, Release, Run workflow) it builds the archives only, as workflow
-# artifacts, and publishes nothing.
+# Every archive and the image are started on a machine of their architecture first: a draft is
+# made only when all of them answer.
+#
+# Run by hand (Actions, Release, Run workflow) it builds and starts the archives, which stay
+# with the run as artifacts, builds the image for both architectures, and publishes nothing.
 name: Release
 
 on:
@@ -24,7 +27,7 @@ jobs:
       matrix:
         target: [x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: The tag names the version in Cargo.toml
         if: startsWith(github.ref, 'refs/tags/')
         run: |
@@ -36,11 +39,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-      - uses: mlugg/setup-zig@v2
-        with:
-          version: 0.14.1
-      - name: cargo-zigbuild
-        run: cargo install cargo-zigbuild --locked
+      # Zig is the C compiler and linker for both architectures; it comes as a Python package.
+      - name: cargo-zigbuild and Zig
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install cargo-zigbuild==0.25.1 ziglang==0.14.1
+          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
@@ -48,7 +52,7 @@ jobs:
         env:
           CROSS: zigbuild
         run: scripts/build-release ${{ matrix.target }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: mediarr-${{ matrix.target }}
           path: |
@@ -56,8 +60,40 @@ jobs:
             target/dist/*.tar.gz.sha256
           if-no-files-found: error
 
+  try-archives:
+    needs: archives
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            machine: ubuntu-24.04
+          - target: aarch64-unknown-linux-gnu
+            machine: ubuntu-24.04-arm
+    runs-on: ${{ matrix.machine }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: mediarr-${{ matrix.target }}
+      - name: Unpack it, start it and ask it
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          sha256sum --check ./*.tar.gz.sha256
+          tar -xzf ./*.tar.gz
+          cd mediarr-*-"$TARGET"
+          ./mediarr --version
+          ./mediarr --data-dir "$RUNNER_TEMP/data" --port 7979 & server=$!
+          for _ in $(seq 1 60); do
+            curl --fail --silent --max-time 2 http://127.0.0.1:7979/api/v1/ping && break
+            sleep 1
+          done
+          curl --fail --silent --show-error http://127.0.0.1:7979/api/v1/ping
+          curl --fail --silent --show-error http://127.0.0.1:7979/ | grep 'id="root"'
+          kill -TERM "$server"
+          wait "$server"
+
   image:
-    if: startsWith(github.ref, 'refs/tags/')
     # Nothing is pushed before the archives are built, so after the tag was compared with the
     # version in Cargo.toml.
     needs: archives
@@ -66,41 +102,65 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: actions/checkout@v7
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - if: startsWith(github.ref, 'refs/tags/')
+        uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@v6
         with:
           images: ghcr.io/${{ github.repository_owner }}/mediarr
           # `latest` and `0.1` are for published releases, which this one is not yet.
           flavor: latest=false
           tags: |
             type=semver,pattern={{version}}
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@v7
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          push: true
+          push: ${{ startsWith(github.ref, 'refs/tags/') }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+  try-image:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: image
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.machine }}
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Start it
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: scripts/try-image "ghcr.io/${OWNER,,}/mediarr:${GITHUB_REF_NAME#v}"
+
   draft:
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [archives, image]
+    needs: [archives, try-archives, try-image]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
