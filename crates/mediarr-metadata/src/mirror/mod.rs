@@ -251,6 +251,8 @@ pub struct Copies {
     stores: tokio::sync::Mutex<HashMap<PathBuf, Store>>,
     progress: Mutex<HashMap<&'static str, CopyProgress>>,
     server: Mutex<Option<(String, bool, HttpClient)>>,
+    /// The user's MusicBrainz server and what went wrong the last time it was asked.
+    answered: Mutex<Option<(String, Option<String>)>>,
 }
 
 pub(crate) fn source_name(source: &str) -> &'static str {
@@ -277,6 +279,7 @@ impl Copies {
             stores: tokio::sync::Mutex::new(HashMap::new()),
             progress: Mutex::new(HashMap::new()),
             server: Mutex::new(None),
+            answered: Mutex::new(None),
         }
     }
 
@@ -352,6 +355,11 @@ impl Copies {
             .map_err(|e| Error::invalid(format!("the MusicBrainz server {server} cannot be used: {e}")))?;
         *known = Some((server.to_string(), safe, client.clone()));
         Ok(client)
+    }
+
+    /// Notes whether the user's MusicBrainz server answered.
+    fn server_answered(&self, server: &str, failure: Option<String>) {
+        *self.answered.lock().unwrap_or_else(|e| e.into_inner()) = Some((server.to_string(), failure));
     }
 
     /// Whether the copy of `provider` is filled and in use, so that it answers what it holds
@@ -478,7 +486,13 @@ impl Copies {
             last_result: None,
         };
         if source == "musicbrainz" {
-            status.ready = !settings.musicbrainz.server.trim().is_empty();
+            let server = settings.musicbrainz.server.trim();
+            status.ready = !server.is_empty();
+            let answered = self.answered.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if let Some((_, failure)) = answered.filter(|(at, _)| at == server.trim_end_matches('/')) {
+                status.ready = failure.is_none();
+                status.last_error = failure;
+            }
             return status;
         }
         status.path = Some(self.path_of(&settings, source).display().to_string());
@@ -638,7 +652,7 @@ impl Gateway {
         let settings = self.copies().settings();
         let runs = SOURCES
             .into_iter()
-            .filter(|source| only.is_none_or(|o| o == *source) && *source != "musicbrainz")
+            .filter(|source| only.is_none_or(|o| o == *source))
             .filter(|source| settings.mode(source) != CopyMode::Live && !settings.paused(source))
             .map(|source| self.sync_one(source, only.is_some(), ctx));
         let said: Vec<String> = futures_util::future::join_all(runs).await.into_iter().flatten().collect();
@@ -653,6 +667,12 @@ impl Gateway {
     ) -> Option<String> {
         let copies = self.copies();
         let name = source_name(source);
+        if source == "musicbrainz" {
+            // MusicBrainz's own server does the copying; what is left is to see that it answers.
+            let settings = copies.settings().musicbrainz;
+            let failure = musicbrainz::check(copies, &settings).await?;
+            return Some(format!("{name}: {failure}"));
+        }
         let outcome: Result<Option<String>> = async {
             let store = copies.store(source).await?;
             let ready = store.state("ready").await?.is_some();
@@ -803,7 +823,16 @@ impl HealthCheck for CopyBehindCheck {
     async fn check(&self) -> Vec<HealthIssue> {
         let mut issues = Vec::new();
         for status in self.0.copies().statuses().await {
-            if status.mode == CopyMode::Live || status.source == "musicbrainz" {
+            if status.mode == CopyMode::Live {
+                continue;
+            }
+            if status.source == "musicbrainz" {
+                // What the server's failure says begins with whose it is.
+                if let Some(error) = &status.last_error {
+                    let mut said = error.chars();
+                    let first = said.next().into_iter().flat_map(char::to_uppercase);
+                    issues.push(HealthIssue::new(Level::Warning, first.chain(said).collect::<String>()));
+                }
                 continue;
             }
             if let Some(error) = &status.last_error {
