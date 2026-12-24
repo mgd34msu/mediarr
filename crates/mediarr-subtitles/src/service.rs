@@ -11,6 +11,7 @@ use mediarr_core::commands::{Priority, Status, Trigger};
 use mediarr_core::entity::item;
 use mediarr_core::events::Action;
 use mediarr_core::paging::{Page, Paging};
+use mediarr_db::sea_orm::sea_query::Expr;
 use mediarr_db::sea_orm::{
     ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set,
 };
@@ -666,7 +667,10 @@ impl Subtitles {
         }
         self.db()
             .write(|txn| async move {
-                title_profile::Entity::delete_many()
+                // Its titles are left with no profile: going back to the default would have
+                // them searched for languages nobody chose for them.
+                title_profile::Entity::update_many()
+                    .col_expr(title_profile::Column::ProfileId, Expr::value(None::<i64>))
                     .filter(title_profile::Column::ProfileId.eq(id))
                     .exec(&*txn)
                     .await?;
@@ -675,7 +679,6 @@ impl Subtitles {
             })
             .await?;
         self.inner.core.events().deleted(PROFILE_RESOURCE, id);
-        // Its titles go back to the default.
         self.queue_index().await;
         Ok(())
     }
