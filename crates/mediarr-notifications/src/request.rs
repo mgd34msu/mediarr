@@ -263,12 +263,18 @@ pub fn discord_payload(ctx: &Ctx, cfg: &crate::fields::Cfg, notice: &RequestNoti
     payload
 }
 
+/// Text as Slack takes it: `&`, `<` and `>` are its own marks, and `<!channel>` in what a user
+/// wrote would call everyone in the channel.
+pub fn slack_escape(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
 /// A Slack message for a notice, in blocks (upstream Seerr's layout).
 pub fn slack_payload(ctx: &Ctx, cfg: &crate::fields::Cfg, notice: &RequestNotice) -> Value {
     let mut blocks: Vec<Value> = Vec::new();
     let mut section = json!({
         "type": "section",
-        "text": { "type": "mrkdwn", "text": format!("*{}*\n{}", notice.subject, notice.message) },
+        "text": { "type": "mrkdwn", "text": slack_escape(&format!("*{}*\n{}", notice.subject, notice.message)) },
     });
     if cfg.flag("embedPoster")
         && let Some(url) = image(ctx, notice)
@@ -280,10 +286,11 @@ pub fn slack_payload(ctx: &Ctx, cfg: &crate::fields::Cfg, notice: &RequestNotice
     let mut fields: Vec<Value> = notice
         .extra
         .iter()
-        .map(|f| json!({ "type": "mrkdwn", "text": format!("*{}*\n{}", f.name, f.value) }))
+        .map(|f| json!({ "type": "mrkdwn", "text": slack_escape(&format!("*{}*\n{}", f.name, f.value)) }))
         .collect();
     if let Some(comment) = &notice.comment {
-        fields.push(json!({ "type": "mrkdwn", "text": format!("*Comment from {}*\n{}", comment.user.display_name, comment.message) }));
+        let text = format!("*Comment from {}*\n{}", comment.user.display_name, comment.message);
+        fields.push(json!({ "type": "mrkdwn", "text": slack_escape(&text) }));
     }
     for chunk in fields.chunks(10) {
         blocks.push(json!({ "type": "section", "fields": chunk }));
@@ -297,7 +304,7 @@ pub fn slack_payload(ctx: &Ctx, cfg: &crate::fields::Cfg, notice: &RequestNotice
             "text": { "type": "plain_text", "text": format!("View in {}", ctx.app_title()) },
         }],
     }));
-    let mut payload = json!({ "text": notice.subject, "blocks": blocks });
+    let mut payload = json!({ "text": slack_escape(&notice.subject), "blocks": blocks });
     if !cfg.text("username").is_empty() {
         payload["username"] = cfg.text("username").into();
     }

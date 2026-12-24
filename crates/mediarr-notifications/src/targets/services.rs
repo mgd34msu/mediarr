@@ -215,6 +215,8 @@ pub const SLACK: Kind = Kind {
 struct Slack(Cfg);
 
 fn attachment(title: &str, text: &str, color: Option<&str>) -> Value {
+    // Release titles and server messages are text as well, not Slack's marks.
+    let (title, text) = (request::slack_escape(title), request::slack_escape(text));
     let mut item = json!({ "title": title, "text": text, "fallback": text });
     if let Some(color) = color {
         item["color"] = color.into();
@@ -225,7 +227,7 @@ fn attachment(title: &str, text: &str, color: Option<&str>) -> Value {
 impl Slack {
     async fn push(&self, ctx: &Ctx, text: &str, attachments: Vec<Value>) -> Result<()> {
         let c = &self.0;
-        let mut payload = json!({ "username": c.str("username"), "text": text });
+        let mut payload = json!({ "username": c.str("username"), "text": request::slack_escape(text) });
         if !attachments.is_empty() {
             payload["attachments"] = attachments.into();
         }
