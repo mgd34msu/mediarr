@@ -51,7 +51,6 @@ pub struct Definition {
     pub protocol: Protocol,
     /// Mediarr removes downloads from the client once they are imported.
     pub remove_completed: bool,
-    pub remove_failed: bool,
 }
 
 /// What a working client is made with.

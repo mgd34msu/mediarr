@@ -473,7 +473,6 @@ impl Downloads {
             implementation: kind.id.to_string(),
             protocol: kind.protocol,
             remove_completed: input.remove_completed_downloads,
-            remove_failed: input.remove_failed_downloads,
         }
     }
 
@@ -550,7 +549,6 @@ impl Downloads {
             implementation: stored.row.implementation.clone(),
             protocol: stored.protocol(),
             remove_completed: stored.row.remove_completed_downloads,
-            remove_failed: stored.row.remove_failed_downloads,
         };
         self.build(&definition, &kind, &stored.row.settings, Some(stored.row.updated_at)).await
     }
