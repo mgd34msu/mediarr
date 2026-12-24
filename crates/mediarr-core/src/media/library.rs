@@ -31,12 +31,12 @@ use mediarr_db::sea_orm::{
     PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, sea_query::NullOrdering,
 };
 
-use super::folders::{Promises, candidates, names_used};
+use super::folders::{Promises, candidates, names_used, refusal};
 use super::{MediaModule, MediaRegistry, MediaTypeDescriptor, fields};
 use crate::entity::{item, root_folder, title, title_link, title_sort, title_version, version_item};
 use crate::error::{Error, Result, unique_as_conflict};
 use crate::events::{Action, EventBus};
-use crate::folders::Folders;
+use crate::folders::{Folders, Relation};
 pub use crate::paging::Page;
 use crate::paging::Paging;
 use crate::tags::Tags;
@@ -483,6 +483,21 @@ fn is_whole_path(folder: &str) -> bool {
     folder.starts_with(['/', '\\']) || drive
 }
 
+/// The folder that is given for a version, checked as text; one that is empty counts as left
+/// out. The name of a folder is stored like other text. A whole path names a folder that is
+/// there already or is kept for the version, so not a letter of it may change: on many disks
+/// the two ways of writing `é` are two folders.
+pub(super) fn given_folder(folder: Option<&str>) -> Result<Option<String>> {
+    const WHAT: &str = "the folder of a version";
+    match folder.map(str::trim) {
+        Some(path) if is_whole_path(path) => {
+            text::check(WHAT, path, PATH_MAX)?;
+            Ok(Some(path.to_string()))
+        }
+        folder => text::optional(WHAT, folder, PATH_MAX),
+    }
+}
+
 /// One line of text that must be there; `missing` is what is said when it is not.
 fn named(what: &str, value: &str, max: usize, missing: &str) -> Result<String> {
     let text = text::line(what, value, max)?;
@@ -538,6 +553,9 @@ pub struct Library {
     pub(super) db: Db,
     pub(super) folders: Folders,
     pub(super) promises: Promises,
+    /// Held while versions are added, from looking whose their folders are until they are
+    /// stored, so that two that are added at once see each other.
+    adding: std::sync::Arc<tokio::sync::Mutex<()>>,
     events: EventBus,
     tags: Tags,
     registry: MediaRegistry,
@@ -551,6 +569,7 @@ impl Library {
             db,
             folders,
             promises: Promises::default(),
+            adding: Default::default(),
             events,
             tags,
             registry,
@@ -646,12 +665,27 @@ impl Library {
 
         let (descriptor, checked) = (&descriptor, &checked);
         let (hook, promises) = (&self.profiles, &self.promises);
+        let adding = self.adding.lock().await;
+        for version in &checked.versions {
+            let Err(taken) = self.check_given_folder(None, version).await else { continue };
+            // Whose folder it is does not matter when the title is there already: that is said
+            // instead.
+            let there = title::Entity::find()
+                .filter(title::Column::MediaType.eq(descriptor.id.clone()))
+                .filter(title::Column::ForeignKey.eq(text::id_key(&checked.foreign_id)))
+                .count(self.db.conn())
+                .await?;
+            if there == 0 {
+                return Err(taken);
+            }
+        }
         let recording = promises.recording().await;
         let id = self
             .db
             .write(|txn| async move { store_title(&txn, hook, promises, descriptor, checked).await })
             .await?;
         drop(recording);
+        drop(adding);
         let detail = self.get_title(id).await?;
         self.events.publish("title", Action::Created, Some(id), &detail.title);
         Ok(detail)
@@ -666,6 +700,8 @@ impl Library {
         let checked = check_version(&descriptor, self.module(&descriptor)?, &new)?;
         let (descriptor, checked) = (&descriptor, &checked);
         let (hook, promises) = (&self.profiles, &self.promises);
+        let adding = self.adding.lock().await;
+        self.check_given_folder(Some(title_id), checked).await?;
         let recording = promises.recording().await;
         let row = self
             .db
@@ -689,12 +725,34 @@ impl Library {
             })
             .await?;
         drop(recording);
+        drop(adding);
         let title = self.announce(title_id).await?;
         title
             .versions
             .into_iter()
             .find(|v| v.id == row.id)
             .ok_or_else(|| Error::not_found(format!("version {}", row.id)))
+    }
+
+    /// Refuses the folder that was named for a new version of the title `title_id` when it is
+    /// the folder of another version. The database refuses only the same path; the same folder
+    /// can have two, where the disk ignores upper and lower case or a link leads to it.
+    ///
+    /// A folder that contains another version's is accepted, as it is when a version is
+    /// changed: titles that are brought in from another program can lie inside each other.
+    async fn check_given_folder(&self, title_id: Option<i64>, new: &CheckedVersion) -> Result<()> {
+        let (Some(folder), None) = (&new.folder, &new.detached_path) else { return Ok(()) };
+        let root = root_folder::Entity::find_by_id(new.root_folder_id).one(self.db.conn()).await?;
+        let Some(root) = root else { return Ok(()) };
+        let path = join(&root.path, folder);
+        // Asked first, because looking at every version for every title that is added would
+        // take longer with each of them.
+        if self.folders.has_one_path(Path::new(&path)).await {
+            return Ok(());
+        }
+        let mut others = self.folders_related(Path::new(&path), |_, _| false).await?;
+        others.retain(|other| other.relation == Relation::Is);
+        if others.is_empty() { Ok(()) } else { Err(refusal(&path, &others, title_id.unwrap_or_default())) }
     }
 
     /// Changes a version: its name, where it lives, whether it is monitored, its settings and
@@ -709,7 +767,7 @@ impl Library {
             )?),
             None => None,
         };
-        let folder = text::optional("the folder of a version", change.folder.as_deref(), PATH_MAX)?;
+        let folder = given_folder(change.folder.as_deref())?;
         if let Some(data) = &change.data {
             text::json("the settings of a version", data)?;
             if !data.is_object() {
@@ -1862,7 +1920,7 @@ async fn version_folder(
             let used = names_used(txn, &root.path).await?;
             candidates(wanted, None)
                 .find(|name| {
-                    !used.contains(&name.to_lowercase()) && !promises.is_promised(&join(&root.path, name))
+                    !used.contains(&text::order_key(name)) && !promises.is_promised(&join(&root.path, name))
                 })
                 .ok_or_else(|| Error::Internal(format!("there is no free folder name for {wanted}")))?
         }
