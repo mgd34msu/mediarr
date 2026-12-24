@@ -183,19 +183,3 @@ pub async fn of(core: &mediarr_core::Core, title_id: i64) -> Result<Vec<SeriesSt
     let files = core.files().of_title(title_id).await?;
     Ok(of_title(&detail, &files))
 }
-
-/// Series whose items and files are read together: with their episodes they take room.
-const READ_TOGETHER: usize = 100;
-
-/// The figures of several series of the library, in the order asked for; those that are gone
-/// are left out.
-pub async fn of_many(core: &mediarr_core::Core, title_ids: &[i64]) -> Result<Vec<SeriesStatistics>> {
-    let mut out = Vec::new();
-    for ids in title_ids.chunks(READ_TOGETHER) {
-        let mut files = core.files().of_titles(ids).await?;
-        for detail in core.library().details(ids).await? {
-            out.extend(of_title(&detail, &files.remove(&detail.title.id).unwrap_or_default()));
-        }
-    }
-    Ok(out)
-}
