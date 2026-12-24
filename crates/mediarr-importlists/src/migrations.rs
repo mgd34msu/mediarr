@@ -30,10 +30,7 @@ impl MigrationName for AskedAlbums {
 impl MigrationTrait for AskedAlbums {
     async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
         m.create_table(
-            Table::create()
-                .table("import_list_album")
-                .col(big_integer("item_id").primary_key())
-                .to_owned(),
+            Table::create().table("import_list_album").col(big_integer("item_id").primary_key()).to_owned(),
         )
         .await
     }

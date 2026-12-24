@@ -513,7 +513,8 @@ pub fn plan(cx: &Context<'_>, problems: &mut Vec<String>) -> Vec<Planned> {
                     continue;
                 }
                 let scored = cx.profiles.iter().filter(|p| scores(p, local.id));
-                let resetting: Vec<Option<&String>> = scored.map(|p| resets(&out, p.id, &link.trash_id)).collect();
+                let resetting: Vec<Option<&String>> =
+                    scored.map(|p| resets(&out, p.id, &link.trash_id)).collect();
                 if resetting.iter().any(Option::is_none) {
                     continue;
                 }
@@ -565,7 +566,8 @@ fn is_ours(cx: &Context<'_>, link: &link::Model, format: &CustomFormat) -> bool 
     written["created"] == true
         && (!cx.settings.keep_local_edits
             || (written["name"] == format.name.as_str()
-                && serde_json::to_value(&format.specifications).is_ok_and(|s| s == written["specifications"])
+                && serde_json::to_value(&format.specifications)
+                    .is_ok_and(|s| s == written["specifications"])
                 && written["includeCustomFormatWhenRenaming"] == format.include_custom_format_when_renaming))
 }
 
