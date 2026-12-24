@@ -101,7 +101,9 @@ impl QueueLookup for DownloadsQueue {
             let paging = Paging::new(page, MAX_PAGE_SIZE)?;
             let found = self.0.queue(paging, Some(media_type), false).await.map_err(downloads_error)?;
             let count = found.records.len() as u64;
-            for item in found.records.into_iter().filter(|q| q.title_id == Some(title_id)) {
+            // The queue also shows the releases that wait to be grabbed, under negative ids. They
+            // are no downloads: one would stand in the way of its own grab, and of any better one.
+            for item in found.records.into_iter().filter(|q| q.id >= 0 && q.title_id == Some(title_id)) {
                 out.push(QueuedRelease {
                     title: item.title,
                     version_id: item.version_id,
