@@ -44,7 +44,8 @@ impl HealthIssue {
 pub trait HealthCheck: Send + Sync + 'static {
     fn name(&self) -> &'static str;
 
-    /// Event resources after which the check runs again, for example `rootFolder`.
+    /// Event resources after which the check runs again, for example `rootFolder`. A name
+    /// stands for what lies below it too: `settings` for every section of them.
     fn triggers(&self) -> Vec<&'static str> {
         Vec::new()
     }
@@ -163,7 +164,7 @@ impl Health {
 
     /// Runs the checks that asked to be run again after a change to `resource`.
     pub async fn run_triggered_by(&self, resource: &str) {
-        self.run_where(|check| check.triggers().contains(&resource)).await;
+        self.run_where(|check| check.triggers().iter().any(|watched| covers(watched, resource))).await;
     }
 
     /// Runs the checks `wanted` picks, each once, and announces the issues if they changed.
@@ -252,12 +253,19 @@ impl Burst {
 
     fn triggers(&self, check: &Arc<dyn HealthCheck>) -> bool {
         let watched = check.triggers();
-        !watched.is_empty() && (self.unknown || watched.iter().any(|w| self.resources.contains(*w)))
+        !watched.is_empty()
+            && (self.unknown || watched.iter().any(|w| self.resources.iter().any(|r| covers(w, r))))
     }
 
     fn concerns(&self, checks: &[Arc<dyn HealthCheck>]) -> bool {
         checks.iter().any(|check| self.triggers(check))
     }
+}
+
+/// Whether a change to `resource` is one to what `watched` names: that resource, or one below
+/// it, as `settings/proxy` is below `settings`.
+fn covers(watched: &str, resource: &str) -> bool {
+    resource.strip_prefix(watched).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 /// The command that runs every health check; scheduled and available by hand.
