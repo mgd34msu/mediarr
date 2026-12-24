@@ -112,6 +112,14 @@ function allowsSeasonChoice(title: DiscoverTitle): boolean {
 }
 
 /**
+ * Whether a server has the title in 4K and in no other form. An answer that does not tell of
+ * other forms says only that there is one in 4K.
+ */
+function only4k(presence: DiscoverTitle["presence"][number]): boolean {
+  return presence.is4k && (presence as typeof presence & { hasStandard?: boolean }).hasStandard !== true;
+}
+
+/**
  * Whether anything of a title can still be asked for: the title itself, or a season or album
  * nobody asked for yet. The status of a whole series says nothing about its other seasons.
  */
@@ -586,7 +594,7 @@ function TitleView({ title }: { title: DiscoverTitle }) {
                 >
                   <Icon name="play" className="size-5" />
                   {t("Play on {serverName}", { serverName: presence.serverName })}
-                  {presence.is4k ? " " + t("(4K)") : ""}
+                  {only4k(presence) ? " " + t("(4K)") : ""}
                 </a>
               ))}
               {mayRequest && !title.blocklisted && canAskFor(title) ? (
@@ -663,7 +671,7 @@ function TitleView({ title }: { title: DiscoverTitle }) {
                 {title.presence.map((presence) => (
                   <li key={`${presence.serverId}:${presence.externalId}`}>
                     {presence.serverName}
-                    {presence.is4k ? " " + t("(4K)") : ""}
+                    {only4k(presence) ? " " + t("(4K)") : ""}
                     <span className="text-ink-muted">{presence.playCount > 0 ? " " + t("· played {playCount}×", { playCount: presence.playCount }) : ""}</span>
                   </li>
                 ))}
