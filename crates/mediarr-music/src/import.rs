@@ -286,17 +286,6 @@ impl GroupImport for MusicImport {
                 best = identify::best_release(detail, &locals, &candidates, &present_in(&candidates));
             }
         }
-        let Some(found) = best else {
-            return files
-                .iter()
-                .enumerate()
-                .map(|(i, _)| {
-                    Identified::unknown(unreadable.get(&i).cloned().unwrap_or_else(|| {
-                        format!("Couldn't find similar album for {}", locals[i].tags.album.trim())
-                    }))
-                })
-                .collect();
-        };
         let qualities: Vec<Option<mediarr_releases::quality::QualityModel>> = files
             .iter()
             .zip(&locals)
@@ -315,6 +304,23 @@ impl GroupImport for MusicImport {
                 (quality.quality.id != 0).then_some(quality)
             })
             .collect();
+        let media_info = |local: &LocalTrack| (local.tags.duration > 0.0).then(|| local.tags.media_info());
+        let Some(found) = best else {
+            // What the files are like is known all the same: a person who names the album by hand
+            // imports them with the quality shown.
+            return locals
+                .iter()
+                .enumerate()
+                .map(|(i, local)| Identified {
+                    items: Err(unreadable.get(&i).cloned().unwrap_or_else(|| {
+                        format!("Couldn't find similar album for {}", local.tags.album.trim())
+                    })),
+                    rejections: Vec::new(),
+                    quality: qualities[i],
+                    media_info: media_info(local),
+                })
+                .collect();
+        };
         let mut album_rejections = self.album_rejections(detail, version, &found, files.len(), context).await;
         if context.new_download {
             let new: Vec<i32> = files
@@ -327,7 +333,6 @@ impl GroupImport for MusicImport {
         let mut out = Vec::with_capacity(files.len());
         for (index, local) in locals.iter().enumerate() {
             let quality = qualities[index];
-            let media_info = (local.tags.duration > 0.0).then(|| local.tags.media_info());
             let mut rejections = album_rejections.clone();
             let items = match found.mapping.mapping.get(&index) {
                 Some((track, distance)) => {
@@ -351,7 +356,7 @@ impl GroupImport for MusicImport {
                     .cloned()
                     .unwrap_or_else(|| "Couldn't find similar track on the album".to_string())),
             };
-            out.push(Identified { items, rejections, quality, media_info });
+            out.push(Identified { items, rejections, quality, media_info: media_info(local) });
         }
         out
     }
