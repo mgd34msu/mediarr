@@ -291,11 +291,29 @@ fn check_status(url: &str, status: StatusCode, retry: Duration, body: &str) -> R
             "{host} refused the request ({status}): check the key or sign in again"
         )));
     }
-    let sample: String = body.chars().filter(|c| !c.is_control()).take(160).collect();
+    let sample: String = match repeats_address(url, body) {
+        true => String::new(),
+        false => body.chars().filter(|c| !c.is_control()).take(160).collect(),
+    };
     Err(Error::fetch(format!(
         "{host} answered with an unexpected status {status}{}",
         if sample.is_empty() { String::new() } else { format!(": {sample}") }
     )))
+}
+
+/// Whether an answer names something of the path or the query it was asked for, as many "not
+/// found" pages do: either can hold a key. Compared by runs of letters and digits, which look
+/// the same however the page writes the address.
+fn repeats_address(url: &str, body: &str) -> bool {
+    let Ok(address) = url::Url::parse(url) else { return true };
+    let said = body.to_ascii_lowercase();
+    url::form_urlencoded::parse(address.path().as_bytes())
+        .flat_map(|(name, value)| [name, value])
+        .chain(address.query_pairs().map(|(_, value)| value))
+        .any(|part| {
+            part.split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|run| run.len() >= 6 && said.contains(&run.to_ascii_lowercase()))
+        })
 }
 
 pub fn parse_json(url: &str, body: &str) -> Result<Value> {
