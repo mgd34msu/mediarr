@@ -1,19 +1,30 @@
 //! The command that follows the downloads, and the housekeeping of old grabs.
 
+use std::sync::atomic::Ordering;
+
 use chrono::Duration;
-use mediarr_core::commands::{CommandContext, CommandHandler, Exclusivity};
+use mediarr_core::commands::{CommandContext, CommandHandler, Exclusivity, Priority, Status, Trigger};
 use mediarr_core::housekeeping::HousekeepingJob;
 use mediarr_db::sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
 use crate::entity::grab;
-use crate::service::Downloads;
+use crate::service::{Downloads, Inner};
 
 pub const REFRESH: &str = "RefreshMonitoredDownloads";
+pub const PROCESS: &str = "ProcessMonitoredDownloads";
 
-/// How long finished grabs are kept.
+/// How long after a grab the clients are asked about it. Grabs close together share one check.
+const AFTER_GRAB: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How long after a check another one is asked for, when that one may have come too early for a
+/// grab.
+const AFTER_CHECK: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// How long finished grabs are kept after they ended and were last seen in their client.
 const KEEP_FINISHED_DAYS: i64 = 180;
 
-/// Asks the clients about Mediarr's downloads and handles finished and failed ones.
+/// Asks the clients about Mediarr's downloads. Finished and failed ones are handled by
+/// [`ProcessCommand`], which this queues, so that the next check does not wait for an import.
 #[derive(Debug)]
 pub struct RefreshCommand(pub Downloads);
 
@@ -36,6 +47,69 @@ impl CommandHandler for RefreshCommand {
     }
 }
 
+/// Imports finished downloads, deals with failed ones and removes those that are done.
+#[derive(Debug)]
+pub struct ProcessCommand(pub Downloads);
+
+#[async_trait::async_trait]
+impl CommandHandler for ProcessCommand {
+    fn name(&self) -> &'static str {
+        PROCESS
+    }
+
+    fn label(&self) -> String {
+        "Handle finished downloads".into()
+    }
+
+    fn exclusivity(&self) -> Exclusivity {
+        Exclusivity::Type
+    }
+
+    fn long_running(&self) -> bool {
+        true
+    }
+
+    async fn run(&self, ctx: &CommandContext, _body: serde_json::Value) -> Result<Option<String>, String> {
+        let stop = || ctx.is_cancelled();
+        self.0.process_monitored(&stop).await.map(Some).map_err(|error| error.to_string())
+    }
+}
+
+impl Downloads {
+    /// Has the downloads checked a few seconds from now, so that what was just grabbed shows its
+    /// progress without waiting for the next regular check.
+    pub(crate) fn refresh_soon(&self) {
+        if self.inner.refresh_planned.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let downloads = self.clone();
+        tokio::spawn(async move {
+            let Inner { refresh_planned, refreshing, commands, .. } = &*downloads.inner;
+            tokio::time::sleep(AFTER_GRAB).await;
+            loop {
+                refresh_planned.store(false, Ordering::SeqCst);
+                let asked =
+                    commands.push(REFRESH, serde_json::Value::Null, Priority::High, Trigger::System).await;
+                match asked {
+                    // That one was running already and may have asked the client before the grab.
+                    Ok(command) if command.status == Status::Started => {}
+                    Ok(_) => return,
+                    Err(error) => {
+                        tracing::debug!(%error, "the downloads could not be checked after a grab");
+                        return;
+                    }
+                }
+                // A grab since then plans a check of its own.
+                if refresh_planned.swap(true, Ordering::SeqCst) {
+                    return;
+                }
+                drop(refreshing.lock().await);
+                tokio::time::sleep(AFTER_CHECK).await;
+            }
+        });
+    }
+}
+
 /// Forgets grabs that were finished long ago.
 #[derive(Debug)]
 pub struct GrabsJob(pub Downloads);
@@ -55,6 +129,8 @@ impl HousekeepingJob for GrabsJob {
             .write(|txn| async move {
                 let gone = grab::Entity::delete_many()
                     .filter(grab::Column::FinishedAt.lt(before))
+                    // A torrent that still seeds keeps its grab.
+                    .filter(grab::Column::UpdatedAt.lt(before))
                     .exec(&*txn)
                     .await?;
                 Ok::<_, crate::Error>(gone.rows_affected)

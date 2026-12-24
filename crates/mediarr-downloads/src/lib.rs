@@ -31,6 +31,7 @@ pub mod grab;
 pub mod health;
 pub mod import;
 pub mod mappings;
+mod matching;
 pub mod migrations;
 pub mod model;
 pub mod paths;
@@ -81,11 +82,13 @@ impl Extension for DownloadsExtension {
             fs: core.fs().clone(),
             http: core.http().clone(),
             events: core.events().clone(),
+            commands: core.commands().clone(),
             settings: core.settings().clone(),
             root_folders: core.root_folders().clone(),
             scopes,
         });
         core.commands().register(Arc::new(tasks::RefreshCommand(downloads.clone())))?;
+        core.commands().register(Arc::new(tasks::ProcessCommand(downloads.clone())))?;
         core.housekeeping().register(Arc::new(tasks::GrabsJob(downloads.clone())));
         core.housekeeping().register(Arc::new(tasks::OrphansJob(downloads.clone())));
         core.housekeeping().register(Arc::new(tasks::FutureStatusJob(downloads.clone())));

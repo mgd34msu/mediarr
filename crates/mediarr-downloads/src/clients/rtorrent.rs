@@ -417,11 +417,10 @@ impl DownloadClient for RTorrent {
     }
 
     async fn items(&self) -> Result<Vec<ClientItem>> {
-        let labels = self.settings.category.set_values();
         let torrents = self.torrents().await?;
         let mut out = Vec::new();
         for torrent in torrents {
-            if !labels.is_empty() && !labels.contains(&torrent.label.as_str()) {
+            if !self.settings.category.takes(&torrent.label) {
                 continue;
             }
             if torrent.path.trim().is_empty() {

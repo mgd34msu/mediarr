@@ -70,7 +70,12 @@ fn settings_fields(scopes: &[Scope]) -> Vec<Field> {
             &[],
         )
         .per_media(scopes, |scope| json!([scope.default_category])),
-        Field::text_list("postImportTags", "Post-import tags", "Tags added to a torrent once Mediarr imported it.", &[])
+        Field::text_list(
+            "postImportTags",
+            "Post-import tags",
+            "Tags added to a torrent once Mediarr imported it. Mediarr leaves a torrent with all of them alone: it is not listed, imported again or removed.",
+            &[],
+        )
             .advanced()
             .per_media_same(scopes),
         Field::checkbox("tagQuality", "Tag with the quality", "Also tag torrents with the quality of the release.", false)
@@ -245,18 +250,36 @@ impl Flood {
         Ok(self.get::<TorrentList>("/torrents").await?.torrents)
     }
 
-    /// The scope whose tags the torrent carries all of; with no tags set anywhere, every
-    /// torrent is Mediarr's.
+    /// The scope whose tags the torrent carries all of, or the one that has none; with no tags
+    /// set anywhere, every torrent is Mediarr's.
     fn scope_of(&self, tags: &[String]) -> Option<(String, Option<String>)> {
         let configured: Vec<(&String, &Vec<String>)> =
             self.settings.tags.iter().filter(|(_, wanted)| !wanted.is_empty()).collect();
         if configured.is_empty() {
             return Some((fields::OTHER.to_string(), tags.first().cloned()));
         }
-        configured
+        let found = configured
             .into_iter()
             .find(|(_, wanted)| wanted.iter().all(|w| tags.iter().any(|t| t == w)))
-            .map(|(scope, wanted)| (scope.clone(), wanted.first().cloned()))
+            .map(|(scope, wanted)| (scope.clone(), wanted.first().cloned()));
+        // A scope without tags of its own adds its torrents with none, but for those that say
+        // what the release is, which can be anything.
+        let described = self.settings.tag_quality || self.settings.tag_languages || self.settings.tag_indexer;
+        found.or_else(|| {
+            let (scope, _) = self.settings.tags.iter().find(|(_, wanted)| wanted.is_empty())?;
+            (tags.is_empty() || described).then(|| (scope.clone(), None))
+        })
+    }
+
+    /// Whether a torrent carries all of its scope's post-import tags. Tags the scope's torrents
+    /// are added with anyway do not tell an imported one from the others.
+    fn is_done_with(&self, scope: &str, tags: &[String]) -> bool {
+        let Some(after) = self.settings.post_import_tags.get(Some(scope)).filter(|t| !t.is_empty()) else {
+            return false;
+        };
+        let own = self.settings.tags.get(Some(scope));
+        after.iter().all(|t| tags.contains(t))
+            && !after.iter().all(|t| own.is_some_and(|own| own.contains(t)))
     }
 
     fn tags_for(&self, request: &AddRequest<'_>) -> Vec<String> {
@@ -324,7 +347,10 @@ impl DownloadClient for Flood {
     async fn items(&self) -> Result<Vec<ClientItem>> {
         let mut out = Vec::new();
         for (hash, torrent) in self.torrents().await? {
-            let Some((_, category)) = self.scope_of(&torrent.tags) else { continue };
+            let Some((scope, category)) = self.scope_of(&torrent.tags) else { continue };
+            if self.is_done_with(&scope, &torrent.tags) {
+                continue;
+            }
             let hash = hash.to_uppercase();
             let mut item = ClientItem::new(hash.clone(), torrent.name.clone(), ItemStatus::Queued);
             item.output_path = self.context.local_path(&self.settings.host, &torrent.directory);

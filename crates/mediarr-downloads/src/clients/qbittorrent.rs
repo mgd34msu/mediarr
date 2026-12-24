@@ -12,11 +12,12 @@ use mediarr_http::{ReadAllowlist, Request, StatusCode};
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::Mutex;
+use tokio::time::Instant;
 
 use super::{
     ClientKind, Context, DownloadClient, QUEUE_PRIORITIES, priority_for, usual_host, usual_service_url,
 };
-use crate::connection::{Multipart, base_url, is_localhost, request_error};
+use crate::connection::{Multipart, base_url, basic_auth, is_localhost, request_error};
 use crate::error::{Error, Result};
 use crate::fields::{self, Field, PerMedia, Scope};
 use crate::model::{AddRequest, ClientItem, ClientStatus, ItemStatus, Payload, Protocol, TestFailure};
@@ -133,10 +134,14 @@ fn build(context: Context, settings: &Value) -> Result<Arc<dyn DownloadClient>> 
     Ok(Arc::new(QBittorrent { context, settings, base, session: Mutex::new(Session::default()) }))
 }
 
+/// How long the API version is believed: qBittorrent can be upgraded while Mediarr runs, and
+/// what it is sent depends on the version.
+const VERSION_LIFE: Duration = Duration::from_secs(10 * 60);
+
 #[derive(Debug, Default)]
 struct Session {
     logged_in: bool,
-    api_version: Option<Version>,
+    api_version: Option<(Version, Instant)>,
 }
 
 /// An API version such as 2.8.3.
@@ -168,8 +173,10 @@ struct Torrent {
     size: i64,
     #[serde(default)]
     progress: f64,
+    /// Read as it comes: qBittorrent can report numbers no integer holds, and one of them
+    /// must not make the whole list unreadable.
     #[serde(default)]
-    eta: i64,
+    eta: Value,
     #[serde(default)]
     state: String,
     #[serde(default)]
@@ -261,11 +268,17 @@ impl QBittorrent {
         format!("{}{path}", self.base)
     }
 
+    /// The API key, or else the user name and password for a proxy in front of qBittorrent
+    /// that asks for them: qBittorrent itself signs in with the login form and ignores them.
     fn authorize(&self, request: Request) -> Result<Request> {
-        if self.settings.api_key.is_empty() {
+        let value = if !self.settings.api_key.is_empty() {
+            format!("Bearer {}", self.settings.api_key)
+        } else if self.uses_login() {
+            basic_auth(&self.settings.username, &self.settings.password)
+        } else {
             return Ok(request);
-        }
-        request.header("Authorization", &format!("Bearer {}", self.settings.api_key)).map_err(request_error)
+        };
+        request.header("Authorization", &value).map_err(request_error)
     }
 
     fn uses_login(&self) -> bool {
@@ -282,7 +295,7 @@ impl QBittorrent {
             ])
             .map_err(request_error)?;
         let connection = &self.context.connection;
-        let response = connection.read_raw(request).await?;
+        let response = connection.read_raw(self.authorize(request)?).await?;
         if matches!(response.status(), StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
             return Err(connection.refused(
                 "qBittorrent refused the sign-in (too many failed attempts block the address for a while)",
@@ -342,7 +355,9 @@ impl QBittorrent {
     }
 
     async fn api_version(&self) -> Result<Version> {
-        if let Some(version) = self.session.lock().await.api_version {
+        if let Some((version, asked)) = self.session.lock().await.api_version
+            && asked.elapsed() < VERSION_LIFE
+        {
             return Ok(version);
         }
         let request = Request::get(&self.url("/api/v2/app/webapiVersion")).map_err(request_error)?;
@@ -351,7 +366,7 @@ impl QBittorrent {
         let version = Version::parse(&text).ok_or_else(|| {
             self.context.connection.error(format!("gave an API version that could not be read: {text}"))
         })?;
-        self.session.lock().await.api_version = Some(version);
+        self.session.lock().await.api_version = Some((version, Instant::now()));
         Ok(version)
     }
 
@@ -374,6 +389,10 @@ impl QBittorrent {
             let mut some: Vec<Torrent> =
                 self.get_json("/api/v2/torrents/info", &[("category", category)]).await?;
             out.append(&mut some);
+        }
+        if self.settings.category.any_blank() {
+            // An empty category asks for the torrents without one.
+            out.append(&mut self.get_json("/api/v2/torrents/info", &[("category", "")]).await?);
         }
         Ok(out)
     }
@@ -457,12 +476,12 @@ impl QBittorrent {
         if !category.is_empty() {
             form = form.text("category", category);
         }
-        // Started torrents are left to qBittorrent's own default; force start is set after adding.
+        // Said either way: qBittorrent has a setting of its own for what is not said. Force start
+        // is set after adding.
         let stopped = if version >= Version(2, 11, 0) { "stopped" } else { "paused" };
         match self.settings.initial_state.as_str() {
             "stop" => form = form.text(stopped, "true"),
-            "forceStart" => form = form.text(stopped, "false"),
-            _ => {}
+            _ => form = form.text(stopped, "false"),
         }
         if self.settings.sequential_order {
             form = form.text("sequentialDownload", "true");
@@ -526,8 +545,13 @@ impl DownloadClient for QBittorrent {
         match self.send(http, Some("adding a torrent")).await {
             Ok(response) => {
                 let text = self.context.connection.text(response).await.unwrap_or_default();
+                // Said of one torrent, such as a broken one or one it has: nothing against
+                // qBittorrent itself.
                 if text.trim() == "Fails." {
-                    return Err(self.context.connection.error("refused to add the torrent"));
+                    return Err(Error::ReleaseRejected(format!(
+                        "{} refused to add the torrent",
+                        self.context.name()
+                    )));
                 }
             }
             Err(Error::Client { message, .. }) if message.contains("409") => {
@@ -601,8 +625,7 @@ impl DownloadClient for QBittorrent {
             item.total_size = torrent.size;
             item.remaining_size = (torrent.size as f64 * (1.0 - torrent.progress)) as i64;
             item.remaining_time =
-                (torrent.eta >= 0 && torrent.eta <= 365 * 24 * 3600 && torrent.eta != 8_640_000)
-                    .then_some(torrent.eta);
+                torrent.eta.as_i64().filter(|&s| (0..=365 * 24 * 3600).contains(&s) && s != 8_640_000);
             item.seed_ratio = Some(torrent.ratio);
             item.seeds = torrent.num_seeds;
             item.peers = torrent.num_leechs;
@@ -724,7 +747,7 @@ impl DownloadClient for QBittorrent {
                 any = true;
             }
         }
-        if !any && !save.is_empty() {
+        if (!any || self.settings.category.any_blank()) && !save.is_empty() {
             folders.push(self.context.remap.to_local(&self.settings.host, &save));
         }
         folders.dedup();

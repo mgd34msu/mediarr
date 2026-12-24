@@ -6,17 +6,31 @@
 //! The checks that need the clients' own answers share one round of questions, kept for a
 //! few minutes ([`Probe`]); only reading requests are sent.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use tokio::sync::OnceCell;
+use tokio::task::JoinSet;
+
 use mediarr_core::health::{HealthCheck, HealthIssue, Level};
 
+use crate::error::Result;
 use crate::model::ClientStatus;
 use crate::paths;
 use crate::service::Downloads;
+use crate::store::Stored;
 
 /// How long the clients' answers are used before they are asked again.
 const PROBE_LIFE: Duration = Duration::from_secs(5 * 60);
+
+/// How long one client may take to answer everything it is asked. Less than a health check may
+/// take, so that a client that never answers is named instead of the check.
+const PROBE_LIMIT: Duration = Duration::from_secs(30);
+
+/// One round of questions to the clients: the first check that needs the answers asks, and the
+/// others wait for the same ones.
+pub(crate) type ProbeRound = Arc<OnceCell<(Instant, Vec<Probe>)>>;
 
 const TRIGGERS: &[&str] = &["downloadClient", "remotePathMapping", "rootFolder", "settings", "queue"];
 
@@ -41,37 +55,55 @@ pub struct Answer {
 impl Downloads {
     /// The enabled clients' answers, asked again when older than a few minutes.
     pub async fn probe(&self) -> Vec<Probe> {
-        let mut slot = self.inner.probe.lock().await;
-        if let Some((at, probes)) = slot.as_ref()
-            && at.elapsed() < PROBE_LIFE
-        {
-            return probes.clone();
-        }
-        let mut probes = Vec::new();
-        let clients = match self.stored_clients().await {
-            Ok(clients) => clients,
+        let round = {
+            let mut round = self.inner.probe.lock().unwrap_or_else(|e| e.into_inner());
+            if round.get().is_some_and(|(at, _)| at.elapsed() >= PROBE_LIFE) {
+                *round = ProbeRound::default();
+            }
+            round.clone()
+        };
+        match round.get_or_try_init(|| self.ask_clients()).await {
+            Ok((_, probes)) => probes.clone(),
             Err(error) => {
                 tracing::warn!(%error, "the download clients could not be read for the health checks");
-                return Vec::new();
+                Vec::new()
+            }
+        }
+    }
+
+    /// Has the clients asked again at the next health check. A round that is still waiting for
+    /// its answers is left to those who wait for it.
+    pub(crate) fn forget_probe(&self) {
+        *self.inner.probe.lock().unwrap_or_else(|e| e.into_inner()) = ProbeRound::default();
+    }
+
+    /// Asks every enabled client, all at the same time.
+    async fn ask_clients(&self) -> Result<(Instant, Vec<Probe>)> {
+        let mut asked = JoinSet::new();
+        let clients = self.stored_clients().await?;
+        for (place, stored) in clients.into_iter().filter(|c| c.row.enable).enumerate() {
+            let downloads = self.clone();
+            asked.spawn(async move { (place, downloads.ask_client(&stored).await) });
+        }
+        let mut probes = asked.join_all().await;
+        probes.sort_by_key(|(place, _)| *place);
+        Ok((Instant::now(), probes.into_iter().map(|(_, probe)| probe).collect()))
+    }
+
+    async fn ask_client(&self, stored: &Stored) -> Probe {
+        let questions = async {
+            let client = self.instance(stored).await?;
+            let status = client.status().await?;
+            let categories = client.categories().await.ok().flatten();
+            Ok(Answer { status, categories, configured: client.configured_categories() })
+        };
+        let answer = match tokio::time::timeout(PROBE_LIMIT, questions).await {
+            Ok(answer) => answer.map_err(|error: crate::Error| error.to_string()),
+            Err(_) => {
+                Err(format!("{} did not answer within {} seconds", stored.row.name, PROBE_LIMIT.as_secs()))
             }
         };
-        for stored in clients.into_iter().filter(|c| c.row.enable) {
-            let host = self.host_of(&stored);
-            let answer = match self.instance(&stored).await {
-                Err(error) => Err(error.to_string()),
-                Ok(client) => match client.status().await {
-                    Err(error) => Err(error.to_string()),
-                    Ok(status) => {
-                        let categories = client.categories().await.ok().flatten();
-                        let configured = client.configured_categories();
-                        Ok(Answer { status, categories, configured })
-                    }
-                },
-            };
-            probes.push(Probe { client_id: stored.row.id, name: stored.row.name.clone(), host, answer });
-        }
-        *slot = Some((Instant::now(), probes.clone()));
-        probes
+        Probe { client_id: stored.row.id, name: stored.row.name.clone(), host: self.host_of(stored), answer }
     }
 }
 
@@ -295,6 +327,40 @@ impl HealthCheck for CategoryCheck {
     }
 }
 
+/// Imported downloads their client would not give up. They have left the queue, so this is the
+/// only page that says it.
+#[derive(Debug)]
+pub struct RemovalCheck(pub Downloads);
+
+#[async_trait::async_trait]
+impl HealthCheck for RemovalCheck {
+    fn name(&self) -> &'static str {
+        "DownloadClientRemovalCheck"
+    }
+
+    fn triggers(&self) -> Vec<&'static str> {
+        TRIGGERS.to_vec()
+    }
+
+    async fn check(&self) -> Vec<HealthIssue> {
+        let mut clients: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+        for (client, download, why) in self.0.not_removed().await {
+            clients.entry(client).or_default().push((download, why));
+        }
+        clients
+            .into_iter()
+            .map(|(client, stuck)| {
+                let (download, why) = &stuck[0];
+                let message = format!(
+                    "Imported downloads that {client} did not let Mediarr remove: {}, for example {download}: {why}. It is tried again at every check.",
+                    stuck.len()
+                );
+                HealthIssue::new(Level::Warning, message)
+            })
+            .collect()
+    }
+}
+
 /// Completed download handling is off: nothing is imported by itself.
 #[derive(Debug)]
 pub struct ImportMechanismCheck(pub Downloads);
@@ -389,6 +455,7 @@ pub fn all(downloads: &Downloads) -> Vec<Arc<dyn HealthCheck>> {
         Arc::new(DownloadClientStatusCheck(downloads.clone())),
         Arc::new(RemovesCompletedDownloadsCheck(downloads.clone())),
         Arc::new(RootFolderCheck(downloads.clone())),
+        Arc::new(RemovalCheck(downloads.clone())),
         Arc::new(SortingCheck(downloads.clone())),
         Arc::new(CategoryCheck(downloads.clone())),
         Arc::new(ImportMechanismCheck(downloads.clone())),

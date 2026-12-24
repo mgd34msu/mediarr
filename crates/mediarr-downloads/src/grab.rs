@@ -15,8 +15,9 @@ use mediarr_http::Request;
 use crate::clients::DownloadClient;
 use crate::entity::grab;
 use crate::error::{Error, Result};
-use crate::model::{AddRequest, GrabTarget, Payload, Protocol, Release};
+use crate::model::{AddRequest, GrabTarget, ItemStatus, Payload, Protocol, Release, SeedConfig};
 use crate::service::Downloads;
+use crate::store::Stored;
 use crate::torrent;
 use crate::tracking::TrackedState;
 
@@ -53,15 +54,67 @@ fn is_magnet(url: &str) -> bool {
     url.trim_start().get(..7).is_some_and(|s| s.eq_ignore_ascii_case("magnet:"))
 }
 
+/// A number among an indexer's settings, when it is filled in.
+async fn indexer_number(through: &dyn IndexerFetch, indexer_id: i64, name: &str) -> Option<f64> {
+    let value = through.setting(indexer_id, name).await?;
+    value.as_f64().or_else(|| value.as_str().and_then(|text| text.trim().parse().ok()))
+}
+
+/// How long the owner wants torrents of an indexer seeded (upstream `SeedConfigProvider`).
+/// Nothing for what is not set there: then the download client's own limits apply.
+async fn seed_goals(through: &dyn IndexerFetch, indexer_id: i64, season_pack: bool) -> SeedConfig {
+    let mut minutes = None;
+    if season_pack {
+        minutes = indexer_number(through, indexer_id, "packSeedTime").await;
+    }
+    if minutes.is_none() {
+        minutes = indexer_number(through, indexer_id, "seedTime").await;
+    }
+    SeedConfig {
+        ratio: indexer_number(through, indexer_id, "seedRatio").await,
+        seed_time: minutes.map(|m| m as i64),
+    }
+}
+
+/// Hands a torrent to the client. A client that has it already may refuse it, for example when
+/// two versions of a title want the same one: then the grab is for the download that is there.
+async fn add_torrent(client: &dyn DownloadClient, request: &AddRequest<'_>) -> Result<String> {
+    let error = match client.add(request).await {
+        Err(error) if !error.is_safe_mode() => error,
+        other => return other,
+    };
+    let hash = match &request.payload {
+        Payload::Magnet { hash, .. } | Payload::TorrentFile { hash, .. } => hash,
+        Payload::Nzb { .. } => return Err(error),
+    };
+    let listed = client.items().await.unwrap_or_default();
+    match listed.into_iter().find(|item| item.download_id.eq_ignore_ascii_case(hash)) {
+        Some(item) => {
+            tracing::debug!(%error, download = %item.title, "the client has the torrent already");
+            Ok(item.download_id)
+        }
+        None => Err(error),
+    }
+}
+
 impl Downloads {
     /// Sends `request.release` to a download client.
     pub async fn grab(&self, request: GrabRequest) -> Result<GrabResult> {
+        // In a task of its own: a web request that is closed after the client took the release
+        // and before the grab was recorded would leave a download nobody knows about.
+        let downloads = self.clone();
+        tokio::spawn(async move { downloads.send_and_record(request).await })
+            .await
+            .map_err(|error| Error::Internal(format!("the grab did not finish: {error}")))?
+    }
+
+    async fn send_and_record(&self, request: GrabRequest) -> Result<GrabResult> {
         self.inner.events.allow_change()?;
         if self.safe_mode() {
             tracing::warn!(target: "mediarr::safe_mode", release = %request.release.title, "a grab was refused");
             return Err(Error::SafeMode(format!("sending {} to a download client", request.release.title)));
         }
-        let GrabRequest { release, target, download_client_id } = request;
+        let GrabRequest { mut release, target, download_client_id } = request;
         if release.title.trim().is_empty() {
             return Err(Error::invalid("the release has no title"));
         }
@@ -108,28 +161,94 @@ impl Downloads {
                 return Err(error);
             }
         };
-        let request = AddRequest {
-            payload: Payload::Magnet { uri: String::new(), hash: String::new() },
-            release: &release,
-            media_type: target.media_type.as_deref(),
-            recent: target.recent,
-        };
-        let added = self.send(&*client, request, target.title_id).await;
-        let download_id = match added {
-            Ok(id) => {
-                self.record_success(stored.row.id).await;
-                id
+        if release.protocol == Protocol::Torrent
+            && let (Some(indexer_id), Some(through)) = (release.indexer_id, self.indexer_fetch())
+        {
+            release.seed = seed_goals(&*through, indexer_id, release.season_pack).await;
+        }
+        let row = match self.join_download(&stored, &*client, &release, &target).await? {
+            Some(row) => row,
+            None => {
+                let request = AddRequest {
+                    payload: Payload::Magnet { uri: String::new(), hash: String::new() },
+                    release: &release,
+                    media_type: target.media_type.as_deref(),
+                    recent: target.recent,
+                };
+                let download_id = match self.send(&*client, request, target.title_id).await {
+                    Ok(id) => {
+                        self.record_success(stored.row.id).await;
+                        id
+                    }
+                    Err(error) => {
+                        self.record_failure(stored.row.id, &error).await;
+                        return Err(error);
+                    }
+                };
+                let row = self.store_grab(&stored, &release, &target, &download_id).await?;
+                let _book = self.inner.book.lock().await;
+                self.follow(&stored, &row, release.size).await;
+                row
             }
-            Err(error) => {
-                self.record_failure(stored.row.id, &error).await;
-                return Err(error);
-            }
         };
+        tracing::info!(release = %release.title, client = %stored.row.name, "grabbed a release");
+        self.refresh_soon();
+        let result = GrabResult {
+            id: row.id,
+            download_client_id: stored.row.id,
+            download_client: stored.row.name.clone(),
+            download_id: row.download_id.unwrap_or_default(),
+        };
+        self.inner.events.publish("grab", Action::Created, Some(row.id), &result);
+        self.inner.events.publish("queue", Action::Sync, None, &serde_json::Value::Null);
+        Ok(result)
+    }
+
+    /// Records the grab of a Usenet release with the download another version of the title has of
+    /// it, when its client is still at that one. A client has a torrent only once, but it takes
+    /// an NZB as often as it is sent, and would download the same files again.
+    async fn join_download(
+        &self,
+        stored: &Stored,
+        client: &dyn DownloadClient,
+        release: &Release,
+        target: &GrabTarget,
+    ) -> Result<Option<grab::Model>> {
+        if release.protocol != Protocol::Usenet {
+            return Ok(None);
+        }
+        let Some(download_id) = self.download_for_another(stored, release, target).await else {
+            return Ok(None);
+        };
+        let under_way = client.items().await.unwrap_or_default().into_iter().any(|item| {
+            item.download_id.eq_ignore_ascii_case(&download_id)
+                && !matches!(item.status, ItemStatus::Completed | ItemStatus::Failed)
+                && !item.is_encrypted
+        });
+        let _book = self.inner.book.lock().await;
+        // It may have been finished and imported while the client was asked.
+        if !under_way
+            || self.download_for_another(stored, release, target).await.as_ref() != Some(&download_id)
+        {
+            return Ok(None);
+        }
+        let row = self.store_grab(stored, release, target, &download_id).await?;
+        self.follow(stored, &row, release.size).await;
+        Ok(Some(row))
+    }
+
+    async fn store_grab(
+        &self,
+        stored: &Stored,
+        release: &Release,
+        target: &GrabTarget,
+        download_id: &str,
+    ) -> Result<grab::Model> {
         let now = mediarr_db::now();
         let row = grab::ActiveModel {
             client_id: Set(Some(stored.row.id)),
             client_name: Set(stored.row.name.clone()),
-            download_id: Set(Some(download_id.clone())),
+            download_id: Set(Some(download_id.to_string())),
             protocol: Set(release.protocol.as_str().into()),
             media_type: Set(target.media_type.clone()),
             title_id: Set(target.title_id),
@@ -137,7 +256,7 @@ impl Downloads {
             item_ids: Set(serde_json::json!(target.item_ids)),
             source_title: Set(release.title.clone()),
             indexer: Set(release.indexer.clone()),
-            release: Set(serde_json::to_value(&release).map_err(|e| Error::Internal(e.to_string()))?),
+            release: Set(serde_json::to_value(release).map_err(|e| Error::Internal(e.to_string()))?),
             state: Set(TrackedState::Downloading.as_str().into()),
             status: Set("ok".into()),
             status_messages: Set(serde_json::json!([])),
@@ -149,16 +268,7 @@ impl Downloads {
         }
         .insert(self.inner.db.conn())
         .await?;
-        tracing::info!(release = %release.title, client = %stored.row.name, "grabbed a release");
-        let result = GrabResult {
-            id: row.id,
-            download_client_id: stored.row.id,
-            download_client: stored.row.name.clone(),
-            download_id,
-        };
-        self.inner.events.publish("grab", Action::Created, Some(row.id), &result);
-        self.inner.events.publish("queue", Action::Sync, None, &serde_json::Value::Null);
-        Ok(result)
+        Ok(row)
     }
 
     /// Fetches what the client is to be handed, and hands it over.
@@ -194,9 +304,18 @@ impl Downloads {
                     .or_else(|| is_magnet(&release.download_url).then(|| release.download_url.clone()));
                 let file_url =
                     Some(release.download_url.clone()).filter(|u| !u.trim().is_empty() && !is_magnet(u));
-                // A magnet link first, unless the client wants the file and there is one.
+                // A magnet link first, unless the client wants the file and there is one. The
+                // indexer can be set to have its magnet links taken even then.
+                let prefer_magnet = match (release.indexer_id, self.indexer_fetch()) {
+                    (Some(indexer_id), Some(through)) => through
+                        .setting(indexer_id, "preferMagnetUrl")
+                        .await
+                        .and_then(|value| value.as_bool())
+                        .unwrap_or(false),
+                    _ => false,
+                };
                 if let Some(magnet) = &magnet_url
-                    && (!client.prefers_torrent_file() || file_url.is_none())
+                    && (prefer_magnet || !client.prefers_torrent_file() || file_url.is_none())
                 {
                     match self.add_magnet(client, &mut request, magnet, title_id).await {
                         Err(Error::Unsupported(why)) if file_url.is_some() => {
@@ -234,7 +353,7 @@ impl Downloads {
                         self.check_hash(release, &hash, title_id).await?;
                         let file_name = format!("{}.torrent", crate::paths::clean_file_name(&release.title));
                         request.payload = Payload::TorrentFile { file_name, bytes, hash };
-                        client.add(&request).await
+                        add_torrent(client, &request).await
                     }
                 }
             }
@@ -251,7 +370,7 @@ impl Downloads {
         let magnet = torrent::magnet(link)?;
         self.check_hash(request.release, &magnet.hash, title_id).await?;
         request.payload = Payload::Magnet { uri: link.trim().to_string(), hash: magnet.hash };
-        client.add(request).await
+        add_torrent(client, request).await
     }
 
     /// Refuses a torrent whose hash differs from what the indexer said, or that is blocked.
@@ -280,7 +399,7 @@ impl Downloads {
     /// Fetches a release's file from its indexer.
     async fn fetch(&self, release: &Release, url: &str) -> Result<Fetched> {
         if let (Some(indexer_id), Some(through)) = (release.indexer_id, self.indexer_fetch()) {
-            let fetched = through.fetch(indexer_id, url).await.map_err(|e| {
+            let fetched = through.fetch_release(indexer_id, url, &release.title).await.map_err(|e| {
                 Error::ReleaseUnavailable(format!("the file of {} could not be fetched: {e}", release.title))
             })?;
             if let Fetched::File(bytes) = &fetched {
@@ -370,6 +489,16 @@ pub enum Fetched {
 #[async_trait::async_trait]
 pub trait IndexerFetch: Send + Sync + 'static {
     async fn fetch(&self, indexer_id: i64, link: &str) -> std::result::Result<Fetched, String>;
+
+    /// [`Self::fetch`] of a release with this title, for the indexer's history.
+    async fn fetch_release(
+        &self,
+        indexer_id: i64,
+        link: &str,
+        _title: &str,
+    ) -> std::result::Result<Fetched, String> {
+        self.fetch(indexer_id, link).await
+    }
 
     /// The value of one of the indexer's settings, when the indexer and the setting exist.
     async fn setting(&self, _indexer_id: i64, _name: &str) -> Option<serde_json::Value> {

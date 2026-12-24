@@ -27,15 +27,7 @@ pub async fn delete_output(context: &Context, item: &ClientItem) -> Result<()> {
         tracing::warn!(client = %context.name(), path = %output, "the files of a download are not on this machine; they were left in place");
         return Ok(());
     }
-    let path = Path::new(output);
-    match context.fs.metadata(path).await {
-        Ok(meta) if meta.is_dir() => context.fs.remove_dir_all(path).await?,
-        Ok(_) => context.fs.remove_file(path).await?,
-        Err(_) => {
-            tracing::debug!(client = %context.name(), path = %output, "the files of a download are already gone");
-        }
-    }
-    Ok(())
+    super::folder::delete_path(context, Path::new(output)).await
 }
 
 /// Seed goals by info hash, for clients that cannot keep them on the torrent.

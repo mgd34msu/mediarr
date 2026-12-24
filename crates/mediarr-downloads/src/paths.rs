@@ -120,6 +120,12 @@ fn below<'a>(parent: &str, child: &'a str) -> Option<Vec<&'a str>> {
     Some(parts(child).into_iter().skip(parts(parent).len()).collect())
 }
 
+/// Whether `name` names one thing inside a folder. Joined to a folder, anything else gives the
+/// folder itself or a place outside it, which must never be taken for a download.
+pub fn is_name(name: &str) -> bool {
+    !matches!(name.trim(), "" | "." | "..") && !name.contains(['/', '\\'])
+}
+
 /// The last part of a path.
 pub fn file_name(path: &str) -> &str {
     parts(path).last().copied().unwrap_or("")
@@ -171,18 +177,31 @@ impl Remap {
         &self.mappings
     }
 
+    /// The mapping of `host` whose folder (the one `side` picks) lies closest to `path`, and
+    /// what is left of the path below it. Of two for one folder, the one added first.
+    fn closest<'a>(
+        &self,
+        host: &str,
+        path: &'a str,
+        side: fn(&RemotePathMapping) -> &str,
+    ) -> Option<(&RemotePathMapping, Vec<&'a str>)> {
+        self.mappings
+            .iter()
+            .filter(|m| m.host.eq_ignore_ascii_case(host.trim()))
+            .filter_map(|m| Some((m, below(side(m), path)?)))
+            .min_by_key(|(_, rest)| rest.len())
+    }
+
     /// The path on this machine of `remote`, a path on the client `host`. A path no mapping
     /// covers is given back cleaned.
     pub fn to_local(&self, host: &str, remote: &str) -> String {
         if remote.trim().is_empty() {
             return String::new();
         }
-        for mapping in self.mappings.iter().filter(|m| m.host.eq_ignore_ascii_case(host.trim())) {
-            if let Some(rest) = below(&mapping.remote_path, remote) {
-                return join(&mapping.local_path, &rest.join("/"));
-            }
+        match self.closest(host, remote, |m| &m.remote_path) {
+            Some((mapping, rest)) => join(&mapping.local_path, &rest.join("/")),
+            None => clean(remote),
         }
-        clean(remote)
     }
 
     /// The path on the client `host` of `local`, a path on this machine.
@@ -190,12 +209,10 @@ impl Remap {
         if local.trim().is_empty() {
             return String::new();
         }
-        for mapping in self.mappings.iter().filter(|m| m.host.eq_ignore_ascii_case(host.trim())) {
-            if let Some(rest) = below(&mapping.local_path, local) {
-                return join(&mapping.remote_path, &rest.join("/"));
-            }
+        match self.closest(host, local, |m| &m.local_path) {
+            Some((mapping, rest)) => join(&mapping.remote_path, &rest.join("/")),
+            None => clean(local),
         }
-        clean(local)
     }
 
     /// Whether some mapping covers `remote` on `host`.

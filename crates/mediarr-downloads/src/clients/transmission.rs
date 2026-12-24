@@ -411,6 +411,35 @@ impl Transmission {
             .collect()
     }
 
+    /// Whether a torrent can belong to a scope without a category: it lies in the scope's own
+    /// folder, or the scope has none and uses the client's.
+    fn without_category(&self, torrent: &Torrent, dirs: &[(String, String)]) -> bool {
+        self.settings.category.iter().filter(|(_, category)| category.is_empty()).any(|(scope, _)| {
+            dirs.iter()
+                .find(|(s, _)| s == scope)
+                .is_none_or(|(_, dir)| paths::contains(dir, &torrent.download_dir))
+        })
+    }
+
+    /// The scope a torrent of `category` belongs to, going by its folder. Several media types
+    /// can share a category and keep folders of their own; one without a folder takes any.
+    /// None when the torrent lies in none of them.
+    fn scope_in_folder(&self, category: &str, torrent: &Torrent, dirs: &[(String, String)]) -> Option<&str> {
+        self.settings
+            .category
+            .iter()
+            .filter(|(_, value)| value.eq_ignore_ascii_case(category))
+            .filter_map(|(scope, _)| match dirs.iter().find(|(s, _)| s == scope) {
+                Some((_, dir)) => {
+                    paths::contains(dir, &torrent.download_dir).then_some((dir.len(), scope.as_str()))
+                }
+                None => Some((0, scope.as_str())),
+            })
+            // The folder closest to the torrent, when one lies in another.
+            .min_by_key(|(length, _)| std::cmp::Reverse(*length))
+            .map(|(_, scope)| scope)
+    }
+
     /// Whether a torrent is Mediarr's, and if so the category it is filed under.
     fn owner(&self, torrent: &Torrent, labels: bool, dirs: &[(String, String)]) -> Option<Option<String>> {
         let categories = self.settings.category.set_values();
@@ -423,19 +452,20 @@ impl Transmission {
             } else {
                 categories.iter().find(|c| torrent.labels.iter().any(|l| l.eq_ignore_ascii_case(c))).copied()
             };
-            let category = found?;
-            matched_scope = self.settings.category.scope_of(category).map(str::to_string);
-            if let Some(scope) = &matched_scope
-                && let Some((_, dir)) = dirs.iter().find(|(s, _)| s == scope)
-                && !paths::contains(dir, &torrent.download_dir)
-            {
-                return None;
-            }
+            let Some(category) = found else {
+                return (torrent.labels.is_empty() && self.without_category(torrent, dirs)).then_some(None);
+            };
+            self.scope_in_folder(category, torrent, dirs)?;
             return Some(Some(category.to_string()));
         }
         if !dirs.is_empty() {
-            let (scope, _) = dirs.iter().find(|(_, dir)| paths::contains(dir, &torrent.download_dir))?;
-            matched_scope = Some(scope.clone());
+            matched_scope = dirs
+                .iter()
+                .find(|(_, dir)| paths::contains(dir, &torrent.download_dir))
+                .map(|(scope, _)| scope.clone());
+            if matched_scope.is_none() && !self.without_category(torrent, dirs) {
+                return None;
+            }
         }
         Some(
             matched_scope
@@ -445,12 +475,13 @@ impl Transmission {
     }
 
     fn output_path(&self, torrent: &Torrent) -> Option<String> {
-        if torrent.download_dir.trim().is_empty() {
+        let name = torrent.name.replace(':', "_");
+        if torrent.download_dir.trim().is_empty() || !paths::is_name(&name) {
             return None;
         }
         let local = self.context.remap.to_local(&self.settings.host, &torrent.download_dir);
         match self.flavor {
-            Flavor::Transmission => Some(paths::join(&local, &torrent.name.replace(':', "_"))),
+            Flavor::Transmission => Some(paths::join(&local, &name)),
             // Vuze puts a torrent of several files in a folder of its own and names that
             // folder as the download folder; a single file lies in the download folder.
             Flavor::Vuze => {
@@ -531,10 +562,11 @@ impl DownloadClient for Transmission {
                 return Err(Error::Unsupported(format!("{} does not download from usenet", self.name())));
             }
         };
-        let lower = hash.to_lowercase();
+        // Vuze compares ids letter by letter and writes hashes in capitals.
+        let id = self.id_of(&hash.to_uppercase());
         let seed = request.seed();
         if seed.is_set() {
-            let mut arguments = json!({ "ids": [lower] });
+            let mut arguments = json!({ "ids": [id] });
             if let Some(ratio) = seed.ratio {
                 arguments["seedRatioLimit"] = json!(ratio);
                 arguments["seedRatioMode"] = json!(1);
@@ -546,7 +578,7 @@ impl DownloadClient for Transmission {
             self.call("torrent-set", Some(arguments), Some("setting seed limits")).await?;
         }
         if priority_for(&self.settings.recent_priority, &self.settings.older_priority, request) == "first" {
-            self.call("queue-move-top", Some(json!({ "ids": [lower] })), Some("moving a torrent to the top"))
+            self.call("queue-move-top", Some(json!({ "ids": [id] })), Some("moving a torrent to the top"))
                 .await?;
         }
         Ok(hash.to_uppercase())
@@ -579,9 +611,10 @@ impl DownloadClient for Transmission {
             item.peers = torrent.peers_getting_from_us;
             item.fetching_metadata = torrent.metadata_percent_complete.is_some_and(|m| m < 1.0);
             if torrent.eta >= 0 {
-                // Some versions give milliseconds; anything beyond a year cannot be seconds.
+                // Some versions give milliseconds. As seconds, a number this large would be
+                // more than three thousand years.
                 item.remaining_time =
-                    Some(if torrent.eta > 365 * 24 * 3600 { torrent.eta / 1000 } else { torrent.eta });
+                    Some(if torrent.eta > 100_000_000_000 { torrent.eta / 1000 } else { torrent.eta });
             }
             item.status = if !torrent.error_string.trim().is_empty() {
                 item.message =
@@ -648,12 +681,16 @@ impl DownloadClient for Transmission {
                 self.name()
             )));
         }
-        let scope =
-            item.category.as_deref().and_then(|c| self.settings.category.scope_of(c)).map(str::to_string);
-        let Some(scope) = scope else { return Ok(()) };
-        let imported = self.settings.imported_category.text(Some(&scope));
-        let category = self.settings.category.text(Some(&scope));
-        if imported.is_empty() || imported == category {
+        let Some(category) = item.category.as_deref() else { return Ok(()) };
+        let Some(first) = self.settings.category.scope_of(category) else { return Ok(()) };
+        // Media types that share a category can have different ones to move to.
+        let none_to_move = self
+            .settings
+            .category
+            .iter()
+            .filter(|(_, value)| value.eq_ignore_ascii_case(category))
+            .all(|(scope, _)| self.settings.imported_category.text(Some(scope)).is_empty());
+        if none_to_move {
             return Ok(());
         }
         let hash = item.download_id.to_lowercase();
@@ -661,6 +698,13 @@ impl DownloadClient for Transmission {
             tracing::warn!(client = %self.context.name(), %hash, "the torrent to mark as imported was not found");
             return Ok(());
         };
+        let dirs = self.download_dirs(true, "");
+        let scope = self.scope_in_folder(category, &torrent, &dirs).unwrap_or(first);
+        let imported = self.settings.imported_category.text(Some(scope));
+        let category = self.settings.category.text(Some(scope));
+        if imported.is_empty() || imported == category {
+            return Ok(());
+        }
         let mut labels: Vec<String> = torrent
             .labels
             .into_iter()

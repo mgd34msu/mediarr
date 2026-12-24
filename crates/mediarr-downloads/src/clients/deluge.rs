@@ -358,6 +358,9 @@ impl Deluge {
                 out.push((Some(category.to_string()), torrent));
             }
         }
+        if self.settings.category.any_blank() {
+            out.extend(self.torrents_with(json!({ "label": "" })).await?.into_iter().map(|t| (None, t)));
+        }
         Ok(out)
     }
 
@@ -381,10 +384,18 @@ impl Deluge {
 impl DownloadClient for Deluge {
     async fn add(&self, request: &AddRequest<'_>) -> Result<String> {
         let options = self.add_options(request);
-        let added = match &request.payload {
-            Payload::Magnet { uri, .. } => {
-                self.call("core.add_torrent_magnet", json!([uri, options]), Some("adding a torrent")).await?
+        // What Deluge says against one torrent is not held against Deluge itself.
+        let one_release = |error| match error {
+            Error::Client { client, message } if message.contains("already in session") => {
+                Error::ReleaseRejected(format!("{client}: {message}"))
             }
+            other => other,
+        };
+        let added = match &request.payload {
+            Payload::Magnet { uri, .. } => self
+                .call("core.add_torrent_magnet", json!([uri, options]), Some("adding a torrent"))
+                .await
+                .map_err(one_release)?,
             Payload::TorrentFile { file_name, bytes, .. } => {
                 use base64::Engine;
                 let dump = base64::engine::general_purpose::STANDARD.encode(bytes);
@@ -393,15 +404,17 @@ impl DownloadClient for Deluge {
                     json!([file_name, dump, options]),
                     Some("adding a torrent"),
                 )
-                .await?
+                .await
+                .map_err(one_release)?
             }
             Payload::Nzb { .. } => {
                 return Err(Error::Unsupported("Deluge does not download from usenet".into()));
             }
         };
         let Some(hash) = added.as_str().filter(|h| !h.trim().is_empty()).map(str::to_string) else {
-            return Err(self.context.connection.error(format!(
-                "did not add the torrent {} (it may be in Deluge already)",
+            return Err(Error::ReleaseRejected(format!(
+                "{} did not add the torrent {} (it may be in Deluge already)",
+                self.context.name(),
                 request.release.title
             )));
         };

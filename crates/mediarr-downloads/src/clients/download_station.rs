@@ -232,6 +232,8 @@ enum TaskStatus {
     Extracting,
     Error,
     CaptchaNeeded,
+    /// A state that is not known here: the station is doing something with the task.
+    Working,
 }
 
 impl TaskStatus {
@@ -249,27 +251,63 @@ impl TaskStatus {
             "extracting" => TaskStatus::Extracting,
             "error" => TaskStatus::Error,
             "captcha_needed" => TaskStatus::CaptchaNeeded,
-            _ => TaskStatus::Unknown,
+            "" | "unknown" => TaskStatus::Unknown,
+            _ => TaskStatus::Working,
         }
     }
 
-    /// Version 2 numbers the states in the same order.
+    /// Version 2 numbers the states, as Download Station's own web page does. That is not the
+    /// order of the names of version 1.
     fn from_number(number: i64) -> Self {
         match number {
+            0 => TaskStatus::Unknown,
             1 => TaskStatus::Waiting,
             2 => TaskStatus::Downloading,
             3 => TaskStatus::Paused,
-            4 => TaskStatus::Finishing,
+            // 13 and 14: downloaded, and being repaired or moved.
+            4 | 13 | 14 => TaskStatus::Finishing,
             5 => TaskStatus::Finished,
             6 => TaskStatus::HashChecking,
-            7 => TaskStatus::Seeding,
-            8 => TaskStatus::FilehostingWaiting,
-            9 => TaskStatus::Extracting,
-            10 => TaskStatus::Error,
-            11 => TaskStatus::CaptchaNeeded,
-            _ => TaskStatus::Unknown,
+            // 7: done, and about to be seeded.
+            7 | 8 => TaskStatus::Seeding,
+            9 => TaskStatus::FilehostingWaiting,
+            10 => TaskStatus::Extracting,
+            15 => TaskStatus::CaptchaNeeded,
+            101.. => TaskStatus::Error,
+            // 11 and 12, the preparation of a task, are among these.
+            _ => TaskStatus::Working,
         }
     }
+}
+
+/// What an error state of version 2 says.
+fn error_state(number: i64) -> Option<&'static str> {
+    Some(match number {
+        102 => "The link is broken",
+        103 => "The destination does not exist",
+        104 => "The destination may not be written to",
+        105 | 122 => "The disk is full",
+        106 | 121 => "The quota is reached",
+        107 => "The connection timed out",
+        108..=110 => "The files are larger than the file system allows",
+        111 | 112 => "A file name is too long",
+        113 => "The torrent is there already",
+        114 => "The file does not exist",
+        115 | 124 => "The site asks for an account",
+        116 | 117 => "This kind of download is not supported",
+        118 => "The files could not be extracted",
+        119 => "The files could not be extracted: wrong password",
+        120 => "The files could not be extracted: the archive is damaged",
+        123 => "The torrent is not valid",
+        125 => "The site asks to try again later",
+        126 => "The files are encrypted",
+        129 => "The files could not be extracted: the folder does not exist",
+        130 => "Articles of the NZB are missing",
+        132 => "The destination has a file of this name already",
+        133 => "The files could not be repaired",
+        134 => "The account or password is not valid",
+        _ => return None,
+    })
 }
 
 /// A task as both versions of the API describe it.
@@ -333,6 +371,10 @@ fn parse_task(value: &Value) -> Option<Task> {
         Some(Value::String(s)) => TaskStatus::from_name(s),
         _ => TaskStatus::Unknown,
     };
+    let mut status_extra = map_of(value.get("status_extra"));
+    if let Some(reason) = value.get("status").and_then(Value::as_i64).and_then(error_state) {
+        status_extra.entry("error_detail".into()).or_insert_with(|| reason.into());
+    }
     let additional = value.get("additional");
     Some(Task {
         id: text_of(value.get("id")?)?,
@@ -340,7 +382,7 @@ fn parse_task(value: &Value) -> Option<Task> {
         size: value.get("size").and_then(|v| v.as_i64().or_else(|| v.as_str()?.parse().ok())).unwrap_or(0),
         kind: value.get("type").and_then(text_of).unwrap_or_default(),
         status,
-        status_extra: map_of(value.get("status_extra")),
+        status_extra,
         detail: map_of(additional.and_then(|a| a.get("detail"))),
         transfer: map_of(additional.and_then(|a| a.get("transfer"))),
     })
@@ -790,9 +832,12 @@ impl DownloadStation {
 
     fn message(task: &Task) -> Option<String> {
         match task.status {
-            TaskStatus::Extracting => {
-                task.status_extra.get("unzip_progress").map(|p| format!("Extracting: {}%", p.trim()))
-            }
+            // Version 1 and version 2 have a name each for how far it is.
+            TaskStatus::Extracting => task
+                .status_extra
+                .get("unzip_progress")
+                .or_else(|| task.status_extra.get("extract_progress"))
+                .map(|p| format!("Extracting: {}%", p.trim())),
             TaskStatus::Error => task.status_extra.get("error_detail").cloned(),
             _ => None,
         }
@@ -814,12 +859,16 @@ impl DownloadStation {
             | TaskStatus::Finishing
             | TaskStatus::HashChecking
             | TaskStatus::Extracting
-            | TaskStatus::CaptchaNeeded => ItemStatus::Downloading,
+            | TaskStatus::CaptchaNeeded
+            | TaskStatus::Working => ItemStatus::Downloading,
         }
     }
 
     /// Where a finished task's files are, as a path on this machine.
     async fn output_path(&self, task: &Task) -> Result<Option<String>> {
+        if !paths::is_name(&task.title) {
+            return Ok(None);
+        }
         let full = self.full_path(&task.destination()).await?;
         let folder = self.context.remap.to_local(self.host(), &full);
         Ok(Some(paths::join(&folder, &task.title)))
@@ -1043,13 +1092,7 @@ impl DownloadClient for DownloadStation {
         })?;
         if delete_data && let Some(path) = &item.output_path {
             self.context.connection.may_change("deleting downloaded files")?;
-            let fs = &self.context.fs;
-            let target = std::path::Path::new(path);
-            match fs.metadata(target).await {
-                Ok(meta) if meta.is_dir() => fs.remove_dir_all(target).await?,
-                Ok(_) => fs.remove_file(target).await?,
-                Err(_) => tracing::debug!(%path, "the downloaded files are not there to delete"),
-            }
+            super::folder::delete_path(&self.context, std::path::Path::new(path)).await?;
         }
         self.delete_task(id).await
     }

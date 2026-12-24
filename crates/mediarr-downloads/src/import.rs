@@ -6,14 +6,16 @@
 //! [`crate::Downloads::set_importer`]). Every other media type gets [`FolderImporter`]: the
 //! media files of the download are put into the folder of the version the release was
 //! grabbed for, keeping the layout they had below the download's own folder. Torrents are
-//! hard linked where they can be (so that they keep seeding without taking space twice) and
-//! copied where they cannot; usenet downloads, which nothing needs any more, are moved.
+//! hard linked where they can be (so that they keep seeding without taking space twice) when
+//! the media management settings say so, and copied otherwise; usenet downloads, which
+//! nothing needs any more, are moved.
 //!
 //! Every change goes through the filesystem gate: in safe mode nothing is imported, and the
 //! download waits in the queue with the reason.
 
 use std::path::{Path, PathBuf};
 
+use mediarr_core::media_settings::MediaManagementSettings;
 use mediarr_core::settings::SettingsStore;
 use mediarr_db::Db;
 use mediarr_db::sea_orm::EntityTrait;
@@ -21,7 +23,6 @@ use mediarr_fs::Fs;
 
 use crate::model::{Protocol, Release};
 use crate::paths;
-use crate::settings::DownloadHandling;
 
 /// What an import is asked to do.
 #[derive(Debug, Clone)]
@@ -73,10 +74,33 @@ impl ImportOutcome {
     }
 }
 
+/// What a download is of in the library.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Identified {
+    pub title_id: i64,
+    /// The version that is to get it.
+    pub version_id: i64,
+    /// The items it holds: episodes, tracks.
+    pub item_ids: Vec<i64>,
+}
+
 /// The import of one media type.
 #[async_trait::async_trait]
 pub trait Importer: Send + Sync + 'static {
     async fn import(&self, job: &ImportJob) -> ImportOutcome;
+
+    /// What a finished download that was not grabbed here is, going by the name its client
+    /// shows and what lies at `output_path`; the reason when that cannot be said for certain,
+    /// for example when two versions of a title could take it. `None` from an importer that
+    /// does not tell, so that such a download waits for a person.
+    async fn identify(
+        &self,
+        _media_type: &str,
+        _name: &str,
+        _output_path: &str,
+    ) -> Option<std::result::Result<Identified, String>> {
+        None
+    }
 }
 
 /// Extensions of the files that are imported: video, audio, and the subtitles beside them.
@@ -121,8 +145,9 @@ impl FolderImporter {
         Self { db, fs, settings }
     }
 
+    /// The one setting for hard links, which the imports of every media type follow.
     fn use_hardlinks(&self) -> bool {
-        self.settings.get::<DownloadHandling>().use_hardlinks
+        self.settings.get::<MediaManagementSettings>().copy_using_hardlinks
     }
 
     /// Every file below `root` (or `root` itself), with its path below `root`.
@@ -132,30 +157,47 @@ impl FolderImporter {
             let name = root.file_name().map(PathBuf::from).unwrap_or_default();
             return Ok(vec![(root.to_path_buf(), name)]);
         }
-        let mut out = Vec::new();
-        let mut pending = vec![root.to_path_buf()];
-        while let Some(dir) = pending.pop() {
-            for entry in self.fs.read_dir(&dir).await.map_err(std::io::Error::other)? {
-                if entry.is_symlink {
-                    continue;
-                }
-                if entry.is_dir {
-                    pending.push(entry.path);
-                } else if entry.is_file {
-                    let relative = entry.path.strip_prefix(root).map(Path::to_path_buf).unwrap_or_default();
-                    out.push((entry.path, relative));
-                }
-            }
+        let found = self.fs.files_below(root, |_| true).await.map_err(std::io::Error::other)?;
+        let (mut out, mut own) = (Vec::new(), Vec::new());
+        for path in found.files {
+            let relative = path.strip_prefix(root).map(Path::to_path_buf).unwrap_or_default();
+            let list = if self.is_link(&path).await { &mut out } else { &mut own };
+            list.push((path, relative));
         }
-        out.sort();
+        // Links come first: the file one leads to is gone from the download once it was moved.
+        out.append(&mut own);
         Ok(out)
     }
 
-    async fn transfer(&self, from: &Path, to: &Path, job: &ImportJob) -> Result<(), String> {
-        if let Some(parent) = to.parent() {
-            self.fs.create_dir_all(parent).await.map_err(|e| e.to_string())?;
+    async fn is_link(&self, path: &Path) -> bool {
+        self.fs.symlink_metadata(path).await.is_ok_and(|meta| meta.is_symlink())
+    }
+
+    /// Brings one file of the download at `root` into the library.
+    async fn transfer(&self, from: &Path, to: &Path, root: &Path, job: &ImportJob) -> Result<(), String> {
+        let folder = to.parent().unwrap_or(to);
+        self.fs.create_dir_all(folder).await.map_err(|e| e.to_string())?;
+        // A client says when it is done with the files, which for a torrent is when it is done
+        // seeding.
+        let mut stays = !job.can_move_files;
+        let is_link = self.is_link(from).await;
+        let download = if from == root { root.parent().unwrap_or(root) } else { root };
+        let real = self.fs.real_path(from).await;
+        let inside = real.starts_with(self.fs.real_path(download).await);
+        if is_link && !inside {
+            // The download only says where the file is, so the library gets the same link.
+            self.fs.copy_link(from, to, download, folder).await.map_err(|e| e.to_string())?;
+            if !stays {
+                self.fs.remove_file(from).await.map_err(|e| e.to_string())?;
+            }
+            return Ok(());
         }
-        if job.protocol == Protocol::Torrent || !job.can_move_files {
+        // What lies elsewhere is not the download's to give away, which is everything when the
+        // download is itself a link to a folder. A file with a link to it in the download is
+        // imported under its own name as well.
+        stays |= is_link || !inside || (from != root && self.is_link(root).await);
+        let from = if is_link { real.as_path() } else { from };
+        if stays {
             if job.protocol == Protocol::Torrent && self.use_hardlinks() {
                 match self.fs.hard_link(from, to).await {
                     Ok(()) => return Ok(()),
@@ -169,12 +211,17 @@ impl FolderImporter {
         }
         match self.fs.rename(from, to).await {
             Ok(()) => Ok(()),
-            Err(error) if error.is_safe_mode() => Err(error.to_string()),
-            Err(_) => {
+            Err(error) if error.io_kind() == Some(std::io::ErrorKind::CrossesDevices) => {
                 // Another file system: copy, then take the original away.
                 self.fs.copy(from, to).await.map_err(|e| e.to_string())?;
-                self.fs.remove_file(from).await.map_err(|e| e.to_string())
+                let Err(error) = self.fs.remove_file(from).await else { return Ok(()) };
+                // The file must not end up in both places: the copy is taken back.
+                if let Err(second) = self.fs.remove_file(to).await {
+                    tracing::warn!(error = %second, path = %to.display(), "a copy could not be taken back");
+                }
+                Err(error.to_string())
             }
+            Err(error) => Err(error.to_string()),
         }
     }
 }
@@ -242,7 +289,7 @@ impl Importer for FolderImporter {
                 });
                 continue;
             }
-            match self.transfer(&path, &destination, job).await {
+            match self.transfer(&path, &destination, &root, job).await {
                 Ok(()) => files.push(ImportedFile {
                     path: shown,
                     destination: Some(destination.display().to_string()),

@@ -266,11 +266,15 @@ impl Sabnzbd {
         Ok(out)
     }
 
-    fn in_category(item_category: &str, wanted: &[&str]) -> bool {
-        if wanted.is_empty() {
-            return true;
-        }
-        wanted.iter().any(|c| c.eq_ignore_ascii_case(item_category))
+    /// Whether a download is filed where one of Mediarr's can be. What is sent without a
+    /// category gets SABnzbd's default one, which the queue and the history name differently.
+    fn takes(&self, category: &str) -> bool {
+        let categories = &self.settings.category;
+        let wanted = categories.set_values();
+        wanted.is_empty()
+            || wanted.iter().any(|c| c.eq_ignore_ascii_case(category))
+            || (categories.any_blank()
+                && ["", "*", "None", "Default"].iter().any(|name| name.eq_ignore_ascii_case(category)))
     }
 
     async fn queue(&self) -> Result<Vec<ClientItem>> {
@@ -311,10 +315,38 @@ impl Sabnzbd {
         Ok(out)
     }
 
+    /// The newest finished downloads of each category. They are asked for one category at a
+    /// time, or the limit would be used up by what others finish in SABnzbd.
     async fn history(&self) -> Result<Vec<ClientItem>> {
+        let categories = &self.settings.category;
+        let mut asked: Vec<Option<String>> = Vec::new();
+        for category in categories.set_values() {
+            // SABnzbd compares letter by letter, and keeps its categories in small letters.
+            asked.push(Some(category.to_lowercase()));
+        }
+        if asked.is_empty() {
+            asked.push(None);
+        } else if categories.any_blank() {
+            asked.push(Some("*".into()));
+        }
+        let mut out: Vec<ClientItem> = Vec::new();
+        for category in asked {
+            for item in self.history_of(category.as_deref()).await? {
+                if !out.iter().any(|known| known.download_id == item.download_id) {
+                    out.push(item);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    async fn history_of(&self, category: Option<&str>) -> Result<Vec<ClientItem>> {
         let limit = self.context.handling.download_client_history_limit.to_string();
-        let value =
-            self.json(self.request("history")?.query(&[("start", "0"), ("limit", limit.as_str())])).await?;
+        let mut request = self.request("history")?.query(&[("start", "0"), ("limit", limit.as_str())]);
+        if let Some(category) = category {
+            request = request.query(&[("category", category)]);
+        }
+        let value = self.json(request).await?;
         let mut out = Vec::new();
         if let Value::Array(slots) = &value["history"]["slots"] {
             for slot in slots {
@@ -428,7 +460,20 @@ impl DownloadClient for Sabnzbd {
             http.query(&[("apikey", &self.settings.api_key)])
         };
         let http = Multipart::new().file("name", file_name, "application/x-nzb", bytes).attach(http)?;
-        let body = self.call(http, Some("adding an NZB")).await?;
+        let body = match self.call(http, Some("adding an NZB")).await {
+            Ok(body) => body,
+            // SABnzbd can take the NZB and answer too late: then its queue has the job.
+            Err(error @ Error::Unreachable { .. }) => {
+                let name = file_name.strip_suffix(".nzb").unwrap_or(file_name);
+                let queue = self.queue().await.unwrap_or_default();
+                return queue
+                    .into_iter()
+                    .find(|job| job.title == name)
+                    .map(|job| job.download_id)
+                    .ok_or(error);
+            }
+            Err(error) => return Err(error),
+        };
         let ids = serde_json::from_str::<Value>(&body).ok().map(|v| list(&v["nzo_ids"])).unwrap_or_default();
         ids.into_iter()
             .next()
@@ -436,16 +481,9 @@ impl DownloadClient for Sabnzbd {
     }
 
     async fn items(&self) -> Result<Vec<ClientItem>> {
-        let wanted = self.settings.category.set_values();
         let mut all = self.queue().await?;
         all.extend(self.history().await?);
-        Ok(all
-            .into_iter()
-            .filter(|item| {
-                let category = item.category.as_deref().unwrap_or("");
-                Self::in_category(category, &wanted) || (category == "*" && wanted.is_empty())
-            })
-            .collect())
+        Ok(all.into_iter().filter(|item| self.takes(item.category.as_deref().unwrap_or(""))).collect())
     }
 
     async fn remove(&self, item: &ClientItem, delete_data: bool) -> Result<()> {
@@ -465,13 +503,7 @@ impl DownloadClient for Sabnzbd {
             && let Some(path) = &item.output_path
         {
             self.context.connection.may_change("deleting downloaded files")?;
-            let fs = &self.context.fs;
-            let target = std::path::Path::new(path);
-            match fs.metadata(target).await {
-                Ok(meta) if meta.is_dir() => fs.remove_dir_all(target).await?,
-                Ok(_) => fs.remove_file(target).await?,
-                Err(_) => tracing::debug!(%path, "the downloaded files are not there to delete"),
-            }
+            super::folder::delete_path(&self.context, std::path::Path::new(path)).await?;
         }
         let archive = if item.status == ItemStatus::Failed { "0" } else { "1" };
         let request = self.request("history")?.query(&[
@@ -493,7 +525,7 @@ impl DownloadClient for Sabnzbd {
             ..Default::default()
         };
         let mut wanted: Vec<&str> = self.settings.category.set_values();
-        if wanted.is_empty() {
+        if wanted.is_empty() || self.settings.category.any_blank() {
             wanted.push("*");
         }
         for name in wanted {

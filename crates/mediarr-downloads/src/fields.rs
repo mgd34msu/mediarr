@@ -388,6 +388,18 @@ impl PerMedia<String> {
         out.dedup();
         out
     }
+
+    /// Whether a scope has no value: what is grabbed for it carries no category, and is found
+    /// among the downloads that have none.
+    pub fn any_blank(&self) -> bool {
+        self.0.values().any(String::is_empty)
+    }
+
+    /// Whether a download its client files under `category`, empty for none, is in one of the
+    /// scopes. With no value set anywhere every download is.
+    pub fn takes(&self, category: &str) -> bool {
+        self.0.values().any(|v| v == category) || self.0.values().all(String::is_empty)
+    }
 }
 
 // ----- the fields most clients share --------------------------------------------------------

@@ -19,6 +19,7 @@ use mediarr_downloads::store::{DownloadClientInput, DownloadClientKind, Download
 use mediarr_downloads::tracking::{QueueItem, QueueRemoval, QueueSummary};
 use mediarr_downloads::{Downloads, Error};
 use mediarr_indexers::service::{Download, Indexers, ReleaseResource};
+use mediarr_releases::ReleaseKind;
 
 use super::{ApiError, ApiResult, Body, Path, Query, answers};
 
@@ -32,10 +33,10 @@ impl From<Error> for ApiError {
             Error::Conflict(_) | Error::ReleaseRejected(_) => {
                 Self { status: StatusCode::CONFLICT, code: "conflict", message: error.to_string() }
             }
-            Error::SafeMode(_) => Self {
+            Error::SafeMode(what) => Self {
                 status: StatusCode::FORBIDDEN,
                 code: "safe_mode",
-                message: format!("Safe mode is on, so this was not done: {error}"),
+                message: format!("Safe mode is on, so {what} was not done"),
             },
             Error::Unreachable { .. }
             | Error::Authentication { .. }
@@ -547,12 +548,20 @@ pub async fn grab_many_from_queue(
         answers::Invalid,
         answers::OtherSite,
         answers::NotFound,
+        answers::Conflict,
         Unavailable,
         answers::Internal
     )
 )]
 pub async fn retry(State(core): State<Core>, Path(id): Path<i64>) -> ApiResult<QueueItem> {
-    Ok(Json(downloads(&core)?.retry(id).await?))
+    let downloads = downloads(&core)?;
+    // It can import, so it goes on when the request is closed: half an import must not be
+    // left. Somebody still waits for the answer, which the new task has to be told.
+    let retried = tokio::spawn(mediarr_import::answering_a_person(async move { downloads.retry(id).await }));
+    let item = retried
+        .await
+        .map_err(|error| mediarr_core::Error::Internal(format!("the retry did not finish: {error}")))??;
+    Ok(Json(item))
 }
 
 /// Asks the clients about the downloads now instead of at the next scheduled time.
@@ -770,6 +779,9 @@ fn release_of(found: &ReleaseResource) -> Result<Release, ApiError> {
         mediarr_indexers::model::Protocol::Torrent => Protocol::Torrent,
         mediarr_indexers::model::Protocol::Usenet => Protocol::Usenet,
     };
+    let season_pack = mediarr_releases::parser::parse(ReleaseKind::Episode, &title)
+        .episode
+        .is_some_and(|episode| episode.full_season);
     let flags = release
         .indexer_flags
         .iter()
@@ -787,15 +799,14 @@ fn release_of(found: &ReleaseResource) -> Result<Release, ApiError> {
         download_client_id: None,
         size: release.size,
         published_at: release.publish_date,
-        seed: SeedConfig {
-            ratio: release.minimum_ratio,
-            seed_time: release.minimum_seed_time.map(|s| s / 60),
-        },
+        // The goals set on the indexer are filled in when it is grabbed. What the feed states is
+        // only the least the tracker asks for, and would take the place of the owner's own limits.
+        seed: SeedConfig::default(),
         download_headers: Default::default(),
         quality: None,
         languages: release.languages.clone(),
         indexer_flags: flags,
-        season_pack: false,
+        season_pack,
         source: ReleaseSource::InteractiveSearch,
     })
 }
@@ -1023,8 +1034,17 @@ pub async fn remove_many_from_queue(
     Body(ids): Body<Ids>,
 ) -> Result<StatusCode, ApiError> {
     let downloads = downloads(&core)?;
-    for id in ids.ids {
-        downloads.remove_from_queue(id, removal).await?;
-    }
+    // In a task of its own, so that a closed request does not leave the rest of them; and one
+    // that cannot be removed does not keep the others in the queue.
+    let all = tokio::spawn(async move {
+        let mut failed = Ok(());
+        for id in ids.ids {
+            let removed = downloads.remove_from_queue(id, removal).await;
+            failed = failed.and(removed);
+        }
+        failed
+    });
+    all.await
+        .map_err(|error| mediarr_core::Error::Internal(format!("the removal did not finish: {error}")))??;
     Ok(StatusCode::NO_CONTENT)
 }

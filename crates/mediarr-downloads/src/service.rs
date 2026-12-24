@@ -2,11 +2,14 @@
 //! and tested; the remote path mappings and the blocklist. Grabbing ([`crate::grab`]) and
 //! following what was grabbed ([`crate::tracking`]) are further parts of the same service.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, RwLock};
 
 use chrono::{DateTime, Utc};
+use mediarr_core::commands::CommandQueue;
 use mediarr_core::events::{Action, EventBus};
+use mediarr_core::folders::Folders;
 use mediarr_core::root_folders::RootFolders;
 use mediarr_core::settings::SettingsStore;
 use mediarr_db::Db;
@@ -77,6 +80,7 @@ pub struct Parts {
     /// For fetching releases from indexers.
     pub http: HttpClient,
     pub events: EventBus,
+    pub commands: CommandQueue,
     pub settings: SettingsStore,
     pub root_folders: RootFolders,
     /// One per media type.
@@ -88,14 +92,20 @@ struct Made {
     changed_at: DateTime<Utc>,
     mappings: Vec<RemotePathMapping>,
     handling: DownloadHandling,
+    /// A client made outside safe mode is not on the list of services safe mode lets through,
+    /// so it is of no use once safe mode is on.
+    safe_mode: bool,
     client: Arc<dyn DownloadClient>,
 }
 
 pub(crate) struct Inner {
     pub(crate) db: Db,
     pub(crate) fs: Fs,
+    /// For looking at download folders, which can be on a share that no longer answers.
+    pub(crate) folders: Folders,
     pub(crate) http: HttpClient,
     pub(crate) events: EventBus,
+    pub(crate) commands: CommandQueue,
     pub(crate) settings: SettingsStore,
     pub(crate) root_folders: RootFolders,
     /// Media types, then other grabs.
@@ -106,15 +116,28 @@ pub(crate) struct Inner {
     clients: Mutex<HashMap<i64, Made>>,
     last_used: Mutex<HashMap<Protocol, i64>>,
     pub(crate) tracker: tokio::sync::Mutex<Tracker>,
-    /// Held while the clients are being read and their downloads handled.
+    /// Held while the clients are being read, so that two checks do not run at once.
     pub(crate) refreshing: tokio::sync::Mutex<()>,
+    /// Held for the moment in which the tracked downloads and their grabs are read and written
+    /// together. A grab and a person's request wait for it, so it is never held while an
+    /// import, a search, a client or a disk is waited for.
+    pub(crate) book: tokio::sync::Mutex<()>,
+    /// The downloads that are being worked on, by client.
+    pub(crate) busy: Mutex<HashSet<(i64, String)>>,
+    /// The downloads the running check looks into, by client. Whoever changes one takes it out,
+    /// and what the check found out about it is then of no use.
+    pub(crate) checking: Mutex<HashSet<(i64, String)>>,
+    /// Told when one of them is given back.
+    pub(crate) freed: tokio::sync::Notify,
+    /// A check of the downloads is about to be asked for, some seconds after a grab.
+    pub(crate) refresh_planned: AtomicBool,
     importers: RwLock<HashMap<String, Arc<dyn Importer>>>,
     default_importer: Arc<dyn Importer>,
     redownload: RwLock<Option<Arc<dyn Redownload>>>,
     pending: RwLock<Option<Arc<dyn PendingQueue>>>,
     indexer_fetch: RwLock<Option<Arc<dyn crate::grab::IndexerFetch>>>,
     pub(crate) started_at: DateTime<Utc>,
-    pub(crate) probe: tokio::sync::Mutex<Option<(std::time::Instant, Vec<crate::health::Probe>)>>,
+    pub(crate) probe: Mutex<crate::health::ProbeRound>,
 }
 
 /// The download service. Cheap to clone.
@@ -141,9 +164,11 @@ impl Downloads {
                 mappings: Mappings::new(parts.db.clone(), parts.fs.clone()),
                 blocklist: Blocklist::new(parts.db.clone()),
                 db: parts.db,
+                folders: Folders::new(parts.fs.clone()),
                 fs: parts.fs,
                 http: parts.http,
                 events: parts.events,
+                commands: parts.commands,
                 settings: parts.settings,
                 root_folders: parts.root_folders,
                 scopes,
@@ -151,13 +176,18 @@ impl Downloads {
                 last_used: Mutex::default(),
                 tracker: tokio::sync::Mutex::default(),
                 refreshing: tokio::sync::Mutex::default(),
+                book: tokio::sync::Mutex::default(),
+                busy: Mutex::default(),
+                checking: Mutex::default(),
+                freed: tokio::sync::Notify::new(),
+                refresh_planned: AtomicBool::default(),
                 importers: RwLock::default(),
                 default_importer,
                 redownload: RwLock::default(),
                 pending: RwLock::default(),
                 indexer_fetch: RwLock::default(),
                 started_at: mediarr_db::now(),
-                probe: tokio::sync::Mutex::default(),
+                probe: Mutex::default(),
             }),
         }
     }
@@ -265,8 +295,8 @@ impl Downloads {
             .await?;
         let id = self.inner.store.create(&input, &kind, checked).await?;
         let view = self.client(id).await?;
+        self.forget_probe();
         self.inner.events.publish("downloadClient", Action::Created, Some(id), &view);
-        self.forget_probe().await;
         Ok(view)
     }
 
@@ -282,8 +312,8 @@ impl Downloads {
             clients.remove(&id);
         }
         let view = self.client(id).await?;
+        self.forget_probe();
         self.inner.events.publish("downloadClient", Action::Updated, Some(id), &view);
-        self.forget_probe().await;
         Ok(view)
     }
 
@@ -294,9 +324,9 @@ impl Downloads {
             clients.remove(&id);
         }
         self.inner.tracker.lock().await.forget_client(id);
+        self.forget_probe();
         self.inner.events.deleted("downloadClient", id);
         self.inner.events.publish("queue", Action::Sync, None, &serde_json::Value::Null);
-        self.forget_probe().await;
         Ok(())
     }
 
@@ -331,13 +361,13 @@ impl Downloads {
                 clients.remove(id);
             }
         }
+        self.forget_probe();
         let mut views = Vec::new();
         for id in &change.ids {
             let view = self.client(*id).await?;
             self.inner.events.publish("downloadClient", Action::Updated, Some(*id), &view);
             views.push(view);
         }
-        self.forget_probe().await;
         Ok(views)
     }
 
@@ -348,6 +378,7 @@ impl Downloads {
             self.inner.store.get(*id).await?;
         }
         self.inner.store.delete_many(ids).await?;
+        self.forget_probe();
         for id in ids {
             if let Ok(mut clients) = self.inner.clients.lock() {
                 clients.remove(id);
@@ -356,7 +387,6 @@ impl Downloads {
             self.inner.events.deleted("downloadClient", *id);
         }
         self.inner.events.publish("queue", Action::Sync, None, &serde_json::Value::Null);
-        self.forget_probe().await;
         Ok(())
     }
 
@@ -452,13 +482,12 @@ impl Downloads {
             implementation: kind.id.to_string(),
             protocol: kind.protocol,
             remove_completed: input.remove_completed_downloads,
-            remove_failed: input.remove_failed_downloads,
         }
     }
 
     /// Makes a working client. `cache` is the stored client's last change: a client made
-    /// from the same settings, mappings and handling settings is used again, so that it keeps
-    /// what it learned (a session, the version of the client's API).
+    /// from the same settings, mappings and handling settings, in the same mode, is used again,
+    /// so that it keeps what it learned (a session, the version of the client's API).
     async fn build(
         &self,
         definition: &Definition,
@@ -474,12 +503,15 @@ impl Downloads {
         })?;
         let remap = self.inner.mappings.remap().await?;
         let handling = self.handling();
+        // Read before the client is made: safe mode turned on in between makes it anew.
+        let safe_mode = self.safe_mode();
         if let Some(at) = cache
             && let Ok(clients) = self.inner.clients.lock()
             && let Some(made) = clients.get(&definition.id)
             && made.changed_at == at
             && made.mappings == remap.mappings()
             && made.handling == handling
+            && made.safe_mode == safe_mode
         {
             return Ok(made.client.clone());
         }
@@ -509,6 +541,7 @@ impl Downloads {
                     changed_at: at,
                     mappings: remap.mappings().to_vec(),
                     handling,
+                    safe_mode,
                     client: client.clone(),
                 },
             );
@@ -525,7 +558,6 @@ impl Downloads {
             implementation: stored.row.implementation.clone(),
             protocol: stored.protocol(),
             remove_completed: stored.row.remove_completed_downloads,
-            remove_failed: stored.row.remove_failed_downloads,
         };
         self.build(&definition, &kind, &stored.row.settings, Some(stored.row.updated_at)).await
     }
@@ -639,24 +671,24 @@ impl Downloads {
     pub async fn add_mapping(&self, input: RemotePathMappingInput) -> Result<RemotePathMapping> {
         self.inner.events.allow_change()?;
         let mapping = self.inner.mappings.add(&input).await?;
+        self.forget_probe();
         self.inner.events.publish("remotePathMapping", Action::Created, Some(mapping.id), &mapping);
-        self.forget_probe().await;
         Ok(mapping)
     }
 
     pub async fn update_mapping(&self, id: i64, input: RemotePathMappingInput) -> Result<RemotePathMapping> {
         self.inner.events.allow_change()?;
         let mapping = self.inner.mappings.update(id, &input).await?;
+        self.forget_probe();
         self.inner.events.publish("remotePathMapping", Action::Updated, Some(id), &mapping);
-        self.forget_probe().await;
         Ok(mapping)
     }
 
     pub async fn delete_mapping(&self, id: i64) -> Result<()> {
         self.inner.events.allow_change()?;
         self.inner.mappings.delete(id).await?;
+        self.forget_probe();
         self.inner.events.deleted("remotePathMapping", id);
-        self.forget_probe().await;
         Ok(())
     }
 
@@ -681,9 +713,5 @@ impl Downloads {
         let gone = self.inner.blocklist.clear().await?;
         self.inner.events.publish("blocklist", Action::Sync, None, &serde_json::Value::Null);
         Ok(gone)
-    }
-
-    pub(crate) async fn forget_probe(&self) {
-        *self.inner.probe.lock().await = None;
     }
 }

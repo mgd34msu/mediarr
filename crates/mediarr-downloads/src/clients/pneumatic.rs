@@ -84,6 +84,10 @@ impl DownloadClient for Pneumatic {
         let Payload::Nzb { bytes, .. } = &request.payload else {
             return Err(Error::Unsupported("Pneumatic takes NZBs only".into()));
         };
+        // One .strm file stands for the download, and no import can split it into episodes.
+        if request.release.season_pack {
+            return Err(Error::ReleaseRejected("Pneumatic cannot take a release of a whole season".into()));
+        }
         let title = paths::clean_file_name(&request.release.title);
         let nzb = folder::write(
             &self.context,

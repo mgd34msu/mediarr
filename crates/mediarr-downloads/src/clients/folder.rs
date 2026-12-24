@@ -5,11 +5,12 @@
 //! Every change goes through the filesystem gate, after the connection said that changes
 //! are allowed: in safe mode nothing is written or deleted.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
+use mediarr_fs::Fs;
 use sha1::{Digest, Sha1};
 
 use super::Context;
@@ -95,12 +96,17 @@ pub async fn delete_data(context: &Context, item: &ClientItem) -> Result<()> {
         return Ok(());
     };
     context.connection.may_change("deleting downloaded files")?;
+    delete_path(context, Path::new(path)).await
+}
+
+/// Deletes a file or a folder with all in it. Of a link only the link goes, never what it
+/// leads to. Nothing is done when there is nothing.
+pub(crate) async fn delete_path(context: &Context, target: &Path) -> Result<()> {
     let fs = &context.fs;
-    let target = Path::new(path);
     match fs.symlink_metadata(target).await {
         Ok(meta) if meta.is_dir() => fs.remove_dir_all(target).await?,
         Ok(_) => fs.remove_file(target).await?,
-        Err(_) => tracing::debug!(%path, "the downloaded files are not there to delete"),
+        Err(_) => tracing::debug!(path = %target.display(), "the downloaded files are not there to delete"),
     }
     Ok(())
 }
@@ -158,18 +164,23 @@ impl WatchFolder {
             return Ok(Vec::new());
         }
         let fs = &context.fs;
-        let entries = fs.read_dir(Path::new(folder)).await?;
+        // Tools that download elsewhere put links here, to files or to folders.
+        let entries = fs.read_dir_through_links(Path::new(folder)).await?;
         let working = context.handling.working_folders();
         let previous = self.seen.lock().map(|s| s.clone()).unwrap_or_default();
         let now = SystemTime::now();
         let mut next = HashMap::new();
         let mut out = Vec::new();
         for entry in entries {
-            if entry.is_symlink {
-                continue;
-            }
             let name = entry.file_name.to_string_lossy().into_owned();
             if is_special(&name) || (entry.is_file && !is_video(&name)) || (!entry.is_dir && !entry.is_file) {
+                continue;
+            }
+            // A link that leads back to the watch folder holds every other download.
+            if entry.is_symlink
+                && entry.is_dir
+                && fs.real_path(Path::new(folder)).await.starts_with(fs.real_path(&entry.path).await)
+            {
                 continue;
             }
             let id = download_id(&name);
@@ -236,30 +247,41 @@ async fn fingerprint(context: &Context, path: &Path, is_dir: bool) -> (String, i
         }
         return (hex::encode(hasher.finalize()), size);
     }
-    let mut files = Vec::new();
-    let mut pending = vec![path.to_path_buf()];
-    while let Some(dir) = pending.pop() {
-        if let Ok(meta) = fs.metadata(&dir).await {
-            note(&dir, &meta);
+    if let Ok(meta) = fs.metadata(path).await {
+        note(path, &meta);
+    }
+    for file in &files_of(fs, path).await {
+        if let Ok(meta) = fs.metadata(file).await {
+            size += meta.len() as i64;
+            note(file, &meta);
         }
-        let Ok(entries) = fs.read_dir(&dir).await else { continue };
+    }
+    (hex::encode(hasher.finalize()), size)
+}
+
+/// Every file of a download, sorted, looking through links. A folder that cannot be read, such
+/// as one a NAS keeps for itself, is left out alone: the files beside it still say whether the
+/// download is growing.
+async fn files_of(fs: &Fs, download: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let mut waiting = vec![download.to_path_buf()];
+    let top = fs.canonicalize(download).await.unwrap_or_else(|_| download.to_path_buf());
+    let mut seen = HashSet::new();
+    while let Some(folder) = waiting.pop() {
+        let Ok(real) = fs.canonicalize(&folder).await else { continue };
+        // Each folder once, however many links lead to it, and none that the download lies in.
+        if (real != top && top.starts_with(&real)) || !seen.insert(real) {
+            continue;
+        }
+        let Ok(entries) = fs.read_dir_through_links(&folder).await else { continue };
         for entry in entries {
-            if entry.is_symlink {
-                continue;
-            }
             if entry.is_dir {
-                pending.push(entry.path);
+                waiting.push(entry.path);
             } else if entry.is_file {
                 files.push(entry.path);
             }
         }
     }
     files.sort();
-    for file in files {
-        if let Ok(meta) = fs.metadata(&file).await {
-            size += meta.len() as i64;
-            note(&file, &meta);
-        }
-    }
-    (hex::encode(hasher.finalize()), size)
+    files
 }

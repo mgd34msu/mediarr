@@ -5,6 +5,7 @@
 //! (Aria2 has no categories), metadata downloads of magnet links are left out, and Aria2
 //! cannot delete files, so a download's files are deleted here when it is removed with them.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -103,6 +104,8 @@ struct Status {
     uploaded: i64,
     speed: i64,
     files: Vec<String>,
+    /// The folder downloads are put in.
+    dir: String,
     error: Option<String>,
 }
 
@@ -135,11 +138,13 @@ impl Status {
                         .collect()
                 })
                 .unwrap_or_default(),
+            dir: text("dir"),
             error: Some(text("errorMessage")).filter(|m| !m.is_empty()),
         }
     }
 
-    /// The download's file, or the folder all its files are in.
+    /// The download's file, or the folder all its files are in. None when that folder is the
+    /// one all downloads are put in: others' files are in it too.
     fn output_path(&self) -> Option<String> {
         match self.files.as_slice() {
             [] => None,
@@ -149,7 +154,7 @@ impl Status {
                 while !many.iter().all(|f| paths::contains(&common, f)) {
                     common = paths::parent(&common)?;
                 }
-                Some(common)
+                (!paths::contains(&common, &self.dir)).then_some(common)
             }
         }
     }
@@ -191,10 +196,18 @@ impl Aria2 {
         Ok(answer.as_array().map(|items| items.iter().map(Status::read).collect()).unwrap_or_default())
     }
 
+    /// Every torrent Aria2 has, once. Aria2 keeps what became of earlier downloads beside the
+    /// running ones, so a torrent that was added again is there more than once: the running one
+    /// counts, else the one that ended last. One that was removed in Aria2 is gone.
     async fn downloads(&self) -> Result<Vec<Status>> {
         let mut all = self.list("aria2.tellActive", Vec::new()).await?;
         all.extend(self.list("aria2.tellWaiting", vec![XmlValue::Int(0), XmlValue::Int(LIST_LIMIT)]).await?);
-        all.extend(self.list("aria2.tellStopped", vec![XmlValue::Int(0), XmlValue::Int(LIST_LIMIT)]).await?);
+        let stopped =
+            self.list("aria2.tellStopped", vec![XmlValue::Int(0), XmlValue::Int(LIST_LIMIT)]).await?;
+        // Aria2 lists the one that stopped first at the start.
+        all.extend(stopped.into_iter().rev().filter(|d| d.status != "removed"));
+        let mut known = HashSet::new();
+        all.retain(|d| d.info_hash.as_ref().is_none_or(|hash| known.insert(hash.to_lowercase())));
         Ok(all)
     }
 
@@ -286,7 +299,6 @@ impl DownloadClient for Aria2 {
             item.remaining_size = download.total - download.completed;
             item.remaining_time =
                 (download.speed > 0).then(|| (download.total - download.completed).max(0) / download.speed);
-            item.removed = download.status == "removed";
             item.seed_ratio =
                 Some(if download.total > 0 { download.uploaded as f64 / download.total as f64 } else { 0.0 });
             item.can_be_removed = self.context.definition.remove_completed && download.status == "complete";

@@ -471,7 +471,7 @@ impl DownloadClient for Nzbget {
         let data = base64::engine::general_purpose::STANDARD.encode(bytes);
         if self.has_version(16).await? {
             let drone_id = folder::fresh_id(file_name);
-            let id = int(&self
+            let appended = self
                 .call(
                     "append",
                     vec![
@@ -488,7 +488,18 @@ impl DownloadClient for Nzbget {
                     ],
                     Some("adding an NZB"),
                 )
-                .await?);
+                .await;
+            let id = match appended {
+                Ok(answer) => int(&answer),
+                // NZBGet can take the NZB and answer too late: then it has the job.
+                Err(error @ Error::Unreachable { .. }) => {
+                    let mut jobs = self.queue_raw().await.unwrap_or_default();
+                    jobs.extend(self.history_raw().await.unwrap_or_default());
+                    let taken = jobs.iter().any(|job| drone(job).as_deref() == Some(drone_id.as_str()));
+                    return if taken { Ok(drone_id) } else { Err(error) };
+                }
+                Err(error) => return Err(error),
+            };
             if id <= 0 {
                 return Err(Error::ReleaseRejected("NZBGet refused the NZB without saying why".into()));
             }
@@ -499,12 +510,11 @@ impl DownloadClient for Nzbget {
     }
 
     async fn items(&self) -> Result<Vec<ClientItem>> {
-        let wanted = self.wanted_categories();
         let mut all = self.queue().await?;
         all.extend(self.history().await?);
         Ok(all
             .into_iter()
-            .filter(|item| wanted.is_empty() || wanted.iter().any(|c| Some(*c) == item.category.as_deref()))
+            .filter(|item| self.settings.category.takes(item.category.as_deref().unwrap_or("")))
             .collect())
     }
 
