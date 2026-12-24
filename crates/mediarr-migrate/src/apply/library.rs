@@ -990,6 +990,8 @@ struct Library<'a> {
     files: HashMap<i64, Vec<&'a Value>>,
     /// The source items each file holds, by file id.
     file_items: HashMap<i64, Vec<String>>,
+    /// The files of the library this install brought, each with the ids it had there.
+    brought: HashMap<i64, Vec<String>>,
     by_link: HashMap<String, i64>,
     /// Of the files looked for below each root folder, how many are not there and how many
     /// there are.
@@ -1121,6 +1123,10 @@ pub async fn library(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             .filter(|((of, _), _)| of == media_type)
             .map(|((_, link), title)| (link.clone(), title.id)),
     );
+    let mut brought: HashMap<i64, Vec<String>> = HashMap::new();
+    for (source, id) in ctx.mapped_all(src, "mediaFile") {
+        brought.entry(id).or_default().push(source);
+    }
     let mut lib = Library {
         app,
         media_type,
@@ -1132,6 +1138,7 @@ pub async fn library(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         tracks,
         files,
         file_items,
+        brought,
         by_link: by_link.into_iter().map(|(k, id)| (k.to_lowercase(), id)).collect(),
         absent: Default::default(),
         detached: Default::default(),
@@ -1870,11 +1877,12 @@ async fn adopt_files(
                     ctx.tally.merged(&src.key, "mediaFile");
                 }
                 ctx.remember(src, "mediaFile", &file_id, stored.id).await?;
+                lib.brought.entry(stored.id).or_default().push(file_id);
             }
             Err(e) => ctx.tally.failed(&src.key, "mediaFile", &relative_path, e.to_string()),
         }
     }
-    drop_replaced(ctx, src, version, &present, &listed).await
+    drop_replaced(ctx, src, version, &lib.brought, &present, &listed).await
 }
 
 /// Takes out of a version what this install brought before and no longer has, such as a file
@@ -1884,17 +1892,16 @@ async fn drop_replaced(
     ctx: &mut Ctx,
     src: &SourceData,
     version: &Adopting<'_>,
+    brought: &HashMap<i64, Vec<String>>,
     present: &[MediaFile],
     listed: &HashSet<String>,
 ) -> Result<()> {
     if !version.rooted {
         return Ok(());
     }
-    let brought: HashMap<i64, String> =
-        ctx.mapped_all(src, "mediaFile").into_iter().map(|(source, id)| (id, source)).collect();
     let unlisted: Vec<&MediaFile> = present
         .iter()
-        .filter(|f| brought.get(&f.id).is_some_and(|source| !listed.contains(source)))
+        .filter(|f| brought.get(&f.id).is_some_and(|ids| !ids.iter().any(|id| listed.contains(id))))
         .collect();
     if unlisted.is_empty() {
         return Ok(());
