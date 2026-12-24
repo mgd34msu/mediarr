@@ -691,6 +691,18 @@ pub fn personal_settings(kind: &str, settings: &Value, recipient: &NoticeRecipie
     match agent {
         "email" => {
             let address = recipient.email.clone()?;
+            let pgp_key = recipient.pgp_key.clone().unwrap_or_default();
+            // Someone among the notification's own addresses has the notice already; only
+            // mail encrypted to their key is another one.
+            let lists: &[&str] = if kind == "Email" { &["to", "cc", "bcc"] } else { &["recipients"] };
+            let own = crate::fields::Cfg(settings.clone());
+            if pgp_key.is_empty()
+                && lists
+                    .iter()
+                    .any(|key| own.list(key).iter().any(|a| a.trim().eq_ignore_ascii_case(&address)))
+            {
+                return None;
+            }
             match kind {
                 "Email" => {
                     set(&mut out, "to", json!([address]));
@@ -699,7 +711,7 @@ pub fn personal_settings(kind: &str, settings: &Value, recipient: &NoticeRecipie
                 }
                 _ => set(&mut out, "recipients", json!([address])),
             }
-            set(&mut out, "pgpKey", json!(recipient.pgp_key.clone().unwrap_or_default()));
+            set(&mut out, "pgpKey", json!(pgp_key));
         }
         "telegram" => {
             let chat = recipient.telegram_chat_id.clone()?;
