@@ -1025,6 +1025,15 @@ impl Policy {
         (entries, self.reach(ips))
     }
 
+    /// Whether any destination is restricted: in safe mode, while real services are protected,
+    /// or with a guarded host. Only then does it matter where a name leads before a request is
+    /// sent to it.
+    fn restricts(&self) -> bool {
+        self.safe_mode()
+            || self.protects_live
+            || self.entries.iter().any(|e| matches!(e.rule, Rule::Guarded(_)))
+    }
+
     /// Resolves a request host name and records what kind of destination it points at.
     async fn resolve_request_name(&self, name: &str, registered: &Registered) -> Resolved {
         let previous = self.cached(name);
@@ -1041,7 +1050,9 @@ impl Policy {
             return Resolved { at: Instant::now(), ips, class: (Vec::new(), None), changed: false };
         }
         let class = self.class(&ips, registered);
-        let changed = previous.as_ref().is_some_and(|p| p.class != class);
+        // With nothing restricted a new answer is simply the answer: a blocked name that was
+        // allowed again, or a VPN that came up, is not held against the name.
+        let changed = self.restricts() && previous.as_ref().is_some_and(|p| p.class != class);
         if changed {
             tracing::warn!(target: "mediarr::guard", host = name, "host name now points at a different kind of destination; it is refused until restart");
         }
@@ -1053,9 +1064,9 @@ impl Policy {
 
     /// The addresses a connection to `name` must use: the ones the most recent check saw.
     ///
-    /// Fails for a name that has pointed at different kinds of destination, so a request can
-    /// never be checked against one answer and connected to another. In safe mode it fails,
-    /// without a lookup, for a name that no registration names.
+    /// While destinations are restricted it fails for a name that has pointed at different
+    /// kinds of them, so a request can never be checked against one answer and connected to
+    /// another. In safe mode it fails, without a lookup, for a name that no registration names.
     pub async fn connect_addresses(&self, name: &str) -> Result<Vec<SocketAddr>, String> {
         let name = clean_name(name);
         if let Some(domain) = servarr_domain(&name) {
