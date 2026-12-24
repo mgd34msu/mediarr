@@ -4,6 +4,7 @@ import { useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { apiPut } from "@/lib/api";
 import type { Item, MediaTypeDescriptor, Title, TitleDetail, Version } from "@/lib/api-types";
+import { useCan } from "@/lib/auth";
 import { libraryQuery, titleQuery } from "@/lib/queries";
 import { pageRows } from "@/lib/uiSettings";
 import { useAction } from "@/lib/useAction";
@@ -20,7 +21,7 @@ import { t } from "@/lib/i18n";
 const REFRESH = ["title"];
 
 /** The outermost items of one title, each a button that monitors it or stops monitoring it in one version. */
-function Row({ type, title }: { type: MediaTypeDescriptor; title: Title }) {
+function Row({ type, title, manages }: { type: MediaTypeDescriptor; title: Title; manages: boolean }) {
   const detail = useQuery(titleQuery(title.id));
   const [versionId, setVersionId] = useState<number | undefined>(undefined);
   const outer = type.itemKinds[0];
@@ -67,7 +68,8 @@ function Row({ type, title }: { type: MediaTypeDescriptor; title: Title }) {
               <button
                 type="button"
                 aria-pressed={version.monitored}
-                className={`min-h-11 rounded-lg border px-3 text-sm font-medium ${version.monitored ? "border-accent bg-accent text-on-accent" : "border-line text-ink-muted"}`}
+                disabled={!manages}
+                className={`min-h-11 rounded-lg border px-3 text-sm font-medium disabled:cursor-not-allowed ${version.monitored ? "border-accent bg-accent text-on-accent" : "border-line text-ink-muted"}`}
                 onClick={() => toggleTitle.mutate({ version, monitored: !version.monitored })}
               >
                 {version.monitored ? t("Monitored") : t("Not monitored")}
@@ -80,7 +82,8 @@ function Row({ type, title }: { type: MediaTypeDescriptor; title: Title }) {
                     key={item.id}
                     type="button"
                     aria-pressed={on}
-                    className={`min-h-11 rounded-lg border px-3 text-sm ${on ? "border-accent text-accent" : "border-line text-ink-muted line-through"}`}
+                    disabled={!manages}
+                    className={`min-h-11 rounded-lg border px-3 text-sm disabled:cursor-not-allowed ${on ? "border-accent text-accent" : "border-line text-ink-muted line-through"}`}
                     onClick={() => toggleItem.mutate({ version, item, monitored: !on })}
                   >
                     {label}
@@ -102,6 +105,9 @@ function Row({ type, title }: { type: MediaTypeDescriptor; title: Title }) {
 export function ItemPassPage() {
   const { area } = useParams({ from: "/$area/pass" });
   const { type, known, types } = useArea(area);
+  // Those who only manage requests may read what is monitored; changing it is for those who manage
+  // the library.
+  const manages = useCan()("MANAGE_SETTINGS");
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
   const list = useQuery({ ...libraryQuery(type?.id ?? "", { page, search, pageSize: pageRows }), enabled: type !== undefined && type.itemKinds.length > 0 });
@@ -132,7 +138,7 @@ export function ItemPassPage() {
             <>
               <ul className="divide-y divide-line rounded-xl border border-line bg-surface">
                 {result.records.map((title) => (
-                  <Row key={title.id} type={type} title={title} />
+                  <Row key={title.id} type={type} title={title} manages={manages} />
                 ))}
               </ul>
               <Pagination page={result.page} pageSize={result.pageSize} total={result.total} onPage={setPage} />

@@ -442,8 +442,10 @@ function AreaLibrary({ area }: { area: string }) {
   // change are for those who manage it.
   const manages = useCan()("MANAGE_SETTINGS");
 
-  const metadata = useQuery(metadataMediaTypesQuery());
-  const sources = type === undefined ? undefined : (metadata.data ?? []).find((candidate) => candidate.id === type.id);
+  // What the providers know is shown here for adding it to the library; everyone else finds in
+  // Discover what they may ask for.
+  const metadata = useQuery({ ...metadataMediaTypesQuery(), enabled: manages });
+  const sources = type === undefined || !manages ? undefined : (metadata.data ?? []).find((candidate) => candidate.id === type.id);
   const [look, setLook] = useLook(area, type?.sortKeys[0]?.id ?? "name");
   const sortBy = type?.sortKeys.some((key) => key.id === look.sortBy) ? look.sortBy : (type?.sortKeys[0]?.id ?? "name");
   const filterable = (type?.titleFields ?? []).filter((field) => field.sortable && field.choices.length > 0);
