@@ -391,7 +391,7 @@ impl PendingQueue {
             messages.push(StatusMessage {
                 title: pending.title.clone(),
                 messages: vec![
-                    "No download client could take this release; it is tried again at the next RSS sync"
+                    "This release could not be sent to a download client; it is tried again at the next RSS sync"
                         .into(),
                 ],
             });

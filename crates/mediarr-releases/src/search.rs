@@ -694,6 +694,7 @@ impl ReleaseSearch {
         let mut failed_protocols: Vec<mediarr_indexers::model::Protocol> = Vec::new();
         let mut keep: Vec<NewPending> = Vec::new();
         let mut grabbed: Vec<(Vec<i64>, i32)> = Vec::new();
+        let mut gone: Vec<&Candidate> = Vec::new();
         let mut privacy: Option<HashMap<i64, mediarr_indexers::model::Privacy>> = None;
         for decision in decisions.iter().filter(|d| d.approved() || d.temporarily_rejected()) {
             let candidate = &decision.candidate;
@@ -753,7 +754,16 @@ impl ReleaseSearch {
                         Err(e) => {
                             tracing::warn!(release = %candidate.title(), error = %e, "a found release could not be grabbed");
                             result.failed.push(format!("{}: {e}", candidate.title()));
-                            None
+                            if gone_for_good(&e) {
+                                gone.push(candidate);
+                                None
+                            } else {
+                                // One that waits already waits for this now, not for its delay:
+                                // the queue says so, and it is not tried for ever.
+                                self.already_waits(ctx, candidate)
+                                    .await
+                                    .then_some(PendingReason::DownloadClientUnavailable)
+                            }
                         }
                     }
                 }
@@ -786,19 +796,30 @@ impl ReleaseSearch {
                 reason,
             });
         }
-        self.settle_pending(ctx, decisions, source, &grabbed, keep).await;
+        self.settle_pending(ctx, decisions, source, &grabbed, &gone, keep).await;
         Ok(())
     }
 
+    /// Whether a release is among those that wait for the version.
+    async fn already_waits(&self, ctx: &DecisionContext, candidate: &Candidate) -> bool {
+        let waiting = self.pending.for_title(ctx.target.title_id).await.unwrap_or_default();
+        waiting.iter().any(|p| {
+            Some(p.version_id) == ctx.target.version_id
+                && p.is_of(&candidate.indexer.name, &candidate.release)
+        })
+    }
+
     /// After decisions were acted on: drops the waiting releases of what was grabbed that are
-    /// no better than it, and, after an RSS sync, those now refused for good; then keeps the
-    /// new ones waiting (upstream's `RemoveGrabbed`, `RemoveRejected` and `AddMany`).
+    /// no better than it, those that cannot be had any more, and, after an RSS sync, those now
+    /// refused for good; then keeps the new ones waiting (upstream's `RemoveGrabbed`,
+    /// `RemoveRejected` and `AddMany`).
     async fn settle_pending(
         &self,
         ctx: &DecisionContext,
         decisions: &[Decision],
         source: DecisionSource,
         grabbed: &[(Vec<i64>, i32)],
+        gone: &[&Candidate],
         keep: Vec<NewPending>,
     ) {
         let waiting = match self.pending.for_title(ctx.target.title_id).await {
@@ -817,11 +838,10 @@ impl ReleaseSearch {
                     || (!pending.item_ids.is_empty() && pending.item_ids.iter().all(|i| items.contains(i))))
                     && ctx.profile.compare_qualities(*grabbed_quality, quality, false).is_ge()
             });
-            let refused = source == DecisionSource::Rss
-                && decisions
-                    .iter()
-                    .filter(|d| d.permanently_rejected())
-                    .any(|d| pending.is_of(&d.candidate.indexer.name, &d.candidate.release));
+            let is = |candidate: &Candidate| pending.is_of(&candidate.indexer.name, &candidate.release);
+            let refused = gone.iter().any(|c| is(c))
+                || source == DecisionSource::Rss
+                    && decisions.iter().any(|d| d.permanently_rejected() && is(&d.candidate));
             if replaced || refused {
                 drop.push(pending.id);
             }
@@ -1424,6 +1444,22 @@ impl mediarr_downloads::service::Redownload for SearchRedownload {
             "searched again after a failed download"
         );
         Ok(())
+    }
+}
+
+/// Whether a release that could not be grabbed never can be: its indexer has it no more, or its
+/// torrent is on the blocklist. Anything else may pass, such as an indexer that is away for an
+/// hour or whose grab limit is reached until tomorrow.
+fn gone_for_good(error: &mediarr_downloads::Error) -> bool {
+    match error {
+        mediarr_downloads::Error::ReleaseRejected(_) => true,
+        // The error is the same for every reason a file was not fetched; the text tells them
+        // apart. The first is from the indexer service, the second from a direct request.
+        mediarr_downloads::Error::ReleaseUnavailable(why) => {
+            why.ends_with(": the release on the indexer was not found")
+                || why.starts_with("the indexer no longer has ")
+        }
+        _ => false,
     }
 }
 
