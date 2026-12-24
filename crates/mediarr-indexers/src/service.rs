@@ -1132,8 +1132,9 @@ impl Indexers {
         if let Ok(mut c) = self.catalog.write() {
             *c = catalog;
         }
+        // The other indexers are not built from definitions, and go on with the session they have.
         if let Ok(mut live) = self.live.lock() {
-            live.clear();
+            live.retain(|_, (row, _)| row.implementation != "Cardigann");
         }
     }
 
