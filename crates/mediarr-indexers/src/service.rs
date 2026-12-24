@@ -1292,11 +1292,10 @@ impl Indexers {
         Ok(built)
     }
 
-    /// The proxies of an indexer: the first FlareSolverr and the first other proxy that share a
-    /// tag with it.
-    async fn proxies_for(&self, indexer_id: i64) -> Result<(Option<FlareSolverr>, Option<OutboundProxy>)> {
+    /// The proxies of an indexer with these tags: the first FlareSolverr and the first other
+    /// proxy that share one of them.
+    async fn proxies_for(&self, tags: &[i64]) -> Result<(Option<FlareSolverr>, Option<OutboundProxy>)> {
         let (mut solver, mut outbound) = (None, None);
-        let tags = self.tags.of(RESOURCE, indexer_id).await?;
         if tags.is_empty() {
             return Ok((solver, outbound));
         }
@@ -1430,17 +1429,23 @@ impl Indexers {
     }
 
     async fn session(&self, row: &indexer_row::Model) -> Result<Session> {
+        let tags = self.tags.of(RESOURCE, row.id).await?;
+        self.tagged_session(row, &tags).await
+    }
+
+    /// The session of a saved indexer, through the proxies of these tags.
+    async fn tagged_session(&self, row: &indexer_row::Model, tags: &[i64]) -> Result<Session> {
         let status = indexer_status::Entity::find_by_id(row.id).one(self.db.conn()).await?;
         let now = Utc::now();
         let cookies = status.and_then(|s| s.cookies.filter(|_| s.cookies_expire.is_none_or(|e| e > now)));
         let account = self.account(row, cookies.as_deref())?;
-        self.session_as(row.id, &account, cookies).await
+        self.session_as(tags, &account, cookies).await
     }
 
-    /// The session of the indexer `id` (0 for one not saved) with an account's client, through
-    /// the proxies that apply to the indexer.
-    async fn session_as(&self, id: i64, account: &Account, cookies: Option<String>) -> Result<Session> {
-        let (solver, own) = self.proxies_for(id).await?;
+    /// The session of an indexer with an account's client, through the proxies that apply to
+    /// an indexer with these tags.
+    async fn session_as(&self, tags: &[i64], account: &Account, cookies: Option<String>) -> Result<Session> {
+        let (solver, own) = self.proxies_for(tags).await?;
         let proxy = own.or_else(|| self.settings.get::<mediarr_core::proxy::ProxySettings>().outbound());
         let mut http = match &proxy {
             Some(proxy) => account.through(proxy)?,
@@ -1932,11 +1937,12 @@ impl Indexers {
         let saved = existing
             .filter(|e| self.account_of(&e.implementation, e.definition.as_deref(), &e.settings) == signs_in);
         let answered = self.captcha_account(&row);
+        // The proxies are those of the tags in the form, which may not be saved yet.
         let session = match (&answered, &saved) {
-            (Some(account), _) => self.session_as(row.id, account, None).await,
-            (None, Some(_)) => self.session(&row).await,
+            (Some(account), _) => self.session_as(&input.tags, account, None).await,
+            (None, Some(_)) => self.tagged_session(&row, &input.tags).await,
             (None, None) => match self.new_account(&row) {
-                Ok(account) => self.session_as(row.id, &account, None).await,
+                Ok(account) => self.session_as(&input.tags, &account, None).await,
                 Err(e) => Err(e),
             },
         };
@@ -2015,7 +2021,7 @@ impl Indexers {
                     capabilities: None,
                 };
                 let account = self.new_account(&row)?;
-                let session = self.session_as(row.id, &account, None).await?;
+                let session = self.session_as(&input.tags, &account, None).await?;
                 session.http.hold_next_page();
                 match built.captcha(&session).await {
                     Ok(Some((content_type, image))) => {
