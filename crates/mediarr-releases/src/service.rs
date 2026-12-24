@@ -935,8 +935,9 @@ impl Releases {
             .unwrap_or_else(|| crate::naming::NamingConfig::default_for(kind)))
     }
 
-    /// Checks and saves the naming formats of the media type.
-    pub async fn set_naming(
+    /// The naming formats of the media type as [`Self::set_naming`] saves them, or why it does not
+    /// take them.
+    pub fn check_naming(
         &self,
         media_type: &str,
         config: crate::naming::NamingConfig,
@@ -945,6 +946,16 @@ impl Releases {
         let config = config.completed(kind);
         config.validate(kind).map_err(Error::invalid)?;
         check_samples(kind, &config)?;
+        Ok(config)
+    }
+
+    /// Checks and saves the naming formats of the media type.
+    pub async fn set_naming(
+        &self,
+        media_type: &str,
+        config: crate::naming::NamingConfig,
+    ) -> Result<crate::naming::NamingConfig> {
+        let config = self.check_naming(media_type, config)?;
         self.store_naming(media_type, to_json(&config)?).await?;
         Ok(config)
     }
