@@ -407,7 +407,9 @@ impl Tracker {
     fn put_back(&mut self, done: &Tracked) {
         let list = self.clients.get_mut(&done.client_id).into_iter().flatten();
         for entry in list.filter(|t| t.queue_id() == done.queue_id()) {
-            if entry.grab.as_ref().map(|g| g.id) != done.grab.as_ref().map(|g| g.id) {
+            if entry.grab.is_none() {
+                entry.grab.clone_from(&done.grab);
+            } else if entry.grab.as_ref().map(|g| g.id) != done.grab.as_ref().map(|g| g.id) {
                 continue;
             }
             entry.state = done.state;
@@ -1265,33 +1267,8 @@ impl Downloads {
         if outcome.complete() {
             tracked.state = TrackedState::Imported;
             tracked.reset();
-            self.inner.events.publish(
-                "downloadImported",
-                Action::Created,
-                Some(grab.id),
-                &serde_json::json!({
-                    "grabId": grab.id,
-                    "titleId": grab.title_id,
-                    "sourceTitle": source_title,
-                    "files": outcome.files,
-                }),
-            );
-            // Moved or removed now, another version would not find it any more.
-            if self.inner.tracker.lock().await.wanted_by_another(tracked) {
-                return;
-            }
-            match client.mark_imported(&tracked.item).await {
-                Ok(()) | Err(Error::Unsupported(_)) => {}
-                Err(error) => {
-                    tracked.warn("The post-import category could not be set", vec![error.to_string()])
-                }
-            }
-            if stored.row.remove_completed_downloads
-                && tracked.item.can_be_removed
-                && tracked.item.status != ItemStatus::Downloading
-            {
-                self.remove_from_client(client, tracked, "it was imported").await;
-            }
+            self.announce_imported(grab, &source_title, &outcome.files);
+            self.after_import(stored, client, tracked).await;
             return;
         }
         tracked.state = TrackedState::ImportBlocked;
@@ -1318,6 +1295,95 @@ impl Downloads {
         } else {
             tracked.warn("The download could not be imported", failures);
         }
+    }
+
+    fn announce_imported(&self, grab: &GrabInfo, source_title: &str, files: &[ImportedFile]) {
+        self.inner.events.publish(
+            "downloadImported",
+            Action::Created,
+            Some(grab.id),
+            &serde_json::json!({
+                "grabId": grab.id,
+                "titleId": grab.title_id,
+                "versionId": grab.version_id,
+                "sourceTitle": source_title,
+                "files": files,
+            }),
+        );
+    }
+
+    /// What happens to a download in its client once it is imported.
+    async fn after_import(&self, stored: &Stored, client: &dyn DownloadClient, tracked: &mut Tracked) {
+        // Moved or removed now, another version would not find it any more.
+        if self.inner.tracker.lock().await.wanted_by_another(tracked) {
+            return;
+        }
+        match client.mark_imported(&tracked.item).await {
+            Ok(()) | Err(Error::Unsupported(_)) => {}
+            Err(error) => tracked.warn("The post-import category could not be set", vec![error.to_string()]),
+        }
+        if stored.row.remove_completed_downloads
+            && tracked.item.can_be_removed
+            && tracked.item.status != ItemStatus::Downloading
+        {
+            self.remove_from_client(client, tracked, "it was imported").await;
+        }
+    }
+
+    /// Finishes a download whose files a person has imported, all of them: it counts as imported
+    /// for every version that waits for it, gets the post-import category and leaves its client
+    /// under the same rules as after an import of the handling. Nothing is done for an id that
+    /// is not followed.
+    ///
+    /// To be called when the import is over, not while the title's files are still held.
+    pub async fn imported_by_hand(&self, download_id: &str) -> Result<()> {
+        self.inner.events.allow_change()?;
+        let waiting: Vec<i64> = self
+            .inner
+            .tracker
+            .lock()
+            .await
+            .all()
+            .filter(|t| t.item.download_id.eq_ignore_ascii_case(download_id) && !t.state.is_finished())
+            .map(Tracked::queue_id)
+            .collect();
+        for queue_id in waiting {
+            let (mut tracked, _claim) = self.claim_entry(queue_id).await?;
+            if tracked.state.is_finished() {
+                continue;
+            }
+            let (stored, client) = self.client_of(&tracked).await?;
+            tracked.state = TrackedState::Imported;
+            tracked.reset();
+            match &tracked.grab {
+                Some(grab) if grab.title_id.is_some() => {
+                    let release = grab.release.as_ref().map_or(&tracked.item.title, |r| &r.title);
+                    self.announce_imported(grab, release, &[]);
+                }
+                Some(_) => {}
+                // Found in the client and never grabbed: without a grab of its own it would be
+                // new again at the next check.
+                None => {
+                    if let Some(release) = bare_release(&tracked.item, tracked.protocol) {
+                        let recorded = Recorded {
+                            media_type: None,
+                            title_id: None,
+                            version_id: None,
+                            item_ids: Vec::new(),
+                            release,
+                            state: TrackedState::Imported,
+                            grabbed_at: mediarr_db::now(),
+                        };
+                        let row = self.record_grab(&stored, &tracked.item, recorded).await?;
+                        tracked.grab = Some(GrabInfo::of(&row));
+                    }
+                }
+            }
+            self.after_import(&stored, &*client, &mut tracked).await;
+            self.finish(&tracked).await;
+            self.inner.events.publish("queue", Action::Sync, None, &serde_json::Value::Null);
+        }
+        Ok(())
     }
 
     /// A download with a file no release of media should hold and nothing to import. The
