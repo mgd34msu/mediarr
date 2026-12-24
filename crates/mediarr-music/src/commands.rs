@@ -425,7 +425,8 @@ impl CommandHandler for ArtistSearch {
     }
 }
 
-/// Upstream's `AlbumSearch`: each album on its own.
+/// Upstream's `AlbumSearch`: each album on its own, for each monitored version of its artist
+/// (for every version when a person asks and none is).
 struct AlbumSearch(Core);
 
 #[async_trait::async_trait]
@@ -457,23 +458,43 @@ impl CommandHandler for AlbumSearch {
         }
         let mut grabbed = 0;
         let mut searched = 0;
+        let mut failed = None;
         for (title_id, items) in by_title {
+            let detail = self.0.library().get_title(title_id).await.map_err(|e| e.to_string())?;
+            let versions = &detail.title.versions;
+            let any_monitored = versions.iter().any(|v| v.monitored);
+            let versions: Vec<i64> = versions
+                .iter()
+                .filter(|v| v.monitored || (!any_monitored && ctx.trigger == Trigger::Manual))
+                .map(|v| v.id)
+                .collect();
             for item in items {
                 if ctx.is_cancelled() {
                     break;
                 }
                 report(ctx, "Searching for albums", searched, wanted.len(), 10).await;
                 searched += 1;
-                let request =
-                    SearchRequest { title_id, version_id: None, item_ids: vec![item], protocol: None };
-                match search.automatic(&request, source(ctx)).await {
-                    Ok(result) => grabbed += result.grabbed.len(),
-                    Err(error) if wanted.len() == 1 => return Err(error.to_string()),
-                    Err(error) => tracing::warn!(item, %error, "an album could not be searched for"),
+                for &version_id in &versions {
+                    let request = SearchRequest {
+                        title_id,
+                        version_id: Some(version_id),
+                        item_ids: vec![item],
+                        protocol: None,
+                    };
+                    match search.automatic(&request, source(ctx)).await {
+                        Ok(result) => grabbed += result.grabbed.len(),
+                        Err(error) => {
+                            tracing::warn!(item, version_id, %error, "an album could not be searched for");
+                            failed.get_or_insert(error);
+                        }
+                    }
                 }
             }
         }
-        Ok(Some(format!("Searched for {} albums, grabbed {grabbed}", wanted.len())))
+        match failed {
+            Some(error) if wanted.len() == 1 && grabbed == 0 => Err(error.to_string()),
+            _ => Ok(Some(format!("Searched for {} albums, grabbed {grabbed}", wanted.len()))),
+        }
     }
 }
 
