@@ -14,6 +14,7 @@ use mediarr_core::{Error, Result};
 use mediarr_downloads::Downloads;
 use mediarr_downloads::fields::{Field, FieldKind};
 use mediarr_downloads::mappings::RemotePathMappingInput;
+use mediarr_downloads::paths::{self, RemotePathMapping};
 use mediarr_downloads::store::{
     Checked, DownloadClientHealth, DownloadClientInput, DownloadClientKind, DownloadClientView, Store,
 };
@@ -632,21 +633,39 @@ pub async fn mappings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         return Ok(());
     }
     let service = downloads(ctx)?;
-    let existing = service.mappings().await?;
+    let mut existing: Vec<RemotePathMapping> = match ctx.planned("remotePathMapping") {
+        Some(here) => here,
+        None => service.mappings().await?,
+    };
+    let same_folder = |a: &str, b: &str| {
+        paths::same(a, b) || a.trim_end_matches(['/', '\\']) == b.trim_end_matches(['/', '\\'])
+    };
     for record in records {
         let Some(id) = v::source_id(record) else { continue };
         let host = v::text(record, "host");
         let remote = v::text(record, "remotePath");
         let local = v::text(record, "localPath");
         let label = format!("{host}: {remote} → {local}");
-        let same = existing.iter().find(|m| {
-            m.host.eq_ignore_ascii_case(&host)
-                && m.remote_path.trim_end_matches(['/', '\\']) == remote.trim_end_matches(['/', '\\'])
-        });
-        let pair = format!("{host}\n{}", remote.trim_end_matches(['/', '\\']));
-        if let Some(found) = same.map(|m| m.id).or_else(|| ctx.planned_named("remotePathMapping", &pair)) {
+        let same = existing
+            .iter()
+            .find(|m| m.host.eq_ignore_ascii_case(&host) && same_folder(&m.remote_path, &remote));
+        if let Some(found) = same {
+            // A client's folder is in one place here, so the second place cannot be kept.
+            if !same_folder(&found.local_path, &local) {
+                ctx.tally.unmapped(
+                    &src.key,
+                    format!("remote path mapping: {host}: {remote}"),
+                    "localPath",
+                    Some(local),
+                    format!(
+                        "another mapping of this folder says it is {} here, which was kept; downloads of this \
+                         install are looked for there",
+                        found.local_path
+                    ),
+                );
+            }
             ctx.tally.merged(&src.key, "remotePathMapping");
-            ctx.remember(src, "remotePathMapping", &id, found).await?;
+            ctx.remember(src, "remotePathMapping", &id, found.id).await?;
             continue;
         }
         if ctx.dry_run {
@@ -655,7 +674,12 @@ pub async fn mappings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     ctx.tally.imported(&src.key, "remotePathMapping");
                     let stand_in = ctx.placeholder();
                     ctx.remember(src, "remotePathMapping", &id, stand_in).await?;
-                    ctx.plan_name("remotePathMapping", &pair, stand_in);
+                    existing.push(RemotePathMapping {
+                        id: stand_in,
+                        host,
+                        remote_path: remote,
+                        local_path: local,
+                    });
                 }
                 _ => ctx.tally.skipped(
                     &src.key,
@@ -673,9 +697,11 @@ pub async fn mappings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             Ok(mapping) => {
                 ctx.tally.imported(&src.key, "remotePathMapping");
                 ctx.remember(src, "remotePathMapping", &id, mapping.id).await?;
+                existing.push(mapping);
             }
             Err(e) => ctx.tally.skipped(&src.key, "remotePathMapping", &label, e.to_string()),
         }
     }
+    ctx.plan("remotePathMapping", existing);
     Ok(())
 }
