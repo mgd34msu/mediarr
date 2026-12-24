@@ -164,14 +164,16 @@ pub async fn password_reset(
             "Hello {},\n\nSomeone asked to reset the password of your {app} account. Open this link within 24 hours to choose a new one:\n\n{link}\n\nIf it was not you, ignore this mail: your password stays as it is.",
             reset.username
         );
-        // Whether the mail went out is not told to whoever asked: it would say the address
-        // belongs to someone.
-        if let Err(error) = notifications
-            .send_account_mail(&reset.email, &format!("{app} - Reset your password"), &text)
-            .await
-        {
-            tracing::warn!(%error, "a password reset mail could not be sent");
-        }
+        let subject = format!("{app} - Reset your password");
+        // The mail is sent after the answer has gone out, so the time the request takes is the
+        // same whether or not the address belongs to a user; awaiting the send would otherwise
+        // let a caller tell which addresses have an account. Whether the mail went out is not
+        // told to whoever asked either, for the same reason.
+        tokio::spawn(async move {
+            if let Err(error) = notifications.send_account_mail(&reset.email, &subject, &text).await {
+                tracing::warn!(%error, "a password reset mail could not be sent");
+            }
+        });
     }
     Ok(StatusCode::NO_CONTENT)
 }
