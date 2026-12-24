@@ -177,6 +177,9 @@ function Statistics() {
 function Blacklist() {
   const [page, setPage] = useState(1);
   const list = useQuery(subtitleBlacklistQuery(page));
+  // Taking the last entry off a later page leaves that page empty: the last one there is, then.
+  const lastPage = list.data ? Math.max(1, Math.ceil(list.data.total / subtitlePageSize())) : undefined;
+  if (lastPage !== undefined && list.data?.records.length === 0 && page > lastPage) setPage(lastPage);
   const [clearing, setClearing] = useState(false);
   const remove = useAction((item: SubtitleBlacklistItem) => apiDelete(`/subtitle/blacklist/${item.id}`), {
     refresh: ["subtitleBlacklist", "subtitleHistory"],
