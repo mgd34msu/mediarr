@@ -1,7 +1,7 @@
-import { useQuery } from "@tanstack/react-query";
-import { type FormEvent, useEffect, useState } from "react";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import { QueryView } from "@/app/QueryView";
-import { apiDelete, apiPost, apiPut } from "@/lib/api";
+import { apiDelete, ApiError, apiPost, apiPut } from "@/lib/api";
 import { importListExclusionsQuery, importListSchemaQuery, importListsQuery, mediaTypesQuery, rootFoldersQuery, tagsQuery, tasksQuery } from "@/lib/queries";
 import type {
   Command,
@@ -157,49 +157,81 @@ interface ActionRequest {
   query: Record<string, unknown>;
 }
 
+/** Whether asking again could end another way: not after an answer that refuses the sign-in. */
+function mayPass(error: Error): boolean {
+  if (!(error instanceof ApiError)) return true;
+  return error.status < 400 || error.status >= 500 || error.status === 408 || error.status === 429;
+}
+
+interface SignInSession {
+  data: Record<string, unknown>;
+  expiresAt: number;
+}
+
 /** The sign-in of a kind: the service gives a code to enter at its site, and this asks until it is entered. */
 function SignIn({ field, request, signedIn, onSignedIn }: { field: ListField; request: ActionRequest; signedIn: boolean; onSignedIn: (settings: Record<string, unknown>) => void }) {
-  const [session, setSession] = useState<{ data: Record<string, unknown>; expiresAt: number } | null>(null);
+  const [session, setSession] = useState<SignInSession | null>(null);
   const [waiting, setWaiting] = useState<string | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+  // The sign-in being waited for. An answer about one that was cancelled or replaced is dropped.
+  const live = useRef<SignInSession | null>(null);
+  const hold = (next: SignInSession | null) => {
+    live.current = next;
+    setSession(next);
+  };
+  const end = (why: string | null) => {
+    hold(null);
+    setWaiting(null);
+    setFailure(why);
+  };
   const start = useAction(() => apiPost<ImportListActionResult>("/importlist/action/startAuth", request), {
     refresh: [],
     failed: t("The sign-in could not be started."),
     onDone: (result) => {
       const data = result.data as Record<string, unknown>;
-      setSession({ data, expiresAt: Date.now() + Math.max(60, Number(data.expiresIn ?? 600)) * 1000 });
+      hold({ data, expiresAt: Date.now() + Math.max(60, Number(data.expiresIn ?? 600)) * 1000 });
       setWaiting(t("Waiting for you to approve it."));
+      setFailure(null);
     },
   });
-  const finish = useAction((data: Record<string, unknown>) => apiPost<ImportListActionResult>("/importlist/action/finishAuth", { ...request, query: data }), {
-    refresh: [],
-    failed: t("The sign-in could not be finished."),
-    onDone: (result) => {
+  // Asked every few seconds, so what goes wrong is said here, once, and not in a message each time.
+  const finish = useMutation({
+    mutationFn: (asked: SignInSession) => apiPost<ImportListActionResult>("/importlist/action/finishAuth", { ...request, query: asked.data }),
+    onSuccess: (result, asked) => {
+      if (asked !== live.current) return;
       if (result.pending) {
         const message = (result.data as { message?: string }).message;
         setWaiting(message ?? t("Waiting for you to approve it."));
         return;
       }
-      setSession(null);
-      setWaiting(null);
+      end(null);
       onSignedIn(result.settings);
+    },
+    onError: (error, asked) => {
+      if (asked !== live.current) return;
+      if (mayPass(error)) setWaiting(t("The sign-in could not be checked, trying again: {message}", { message: error.message }));
+      else end(error.message);
     },
   });
 
   const started = session?.data ?? null;
   const interval = Math.max(2, Number(started?.interval ?? 5)) * 1000;
   const polling = session !== null && !finish.isPending;
+  const ask = finish.mutate;
   useEffect(() => {
     if (!polling || !session) return;
     const timer = setTimeout(() => {
       if (Date.now() > session.expiresAt) {
+        live.current = null;
         setSession(null);
         setWaiting(null);
+        setFailure(t("The sign-in ran out; start it again."));
       } else {
-        finish.mutate(session.data);
+        ask(session);
       }
     }, interval);
     return () => clearTimeout(timer);
-  }, [polling, session, interval, finish]);
+  }, [polling, session, interval, ask]);
 
   const url = typeof started?.url === "string" ? started.url : null;
   const code = typeof started?.userCode === "string" ? started.userCode : null;
@@ -228,10 +260,16 @@ function SignIn({ field, request, signedIn, onSignedIn }: { field: ListField; re
           {waiting ? <p className="text-ink-muted">{waiting}</p> : null}
         </div>
       ) : null}
-      <div>
+      {failure ? (
+        <p role="alert" className="text-sm text-danger">
+          {failure}
+        </p>
+      ) : null}
+      <div className="flex flex-wrap gap-2">
         <Button icon="play" busy={start.isPending} onClick={() => start.mutate(undefined)}>
           {signedIn ? t("Sign in again") : t("Sign in")}
         </Button>
+        {session ? <Button onClick={() => end(null)}>{t("Cancel the sign-in")}</Button> : null}
       </div>
     </div>
   );
