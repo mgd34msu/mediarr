@@ -1080,20 +1080,27 @@ impl Maintenance {
         Ok(out)
     }
 
-    /// The longest time between two looks at the queue that still counts as watching it: a
-    /// few rounds of the schedule, so that one late round does not start everything over.
+    /// The longest time between two looks at a download that still counts as watching it: a
+    /// few rounds of the schedule, so that one late round does not start everything over. New
+    /// things are seen as often as the clients are asked, when that is less often.
     async fn max_sample_gap(&self) -> Duration {
-        let every = self.core().scheduler().get(COMMAND).await.map(|task| task.interval_secs).unwrap_or(0);
+        let mut every = 0;
+        for task in [COMMAND, mediarr_downloads::tasks::REFRESH] {
+            every = self.core().scheduler().get(task).await.map_or(0, |task| task.interval_secs).max(every);
+        }
         Duration::seconds(every.saturating_mul(3).max(15 * 60))
     }
 
-    /// Takes one more look at each download in the queue and keeps what it saw.
+    /// Takes one more look at each download in the queue and keeps what it saw. A look is as
+    /// old as the client's answer: while a client cannot be reached the queue goes on showing
+    /// what it last said, and seeing that again is no look at the download.
     async fn sample(&self) -> Result<()> {
         let _one_at_a_time = self.inner.sampling.lock().await;
+        // Asked first, so that what the queue shows is not older than this.
+        let answers = self.downloads()?.last_answers().await;
         let items = self.queue().await?;
-        let now = mediarr_db::now();
         let max_gap = self.max_sample_gap().await;
-        let items = &items;
+        let (items, answers) = (&items, &answers);
         self.core()
             .db()
             .write(|txn| async move {
@@ -1109,26 +1116,28 @@ impl Maintenance {
                     }
                 }
                 for (key, item) in stalled::by_key(items) {
+                    let Some(at) = answers.get(&item.download_client_id).copied() else { continue };
                     match by_key.remove(&key) {
+                        Some(row) if row.sampled_at == at => {}
                         Some(row) => {
                             let previous = stalled::parse_samples(&row.samples);
-                            let samples = stalled::next_samples(previous, item, now, max_gap);
+                            let samples = stalled::next_samples(previous, item, at, max_gap);
                             let restarted = samples.len() <= 1;
                             let mut active: download_watch::ActiveModel = row.into();
                             active.samples = Set(serde_json::to_value(&samples).unwrap_or(Value::Null));
-                            active.sampled_at = Set(now);
+                            active.sampled_at = Set(at);
                             if restarted {
-                                active.first_seen_at = Set(now);
+                                active.first_seen_at = Set(at);
                             }
                             active.update(&*txn).await?;
                         }
                         None => {
-                            let samples = stalled::next_samples(Vec::new(), item, now, max_gap);
+                            let samples = stalled::next_samples(Vec::new(), item, at, max_gap);
                             download_watch::ActiveModel {
                                 client_id: Set(item.download_client_id),
                                 download_id: Set(item.download_id.chars().take(300).collect()),
-                                first_seen_at: Set(now),
-                                sampled_at: Set(now),
+                                first_seen_at: Set(at),
+                                sampled_at: Set(at),
                                 samples: Set(serde_json::to_value(&samples).unwrap_or(Value::Null)),
                                 ..Default::default()
                             }
@@ -1158,6 +1167,7 @@ impl Maintenance {
             self.core().library().titles(&title_ids).await?.into_iter().map(|t| (t.id, t)).collect();
         let requests = self.requests(&title_ids).await?;
         let tag_names = self.tag_names().await?;
+        let max_gap = self.max_sample_gap().await;
         let filters = &input.filters;
         let empty_files = Vec::new();
         let no_requests = Vec::new();
@@ -1186,8 +1196,13 @@ impl Maintenance {
                     return None;
                 }
             }
-            let seen = samples.get(&stalled::key_of(item)).map(Vec::as_slice).unwrap_or(&[]);
-            stalled::matches(&input.stalled, input.combine, item, seen, now)
+            // How a download is doing whose client has not answered for a while, nobody knows.
+            let seen = samples
+                .get(&stalled::key_of(item))
+                .filter(|seen| seen.last().is_some_and(|last| now - last.at <= max_gap))
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            stalled::matches(&input.stalled, input.combine, item, seen)
         };
         let mut out: Vec<Found> = Vec::new();
         // Where each download is in `out`: several versions can wait for one.

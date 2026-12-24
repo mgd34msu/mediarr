@@ -39,8 +39,8 @@ pub fn active(item: &QueueItem) -> bool {
 
 /// The samples after one more look: a download that is not active starts over, since a
 /// paused or queued download is not stalled; samples older than the longest window go. When
-/// two looks are further apart than `max_gap`, nobody saw what happened in between (Mediarr or
-/// the machine was off or asleep), so what was seen before counts no more.
+/// two looks are further apart than `max_gap`, nobody saw what happened in between (Mediarr,
+/// its machine or the download client was off), so what was seen before counts no more.
 pub fn next_samples(
     previous: Vec<Sample>,
     item: &QueueItem,
@@ -65,10 +65,10 @@ pub fn next_samples(
     samples
 }
 
-/// The samples of the last `minutes`, when the download has been looked at for that long:
-/// the last one from before the window began, and all since.
-fn window(samples: &[Sample], now: DateTime<Utc>, minutes: i64) -> Option<&[Sample]> {
-    let start = now - Duration::minutes(minutes);
+/// The samples of the `minutes` up to the last look, when the download has been looked at for
+/// that long: the last one from before the window began, and all since.
+fn window(samples: &[Sample], minutes: i64) -> Option<&[Sample]> {
+    let start = samples.last()?.at - Duration::minutes(minutes);
     let first = samples.iter().position(|s| s.at >= start)?;
     // The sample just before the window shows what things were like when it began.
     let from = first.checked_sub(1)?;
@@ -82,32 +82,31 @@ pub fn matches(
     combine: Combine,
     item: &QueueItem,
     samples: &[Sample],
-    now: DateTime<Utc>,
 ) -> Option<Vec<String>> {
     let mut checks: Vec<Option<String>> = Vec::new();
     let running = active(item);
     if let Some(minutes) = conditions.no_progress_minutes {
-        checks.push(window(samples, now, minutes).filter(|_| running).and_then(|w| {
+        checks.push(window(samples, minutes).filter(|_| running).and_then(|w| {
             let first = w.first()?.left;
             (first > 0 && w.iter().all(|s| s.left >= first))
                 .then(|| format!("nothing downloaded for {minutes} minutes"))
         }));
     }
     if let Some(minutes) = conditions.no_peers_minutes {
-        checks.push(window(samples, now, minutes).filter(|_| running).and_then(|w| {
+        checks.push(window(samples, minutes).filter(|_| running).and_then(|w| {
             w.iter()
                 .all(|s| s.seeds == Some(0) && s.peers == Some(0))
                 .then(|| format!("no seeds or peers for {minutes} minutes"))
         }));
     }
     if let Some(minutes) = conditions.metadata_minutes {
-        checks.push(window(samples, now, minutes).filter(|_| running).and_then(|w| {
+        checks.push(window(samples, minutes).filter(|_| running).and_then(|w| {
             w.iter().all(|s| s.metadata).then(|| format!("still fetching metadata after {minutes} minutes"))
         }));
     }
     if let Some(kib) = conditions.slow_below_kib {
         let minutes = conditions.slow_minutes.max(1);
-        checks.push(window(samples, now, minutes).filter(|_| running).and_then(|w| {
+        checks.push(window(samples, minutes).filter(|_| running).and_then(|w| {
             let (first, last) = (w.first()?, w.last()?);
             let seconds = (last.at - first.at).num_seconds();
             if seconds <= 0 || last.left == 0 {
