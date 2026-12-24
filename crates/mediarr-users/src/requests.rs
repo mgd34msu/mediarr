@@ -417,6 +417,7 @@ impl Users {
                 let mut parts = Vec::new();
                 for number in seasons {
                     match allowed.iter().find(|part| part.number == Some(*number)) {
+                        Some(part) if parts.contains(part) => {}
                         Some(part) => parts.push(part.clone()),
                         None => {
                             return Err(Error::invalid(format!(
@@ -438,6 +439,7 @@ impl Users {
                     match summary.parts.iter().find(|part| {
                         part.foreign_id.as_deref().is_some_and(|f| f.eq_ignore_ascii_case(album))
                     }) {
+                        Some(part) if parts.contains(part) => {}
                         Some(part) => parts.push(part.clone()),
                         None => {
                             return Err(Error::invalid(format!("{} has no album {album}", summary.title)));
