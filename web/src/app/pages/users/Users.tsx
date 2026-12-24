@@ -128,6 +128,8 @@ function ImportDialog({ onClose }: { onClose: () => void }) {
               </option>
             ))}
           </SelectField>
+          {servers.isLoading ? <Loading label={t("Loading the media servers")} compact /> : null}
+          {servers.error ? <p className="text-sm text-danger">{servers.error.message}</p> : null}
           {candidates.isLoading ? <Loading label={t("Asking the server for its accounts")} compact /> : null}
           {candidates.error ? <p className="text-sm text-danger">{candidates.error.message}</p> : null}
           {candidates.data ? (
