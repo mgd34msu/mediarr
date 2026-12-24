@@ -541,6 +541,7 @@ pub fn parse_file_name(video_stem: &str, file_name: &str) -> Option<SubLang> {
     let mut forced = false;
     let mut hi = false;
     let mut language = None;
+    let mut latin = false;
     for token in tokens.iter().rev() {
         if FORCED_MARKS.contains(token) {
             forced = true;
@@ -548,6 +549,11 @@ pub fn parse_file_name(video_stem: &str, file_name: &str) -> Option<SubLang> {
         }
         if HI_MARKS.contains(token) {
             hi = true;
+            continue;
+        }
+        // Mostly a part of another name: `Latin American Spanish`, `Serbian Latin`.
+        if *token == "latin" {
+            latin = true;
             continue;
         }
         if language.is_none()
@@ -565,7 +571,24 @@ pub fn parse_file_name(video_stem: &str, file_name: &str) -> Option<SubLang> {
         let forced = FORCED_MARKS.contains(mark);
         return Language::from_code2("hi").map(|language| SubLang { language, forced, hi: !forced });
     }
-    language.map(|language| SubLang { language, forced, hi: hi && !forced })
+    language
+        .map(|found| variant_in_words(found.code2, &tokens).unwrap_or(found))
+        .or_else(|| {
+            let america = tokens.iter().any(|t| t.starts_with("america"));
+            Language::from_code2(if america { "ea" } else { "la" }).filter(|_| latin)
+        })
+        .map(|language| SubLang { language, forced, hi: hi && !forced })
+}
+
+/// The regional variant that the words around the language name: `Spanish (Latin America)`,
+/// `Brazilian.por`.
+fn variant_in_words(code2: &str, tokens: &[&str]) -> Option<Language> {
+    let names = |starts: &[&str]| tokens.iter().any(|t| starts.iter().any(|s| t.starts_with(s)));
+    match code2 {
+        "es" if names(&["latin", "latam"]) => Language::from_code2("ea"),
+        "pt" if names(&["brazil", "brasil"]) => Language::from_code2("pb"),
+        _ => None,
+    }
 }
 
 /// The many spellings of languages in file names that are no code of theirs: those of the custom
