@@ -168,8 +168,10 @@ struct Torrent {
     size: i64,
     #[serde(default)]
     progress: f64,
+    /// Read as it comes: qBittorrent can report numbers no integer holds, and one of them
+    /// must not make the whole list unreadable.
     #[serde(default)]
-    eta: i64,
+    eta: Value,
     #[serde(default)]
     state: String,
     #[serde(default)]
@@ -605,8 +607,7 @@ impl DownloadClient for QBittorrent {
             item.total_size = torrent.size;
             item.remaining_size = (torrent.size as f64 * (1.0 - torrent.progress)) as i64;
             item.remaining_time =
-                (torrent.eta >= 0 && torrent.eta <= 365 * 24 * 3600 && torrent.eta != 8_640_000)
-                    .then_some(torrent.eta);
+                torrent.eta.as_i64().filter(|&s| (0..=365 * 24 * 3600).contains(&s) && s != 8_640_000);
             item.seed_ratio = Some(torrent.ratio);
             item.seeds = torrent.num_seeds;
             item.peers = torrent.num_leechs;
