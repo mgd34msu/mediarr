@@ -2243,9 +2243,8 @@ impl Importer for DownloadImporter {
         let request = ImportRequest {
             items,
             mode: ImportMode::Auto,
-            source_must_stay: job.protocol == mediarr_downloads::model::Protocol::Torrent
-                || !job.can_move_files
-                || pipeline.reaches_elsewhere(&root, &files).await,
+            // A torrent client allows the move once it is done seeding.
+            source_must_stay: !job.can_move_files || pipeline.reaches_elsewhere(&root, &files).await,
             manual: false,
             grab,
         };
