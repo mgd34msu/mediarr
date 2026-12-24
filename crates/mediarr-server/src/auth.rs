@@ -96,7 +96,9 @@ pub fn rule_for(method: &Method, path: &str) -> Rule {
         },
         // Those who manage users import them from the servers: they see the list of servers
         // (never their tokens) and their accounts.
-        "mediaserver" if reads && (second.is_empty() || segments.get(2).map(|s| s.as_ref()) == Some("accounts")) => {
+        "mediaserver"
+            if reads && (second.is_empty() || segments.get(2).map(|s| s.as_ref()) == Some("accounts")) =>
+        {
             Rule::Any(&[p::MANAGE_SETTINGS, p::MANAGE_USERS])
         }
         "mediaserver" => SETTINGS,
