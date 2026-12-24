@@ -834,6 +834,8 @@ struct Found {
     source_id: String,
     name: String,
     kind: &'static str,
+    /// Whether the install says what the server is, rather than its kind being a guess.
+    kind_known: bool,
     host: String,
     port: i32,
     use_ssl: bool,
@@ -872,6 +874,7 @@ fn found_servers(ctx: &mut Ctx, src: &SourceData) -> Vec<Found> {
             source_id: "plex".into(),
             name: v::s(plex, "name").filter(|n| !n.is_empty()).unwrap_or_else(|| "Plex".into()),
             kind: "plex",
+            kind_known: true,
             host,
             port: v::i32_of(plex, "port").unwrap_or(32400),
             use_ssl: v::flag(plex, "useSsl"),
@@ -884,17 +887,23 @@ fn found_servers(ctx: &mut Ctx, src: &SourceData) -> Vec<Found> {
     if let Some(jf) = src.object("settingsJellyfin")
         && let Some(host) = v::s(jf, "ip").or_else(|| v::s(jf, "hostname")).filter(|h| !h.is_empty())
     {
-        let kind = if src.app == Some(SourceApp::Jellyseerr)
-            && v::s(jf, "name").is_some_and(|n| n.to_lowercase().contains("emby"))
-        {
-            "emby"
-        } else {
-            "jellyfin"
-        };
+        // Seerr says which of the two it signs in to; the server's name is all there is when
+        // that was not read.
+        let said = src.object("settingsMain").and_then(|main| match v::i(main, "mediaServerType") {
+            Some(2) => Some("jellyfin"),
+            Some(3) => Some("emby"),
+            _ => None,
+        });
+        let kind = said.unwrap_or_else(|| {
+            let emby = src.app == Some(SourceApp::Jellyseerr)
+                && v::s(jf, "name").is_some_and(|n| n.to_lowercase().contains("emby"));
+            if emby { "emby" } else { "jellyfin" }
+        });
         out.push(Found {
             source_id: "jellyfin".into(),
             name: v::s(jf, "name").filter(|n| !n.is_empty()).unwrap_or_else(|| "Jellyfin".into()),
             kind,
+            kind_known: said.is_some(),
             host,
             port: v::i32_of(jf, "port").unwrap_or(8096),
             use_ssl: v::flag(jf, "useSsl"),
@@ -928,6 +937,7 @@ fn found_servers(ctx: &mut Ctx, src: &SourceData) -> Vec<Found> {
             source_id: format!("notification:{id}"),
             name: v::name_of(n),
             kind,
+            kind_known: kind == "plex",
             host,
             port: field("port")
                 .and_then(|p| v::as_i64(&p))
@@ -952,26 +962,51 @@ pub async fn media_servers(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     let conn = ctx.core.db().conn().clone();
     let mut existing = server_row::Entity::find().all(&conn).await?;
     for server in found {
-        let same = existing.iter().find(|s| {
-            s.kind == server.kind && s.host.eq_ignore_ascii_case(&server.host) && s.port == server.port
+        // Jellyfin and Emby cannot both answer at one address, and the notifications of the
+        // other applications do not tell them apart.
+        let plex = server.kind == "plex";
+        let same = existing.iter().position(|s| {
+            (s.kind == "plex") == plex && s.host.eq_ignore_ascii_case(&server.host) && s.port == server.port
         });
-        let address = format!("{}|{}|{}", server.kind, server.host, server.port);
+        let address = format!("{plex}|{}|{}", server.host, server.port);
         if let Some(planned) = ctx.planned_named("mediaServer", &address) {
             ctx.tally.merged(&src.key, "mediaServer");
             ctx.remember(src, "mediaServer", &server.source_id, planned).await?;
             continue;
         }
-        if let Some(same) = same {
+        if let Some(n) = same {
             ctx.tally.merged(&src.key, "mediaServer");
+            let same = &mut existing[n];
+            let mut kind = None;
+            if server.kind_known && same.kind != server.kind {
+                // One Mediarr has talked to already stays as the owner set it up.
+                if same.server_id.is_none() && same.last_sync_at.is_none() {
+                    kind = Some(server.kind.to_string());
+                } else {
+                    ctx.tally.unmapped(
+                        &src.key,
+                        format!("media server: {}", same.name),
+                        "mediaServerType",
+                        Some(server.kind.into()),
+                        format!(
+                            "Mediarr has this server as {}; if that is wrong, remove it and add it again",
+                            same.kind
+                        ),
+                    );
+                }
+            }
             // A token the server lacked is filled in.
-            if !ctx.dry_run
-                && same.token.is_empty()
-                && let Some(token) = &server.token
-            {
+            let token = server.token.as_ref().filter(|_| same.token.is_empty());
+            if !ctx.dry_run && (kind.is_some() || token.is_some()) {
                 let mut active: server_row::ActiveModel = same.clone().into();
-                active.token = Set(ctx.core.tokens().seal(token).await?);
+                if let Some(kind) = kind {
+                    active.kind = Set(kind);
+                }
+                if let Some(token) = token {
+                    active.token = Set(ctx.core.tokens().seal(token).await?);
+                }
                 active.updated_at = Set(mediarr_db::now());
-                active.update(&conn).await?;
+                *same = active.update(&conn).await?;
             }
             ctx.remember(src, "mediaServer", &server.source_id, same.id).await?;
             continue;

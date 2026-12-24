@@ -212,7 +212,8 @@ pub async fn apply(
         step!(ctx, src, "request", seerr::requests(ctx, src));
         step!(ctx, src, "issue", seerr::issues(ctx, src));
     }
-    for src in all.iter().filter(|s| is(s, SEERR) || is(s, ARR)) {
+    // Seerr's come first: it knows which kind of server it signs in to.
+    for src in all.iter().filter(|s| is(s, SEERR)).chain(all.iter().filter(|s| is(s, ARR))) {
         step!(ctx, src, "mediaServer", seerr::media_servers(ctx, src));
     }
     ctx.flush().await
