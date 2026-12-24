@@ -1853,12 +1853,7 @@ impl Pipeline {
             }
         };
         keep_of_version(&mut history, job);
-        let grabbed =
-            history.iter().filter(|h| h.event_type == HistoryEventType::Grabbed).map(|h| h.date).max();
-        history.retain(|h| {
-            h.event_type == HistoryEventType::DownloadFolderImported
-                && grabbed.is_none_or(|date| h.date >= date)
-        });
+        keep_imported_since_grab(&mut history);
         history
     }
 
@@ -1872,14 +1867,53 @@ impl Pipeline {
         let imported: HashSet<&str> =
             since.iter().filter_map(|h| h.data.get("droppedPath").map(String::as_str)).collect();
         let items: HashSet<i64> = since.iter().flat_map(|h| h.item_ids.iter().copied()).collect();
-        let music = kind == ReleaseKind::Music;
-        let sample = |path: &Path| {
-            let name = path.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase());
-            !music && name.is_some_and(|name| name.contains("sample"))
+        let enough = kind == ReleaseKind::Music || items.len() >= job.item_ids.len();
+        let is_in =
+            |path: &PathBuf| is_called_sample(kind, path) || imported.contains(&*path.display().to_string());
+        !imported.is_empty() && enough && left.iter().all(is_in)
+    }
+
+    /// Whether every media file of a download is in the library now that `results` were imported
+    /// from it by hand.
+    pub(crate) async fn all_of_download_is_in(&self, download_id: &str, results: &[ImportResult]) -> bool {
+        let Some(first) = results.first().and_then(|r| r.file_id) else { return false };
+        if !results.iter().all(|r| r.imported) {
+            return false;
+        }
+        let read = async {
+            let title_id = self.core.files().get(first).await?.title_id;
+            let media_type = self.core.library().get_title(title_id).await?.title.media_type;
+            let kind = self.handler(&media_type)?.kind();
+            let folder = PathBuf::from(self.folder_of_download(download_id).await?);
+            let left = if self.core.fs().exists(&folder).await {
+                self.media_files_in(kind, &folder).await?
+            } else {
+                Vec::new()
+            };
+            let mut before = self.core.history().of_download(download_id).await?;
+            // Without a grab nothing says when this download came: one that was here before can
+            // have had the same id.
+            if before.iter().any(|h| h.event_type == HistoryEventType::Grabbed) {
+                keep_imported_since_grab(&mut before);
+            } else {
+                before.clear();
+            }
+            Ok::<_, Error>((kind, left, before))
         };
-        !imported.is_empty()
-            && (music || items.len() >= job.item_ids.len())
-            && left.iter().all(|path| sample(path) || imported.contains(&*path.display().to_string()))
+        let (kind, left, before) = match read.await {
+            Ok(read) => read,
+            Err(error) => {
+                tracing::warn!(download_id, %error, "what is left of a download could not be read");
+                return false;
+            }
+        };
+        let imported: HashSet<&str> = results
+            .iter()
+            .map(|r| r.path.as_str())
+            .chain(before.iter().filter_map(|h| h.data.get("droppedPath").map(String::as_str)))
+            .collect();
+        left.iter()
+            .all(|path| is_called_sample(kind, path) || imported.contains(&*path.display().to_string()))
     }
 
     /// Whether everything a release was grabbed for came into the library from its download, now
@@ -2288,6 +2322,18 @@ fn keep_of_version(history: &mut Vec<HistoryRecord>, job: &ImportJob) {
     }
 }
 
+/// Leaves of the history of a download what was imported since it was grabbed.
+fn keep_imported_since_grab(history: &mut Vec<HistoryRecord>) {
+    let grabbed = history.iter().filter(|h| h.event_type == HistoryEventType::Grabbed).map(|h| h.date).max();
+    history.retain(|h| {
+        h.event_type == HistoryEventType::DownloadFolderImported && grabbed.is_none_or(|date| h.date >= date)
+    });
+}
+
+/// Whether a video calls itself a sample. A song can have the word in its name.
+fn is_called_sample(kind: ReleaseKind, path: &Path) -> bool {
+    let name = path.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase());
+    kind != ReleaseKind::Music && name.is_some_and(|name| name.contains("sample"))
 }
 
 fn is_pack(kind: ReleaseKind, name: &str) -> bool {

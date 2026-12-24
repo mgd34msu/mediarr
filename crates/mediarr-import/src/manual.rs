@@ -177,7 +177,7 @@ pub struct ManualImport {
 }
 
 impl Pipeline {
-    async fn folder_of_download(&self, download_id: &str) -> Result<String> {
+    pub(crate) async fn folder_of_download(&self, download_id: &str) -> Result<String> {
         use mediarr_db::sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
         use mediarr_downloads::entity::grab;
         let row = grab::Entity::find()
@@ -483,7 +483,15 @@ impl Pipeline {
                 manual: true,
                 grab,
             };
-            results.extend(self.import(import).await);
+            let imported = self.import(import).await;
+            if let Some(id) = &download_id
+                && self.all_of_download_is_in(id, &imported).await
+                && let Some(downloads) = self.core().service::<Downloads>()
+                && let Err(error) = downloads.imported_by_hand(id).await
+            {
+                tracing::warn!(download = %id, %error, "a download imported by hand could not be finished with");
+            }
+            results.extend(imported);
         }
         Ok(results)
     }
