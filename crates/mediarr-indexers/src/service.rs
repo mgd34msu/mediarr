@@ -2754,51 +2754,38 @@ impl Indexers {
 
     /// Fetches a release's file through its indexer.
     pub async fn download(&self, indexer_id: i64, link: &str, source: &str) -> Result<Download> {
+        self.download_titled(indexer_id, link, source, None).await
+    }
+
+    /// [`Self::download`] of a release with this title, which the history names the grab by.
+    /// Without one it takes the title a link of Mediarr or a magnet link carries.
+    pub async fn download_titled(
+        &self,
+        indexer_id: i64,
+        link: &str,
+        source: &str,
+        title: Option<&str>,
+    ) -> Result<Download> {
         let row = self.row(indexer_id).await?;
-        if !row.enable {
-            return Err(Error::conflict(format!("indexer {} is disabled", row.name)));
-        }
-        // A release from a search answer comes with a link of Mediarr in place of its address.
-        let opened;
-        let link = if link.starts_with("indexer/") {
-            opened = self.behind(indexer_id, link)?;
-            opened.as_str()
-        } else {
-            link
-        };
-        // To the site, fetching a file is a grab.
-        if self.http.safe_mode() && !link.starts_with("magnet:") {
-            return Err(Error::conflict(format!("safe mode is on: no release is fetched from {}", row.name)));
-        }
-        if self.limit_reached(&row, true).await? {
-            return Err(Error::conflict(format!("the grab limit of {} is reached", row.name)));
-        }
+        let (link, title) = self.asked_for(indexer_id, link, title)?;
+        self.check_grab(&row, &link).await?;
+        let link = link.as_str();
         let built = self.live(&row)?;
         let mut session = self.session(&row).await?;
         let started = std::time::Instant::now();
         let outcome = fetch_file(built.as_ref(), &mut session, link).await;
         let elapsed_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
-        let title = crate::parse_util::query_argument(link, "dn");
-        self.add_history(indexer_history::ActiveModel {
-            indexer_id: Set(row.id),
-            date: Set(mediarr_db::now()),
-            event_type: Set("grab".into()),
-            successful: Set(outcome.is_ok()),
-            source: Set(text::fitted(source, 100)),
-            query: Set(None),
-            query_type: Set(None),
-            categories: Set(None),
-            results: Set(None),
-            elapsed_ms: Set(Some(elapsed_ms)),
-            title: Set(title.map(|t| text::fitted(&t, 500))),
-            message: Set(outcome.as_ref().err().map(|e| text::fitted(&e.to_string(), 2000))),
-            ..Default::default()
-        })
-        .await?;
+        let error = outcome.as_ref().err().map(ToString::to_string);
+        self.record_grab(row.id, source, title, Some(elapsed_ms), error).await;
         match outcome {
             Ok(d) => {
-                self.record_success(row.id).await?;
-                self.keep_cookies(&row, session.cookies.clone()).await?;
+                let kept = async {
+                    self.record_success(row.id).await?;
+                    self.keep_cookies(&row, session.cookies.clone()).await
+                };
+                if let Err(error) = kept.await {
+                    tracing::warn!(indexer = %row.name, %error, "the indexer's status could not be saved after a grab");
+                }
                 Ok(d)
             }
             Err(e) => {
@@ -2816,6 +2803,71 @@ impl Indexers {
                     other => Error::conflict(format!("the download from {} failed: {other}", row.name)),
                 })
             }
+        }
+    }
+
+    /// The address and title of what a grab asks for. A release from a search answer comes
+    /// with a link of Mediarr in place of its address, and that link names the release.
+    fn asked_for(
+        &self,
+        indexer_id: i64,
+        link: &str,
+        title: Option<&str>,
+    ) -> Result<(String, Option<String>)> {
+        let own = link.starts_with("indexer/");
+        let address = if own { self.behind(indexer_id, link)? } else { link.to_string() };
+        let title = title
+            .map(str::to_string)
+            .filter(|t| !t.trim().is_empty())
+            .or_else(|| crate::parse_util::query_argument(link, "file").filter(|_| own))
+            .or_else(|| crate::parse_util::query_argument(&address, "dn"));
+        Ok((address, title))
+    }
+
+    /// Refuses a grab the indexer may not be asked for.
+    async fn check_grab(&self, row: &indexer_row::Model, address: &str) -> Result<()> {
+        if !row.enable {
+            return Err(Error::conflict(format!("indexer {} is disabled", row.name)));
+        }
+        // To the site, fetching a file is a grab.
+        if self.http.safe_mode() && !address.starts_with("magnet:") {
+            return Err(Error::conflict(format!("safe mode is on: no release is fetched from {}", row.name)));
+        }
+        if self.limit_reached(row, true).await? {
+            return Err(Error::conflict(format!("the grab limit of {} is reached", row.name)));
+        }
+        Ok(())
+    }
+
+    /// Writes a grab into the history. A grab that happened is not failed because it could not
+    /// be written down.
+    async fn record_grab(
+        &self,
+        indexer_id: i64,
+        source: &str,
+        title: Option<String>,
+        elapsed_ms: Option<i64>,
+        error: Option<String>,
+    ) {
+        let written = self
+            .add_history(indexer_history::ActiveModel {
+                indexer_id: Set(indexer_id),
+                date: Set(mediarr_db::now()),
+                event_type: Set("grab".into()),
+                successful: Set(error.is_none()),
+                source: Set(text::fitted(source, 100)),
+                query: Set(None),
+                query_type: Set(None),
+                categories: Set(None),
+                results: Set(None),
+                elapsed_ms: Set(elapsed_ms),
+                title: Set(title.map(|t| text::fitted(&t, 500))),
+                message: Set(error.map(|e| text::fitted(&e, 2000))),
+                ..Default::default()
+            })
+            .await;
+        if let Err(error) = written {
+            tracing::warn!(indexer = indexer_id, %error, "a grab could not be written into the history");
         }
     }
 

@@ -464,7 +464,7 @@ pub async fn download(
     let indexers = service(&core)?;
     let link = indexers.open_link(id, &p.link, &p.sig)?;
     let source = headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or("API").to_string();
-    match indexers.download(id, &link, &source).await? {
+    match indexers.download_titled(id, &link, &source, p.file.as_deref()).await? {
         Download::Magnet(m) => Ok((StatusCode::FOUND, [(header::LOCATION, m)]).into_response()),
         Download::File { data, content_type, file_name } => {
             let name = p
