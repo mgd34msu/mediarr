@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc};
 use mediarr_core::files::MediaFile;
 use mediarr_core::media::library::{Item, Title, TitleDetail, Version};
+use mediarr_core::media_settings::MediaManagementSettings;
 use mediarr_core::{Core, Error, Result};
 use mediarr_downloads::Downloads;
 use mediarr_downloads::grab::{GrabRequest, GrabResult};
@@ -1281,7 +1282,16 @@ impl ReleaseSearch {
             custom_formats,
             release_profiles,
             delay_profiles: self.releases.delay_profiles(media_type).await?,
-            settings: self.core.settings().get::<DecisionSettings>(),
+            settings: DecisionSettings {
+                // Whether what a deleted file held stops being wanted is one setting, of media
+                // management, for the scan of the library and for this.
+                auto_unmonitor_previously_downloaded: self
+                    .core
+                    .settings()
+                    .get::<MediaManagementSettings>()
+                    .auto_unmonitor_previously_downloaded,
+                ..self.core.settings().get::<DecisionSettings>()
+            },
             completed_download_handling: handling,
             target: target_of(kind, detail, version, tags, &with_file),
             files: files_with_formats(kind, detail, files, file_formats).await?,
