@@ -39,6 +39,11 @@ function subscribe(listener: () => void): () => void {
 }
 
 /** The dialog on top of everything, when one is open. */
+export function topDialog(): HTMLDialogElement | null {
+  return shown[shown.length - 1] ?? null;
+}
+
+/** The same, kept up to date. */
 export function useTopDialog(): HTMLDialogElement | null {
-  return useSyncExternalStore(subscribe, () => shown[shown.length - 1] ?? null);
+  return useSyncExternalStore(subscribe, topDialog);
 }

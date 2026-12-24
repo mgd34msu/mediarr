@@ -64,9 +64,9 @@ export const calendarQuery = (view: CalendarView) =>
     placeholderData: keepPreviousData,
   });
 
-/** The address of the calendar feed, for calendar applications. */
-export function calendarFeedUrl(unmonitored: boolean): string {
-  const path = withQuery("/calendar/feed.ics", { unmonitored: unmonitored || undefined });
+/** The address of the calendar feed, for calendar applications; they cannot sign in, so `apikey` is what lets them read it. */
+export function calendarFeedUrl(unmonitored: boolean, apikey?: string): string {
+  const path = withQuery("/calendar/feed.ics", { unmonitored: unmonitored || undefined, apikey });
   return `${window.location.origin}${urlBase()}/api/v1${path}`;
 }
 
