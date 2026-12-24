@@ -158,17 +158,31 @@ impl Ctx {
             .map(|(k, _)| crate::source::key_of_raw(&k.app, &k.instance))
     }
 
-    /// The installs other than `src` that have a record of a kind which became `target`, each
-    /// as its application and instance.
-    pub fn other_owners(&self, src: &SourceData, kind: &str, target: i64) -> Vec<(SourceApp, String)> {
+    /// The records of a kind of installs other than `src` which became `target`, each as the
+    /// application and instance of its install and its id there.
+    pub fn others_behind(
+        &self,
+        src: &SourceData,
+        kind: &str,
+        target: i64,
+    ) -> Vec<(SourceApp, String, String)> {
         let app = src.app.map(|a| a.as_str()).unwrap_or_default();
-        let mut out: Vec<(SourceApp, String)> = self
-            .maps
+        self.maps
             .iter()
             .filter(|(k, id)| {
                 **id == target && k.kind == kind && !(k.app == app && k.instance == src.instance)
             })
-            .filter_map(|(k, _)| Some((SourceApp::parse(&k.app)?, k.instance.clone())))
+            .filter_map(|(k, _)| Some((SourceApp::parse(&k.app)?, k.instance.clone(), k.source_id.clone())))
+            .collect()
+    }
+
+    /// The installs other than `src` that have a record of a kind which became `target`, each
+    /// as its application and instance.
+    pub fn other_owners(&self, src: &SourceData, kind: &str, target: i64) -> Vec<(SourceApp, String)> {
+        let mut out: Vec<(SourceApp, String)> = self
+            .others_behind(src, kind, target)
+            .into_iter()
+            .map(|(app, instance, _)| (app, instance))
             .collect();
         out.sort();
         out.dedup();
