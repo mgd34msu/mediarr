@@ -915,6 +915,13 @@ impl ReleaseSearch {
                     }
                 };
                 let names = self.names.of(kind, &detail.title, planner.as_deref());
+                let releases: Vec<_> = releases
+                    .into_iter()
+                    .map(|(resource, parsed, waits_for)| {
+                        let again = read_again(kind, &detail, &names, &parsed);
+                        (resource, again.unwrap_or(parsed), waits_for)
+                    })
+                    .collect();
                 // What waits for a version that is not monitored (any more), or is no longer
                 // of anything in the title, is never decided on again: it would stay in the
                 // queue for good.
@@ -1136,6 +1143,7 @@ impl ReleaseSearch {
                 ..Default::default()
             };
             let names = self.names.of(kind, &detail.title, planner.as_deref());
+            let parsed = read_again(kind, &detail, &names, &parsed).unwrap_or(parsed);
             for version in detail.title.versions.iter().filter(|v| v.monitored) {
                 let ctx = self.context(kind, &detail, version, DecisionSource::ReleasePush, None).await?;
                 let mapped = match planner
@@ -2175,20 +2183,27 @@ fn map_items(
     }
 }
 
-/// The release's name read again with the artist searched for, for a music release the
-/// patterns read as of nobody or of another artist.
+/// The release's name read again with the artist it is of, for a music release the patterns read
+/// as of nobody or of another artist, or as an album that the artist does not have.
 fn read_again(
     kind: ReleaseKind,
     detail: &TitleDetail,
     names: &TitleNames,
     parsed: &ParsedRelease,
 ) -> Option<ParsedRelease> {
-    let read = |album: &ParsedAlbum| album.discography || names.has(kind, &album.artist_name);
-    if kind != ReleaseKind::Music || parsed.album.as_ref().is_some_and(read) {
+    if kind != ReleaseKind::Music {
         return None;
     }
     let albums: Vec<&str> =
         detail.items.iter().filter(|i| i.kind == "album").map(|i| i.name.as_str()).collect();
+    let read = |album: &ParsedAlbum| {
+        album.discography
+            || names.has(kind, &album.artist_name)
+                && albums.iter().any(|name| same_title(kind, name, &album.album_title))
+    };
+    if parsed.album.as_ref().is_some_and(read) {
+        return None;
+    }
     let album = read_album(&parsed.release_title, |name| names.has(kind, name), &albums)?;
     Some(ParsedRelease { album: Some(album), ..parsed.clone() })
 }

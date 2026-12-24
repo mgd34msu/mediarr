@@ -12,11 +12,23 @@ use crate::parser::model::ParsedAlbum;
 /// The most words of a name that are looked at as the artist's.
 const ARTIST_WORDS: usize = 12;
 
-/// The words of a text. Apostrophes and combining accents are part of their word.
+/// The words of a text, each with the text after it. Apostrophes and combining accents are part
+/// of their word.
+fn words_with_rest(text: &str) -> Vec<(&str, &str)> {
+    let in_word = |c: char| c.is_alphanumeric() || matches!(c, '\'' | '\u{2019}' | '\u{300}'..='\u{36f}');
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find(in_word) {
+        let from = &rest[start..];
+        let (word, after) = from.split_at(from.find(|c| !in_word(c)).unwrap_or(from.len()));
+        out.push((word, after));
+        rest = after;
+    }
+    out
+}
+
 fn words(text: &str) -> Vec<&str> {
-    text.split(|c: char| !(c.is_alphanumeric() || matches!(c, '\'' | '\u{2019}' | '\u{300}'..='\u{36f}')))
-        .filter(|word| !word.is_empty())
-        .collect()
+    words_with_rest(text).into_iter().map(|(word, _)| word).collect()
 }
 
 /// A release's name without the groups in brackets it starts with, such as a site's tag.
@@ -33,14 +45,10 @@ fn without_tags(title: &str) -> &str {
     rest
 }
 
-/// Words as they are compared: without case and accents, and without "and", which names
-/// write as `&` just as often.
-fn compared(words: &[&str]) -> Vec<String> {
-    words
-        .iter()
-        .map(|word| clean_title_for(ReleaseKind::Music, word))
-        .filter(|word| !word.is_empty() && word != "and")
-        .collect()
+/// A word as it is compared: without case and accents. None for "and", which names write as `&`
+/// just as often.
+fn compared(word: &str) -> Option<String> {
+    Some(clean_title_for(ReleaseKind::Music, word)).filter(|word| !word.is_empty() && word != "and")
 }
 
 fn year(word: &str) -> Option<i32> {
@@ -54,6 +62,35 @@ fn another_volume(word: &str) -> bool {
         || matches!(word.parse::<u8>(), Ok(2..=9) if word.len() == 1)
 }
 
+/// Words that say of what kind, edition, source or format a release is: an album's name is over
+/// before them.
+const ABOUT_THE_RELEASE: &str = "album ep lp single ost soundtrack remaster remastered deluxe expanded \
+    special limited anniversary collectors bonus edition version reissue retail promo proper repack \
+    explicit clean mono stereo web webrip digital cd cdda cds cdm cdep cdr disc vinyl dvd dvda sacd bluray \
+    flac alac wav ape wavpack lossless hires hi mp3 aac m4a ogg opus vbr cbr v0 v2 kbps khz bit";
+
+/// Whether an album's name is over where `rest` follows it. A name that goes on with other words
+/// is that of another album: `Night Walk` is not `Night`.
+fn is_over(rest: &str, scene: bool) -> bool {
+    let next = rest.trim_start_matches([' ', '_', '.']);
+    let Some(first) = next.chars().next() else { return true };
+    // Scene names write the spaces of a name as `_` and put `-` between its parts.
+    if matches!(first, '(' | '[' | '{') || (scene && first == '-') {
+        return true;
+    }
+    let Some(word) = words(rest).first().map(|word| word.to_lowercase().replace(['\'', '\u{2019}'], ""))
+    else {
+        return true;
+    };
+    let about = |word: &str| ABOUT_THE_RELEASE.split_whitespace().any(|known| known == word);
+    // `cd1`, `24bit`, `320kbps`, `10th` of an anniversary.
+    let bare = word.trim_matches(|c: char| c.is_ascii_digit());
+    year(&word).is_some()
+        || about(&word)
+        || matches!(word.as_str(), "16" | "24" | "192" | "256" | "320")
+        || (bare.len() < word.len() && (about(bare) || matches!(bare, "st" | "nd" | "rd" | "th")))
+}
+
 /// The artist and album a release's name holds: `is_artist` says whether a text is a name of
 /// the artist searched for, and `albums` are the names of all the artist's albums. Of several
 /// that fit, the longest is meant, so that a later album is not taken for the one its name
@@ -63,7 +100,10 @@ pub(crate) fn read_album(
     is_artist: impl Fn(&str) -> bool,
     albums: &[&str],
 ) -> Option<ParsedAlbum> {
-    let words = words(without_tags(title));
+    let title = without_tags(title);
+    let scene = title.contains('_');
+    let with_rest = words_with_rest(title);
+    let words: Vec<&str> = with_rest.iter().map(|(word, _)| *word).collect();
     // How many words the artist takes, and the name they stand for.
     let (artist_words, artist_name) = (1..=words.len().min(ARTIST_WORDS))
         .rev()
@@ -73,7 +113,8 @@ pub(crate) fn read_album(
             let various = words.first()?.eq_ignore_ascii_case("va") && is_artist("Various Artists");
             various.then(|| (1, "Various Artists".to_string()))
         })?;
-    let rest = compared(&words[artist_words..]);
+    let (rest, after): (Vec<String>, Vec<&str>) =
+        with_rest[artist_words..].iter().filter_map(|(word, after)| Some((compared(word)?, *after))).unzip();
     // Where an album's name can start: after the artist, or after a year that follows it.
     let starts: Vec<usize> = std::iter::once(0)
         .chain(rest.iter().enumerate().filter(|(_, word)| year(word).is_some()).map(|(i, _)| i + 1))
@@ -81,11 +122,12 @@ pub(crate) fn read_album(
     let (album, start, length) = albums
         .iter()
         .filter_map(|album| {
-            let wanted = compared(&self::words(album));
+            let wanted: Vec<String> = self::words(album).into_iter().filter_map(compared).collect();
             let start = *starts.iter().find(|s| {
                 !wanted.is_empty()
                     && rest[**s..].starts_with(&wanted)
                     && !rest.get(**s + wanted.len()).is_some_and(|word| another_volume(word))
+                    && is_over(after[**s + wanted.len() - 1], scene)
             })?;
             Some((*album, start, wanted.len()))
         })
