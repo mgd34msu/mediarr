@@ -265,7 +265,7 @@ fn two_entries(a: &Path, b: &Path) -> io::Result<bool> {
 
 /// The outcome of forcing a file or folder to the disk. A file system that does not offer that
 /// says so, and then there is nothing to wait for.
-fn if_offered(result: io::Result<()>) -> io::Result<()> {
+pub(crate) fn if_offered(result: io::Result<()>) -> io::Result<()> {
     match result {
         Err(e) if matches!(e.kind(), io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput) => Ok(()),
         other => other,

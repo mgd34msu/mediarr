@@ -737,22 +737,31 @@ impl Fs {
 
     /// Writes to a sibling temporary file and renames it over `path`, so readers never see a
     /// partially written file. If `path` is a symbolic link, the link is replaced, not followed.
+    ///
+    /// The new contents are forced to the disk before the rename: after a power cut the file
+    /// holds the old contents or the new ones, never nothing.
     pub async fn write_atomic(&self, path: &Path, contents: impl AsRef<[u8]>) -> Result<()> {
         let contents = contents.as_ref().to_vec();
         let Some(rel) = self.entry(Mutation::Write, path)? else {
             let target = path.to_path_buf();
             return tokio::task::spawn_blocking(move || {
+                use copy::Place as _;
                 use std::io::Write as _;
                 // A file of this call's own making: one that is already there is not written
                 // through, whatever it is.
                 let (tmp, mut file) = temporary::new_beside(&target, |tmp| {
                     std::fs::OpenOptions::new().write(true).create_new(true).open(tmp)
                 })?;
-                let written = file.write_all(&contents).and_then(|()| file.flush());
+                // A disk that is full may say so only now.
+                let written = file.write_all(&contents).and_then(|()| copy::if_offered(file.sync_all()));
                 drop(file);
                 written.and_then(|()| std::fs::rename(&tmp, &target)).inspect_err(|_| {
                     let _ = std::fs::remove_file(&tmp);
-                })
+                })?;
+                // The new name too, where the folder can be opened for it. The file is in
+                // place either way, so this is not an error.
+                let _ = copy::Anywhere.sync_names(&target);
+                Ok(())
             })
             .await
             .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())))

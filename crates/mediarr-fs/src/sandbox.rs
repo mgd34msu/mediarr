@@ -18,6 +18,7 @@ use std::time::SystemTime;
 use cap_fs_ext::MetadataExt as _;
 use cap_std::fs::{Dir, Metadata, OpenOptions, Permissions};
 
+use crate::copy::{self, Place as _};
 use crate::temporary::new_beside;
 
 /// Why a safe-mode operation did not happen.
@@ -204,12 +205,13 @@ pub(crate) fn write_atomic(dir: &Dir, rel: &Path, contents: &[u8]) -> Outcome<()
         Err(Stop::Io(e)) => Err(e),
         Err(Stop::Refused) => Err(io::Error::other("a file that was just created has another name")),
     })?;
-    let written = file.write_all(contents).and_then(|()| file.flush());
+    let written = file.write_all(contents).and_then(|()| copy::if_offered(file.sync_all()));
     drop(file);
     if let Err(e) = written.and_then(|()| dir.rename(&tmp, dir, rel)) {
         let _ = dir.remove_file(&tmp);
         return Err(e.into());
     }
+    let _ = copy::Inside(dir).sync_names(rel);
     Ok(())
 }
 
