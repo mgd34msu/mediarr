@@ -4,13 +4,42 @@
 use std::collections::BTreeMap;
 
 use chrono::{NaiveDate, Utc};
+use mediarr_core::Core;
+use mediarr_core::entity::title;
 use mediarr_core::media::library::{Title, TitleDetail};
+use mediarr_db::sea_orm::sea_query::Expr;
+use mediarr_db::sea_orm::sea_query::extension::{postgres, sqlite};
+use mediarr_db::sea_orm::{ColumnTrait, DbBackend, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 use mediarr_metadata::model::{CreditKind, ImageKind, Movie};
 use mediarr_releases::naming::{NamingTitle, NamingTranslation};
 use serde_json::{Value, json};
 
 /// Most cast and crew members kept with a movie.
 const CREDITS_KEPT: usize = 40;
+
+/// One field of a title's data, as the database reads it out of the JSON.
+fn field(core: &Core, key: &str) -> Expr {
+    let data = Expr::col(title::Column::Data);
+    match core.db().db_backend() {
+        DbBackend::Postgres => postgres::PgExpr::cast_json_field(data, key),
+        _ => sqlite::SqliteExpr::cast_json_field(data, key),
+    }
+}
+
+/// The films whose status is this one, in the order of their names, without their data.
+pub(crate) async fn with_status(core: &Core, status: &str) -> mediarr_core::Result<Vec<(i64, String)>> {
+    use mediarr_db::sea_orm::sea_query::ExprTrait;
+    Ok(title::Entity::find()
+        .select_only()
+        .column(title::Column::Id)
+        .column(title::Column::Name)
+        .filter(title::Column::MediaType.eq(crate::MEDIA_TYPE))
+        .filter(field(core, "status").eq(status))
+        .order_by_asc(title::Column::SortKey)
+        .into_tuple()
+        .all(core.db().conn())
+        .await?)
+}
 
 fn image_kind(kind: ImageKind) -> &'static str {
     match kind {

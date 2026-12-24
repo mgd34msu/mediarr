@@ -12,6 +12,7 @@ pub mod service;
 pub mod settings;
 pub mod stats;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -297,15 +298,7 @@ impl HealthCheck for RemovedSeriesCheck {
     }
 
     async fn check(&self) -> Vec<HealthIssue> {
-        let Ok(titles) = self.0.library().all_titles(MEDIA_TYPE).await else { return Vec::new() };
-        let removed: Vec<String> = titles
-            .iter()
-            .filter(|t| t.data.get("status").and_then(serde_json::Value::as_str) == Some("deleted"))
-            .map(|t| match t.links.get("tvdb") {
-                Some(id) => format!("{} (tvdbid {id})", t.name),
-                None => t.name.clone(),
-            })
-            .collect();
+        let Ok(removed) = removed_series(&self.0).await else { return Vec::new() };
         match removed.as_slice() {
             [] => Vec::new(),
             [one] => vec![HealthIssue {
@@ -320,6 +313,28 @@ impl HealthCheck for RemovedSeriesCheck {
             }],
         }
     }
+}
+
+/// The series marked as gone from the metadata providers, each with its TVDB id.
+async fn removed_series(core: &Core) -> mediarr_core::Result<Vec<String>> {
+    let series = data::with_status(core, "deleted").await?;
+    if series.is_empty() {
+        return Ok(Vec::new());
+    }
+    let tvdb: HashMap<i64, String> = core
+        .library()
+        .links_of(MEDIA_TYPE, data::TVDB)
+        .await?
+        .into_iter()
+        .map(|(tvdb, title)| (title, tvdb))
+        .collect();
+    Ok(series
+        .into_iter()
+        .map(|(id, name)| match tvdb.get(&id) {
+            Some(tvdb) => format!("{name} (tvdbid {tvdb})"),
+            None => name,
+        })
+        .collect())
 }
 
 /// Series that are not refreshed because TheTVDB, which their episodes are numbered by, does
@@ -338,8 +353,7 @@ impl HealthCheck for SeriesNumberingCheck {
 
     async fn check(&self) -> Vec<HealthIssue> {
         let Some(reason) = self.0.tvdb_out_of_reach() else { return Vec::new() };
-        let Ok(titles) = self.0.core().library().all_titles(MEDIA_TYPE).await else { return Vec::new() };
-        let count = titles.iter().filter(|t| data::numbered_by(t).as_deref() == Some(data::TVDB)).count();
+        let Ok(count) = data::numbered_by_tvdb(self.0.core()).await else { return Vec::new() };
         if count == 0 {
             return Vec::new();
         }

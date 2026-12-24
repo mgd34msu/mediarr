@@ -2,10 +2,15 @@
 //! its identifiers, and how names are built from it (upstream Sonarr's `Series`, `Season`
 //! and `Episode`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use chrono::{DateTime, NaiveDate, Utc};
+use mediarr_core::Core;
+use mediarr_core::entity::title;
 use mediarr_core::media::library::{Item, NewItem, Title, TitleDetail};
+use mediarr_db::sea_orm::sea_query::Expr;
+use mediarr_db::sea_orm::sea_query::extension::{postgres, sqlite};
+use mediarr_db::sea_orm::{ColumnTrait, DbBackend, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 use mediarr_metadata::model::{CreditKind, Episode, ImageKind, Season, Series};
 use mediarr_releases::naming::{NamingEpisode, NamingTitle, SeriesType as NamingSeriesType};
 use serde::{Deserialize, Serialize};
@@ -17,6 +22,57 @@ pub const TVDB: &str = "tvdb";
 
 /// Most cast members kept with a series.
 const CREDITS_KEPT: usize = 40;
+
+/// One field of a title's data, as the database reads it out of the JSON.
+fn field(core: &Core, key: &str) -> Expr {
+    let data = Expr::col(title::Column::Data);
+    match core.db().db_backend() {
+        DbBackend::Postgres => postgres::PgExpr::cast_json_field(data, key),
+        _ => sqlite::SqliteExpr::cast_json_field(data, key),
+    }
+}
+
+/// The series whose status is this one, in the order of their names, without their data.
+pub(crate) async fn with_status(core: &Core, status: &str) -> mediarr_core::Result<Vec<(i64, String)>> {
+    use mediarr_db::sea_orm::sea_query::ExprTrait;
+    Ok(title::Entity::find()
+        .select_only()
+        .column(title::Column::Id)
+        .column(title::Column::Name)
+        .filter(title::Column::MediaType.eq(crate::MEDIA_TYPE))
+        .filter(field(core, "status").eq(status))
+        .order_by_asc(title::Column::SortKey)
+        .into_tuple()
+        .all(core.db().conn())
+        .await?)
+}
+
+/// How many series have the season and episode numbers of TheTVDB (see [`numbered_by`]).
+/// Only the list of sources of each is read.
+pub(crate) async fn numbered_by_tvdb(core: &Core) -> mediarr_core::Result<usize> {
+    let rows: Vec<(i64, Option<String>)> = title::Entity::find()
+        .select_only()
+        .column(title::Column::Id)
+        .column_as(field(core, "sources"), "sources")
+        .filter(title::Column::MediaType.eq(crate::MEDIA_TYPE))
+        .into_tuple()
+        .all(core.db().conn())
+        .await?;
+    // A migrated series that was not read again yet has no sources, only its TVDB id.
+    let linked: HashSet<i64> = if rows.iter().any(|(_, sources)| sources.is_none()) {
+        core.library().links_of(crate::MEDIA_TYPE, TVDB).await?.into_values().collect()
+    } else {
+        HashSet::new()
+    };
+    Ok(rows
+        .into_iter()
+        .filter(|(id, sources)| match sources {
+            Some(sources) => serde_json::from_str::<Vec<String>>(sources)
+                .is_ok_and(|sources| sources.first().is_some_and(|first| first == TVDB)),
+            None => linked.contains(id),
+        })
+        .count())
+}
 
 /// How a series numbers its episodes (upstream's `SeriesTypes`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -299,14 +355,14 @@ pub fn episode_foreign_id(episode: &Episode) -> Option<String> {
 /// The episodes of the provider, without two in one place (upstream drops repeats of a
 /// season and number, and for anime repeats of an absolute number, the later season first).
 pub fn distinct_episodes(series: &Series, anime: bool) -> Vec<Episode> {
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     let mut episodes: Vec<Episode> =
         series.episodes.iter().filter(|e| seen.insert((e.season, e.number))).cloned().collect();
     if anime {
         let mut with: Vec<Episode> =
             episodes.iter().filter(|e| e.absolute_number.is_some_and(|n| n > 0)).cloned().collect();
         with.sort_by_key(|a| std::cmp::Reverse(a.season));
-        let mut absolute = std::collections::HashSet::new();
+        let mut absolute = HashSet::new();
         with.retain(|e| absolute.insert(e.absolute_number));
         let without: Vec<Episode> =
             episodes.iter().filter(|e| !e.absolute_number.is_some_and(|n| n > 0)).cloned().collect();

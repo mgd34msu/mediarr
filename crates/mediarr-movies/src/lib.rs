@@ -271,15 +271,7 @@ impl HealthCheck for RemovedMovieCheck {
     }
 
     async fn check(&self) -> Vec<HealthIssue> {
-        let Ok(titles) = self.0.library().all_titles(MEDIA_TYPE).await else { return Vec::new() };
-        let removed: Vec<String> = titles
-            .iter()
-            .filter(|t| t.data.get("status").and_then(serde_json::Value::as_str) == Some("deleted"))
-            .map(|t| match t.links.get("tmdb") {
-                Some(id) => format!("{} (tmdbid {id})", t.name),
-                None => t.name.clone(),
-            })
-            .collect();
+        let Ok(removed) = removed_films(&self.0).await else { return Vec::new() };
         match removed.as_slice() {
             [] => Vec::new(),
             [one] => vec![HealthIssue {
@@ -294,6 +286,28 @@ impl HealthCheck for RemovedMovieCheck {
             }],
         }
     }
+}
+
+/// The films marked as gone from TMDB, each with its id there.
+async fn removed_films(core: &Core) -> mediarr_core::Result<Vec<String>> {
+    let films = data::with_status(core, "deleted").await?;
+    if films.is_empty() {
+        return Ok(Vec::new());
+    }
+    let tmdb: HashMap<i64, String> = core
+        .library()
+        .links_of(MEDIA_TYPE, "tmdb")
+        .await?
+        .into_iter()
+        .map(|(tmdb, title)| (title, tmdb))
+        .collect();
+    Ok(films
+        .into_iter()
+        .map(|(id, name)| match tmdb.get(&id) {
+            Some(tmdb) => format!("{name} (tmdbid {tmdb})"),
+            None => name,
+        })
+        .collect())
 }
 
 /// Upstream's `MovieCollectionRootFolderCheck`: monitored collections whose root folder is
