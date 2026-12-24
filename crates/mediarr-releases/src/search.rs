@@ -53,7 +53,7 @@ pub struct TitleParser;
 
 impl ReleaseParsing for TitleParser {
     fn parse(&self, kind: ReleaseKind, title: &str) -> Option<ParsedRelease> {
-        let parsed = parser::parse(kind, title);
+        let parsed = read_title(kind, title);
         let mapped = match kind {
             ReleaseKind::Movie => parsed.movie.is_some(),
             ReleaseKind::Episode => parsed.episode.is_some(),
@@ -61,6 +61,16 @@ impl ReleaseParsing for TitleParser {
         };
         mapped.then_some(parsed)
     }
+}
+
+/// What a release's title says. One of a series that states no number is taken as the title of a
+/// season, which the media type's planner has to confirm.
+fn read_title(kind: ReleaseKind, title: &str) -> ParsedRelease {
+    let parsed = parser::parse(kind, title);
+    if kind == ReleaseKind::Episode && parsed.episode.is_none() {
+        return parser::parse_season_title(title).unwrap_or(parsed);
+    }
+    parsed
 }
 
 /// What a media type adds to finding its releases, for what the pipeline cannot know by
@@ -617,7 +627,7 @@ impl ReleaseSearch {
     /// a download client; `None` when it is of no title of the media type.
     pub async fn read_name(&self, media_type: &str, name: &str) -> Result<Option<NamedRelease>> {
         let kind = self.releases.kind_of(media_type)?;
-        let mut parsed = parser::parse(kind, name);
+        let mut parsed = read_title(kind, name);
         let resource = ReleaseResource {
             release: mediarr_indexers::model::Release { title: Some(name.to_string()), ..Default::default() },
             indexer_id: 0,
@@ -650,6 +660,10 @@ impl ReleaseSearch {
             }
             (None, None) => Err(format!("{} has no version", title.title.name)),
         };
+        // A name without any number that is not the title of a season says nothing.
+        if items.is_err() && parsed.episode.as_ref().is_some_and(|e| e.is_season_title) {
+            return Ok(None);
+        }
         Ok(Some(NamedRelease { title, quality, items }))
     }
 
@@ -951,7 +965,7 @@ impl ReleaseSearch {
             let mut by_title: HashMap<i64, Vec<Listed>> = HashMap::new();
             for resource in results.releases {
                 let name = resource.release.title.clone().unwrap_or_default();
-                let parsed = parser::parse(kind, &name);
+                let parsed = read_title(kind, &name);
                 if let Some(title_id) = index.find(kind, &parsed, &resource) {
                     by_title.entry(title_id).or_default().push((resource, parsed, None));
                 }
@@ -967,7 +981,7 @@ impl ReleaseSearch {
                     Some(_) => {}
                     None => pool.push((
                         resource,
-                        parser::parse(kind, &pending.title),
+                        read_title(kind, &pending.title),
                         Some(vec![pending.version_id]),
                     )),
                 }
@@ -1195,7 +1209,7 @@ impl ReleaseSearch {
         let mut unmatched = Vec::new();
         for media_type in media_types {
             let kind = self.releases.kind_of(&media_type)?;
-            let parsed = parser::parse(kind, &title);
+            let parsed = read_title(kind, &title);
             let planner = self.planner(&media_type);
             let index = self.title_index(kind, &media_type).await?;
             let Some(title_id) = index.find(kind, &parsed, &resource) else {
@@ -1538,7 +1552,7 @@ impl ReleaseSearch {
         planner: Option<&dyn SearchPlanner>,
     ) -> std::result::Result<Candidate, Box<Decision>> {
         let title = resource.release.title.clone().unwrap_or_default();
-        let mut parsed = parser::parse(ctx.kind, &title);
+        let mut parsed = read_title(ctx.kind, &title);
         let indexer = candidate_indexer(ctx.kind, &resource, known.get(&resource.indexer_id), minimums);
         let languages = languages_of(&parsed, &resource, known.get(&resource.indexer_id));
         let mut mapped =
@@ -1553,6 +1567,10 @@ impl ReleaseSearch {
             mapped = map_items(ctx.kind, detail, &ctx.target, names, scope, asked, &again, &resource)
                 .map(|items| (items, None));
             parsed = again;
+        }
+        // Not the title of a season after all: the release does not say what it holds.
+        if mapped.is_err() && parsed.episode.as_ref().is_some_and(|e| e.is_season_title) {
+            parsed.episode = None;
         }
         if mapped.is_ok()
             && let Some(movie) = &parsed.movie
@@ -2197,7 +2215,8 @@ fn map_items(
             }
         }
         ReleaseKind::Episode => {
-            let episode = parsed.episode.as_ref().ok_or("Unable to parse release")?;
+            let episode =
+                parsed.episode.as_ref().filter(|e| !e.is_season_title).ok_or("Unable to parse release")?;
             let by_id = ids.tvdb.is_some_and(|t| t != 0 && resource.release.tvdb_id == t);
             if !by_id && !names.has(kind, &episode.series_title) {
                 return Err(format!("Unknown Series: {}", episode.series_title));
