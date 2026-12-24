@@ -29,6 +29,7 @@ import { PermissionEditor } from "../users/Permissions";
 import { t, tn } from "@/lib/i18n";
 import { ChoiceList, type Option } from "./ChoiceList";
 import { selectMask } from "./inputs";
+import { NumberField } from "./NumberField";
 import { useUnsaved } from "./unsaved";
 import { qualityProfilesQuery } from "./profiles/common";
 
@@ -395,12 +396,7 @@ function RequestForm({ stored }: { stored: MediaRequestSettings }) {
             set({ blocklistedKeywords: event.target.value.split(",").map((id) => Number(id.trim())).filter((id) => Number.isInteger(id) && id > 0) });
           }}
         />
-        <TextField
-          label={t("Pages read of each keyword")}
-          inputMode="numeric"
-          value={String(draft.blocklistedKeywordPages)}
-          onChange={(event) => set({ blocklistedKeywordPages: numberOrNull(event.target.value) ?? 1 })}
-        />
+        <NumberField label={t("Pages read of each keyword")} value={draft.blocklistedKeywordPages} empty={1} onChange={(blocklistedKeywordPages) => set({ blocklistedKeywordPages })} />
         <TextField label={t("Region of the keyword lists")} help={t("ISO 3166-1, as US. Independent of Discover.")} value={draft.blocklistRegion} onChange={(event) => set({ blocklistRegion: event.target.value.trim().toUpperCase() })} />
         <TextField label={t("Original language of the keyword lists")} help={t("ISO 639-1, as en. Empty: any.")} value={draft.blocklistLanguage} onChange={(event) => set({ blocklistLanguage: event.target.value.trim().toLowerCase() })} />
         <div className="sm:col-span-2">
@@ -439,12 +435,7 @@ function RequestForm({ stored }: { stored: MediaRequestSettings }) {
                 value={String(media.quota.limit)}
                 onChange={(event) => change({ quota: { ...media.quota, limit: numberOrNull(event.target.value) ?? 0 } })}
               />
-              <TextField
-                label={t("In this many days")}
-                inputMode="numeric"
-                value={String(media.quota.days)}
-                onChange={(event) => change({ quota: { ...media.quota, days: numberOrNull(event.target.value) ?? 1 } })}
-              />
+              <NumberField label={t("In this many days")} value={media.quota.days} empty={1} onChange={(days) => change({ quota: { ...media.quota, days } })} />
             </div>
             <TagPicker value={media.tags} onChange={(tags) => change({ tags })} />
             {type.id !== "artist" ? (
