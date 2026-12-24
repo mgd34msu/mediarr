@@ -134,6 +134,8 @@ function CopyCard({
       [source]: { ...settings[source], mode: value },
     });
   const pausable = source !== "musicbrainz" ? settings[source] : null;
+  // What is on disk stays there when the source is set to Live, so it can still be deleted.
+  const kept = status.items > 0 || status.documents > 0;
 
   return (
     <li className={card} data-testid={`copy-${source}`}>
@@ -189,7 +191,7 @@ function CopyCard({
         ) : null}
       </div>
       {source !== "musicbrainz" &&
-      (status.ready || status.items > 0 || status.progress) ? (
+      (status.ready || kept || status.progress) ? (
         <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
           {status.items > 0 ? (
             <>
@@ -239,17 +241,19 @@ function CopyCard({
         </dl>
       ) : null}
       <Progress status={status} />
-      {source !== "musicbrainz" && status.mode !== "live" ? (
+      {source !== "musicbrainz" && (status.mode !== "live" || kept) ? (
         <div className="mt-3 flex flex-wrap gap-2">
-          <Button
-            icon="refresh"
-            busy={update.isPending}
-            disabled={Boolean(status.progress) || status.paused}
-            onClick={() => update.mutate(undefined)}
-          >
-            {status.ready ? t("Update now") : t("Start filling")}
-          </Button>
-          {status.items > 0 || status.documents > 0 ? (
+          {status.mode !== "live" ? (
+            <Button
+              icon="refresh"
+              busy={update.isPending}
+              disabled={Boolean(status.progress) || status.paused}
+              onClick={() => update.mutate(undefined)}
+            >
+              {status.ready ? t("Update now") : t("Start filling")}
+            </Button>
+          ) : null}
+          {kept ? (
             <Button
               variant="danger"
               disabled={Boolean(status.progress)}
