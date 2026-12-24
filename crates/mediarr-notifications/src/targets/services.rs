@@ -387,7 +387,7 @@ pub const EMAIL: Kind = Kind {
             Field::select(
                 "useEncryption",
                 "Use Encryption",
-                "Whether to prefer using encryption if configured on the server, to always use encryption via SSL (Port 465 only) or StartTLS (any other port) or to never use encryption",
+                "Use encryption when the server offers it, always require it, or never use it. On port 465 the connection is encrypted from the start unless this is set to never; on other ports StartTLS is used.",
                 &[
                     ("preferred", "Use encryption if available"),
                     ("always", "Always use encryption"),
