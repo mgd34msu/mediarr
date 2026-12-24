@@ -551,6 +551,7 @@ pub(super) async fn sync(gateway: &Arc<Gateway>, store: &Store, run: &Run<'_>) -
     let body = session.fetch_raw(&configuration, true).await?;
     store.put_doc(&configuration.key(), &String::from_utf8_lossy(&body)).await?;
     let mut said = Vec::new();
+    let began = today();
     for kind in [MOVIE, TV] {
         if run.stopped() {
             return Ok(None);
@@ -571,6 +572,16 @@ pub(super) async fn sync(gateway: &Arc<Gateway>, store: &Store, run: &Run<'_>) -
         }
         if unread > 0 {
             said.push(format!("{unread} {kind} titles could not be read and are tried again next time"));
+        }
+    }
+    // A fill that took days is followed at once by what changed while it ran.
+    if today() > began {
+        for kind in [MOVIE, TV] {
+            match changes(&session, store, run, kind).await? {
+                Some(0) => {}
+                Some(n) => said.push(format!("{n} {kind} titles changed meanwhile and were read again")),
+                None => return Ok(None),
+            }
         }
     }
     Ok(Some(if said.is_empty() { "nothing had changed".into() } else { said.join(", ") }))
