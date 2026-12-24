@@ -10,13 +10,14 @@ use mediarr_core::media::library::{Item, ItemChange, NewVersion};
 use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::sea_query::Expr;
 use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
+use mediarr_mediaservers::entity::item as server_item;
 use mediarr_mediaservers::model::{MediaServerLibraryKind, MediaServerPresence};
 use mediarr_mediaservers::service::TitleIds;
 use mediarr_metadata::Kind;
 
-use crate::entity::{request, request_item};
+use crate::entity::{media_status, request, request_item};
 use crate::error::{Error, Result};
-use crate::marks::over;
+use crate::marks::{deleted_at, over};
 use crate::media::{Part, Summary, is_anime, new_title, preferred_schemes};
 use crate::model::{MediaAvailability, MediaRequestSeriesType, MediaRequestStatus, NotificationType};
 use crate::service::Users;
@@ -263,6 +264,31 @@ impl Users {
         Ok(servers.presence(&title_ids(ids), library_kind(kind)).await?)
     }
 
+    /// The copies on the media servers that can be believed for one form of a title. One read
+    /// before the title was marked deleted may be of the files that were deleted then: it
+    /// counts again once the server was read since and still lists it.
+    pub(crate) async fn believed(
+        &self,
+        presence: &[MediaServerPresence],
+        set: &[media_status::Model],
+        four_k: bool,
+    ) -> Result<Vec<MediaServerPresence>> {
+        let Some(deleted) = deleted_at(set, four_k) else { return Ok(presence.to_vec()) };
+        let mut out = Vec::new();
+        for copy in presence {
+            let read_since = server_item::Entity::find()
+                .filter(server_item::Column::ServerId.eq(copy.server_id))
+                .filter(server_item::Column::ExternalId.eq(copy.external_id.clone()))
+                .filter(server_item::Column::SyncedAt.gt(deleted))
+                .one(self.conn())
+                .await?;
+            if read_since.is_some() {
+                out.push(copy.clone());
+            }
+        }
+        Ok(out)
+    }
+
     /// The form a request of a media type is for. While 4K requests are turned off for it, a
     /// copy in 4K also fulfils a normal request.
     pub(crate) fn form(&self, media_type: &str, four_k: bool) -> Form {
@@ -296,6 +322,7 @@ impl Users {
             in_form(&held.version, &four_k_name, form) || held.version.eq_ignore_ascii_case(version)
         });
         let presence = self.presence_of(kind, ids).await?;
+        let presence = self.believed(&presence, &self.hand_set(media_type, ids).await?, four_k).await?;
         Ok(Holding { kind, form, by_servers, servers_read, presence, versions })
     }
 

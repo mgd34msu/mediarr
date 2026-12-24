@@ -9,7 +9,6 @@ use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::{
     ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
 };
-use mediarr_mediaservers::model::MediaServerLibraryKind;
 use mediarr_metadata::Kind;
 use mediarr_metadata::discover::{
     CollectionDetail, DiscoverHit, DiscoverList, DiscoverMedia, DiscoverPage, DiscoverQuery,
@@ -18,7 +17,7 @@ use mediarr_metadata::gateway::Title;
 
 use crate::entity::{blocklist, media_status, request, request_item, slider};
 use crate::error::{Error, Result};
-use crate::marks::{over, standing};
+use crate::marks::{deleted_at, over, standing};
 use crate::media::default_source;
 use crate::model::{
     DiscoverCollection, DiscoverEntry, DiscoverMediaStatus, DiscoverPartStatus, DiscoverRecent,
@@ -26,7 +25,9 @@ use crate::model::{
     DiscoverTitle, MediaAvailability, MediaRequestStatus,
 };
 use crate::permissions as p;
-use crate::placement::{Held, HeldPart, held, in_form, library_title_by_ids, library_titles, part_status};
+use crate::placement::{
+    Form, Held, HeldPart, held, in_form, library_kind, library_title_by_ids, library_titles, part_status,
+};
 use crate::service::{Identity, Users};
 
 /// What is known of one title for its marks.
@@ -183,33 +184,31 @@ impl Users {
             }
         }
         if let Ok(servers) = self.servers() {
-            let kind = match kind {
-                Kind::Movie => MediaServerLibraryKind::Movie,
-                Kind::Series => MediaServerLibraryKind::Show,
-                Kind::Music => MediaServerLibraryKind::Artist,
-            };
             let four_k_counts = self.form(&media_type, false).four_k_counts;
-            for (id, (standard, four_k)) in servers.present(scheme, ids, kind).await? {
-                let marks = out.entry(id).or_default();
-                if standard || (four_k && four_k_counts) {
-                    raise(
-                        &mut marks.standard,
-                        if kind == MediaServerLibraryKind::Movie {
-                            MediaAvailability::Available
-                        } else {
-                            MediaAvailability::PartiallyAvailable
-                        },
-                    );
+            // Of a series or artist no more is known here than that something of it is there.
+            let have = match kind {
+                Kind::Movie => MediaAvailability::Available,
+                _ => MediaAvailability::PartiallyAvailable,
+            };
+            for (id, (standard, four_k)) in servers.present(scheme, ids, library_kind(kind)).await? {
+                let mut there = [standard || (four_k && four_k_counts), four_k];
+                // What was marked deleted a server may still list from before.
+                if let Some(set) = set_for.get(&id)
+                    && forms.iter().any(|form| deleted_at(set, form.four_k).is_some())
+                {
+                    let ids = BTreeMap::from([(scheme.to_string(), id.clone())]);
+                    let copies = self.presence_of(kind, &ids).await?;
+                    for (there, form) in there.iter_mut().zip(forms) {
+                        let believed = self.believed(&copies, set, form.four_k).await?;
+                        *there &= believed.iter().any(|copy| form.on(kind, copy));
+                    }
                 }
-                if four_k {
-                    raise(
-                        &mut marks.four_k,
-                        if kind == MediaServerLibraryKind::Movie {
-                            MediaAvailability::Available
-                        } else {
-                            MediaAvailability::PartiallyAvailable
-                        },
-                    );
+                let marks = out.entry(id).or_default();
+                if there[0] {
+                    raise(&mut marks.standard, have);
+                }
+                if there[1] {
+                    raise(&mut marks.four_k, have);
                 }
             }
         }
@@ -561,6 +560,9 @@ impl Users {
                 raise(if form.four_k { &mut four_k } else { &mut standard }, have);
             }
         }
+        let copies =
+            [self.believed(&presence, &set, false).await?, self.believed(&presence, &set, true).await?];
+        let copies = |form: Form| &copies[usize::from(form.four_k)];
         // Parts: what the servers have of each season or album, what is requested of it, and
         // what the library has of it or follows without a request.
         let items = request_item::Entity::find()
@@ -609,7 +611,8 @@ impl Users {
             }
             for form in forms {
                 let foreign_id = part.foreign_id.as_deref();
-                let have = match part_status(kind, form, part.number, foreign_id, part.expected, &presence) {
+                let have = match part_status(kind, form, part.number, foreign_id, part.expected, copies(form))
+                {
                     MediaRequestStatus::Available => MediaAvailability::Available,
                     MediaRequestStatus::PartiallyAvailable => MediaAvailability::PartiallyAvailable,
                     _ => continue,
@@ -631,7 +634,7 @@ impl Users {
                     let availability = if form.four_k { p.availability_4k } else { p.availability };
                     availability == MediaAvailability::Available
                 });
-            let on_server = presence.iter().any(|server| form.on(kind, server));
+            let on_server = copies(form).iter().any(|server| form.on(kind, server));
             let have = if complete || (on_server && kind == Kind::Movie) {
                 MediaAvailability::Available
             } else if on_server {

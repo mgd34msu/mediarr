@@ -25,6 +25,14 @@ pub(crate) fn over(row: &request::Model, set: &[media_status::Model]) -> bool {
         })
 }
 
+/// When a title was last marked deleted in one form, if it was.
+pub(crate) fn deleted_at(set: &[media_status::Model], four_k: bool) -> Option<chrono::DateTime<chrono::Utc>> {
+    set.iter()
+        .filter(|mark| mark.is_4k == four_k && mark.status == MediaAvailability::Deleted.as_str())
+        .map(|mark| mark.created_at)
+        .max()
+}
+
 /// The status set by hand that stands for one form of a title, the latest of those given.
 /// "Deleted" gives way to what came after it: a request that counts, or a file added since.
 pub(crate) fn standing(
