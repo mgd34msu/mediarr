@@ -12,6 +12,7 @@ import type {
   DiscoverOption,
   DiscoverPartStatus,
   DiscoverRecent,
+  DiscoverPerson,
   DiscoverResults,
   DiscoverSlider,
   DiscoverTitle,
@@ -31,7 +32,6 @@ import type {
   MediaServerView,
   NotificationType,
   PermissionInfo,
-  PersonDetail,
   PlexDevice,
   UserApiKeyView,
   UserDetail,
@@ -258,7 +258,7 @@ export const discoverNamedQuery = (term: string, keywords: boolean) =>
     enabled: term.trim().length > 1,
   });
 
-export const personQuery = (id: string) => queryOptions({ queryKey: ["discover", "person", id], queryFn: ({ signal }) => apiGet<PersonDetail>(`/discover/person/${encodeURIComponent(id)}`, signal) });
+export const personQuery = (id: string) => queryOptions({ queryKey: ["discover", "person", id], queryFn: ({ signal }) => apiGet<DiscoverPerson>(`/discover/person/${encodeURIComponent(id)}`, signal) });
 
 export const collectionQuery = (id: string) =>
   queryOptions({ queryKey: ["discover", "collection", id], queryFn: ({ signal }) => apiGet<DiscoverCollection>(`/discover/collection/${encodeURIComponent(id)}`, signal) });

@@ -6,7 +6,7 @@ import { apiDelete, apiGet, apiPost } from "@/lib/api";
 import { useCan } from "@/lib/auth";
 import { useAction } from "@/lib/useAction";
 import { collectionQuery, type DiscoverListParams, discoverMusicQuery, personQuery, pictureOf } from "@/lib/requests";
-import type { DiscoverEntry, DiscoverMedia, DiscoverResults, MediaRequestBlockBatch, PersonCredit } from "@/lib/shapes";
+import type { DiscoverCredit, DiscoverEntry, DiscoverMedia, DiscoverResults, MediaRequestBlockBatch } from "@/lib/shapes";
 import { usePageTitle } from "@/lib/usePageTitle";
 import { Button } from "@/ui/Button";
 import { Banner, EmptyState, ErrorState, Loading } from "@/ui/feedback";
@@ -188,19 +188,17 @@ export function DiscoverSearchPage() {
 }
 
 /** The titles of credits, the best known first, each once however many parts or jobs it lists. */
-function titlesOf(credits: PersonCredit[]): DiscoverEntry[] {
+function titlesOf(credits: DiscoverCredit[]): DiscoverEntry[] {
   const found = new Map<string, DiscoverEntry>();
   for (const { title } of [...credits].sort((a, b) => (b.title.popularity ?? 0) - (a.title.popularity ?? 0))) {
     // A film and a series may carry the same number, so the kind belongs to the key.
     const key = `${title.media}:${title.source}:${Object.values(title.ids).join(",")}`;
-    // The marks of what is in the library or asked for, where the answer carries them.
-    const status = (title as PersonCredit["title"] & { status?: DiscoverEntry["status"] }).status;
-    found.set(key, { ...title, status: status ?? { availability: "unknown", availability4k: "unknown", titleId: null, mediaType: null } });
+    found.set(key, title);
   }
   return [...found.values()];
 }
 
-function Credits({ title, credits }: { title: string; credits: PersonCredit[] }) {
+function Credits({ title, credits }: { title: string; credits: DiscoverCredit[] }) {
   const entries = titlesOf(credits);
   if (entries.length === 0) return null;
   return (

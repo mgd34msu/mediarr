@@ -998,7 +998,7 @@
           "Music"
         ],
         "summary": "Changes many artists at once: monitoring, new albums, quality and metadata profile,\nroot folder, tags.",
-        "description": "Nothing is changed when one of the ids is not there. A title that cannot be changed does not\nkeep the others; the answer then names it and says how many were changed.",
+        "description": "Nothing is changed when one of the ids is not there. A title that cannot be changed does not\nkeep the others; the answer then names it and says how many were changed.\n\nWith `moveFiles` and another root folder, the answer comes once the rest is saved. The command\n`BulkMoveArtist` then moves the files, and each version has its new folder when its files are there.",
         "operationId": "editArtists",
         "requestBody": {
           "content": {
@@ -1324,6 +1324,24 @@
             "schema": {
               "type": "integer",
               "format": "int64"
+            }
+          },
+          {
+            "name": "lookUp",
+            "in": "query",
+            "description": "`false` answers every folder at once, with no matches: looking one up at the metadata\nproviders takes up to a second, and a root folder can hold thousands. `folder` then\ngives the matches of one after the other.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "folder",
+            "in": "query",
+            "description": "Only the folder of this name, looked up whatever `lookUp` says.",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -4318,6 +4336,28 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "pastDays",
+            "in": "query",
+            "description": "For the iCalendar feed without `start`: how many days back it reaches; 7 when left out.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "futureDays",
+            "in": "query",
+            "description": "For the iCalendar feed without `end`: how many days ahead it reaches; 28 when left out.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
           }
         ],
         "responses": {
@@ -4409,6 +4449,28 @@
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "pastDays",
+            "in": "query",
+            "description": "For the iCalendar feed without `start`: how many days back it reaches; 7 when left out.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "futureDays",
+            "in": "query",
+            "description": "For the iCalendar feed without `end`: how many days ahead it reaches; 28 when left out.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
             }
           },
           {
@@ -7488,7 +7550,7 @@
         "tags": [
           "Discover"
         ],
-        "summary": "A person with what they were in.",
+        "summary": "A person with what they were in, each title with the marks of what is requested and available.",
         "operationId": "discoverPerson",
         "parameters": [
           {
@@ -7507,7 +7569,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PersonDetail"
+                  "$ref": "#/components/schemas/DiscoverPerson"
                 }
               }
             }
@@ -11069,7 +11131,7 @@
         "tags": [
           "Import lists"
         ],
-        "summary": "Adds an import list. Its settings are checked, the list is not read; test it for that.",
+        "summary": "Adds an import list. Its settings are checked before it is saved; when it is enabled, the\ncommand `ImportListSync` then reads it at once. Test it to see first what it holds.",
         "operationId": "createImportList",
         "requestBody": {
           "content": {
@@ -11921,7 +11983,7 @@
         "tags": [
           "Import lists"
         ],
-        "summary": "Changes an import list. A secret sent as `********` keeps the stored one; the kind and the\nmedia type cannot change.",
+        "summary": "Changes an import list. A secret sent as `********` keeps the stored one; the kind and the\nmedia type cannot change. When its settings changed, the command `ImportListSync` reads it\nagain at once.",
         "operationId": "updateImportList",
         "parameters": [
           {
@@ -12377,6 +12439,16 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "description": "The id of the saved entry the form edits, whose stored secrets `********` stands for.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
           }
         ],
         "requestBody": {
@@ -12726,6 +12798,18 @@
         ],
         "summary": "Tests settings before they are saved: the indexer must answer a search with releases.",
         "operationId": "testIndexer",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "query",
+            "description": "The id of the saved entry the form edits, whose stored secrets `********` stands for.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -12743,6 +12827,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/IndexerTestResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -13077,7 +13171,7 @@
         "tags": [
           "Search"
         ],
-        "summary": "Fetches a release's file through its indexer. A magnet link is answered with a redirect.",
+        "summary": "Fetches a release's file through its indexer. A magnet link is answered with a redirect, and\nso is every link of an indexer that is set to redirect.",
         "operationId": "downloadRelease",
         "parameters": [
           {
@@ -13115,6 +13209,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "apikey",
+            "in": "query",
+            "description": "The API key, in the links of a feed. It is checked before the link is looked at.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -13134,7 +13237,7 @@
             }
           },
           "302": {
-            "description": "A redirect to the magnet link"
+            "description": "A redirect to the magnet link, or to the indexer when it is set to redirect"
           },
           "400": {
             "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
@@ -13230,6 +13333,16 @@
             "description": "Capabilities or results, in XML",
             "content": {
               "application/rss+xml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is not understood, said as a Newznab error document",
+            "content": {
+              "application/xml": {
                 "schema": {
                   "type": "string"
                 }
@@ -13565,6 +13678,18 @@
         ],
         "summary": "Asks the proxy whether it is there.",
         "operationId": "testIndexerProxy",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "query",
+            "description": "The id of the saved entry the form edits, whose stored secrets `********` stands for.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -13582,6 +13707,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/IndexerTestResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -15994,7 +16129,7 @@
         "tags": [
           "Maintenance rules"
         ],
-        "summary": "One run with everything it found and did.",
+        "summary": "One run with everything it found and did, which can be tens of thousands of entries. The\naddress with `/items` gives them by page.",
         "operationId": "getMaintenanceRun",
         "parameters": [
           {
@@ -16015,6 +16150,92 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/MaintenanceRunDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/maintenance/run/{id}/items": {
+      "get": {
+        "tags": [
+          "Maintenance rules"
+        ],
+        "summary": "What a run found and did, by page, in the order it was found.",
+        "operationId": "listMaintenanceRunItems",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the run",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "description": "Page to return, counted from 1.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "maximum": 1000000000000,
+              "minimum": 0
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "Entries per page, at most 1000.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of entries",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_MaintenanceRunItem"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -23034,7 +23255,7 @@
           "Movies"
         ],
         "summary": "Changes many movies at once: monitoring, profile, minimum availability, root folder, tags.",
-        "description": "Nothing is changed when one of the ids is not there. A title that cannot be changed does not\nkeep the others; the answer then names it and says how many were changed.",
+        "description": "Nothing is changed when one of the ids is not there. A title that cannot be changed does not\nkeep the others; the answer then names it and says how many were changed.\n\nWith `moveFiles` and another root folder, the answer comes once the rest is saved. The command\n`BulkMoveMovie` then moves the files, and each version has its new folder when its files are there.",
         "operationId": "editMovies",
         "requestBody": {
           "content": {
@@ -23360,6 +23581,24 @@
             "schema": {
               "type": "integer",
               "format": "int64"
+            }
+          },
+          {
+            "name": "lookUp",
+            "in": "query",
+            "description": "`false` answers every folder at once, with no matches: looking one up at the metadata\nproviders takes up to a second, and a root folder can hold thousands. `folder` then\ngives the matches of one after the other.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "folder",
+            "in": "query",
+            "description": "Only the folder of this name, looked up whatever `lookUp` says.",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -24181,6 +24420,16 @@
           },
           "403": {
             "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
             "content": {
               "application/json": {
                 "schema": {
@@ -26401,6 +26650,16 @@
           },
           "404": {
             "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
             "content": {
               "application/json": {
                 "schema": {
@@ -30471,7 +30730,7 @@
           "Series"
         ],
         "summary": "Changes many series at once: monitoring, new seasons, profile, series type, season\nfolders, root folder, tags.",
-        "description": "Nothing is changed when one of the ids is not there. A title that cannot be changed does not\nkeep the others; the answer then names it and says how many were changed.",
+        "description": "Nothing is changed when one of the ids is not there. A title that cannot be changed does not\nkeep the others; the answer then names it and says how many were changed.\n\nWith `moveFiles` and another root folder, the answer comes once the rest is saved. The command\n`BulkMoveSeries` then moves the files, and each version has its new folder when its files are there.",
         "operationId": "editSeries",
         "requestBody": {
           "content": {
@@ -30797,6 +31056,24 @@
             "schema": {
               "type": "integer",
               "format": "int64"
+            }
+          },
+          {
+            "name": "lookUp",
+            "in": "query",
+            "description": "`false` answers every folder at once, with no matches: looking one up at the metadata\nproviders takes up to a second, and a root folder can hold thousands. `folder` then\ngives the matches of one after the other.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "folder",
+            "in": "query",
+            "description": "Only the folder of this name, looked up whatever `lookUp` says.",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -32081,7 +32358,7 @@
           "Settings"
         ],
         "summary": "Saves one section of settings.",
-        "description": "Fields that are left out get their defaults; a field of the wrong type or a value the\nsection refuses is an error and nothing is saved. A password sent as `********` keeps its\nstored value.\n\nThe recycle bin is emptied by itself, so a folder that is or contains a root folder, or has\nto do with a title's folder, the data directory or the system, is refused as one.\n\nAnswered with `409` while a backup is being restored, and after a restore that requires a\nrestart, until the restart.",
+        "description": "Fields that are left out get their defaults; a field of the wrong type or a value the\nsection refuses is an error and nothing is saved. A password sent as `********` keeps its\nstored value.\n\nThe recycle bin is emptied by itself, so a folder that is or contains a root folder, or has\nto do with a title's folder, the data directory or the system, is refused as one. So is a\ngroup for imported files that this system does not have.\n\nAnswered with `409` while a backup is being restored, and after a restore that requires a\nrestart, until the restart.",
         "operationId": "putSettings",
         "parameters": [
           {
@@ -37654,7 +37931,7 @@
           "Library"
         ],
         "summary": "Stops tracking a title.",
-        "description": "Its files are not touched.",
+        "description": "Its files are not touched. Answered with `409` while they are being moved, scanned, renamed\nor imported for longer than a moment.",
         "operationId": "deleteTitle",
         "parameters": [
           {
@@ -37684,6 +37961,16 @@
           },
           "404": {
             "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
             "content": {
               "application/json": {
                 "schema": {
@@ -40727,7 +41014,7 @@
           "Library"
         ],
         "summary": "Changes a version.",
-        "description": "Its name, where it lives, whether it is monitored, its settings and its tags can change;\nwhat is left out stays as it is. Nothing on disk is moved: giving a root folder or a\nfolder tells the application where the version's folder is. The folder must lie inside a\nroot folder of the title's media type.",
+        "description": "Its name, where it lives, whether it is monitored, its settings and its tags can change;\nwhat is left out stays as it is. Nothing on disk is moved: giving a root folder or a\nfolder tells the application where the version's folder is. The folder must lie inside a\nroot folder of the title's media type. While files of the title are being moved, scanned,\nrenamed or imported for longer than a moment, a change of the folder is answered with `409`.",
         "operationId": "updateVersion",
         "parameters": [
           {
@@ -40849,7 +41136,7 @@
           "Library"
         ],
         "summary": "Stops tracking a version.",
-        "description": "Its files are not touched. A title's only version cannot be removed; delete the title\ninstead.",
+        "description": "Its files are not touched. A title's only version cannot be removed; delete the title\ninstead. Answered with `409` as well while files of the title are being moved, scanned,\nrenamed or imported for longer than a moment.",
         "operationId": "deleteVersion",
         "parameters": [
           {
@@ -45638,7 +45925,8 @@
           "languages",
           "itemIds",
           "formats",
-          "formatScore"
+          "formatScore",
+          "preferredScore"
         ],
         "properties": {
           "release": {
@@ -45696,6 +45984,11 @@
             "type": "integer",
             "format": "int32",
             "description": "Their score in the profile."
+          },
+          "preferredScore": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The scores of the release profiles' preferred terms its name contains, added up."
           }
         }
       },
@@ -46126,6 +46419,50 @@
           }
         }
       },
+      "DiscoverCredit": {
+        "type": "object",
+        "description": "What one person did in one title, with the marks of the title.",
+        "required": [
+          "title",
+          "character",
+          "job",
+          "department",
+          "episodeCount"
+        ],
+        "properties": {
+          "title": {
+            "$ref": "#/components/schemas/DiscoverEntry"
+          },
+          "character": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The part played, for cast."
+          },
+          "job": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The job done, for crew."
+          },
+          "department": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "episodeCount": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "For a series: in how many episodes."
+          }
+        }
+      },
       "DiscoverEntry": {
         "allOf": [
           {
@@ -46408,6 +46745,106 @@
           },
           "availability4k": {
             "$ref": "#/components/schemas/MediaAvailability"
+          }
+        }
+      },
+      "DiscoverPerson": {
+        "type": "object",
+        "description": "A person with everything they were in and the marks of each title.",
+        "required": [
+          "ids",
+          "name",
+          "biography",
+          "birthday",
+          "deathday",
+          "placeOfBirth",
+          "knownForDepartment",
+          "homepage",
+          "alsoKnownAs",
+          "popularity",
+          "images",
+          "cast",
+          "crew"
+        ],
+        "properties": {
+          "ids": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "name": {
+            "type": "string"
+          },
+          "biography": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "birthday": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "deathday": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "placeOfBirth": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "knownForDepartment": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "homepage": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "alsoKnownAs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "popularity": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "images": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Image"
+            }
+          },
+          "cast": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DiscoverCredit"
+            }
+          },
+          "crew": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DiscoverCredit"
+            }
           }
         }
       },
@@ -47086,7 +47523,7 @@
           },
           "useHardlinks": {
             "type": "boolean",
-            "description": "Import torrents by hard link instead of copying, where the folders are on one file\nsystem, so that the download can keep seeding without taking space twice.",
+            "description": "Not read: whether torrents are hard linked into the library is said once, by\n`copyUsingHardlinks` of the media management settings. The field stays so that settings\nstored with it, and requests that send it, are still taken.",
             "default": true
           },
           "downloadClientWorkingFolders": {
@@ -47345,7 +47782,7 @@
             "description": "The changed resource's id, when it has one."
           },
           "body": {
-            "description": "The resource after the change, as the API returns it; null when deleted."
+            "description": "The resource after the change, as the API returns it; null when deleted. Settings are\nannounced without their values: always null for `settings/<section>`."
           }
         }
       },
@@ -48715,7 +49152,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "The version it goes to; the title's first when left out."
+            "description": "The version it goes to. When left out it is the one its release was grabbed for, else the\none whose quality profile allows the file."
           },
           "itemIds": {
             "type": [
@@ -48726,7 +49163,7 @@
               "type": "integer",
               "format": "int64"
             },
-            "description": "The items it holds; read from its name when left out."
+            "description": "The items it holds; read from its name when left out or empty."
           },
           "quality": {
             "oneOf": [
@@ -51666,7 +52103,7 @@
         "properties": {
           "source": {
             "type": "string",
-            "description": "The source of the rating as the metadata names it: `tmdb`, `tvmaze` (series) or\n`musicbrainz`.",
+            "description": "The source of the rating as the metadata names it: `tmdb`, or `tvmaze` (series).",
             "default": ""
           },
           "below": {
@@ -52214,7 +52651,8 @@
               "integer",
               "null"
             ],
-            "format": "int64"
+            "format": "int64",
+            "description": "None when the title has several versions and it cannot be told which one the file is for;\nthe rejections say so then."
           },
           "itemIds": {
             "type": "array",
@@ -54551,7 +54989,7 @@
             "items": {
               "type": "string"
             },
-            "description": "For an artist: the albums there are, by MusicBrainz release group."
+            "description": "For an artist: the albums there are, by the MusicBrainz id the server has for each: of\nits release group, or of one of its releases."
           },
           "playCount": {
             "type": "integer",
@@ -56692,7 +57130,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "Moves every version to this root folder, keeping its folder name.",
+            "description": "Moves the versions the change is for to this root folder. Each keeps its place below it.",
             "default": null
           },
           "moveFiles": {
@@ -58347,6 +58785,39 @@
           }
         }
       },
+      "Page_MaintenanceRunItem": {
+        "type": "object",
+        "description": "One page of a longer list.",
+        "required": [
+          "page",
+          "pageSize",
+          "total",
+          "records"
+        ],
+        "properties": {
+          "page": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "pageSize": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "records": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MaintenanceRunItem"
+            }
+          }
+        }
+      },
       "Page_MaintenanceRunSummary": {
         "type": "object",
         "description": "One page of a longer list.",
@@ -59024,144 +59495,6 @@
             ],
             "format": "int64",
             "description": "The permission it is a narrower form of, shown below it."
-          }
-        }
-      },
-      "PersonCredit": {
-        "type": "object",
-        "description": "What one person did in one title.",
-        "required": [
-          "title",
-          "character",
-          "job",
-          "department",
-          "episodeCount"
-        ],
-        "properties": {
-          "title": {
-            "$ref": "#/components/schemas/DiscoverHit"
-          },
-          "character": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "The part played, for cast."
-          },
-          "job": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "The job done, for crew."
-          },
-          "department": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "episodeCount": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int32",
-            "description": "For a series: in how many episodes."
-          }
-        }
-      },
-      "PersonDetail": {
-        "type": "object",
-        "description": "A person with everything they were in.",
-        "required": [
-          "ids",
-          "name",
-          "biography",
-          "birthday",
-          "deathday",
-          "placeOfBirth",
-          "knownForDepartment",
-          "homepage",
-          "alsoKnownAs",
-          "popularity",
-          "images",
-          "cast",
-          "crew"
-        ],
-        "properties": {
-          "ids": {
-            "$ref": "#/components/schemas/BTreeMap"
-          },
-          "name": {
-            "type": "string"
-          },
-          "biography": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "birthday": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "deathday": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "placeOfBirth": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "knownForDepartment": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "homepage": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "alsoKnownAs": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "popularity": {
-            "type": [
-              "number",
-              "null"
-            ],
-            "format": "double"
-          },
-          "images": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Image"
-            }
-          },
-          "cast": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/PersonCredit"
-            }
-          },
-          "crew": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/PersonCredit"
-            }
           }
         }
       },
@@ -61103,7 +61436,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "The version releases are for; the title's first version when left out."
+            "description": "The version releases are for. Left out, a search that grabs is for every monitored\nversion, an interactive one for the title's first."
           },
           "itemIds": {
             "type": "array",
@@ -62558,7 +62891,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "Moves every version to this root folder, keeping its folder name.",
+            "description": "Moves the versions the change is for to this root folder. Each keeps its place below it.",
             "default": null
           },
           "moveFiles": {
@@ -68024,7 +68357,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "Where their picture is served, relative to the API."
           }
         }
       },
@@ -68785,7 +69119,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "Where their picture is served, relative to the API."
           },
           "userType": {
             "$ref": "#/components/schemas/UserType"

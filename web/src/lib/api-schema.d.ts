@@ -163,6 +163,9 @@ export interface paths {
          *     root folder, tags.
          * @description Nothing is changed when one of the ids is not there. A title that cannot be changed does not
          *     keep the others; the answer then names it and says how many were changed.
+         *
+         *     With `moveFiles` and another root folder, the answer comes once the rest is saved. The command
+         *     `BulkMoveArtist` then moves the files, and each version has its new folder when its files are there.
          */
         put: operations["editArtists"];
         post?: never;
@@ -1433,7 +1436,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** A person with what they were in. */
+        /** A person with what they were in, each title with the marks of what is requested and available. */
         get: operations["discoverPerson"];
         put?: never;
         post?: never;
@@ -2041,7 +2044,10 @@ export interface paths {
         /** Every import list, secrets masked. */
         get: operations["listImportLists"];
         put?: never;
-        /** Adds an import list. Its settings are checked, the list is not read; test it for that. */
+        /**
+         * Adds an import list. Its settings are checked before it is saved; when it is enabled, the
+         *     command `ImportListSync` then reads it at once. Test it to see first what it holds.
+         */
         post: operations["createImportList"];
         delete?: never;
         options?: never;
@@ -2210,7 +2216,8 @@ export interface paths {
         get: operations["getImportList"];
         /**
          * Changes an import list. A secret sent as `********` keeps the stored one; the kind and the
-         *     media type cannot change.
+         *     media type cannot change. When its settings changed, the command `ImportListSync` reads it
+         *     again at once.
          */
         put: operations["updateImportList"];
         post?: never;
@@ -2412,7 +2419,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Fetches a release's file through its indexer. A magnet link is answered with a redirect. */
+        /**
+         * Fetches a release's file through its indexer. A magnet link is answered with a redirect, and
+         *     so is every link of an indexer that is set to redirect.
+         */
         get: operations["downloadRelease"];
         put?: never;
         post?: never;
@@ -2970,8 +2980,28 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** One run with everything it found and did. */
+        /**
+         * One run with everything it found and did, which can be tens of thousands of entries. The
+         *     address with `/items` gives them by page.
+         */
         get: operations["getMaintenanceRun"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/maintenance/run/{id}/items": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What a run found and did, by page, in the order it was found. */
+        get: operations["listMaintenanceRunItems"];
         put?: never;
         post?: never;
         delete?: never;
@@ -4403,6 +4433,9 @@ export interface paths {
          * Changes many movies at once: monitoring, profile, minimum availability, root folder, tags.
          * @description Nothing is changed when one of the ids is not there. A title that cannot be changed does not
          *     keep the others; the answer then names it and says how many were changed.
+         *
+         *     With `moveFiles` and another root folder, the answer comes once the rest is saved. The command
+         *     `BulkMoveMovie` then moves the files, and each version has its new folder when its files are there.
          */
         put: operations["editMovies"];
         post?: never;
@@ -5655,6 +5688,9 @@ export interface paths {
          *     folders, root folder, tags.
          * @description Nothing is changed when one of the ids is not there. A title that cannot be changed does not
          *     keep the others; the answer then names it and says how many were changed.
+         *
+         *     With `moveFiles` and another root folder, the answer comes once the rest is saved. The command
+         *     `BulkMoveSeries` then moves the files, and each version has its new folder when its files are there.
          */
         put: operations["editSeries"];
         post?: never;
@@ -5968,7 +6004,8 @@ export interface paths {
          *     stored value.
          *
          *     The recycle bin is emptied by itself, so a folder that is or contains a root folder, or has
-         *     to do with a title's folder, the data directory or the system, is refused as one.
+         *     to do with a title's folder, the data directory or the system, is refused as one. So is a
+         *     group for imported files that this system does not have.
          *
          *     Answered with `409` while a backup is being restored, and after a restore that requires a
          *     restart, until the restart.
@@ -7131,7 +7168,8 @@ export interface paths {
         post?: never;
         /**
          * Stops tracking a title.
-         * @description Its files are not touched.
+         * @description Its files are not touched. Answered with `409` while they are being moved, scanned, renamed
+         *     or imported for longer than a moment.
          */
         delete: operations["deleteTitle"];
         options?: never;
@@ -7712,14 +7750,16 @@ export interface paths {
          * @description Its name, where it lives, whether it is monitored, its settings and its tags can change;
          *     what is left out stays as it is. Nothing on disk is moved: giving a root folder or a
          *     folder tells the application where the version's folder is. The folder must lie inside a
-         *     root folder of the title's media type.
+         *     root folder of the title's media type. While files of the title are being moved, scanned,
+         *     renamed or imported for longer than a moment, a change of the folder is answered with `409`.
          */
         put: operations["updateVersion"];
         post?: never;
         /**
          * Stops tracking a version.
          * @description Its files are not touched. A title's only version cannot be removed; delete the title
-         *     instead.
+         *     instead. Answered with `409` as well while files of the title are being moved, scanned,
+         *     renamed or imported for longer than a moment.
          */
         delete: operations["deleteVersion"];
         options?: never;
@@ -9403,6 +9443,11 @@ export interface components {
              * @description Their score in the profile.
              */
             formatScore: number;
+            /**
+             * Format: int32
+             * @description The scores of the release profiles' preferred terms its name contains, added up.
+             */
+            preferredScore: number;
         };
         /** @description The indexer a release came from, with the settings the rules read. */
         DecisionIndexer: {
@@ -9600,6 +9645,20 @@ export interface components {
             originCountry: string | null;
             images: components["schemas"]["Image"][];
         };
+        /** @description What one person did in one title, with the marks of the title. */
+        DiscoverCredit: {
+            title: components["schemas"]["DiscoverEntry"];
+            /** @description The part played, for cast. */
+            character: string | null;
+            /** @description The job done, for crew. */
+            job: string | null;
+            department: string | null;
+            /**
+             * Format: int32
+             * @description For a series: in how many episodes.
+             */
+            episodeCount: number | null;
+        };
         /** @description A title on Discover with its marks. */
         DiscoverEntry: components["schemas"]["DiscoverHit"] & {
             status: components["schemas"]["DiscoverMediaStatus"];
@@ -9684,6 +9743,25 @@ export interface components {
             foreignId: string | null;
             availability: components["schemas"]["MediaAvailability"];
             availability4k: components["schemas"]["MediaAvailability"];
+        };
+        /** @description A person with everything they were in and the marks of each title. */
+        DiscoverPerson: {
+            ids: {
+                [key: string]: string;
+            };
+            name: string;
+            biography: string | null;
+            birthday: string | null;
+            deathday: string | null;
+            placeOfBirth: string | null;
+            knownForDepartment: string | null;
+            homepage: string | null;
+            alsoKnownAs: string[];
+            /** Format: double */
+            popularity: number | null;
+            images: components["schemas"]["Image"][];
+            cast: components["schemas"]["DiscoverCredit"][];
+            crew: components["schemas"]["DiscoverCredit"][];
         };
         /** @description What was added to the media servers lately, matched to what can be requested. */
         DiscoverRecent: {
@@ -9897,8 +9975,9 @@ export interface components {
              */
             autoRedownloadFailedFromInteractiveSearch: boolean;
             /**
-             * @description Import torrents by hard link instead of copying, where the folders are on one file
-             *     system, so that the download can keep seeding without taking space twice.
+             * @description Not read: whether torrents are hard linked into the library is said once, by
+             *     `copyUsingHardlinks` of the media management settings. The field stays so that settings
+             *     stored with it, and requests that send it, are still taken.
              * @default true
              */
             useHardlinks: boolean;
@@ -10003,7 +10082,10 @@ export interface components {
              * @description The changed resource's id, when it has one.
              */
             id: number | null;
-            /** @description The resource after the change, as the API returns it; null when deleted. */
+            /**
+             * @description The resource after the change, as the API returns it; null when deleted. Settings are
+             *     announced without their values: always null for `settings/<section>`.
+             */
             body: unknown;
         };
         /** @description One message on the realtime channel; `type` says which kind. */
@@ -10465,10 +10547,11 @@ export interface components {
             titleId: number;
             /**
              * Format: int64
-             * @description The version it goes to; the title's first when left out.
+             * @description The version it goes to. When left out it is the one its release was grabbed for, else the
+             *     one whose quality profile allows the file.
              */
             versionId?: number | null;
-            /** @description The items it holds; read from its name when left out. */
+            /** @description The items it holds; read from its name when left out or empty. */
             itemIds?: number[] | null;
             quality?: components["schemas"]["StoredQuality"] | null;
             /** @description Language names to record instead of those read from its name. */
@@ -11502,8 +11585,7 @@ export interface components {
         /** @description A rating the title must be under or over. */
         MaintenanceRating: {
             /**
-             * @description The source of the rating as the metadata names it: `tmdb`, `tvmaze` (series) or
-             *     `musicbrainz`.
+             * @description The source of the rating as the metadata names it: `tmdb`, or `tvmaze` (series).
              * @default
              */
             source: string;
@@ -11723,7 +11805,11 @@ export interface components {
             /** Format: int64 */
             titleId: number | null;
             titleName: string | null;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description None when the title has several versions and it cannot be told which one the file is for;
+             *     the rejections say so then.
+             */
             versionId: number | null;
             itemIds: number[];
             quality: components["schemas"]["StoredQuality"];
@@ -12726,7 +12812,10 @@ export interface components {
             hasStandard: boolean;
             /** @description For a series: the seasons there are, with how many episodes each has on the server. */
             seasons: components["schemas"]["SeasonPresence"][];
-            /** @description For an artist: the albums there are, by MusicBrainz release group. */
+            /**
+             * @description For an artist: the albums there are, by the MusicBrainz id the server has for each: of
+             *     its release group, or of one of its releases.
+             */
             albums: string[];
             /** Format: int32 */
             playCount: number;
@@ -13436,7 +13525,7 @@ export interface components {
             minimumAvailability: string | null;
             /**
              * Format: int64
-             * @description Moves every version to this root folder, keeping its folder name.
+             * @description Moves the versions the change is for to this root folder. Each keeps its place below it.
              * @default null
              */
             rootFolderId: number | null;
@@ -14054,6 +14143,16 @@ export interface components {
             records: components["schemas"]["LogRecord"][];
         };
         /** @description One page of a longer list. */
+        Page_MaintenanceRunItem: {
+            /** Format: int64 */
+            page: number;
+            /** Format: int64 */
+            pageSize: number;
+            /** Format: int64 */
+            total: number;
+            records: components["schemas"]["MaintenanceRunItem"][];
+        };
+        /** @description One page of a longer list. */
         Page_MaintenanceRunSummary: {
             /** Format: int64 */
             page: number;
@@ -14253,37 +14352,6 @@ export interface components {
              * @description The permission it is a narrower form of, shown below it.
              */
             parent: number | null;
-        };
-        /** @description What one person did in one title. */
-        PersonCredit: {
-            title: components["schemas"]["DiscoverHit"];
-            /** @description The part played, for cast. */
-            character: string | null;
-            /** @description The job done, for crew. */
-            job: string | null;
-            department: string | null;
-            /**
-             * Format: int32
-             * @description For a series: in how many episodes.
-             */
-            episodeCount: number | null;
-        };
-        /** @description A person with everything they were in. */
-        PersonDetail: {
-            ids: components["schemas"]["BTreeMap"];
-            name: string;
-            biography: string | null;
-            birthday: string | null;
-            deathday: string | null;
-            placeOfBirth: string | null;
-            knownForDepartment: string | null;
-            homepage: string | null;
-            alsoKnownAs: string[];
-            /** Format: double */
-            popularity: number | null;
-            images: components["schemas"]["Image"][];
-            cast: components["schemas"]["PersonCredit"][];
-            crew: components["schemas"]["PersonCredit"][];
         };
         /**
          * Format: binary
@@ -14922,7 +14990,8 @@ export interface components {
             titleId: number;
             /**
              * Format: int64
-             * @description The version releases are for; the title's first version when left out.
+             * @description The version releases are for. Left out, a search that grabs is for every monitored
+             *     version, an interactive one for the title's first.
              */
             versionId?: number | null;
             /** @description Episodes or albums of the title; empty searches for the whole title. */
@@ -15378,7 +15447,7 @@ export interface components {
             seasonFolder: boolean | null;
             /**
              * Format: int64
-             * @description Moves every version to this root folder, keeping its folder name.
+             * @description Moves the versions the change is for to this root folder. Each keeps its place below it.
              * @default null
              */
             rootFolderId: number | null;
@@ -17667,6 +17736,7 @@ export interface components {
             /** Format: int64 */
             id: number;
             displayName: string;
+            /** @description Where their picture is served, relative to the API. */
             avatar: string | null;
         };
         /** @description Several users changed at once. */
@@ -18001,6 +18071,7 @@ export interface components {
             username: string;
             displayName: string;
             email: string | null;
+            /** @description Where their picture is served, relative to the API. */
             avatar: string | null;
             userType: components["schemas"]["UserType"];
             /** Format: int64 */
@@ -19382,7 +19453,16 @@ export interface operations {
     };
     artistImportCandidates: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description `false` answers every folder at once, with no matches: looking one up at the metadata
+                 *     providers takes up to a second, and a root folder can hold thousands. `folder` then
+                 *     gives the matches of one after the other.
+                 */
+                lookUp?: boolean;
+                /** @description Only the folder of this name, looked up whatever `lookUp` says. */
+                folder?: string;
+            };
             header?: never;
             path: {
                 /** @description Id of the root folder */
@@ -22060,6 +22140,10 @@ export interface operations {
                 unmonitored?: boolean;
                 /** @description Only titles with one of these tags (comma-separated ids). */
                 tags?: string;
+                /** @description For the iCalendar feed without `start`: how many days back it reaches; 7 when left out. */
+                pastDays?: number;
+                /** @description For the iCalendar feed without `end`: how many days ahead it reaches; 28 when left out. */
+                futureDays?: number;
             };
             header?: never;
             path?: never;
@@ -24792,7 +24876,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["PersonDetail"];
+                    "application/json": components["schemas"]["DiscoverPerson"];
                 };
             };
             /**
@@ -29128,7 +29212,10 @@ export interface operations {
     };
     indexerAction: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description The id of the saved entry the form edits, whose stored secrets `********` stands for. */
+                id?: number;
+            };
             header?: never;
             path: {
                 /** @description The action */
@@ -29456,7 +29543,10 @@ export interface operations {
     };
     testIndexer: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description The id of the saved entry the form edits, whose stored secrets `********` stands for. */
+                id?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -29474,6 +29564,18 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["IndexerTestResult"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
             /** @description `refused`: the request was made by a page of another site. */
@@ -29777,6 +29879,8 @@ export interface operations {
                 sig: string;
                 /** @description The name to save the file as. */
                 file?: string;
+                /** @description The API key, in the links of a feed. It is checked before the link is looked at. */
+                apikey?: string;
             };
             header?: never;
             path: {
@@ -29796,7 +29900,7 @@ export interface operations {
                     "application/octet-stream": number[];
                 };
             };
-            /** @description A redirect to the magnet link */
+            /** @description A redirect to the magnet link, or to the indexer when it is set to redirect */
             302: {
                 headers: {
                     [name: string]: unknown;
@@ -29873,6 +29977,15 @@ export interface operations {
                 };
                 content: {
                     "application/rss+xml": string;
+                };
+            };
+            /** @description The request is not understood, said as a Newznab error document */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/xml": string;
                 };
             };
             /** @description `not_found`: what the address names does not exist. */
@@ -30166,7 +30279,10 @@ export interface operations {
     };
     testIndexerProxy: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description The id of the saved entry the form edits, whose stored secrets `********` stands for. */
+                id?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -30184,6 +30300,18 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["IndexerTestResult"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
             /** @description `refused`: the request was made by a page of another site. */
@@ -32211,6 +32339,64 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MaintenanceRunDetail"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listMaintenanceRunItems: {
+        parameters: {
+            query?: {
+                /** @description Page to return, counted from 1. */
+                page?: number;
+                /** @description Entries per page, at most 1000. */
+                pageSize?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Id of the run */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of entries */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_MaintenanceRunItem"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
             /** @description `not_found`: what the address names does not exist. */
@@ -38697,7 +38883,16 @@ export interface operations {
     };
     movieImportCandidates: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description `false` answers every folder at once, with no matches: looking one up at the metadata
+                 *     providers takes up to a second, and a root folder can hold thousands. `folder` then
+                 *     gives the matches of one after the other.
+                 */
+                lookUp?: boolean;
+                /** @description Only the folder of this name, looked up whatever `lookUp` says. */
+                folder?: string;
+            };
             header?: never;
             path: {
                 /** @description Id of the root folder */
@@ -39425,6 +39620,15 @@ export interface operations {
             };
             /** @description `refused`: the request was made by a page of another site. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -41362,6 +41566,18 @@ export interface operations {
             };
             /** @description `not_found`: what the address names does not exist. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -45380,7 +45596,16 @@ export interface operations {
     };
     seriesImportCandidates: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description `false` answers every folder at once, with no matches: looking one up at the metadata
+                 *     providers takes up to a second, and a root folder can hold thousands. `folder` then
+                 *     gives the matches of one after the other.
+                 */
+                lookUp?: boolean;
+                /** @description Only the folder of this name, looked up whatever `lookUp` says. */
+                folder?: string;
+            };
             header?: never;
             path: {
                 /** @description Id of the root folder */
@@ -51602,6 +51827,18 @@ export interface operations {
             };
             /** @description `not_found`: what the address names does not exist. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
