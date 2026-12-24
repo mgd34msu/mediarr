@@ -361,6 +361,15 @@ pub fn visible(event: &mediarr_core::Event, identity: &Identity) -> bool {
         "user" => identity.has(p::MANAGE_USERS) || event.id == Some(identity.id()),
         "userWatchlist" | "discoverSlider" | "mediaRequestBlock" | "mediaRequestRule" => true,
         "mediaServer" | "mediaServerItem" => identity.has_any(&[p::MANAGE_SETTINGS, p::MANAGE_REQUESTS]),
-        _ => identity.has_any(&[p::MANAGE_SETTINGS, p::MANAGE_REQUESTS]),
+        // The library and what is available: delivered to whoever manages requests, as the
+        // matching read routes allow them (see [`rule_for`]).
+        "title" | "mediaStatusMark" => identity.has_any(&[p::MANAGE_SETTINGS, p::MANAGE_REQUESTS]),
+        "tag" | "rootFolder" => {
+            identity.has_any(&[p::MANAGE_SETTINGS, p::MANAGE_REQUESTS, p::REQUEST_ADVANCED])
+        }
+        // Everything else, the settings sections among it, is for those who manage the
+        // settings. A request manager must not receive it: the matching routes need
+        // MANAGE_SETTINGS, and some sections carry stored passwords and keys.
+        _ => identity.has(p::MANAGE_SETTINGS),
     }
 }
