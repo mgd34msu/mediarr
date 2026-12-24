@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use mediarr_core::Action;
 use mediarr_core::commands::{Priority, Trigger};
-use mediarr_core::entity::{item, media_file, title_version, version_item};
+use mediarr_core::entity::{item, media_file, title, title_link, title_version, version_item};
 use mediarr_core::media::library::{Item, ItemChange, NewVersion};
 use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::sea_query::Expr;
@@ -32,8 +32,9 @@ const REFRESH_ALBUMS_COMMAND: &str = "RefreshAlbum";
 /// The command that reads an artist and the albums that are due, when the installation has one.
 const REFRESH_ARTIST_COMMAND: &str = "RefreshArtist";
 
-/// The statuses of the requests that follow what there is of their titles.
-const FOLLOWED: [&str; 4] = ["approved", "partiallyAvailable", "available", "deleted"];
+/// The statuses of the requests that follow what there is of their titles: also of those that
+/// nobody has decided yet, which end when all they ask for has come another way.
+const FOLLOWED: [&str; 5] = ["pending", "approved", "partiallyAvailable", "available", "deleted"];
 
 /// Whether an event says that a command which reads albums has ended.
 pub(crate) fn albums_were_read(event: &serde_json::Value) -> bool {
@@ -995,11 +996,13 @@ impl Users {
     }
 
     /// Sets the status of an approved request from what the media servers have, or without
-    /// one from the files of the library.
+    /// one from the files of the library. One that nobody has decided yet becomes available
+    /// too when all it asks for has come another way; until then it goes on waiting.
     pub(crate) async fn refresh_request(&self, id: i64) -> Result<()> {
         let row = self.request_row(id).await?;
         let status = MediaRequestStatus::parse(&row.status);
-        if !status.approved() {
+        let undecided = status == MediaRequestStatus::Pending;
+        if !undecided && !status.approved() {
             return Ok(());
         }
         let kind = self.kind_of(&row.media_type)?;
@@ -1012,11 +1015,16 @@ impl Users {
         if ended && !deleted_at(&set, row.is_4k).is_some_and(|deleted| holding.added_since(deleted)) {
             return self.take_back(row).await;
         }
+        // What was asked for after it was deleted is not there because a server still lists it.
+        if undecided && deleted_at(&set, row.is_4k).is_some_and(|deleted| !holding.added_since(deleted)) {
+            return Ok(());
+        }
         let items = request_item::Entity::find()
             .filter(request_item::Column::RequestId.eq(id))
             .all(self.conn())
             .await?;
         let mut returned = status == MediaRequestStatus::Deleted;
+        let mut changed = Vec::new();
         let next = if kind == Kind::Movie {
             let found =
                 if holding.film() { MediaRequestStatus::Available } else { MediaRequestStatus::Approved };
@@ -1042,10 +1050,16 @@ impl Users {
                 // Of a whole artist that is followed only the albums that are followed are
                 // waited for: nothing fetches what its metadata profile leaves out.
                 let by_library = !holding.by_servers || (kind == Kind::Music && holding.followed());
+                let counted = if undecided {
+                    // The library does not follow yet what only this request asks for.
+                    kind == Kind::Music || library.is_none_or(|(_, counted)| counted)
+                } else {
+                    library.is_some_and(|(_, counted)| counted)
+                };
                 if !by_library
                     || !matches!(part, MediaRequestStatus::Approved | MediaRequestStatus::Pending)
                     || !row.whole
-                    || library.is_some_and(|(_, counted)| counted)
+                    || counted
                 {
                     statuses.push(part);
                 }
@@ -1054,11 +1068,27 @@ impl Users {
                     let mut active: request_item::ActiveModel = item.clone().into();
                     active.status = Set(part.as_str().into());
                     active.expected = Set(expected);
-                    active.update(self.conn()).await?;
+                    changed.push(active);
                 }
             }
             whole_status(status, &statuses)
         };
+        let _claim = if undecided {
+            if next != MediaRequestStatus::Available {
+                return Ok(());
+            }
+            // Whoever decides or changes it at this moment has the say.
+            let Ok(claim) = self.deciding(id) else { return Ok(()) };
+            if self.request_row(id).await? != row {
+                return Ok(());
+            }
+            Some(claim)
+        } else {
+            None
+        };
+        for item in changed {
+            item.update(self.conn()).await?;
+        }
         // One that is over says what came back, but stays over: nothing looks for the rest of
         // what it asked for, which has to be free to be asked for anew.
         let moved_at = if ended { row.updated_at } else { mediarr_db::now() };
@@ -1172,6 +1202,7 @@ impl Users {
     /// Follows the requests still waiting for something, for the many times a media server
     /// sync reports.
     pub(crate) async fn refresh_waiting(&self) -> Result<u64> {
+        self.refresh_undecided().await?;
         let rows = self.requests_in(&["approved", "partiallyAvailable"]).await?;
         Ok(self.refresh_all(rows).await)
     }
@@ -1219,15 +1250,52 @@ impl Users {
 
     /// Files of a library title were imported: its requests are looked at again at once.
     pub(crate) async fn imported(&self, title_id: i64) -> Result<()> {
-        let rows = request::Entity::find()
+        let mut rows = request::Entity::find()
             .filter(request::Column::TitleId.eq(title_id))
             .filter(request::Column::Status.is_in(["approved", "partiallyAvailable"]))
             .all(self.conn())
             .await?;
+        rows.extend(self.undecided_for(title_id).await?);
         for row in rows {
             self.refresh_request(row.id).await?;
         }
         Ok(())
+    }
+
+    /// Looks at the requests nobody has decided yet: whether all they ask for is there by now.
+    async fn refresh_undecided(&self) -> Result<()> {
+        for row in self.requests_in(&["pending"]).await? {
+            if let Err(error) = self.refresh_request(row.id).await {
+                tracing::warn!(request = row.id, %error, "the availability of the request could not be read");
+            }
+        }
+        Ok(())
+    }
+
+    /// The requests nobody has decided yet for a library title. They name it only by its ids:
+    /// a request is given its title when it is approved.
+    async fn undecided_for(&self, title_id: i64) -> Result<Vec<request::Model>> {
+        let mut rows = self.requests_in(&["pending"]).await?;
+        if rows.is_empty() {
+            return Ok(rows);
+        }
+        let Some(title) = title::Entity::find_by_id(title_id).one(self.conn()).await? else {
+            return Ok(Vec::new());
+        };
+        let links = title_link::Entity::find()
+            .filter(title_link::Column::TitleId.eq(title_id))
+            .all(self.conn())
+            .await?;
+        rows.retain(|row| {
+            let ids: BTreeMap<String, String> = serde_json::from_value(row.ids.clone()).unwrap_or_default();
+            row.media_type == title.media_type
+                && ids.iter().any(|(scheme, id)| {
+                    let key = mediarr_core::text::id_key(&format!("{scheme}:{id}"));
+                    title.foreign_key.as_ref() == Some(&key)
+                        || links.iter().any(|link| link.source == *scheme && link.value == *id)
+                })
+        });
+        Ok(rows)
     }
 }
 
@@ -1289,7 +1357,6 @@ pub(crate) async fn library_titles(
     scheme: &str,
     ids: &[String],
 ) -> Result<HashMap<String, Named>> {
-    use mediarr_core::entity::{title, title_link};
     let scheme = scheme.trim().to_ascii_lowercase();
     let mut out: HashMap<String, Named> = HashMap::new();
     for some in ids.chunks(500) {
