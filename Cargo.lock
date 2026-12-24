@@ -2869,6 +2869,7 @@ version = "0.1.0"
 dependencies = [
  "cap-fs-ext",
  "cap-std",
+ "fs-set-times",
  "fs4",
  "thiserror 2.0.21",
  "tokio",

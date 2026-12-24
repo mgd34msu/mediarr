@@ -1168,12 +1168,15 @@ impl Fs {
         }
     }
 
+    /// Sets the date a file was last changed. The owner of a file may do this whatever its
+    /// permissions say. Who may write to it without owning it can only give it the present
+    /// time, and a `time` of a few seconds ago or ahead counts as that.
     pub async fn set_modified(&self, path: &Path, time: SystemTime) -> Result<()> {
         let Some(rel) = self.target(Mutation::SetModified, path, Last::Follow)? else {
             let owned = path.to_path_buf();
             return tokio::task::spawn_blocking(move || {
-                let f = std::fs::OpenOptions::new().write(true).open(&owned)?;
-                f.set_modified(time)
+                // By path: opening the file for writing is refused for a read-only one.
+                date(time, |atime, mtime| fs_set_times::set_times(&owned, atime, mtime))
             })
             .await
             .map_err(|e| std::io::Error::other(e.to_string()))
@@ -1208,6 +1211,31 @@ impl Fs {
             let _ = (uid, gid);
             self.check(Mutation::Chown, path)
         }
+    }
+}
+
+/// Sets the date of a file to `time` through `set`, which takes the times of the last access
+/// and the last change.
+fn date(
+    time: SystemTime,
+    set: impl Fn(
+        Option<fs_set_times::SystemTimeSpec>,
+        Option<fs_set_times::SystemTimeSpec>,
+    ) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use fs_set_times::SystemTimeSpec::{Absolute, SymbolicNow};
+    let now = |time: SystemTime| {
+        let apart = SystemTime::now().duration_since(time).unwrap_or_else(|ahead| ahead.duration());
+        apart < std::time::Duration::from_secs(10)
+    };
+    // A date before 1970 cannot be passed on; no media file is that old.
+    match set(None, Some(Absolute(time.max(SystemTime::UNIX_EPOCH)))) {
+        // A date of one's choosing is for the owner to give; "now" for everybody who may
+        // write to the file, as a shared library of a download client's files needs.
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && now(time) => {
+            set(Some(SymbolicNow), Some(SymbolicNow))
+        }
+        other => other,
     }
 }
 

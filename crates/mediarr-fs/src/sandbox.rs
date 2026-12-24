@@ -15,7 +15,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use cap_fs_ext::MetadataExt as _;
+use cap_fs_ext::{MetadataExt as _, SystemTimeSpec};
 use cap_std::fs::{Dir, Metadata, OpenOptions, Permissions};
 
 use crate::copy::{self, Access, Place as _};
@@ -286,11 +286,33 @@ pub(crate) fn set_permissions(dir: &Dir, rel: &Path, permissions: std::fs::Permi
 }
 
 pub(crate) fn set_modified(dir: &Dir, rel: &Path, time: SystemTime) -> Outcome<()> {
-    let file = dir.open_with(rel, OpenOptions::new().write(true))?;
-    if has_other_names(&file.metadata()?) {
+    if has_other_names(&dir.metadata(rel)?) {
         return Err(Stop::Refused);
     }
-    Ok(file.into_std().set_modified(time)?)
+    Ok(crate::date(time, |atime, mtime| {
+        set_times(dir, rel, atime.map(into_cap), mtime.map(into_cap))
+    })?)
+}
+
+pub(crate) fn set_times(
+    dir: &Dir,
+    rel: &Path,
+    atime: Option<SystemTimeSpec>,
+    mtime: Option<SystemTimeSpec>,
+) -> io::Result<()> {
+    cap_fs_ext::DirExt::set_times(dir, rel, atime, mtime)
+}
+
+pub(crate) fn at_time(time: SystemTime) -> SystemTimeSpec {
+    // A date before 1970 cannot be passed on; no media file is that old.
+    SystemTimeSpec::Absolute(cap_std::time::SystemTime::from_std(time.max(SystemTime::UNIX_EPOCH)))
+}
+
+fn into_cap(spec: fs_set_times::SystemTimeSpec) -> SystemTimeSpec {
+    match spec {
+        fs_set_times::SystemTimeSpec::SymbolicNow => SystemTimeSpec::SymbolicNow,
+        fs_set_times::SystemTimeSpec::Absolute(time) => at_time(time),
+    }
 }
 
 #[cfg(unix)]
