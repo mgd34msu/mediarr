@@ -956,8 +956,6 @@ impl Users {
         who: &Identity,
     ) -> Result<MediaRequestView> {
         self.core().events().allow_change()?;
-        // Held to the end: the change is checked against the other requests, then written.
-        let _one_at_a_time = self.inner.requesting.lock().await;
         let row = self.request_row(id).await?;
         let manager = who.has(p::MANAGE_REQUESTS);
         if !manager && row.requested_by != who.id() {
@@ -988,6 +986,8 @@ impl Users {
         };
         let (summary, _) = self.summary(&row.media_type, &row.source, &row.foreign_id).await?;
         let version = self.version_for(&row.media_type, four_k)?;
+        // Held to the end: the change is checked against the other requests, then written.
+        let _one_at_a_time = self.inner.requesting.lock().await;
         let existing = request_item::Entity::find()
             .filter(request_item::Column::RequestId.eq(id))
             .all(self.conn())
