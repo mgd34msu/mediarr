@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { apiDelete, apiPost, apiPut } from "@/lib/api";
-import { PAGE_SIZE, importListExclusionsQuery, importListSchemaQuery, importListsQuery, mediaTypesQuery, rootFoldersQuery, tagsQuery, tasksQuery } from "@/lib/queries";
+import { importListExclusionsQuery, importListSchemaQuery, importListsQuery, mediaTypesQuery, rootFoldersQuery, tagsQuery, tasksQuery } from "@/lib/queries";
 import type {
   Command,
   ImportListActionResult,
@@ -736,7 +736,7 @@ function Exclusions({ schema }: { schema: ImportListSchema }) {
                 actions={(row) => <IconButton icon="trash" label={t("Remove the exclusion of {title}", { title: row.title })} onClick={() => setRemoving([row.id])} />}
                 selection={{ selected, onChange: setSelected, label: (row) => t("Select {title}", { title: row.title }) }}
               />
-              <Pagination page={result.page} pageSize={PAGE_SIZE} total={result.total} onPage={setPage} />
+              <Pagination page={result.page} pageSize={result.pageSize} total={result.total} onPage={setPage} />
             </>
           )
         }

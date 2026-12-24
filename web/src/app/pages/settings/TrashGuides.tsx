@@ -19,7 +19,6 @@ import type {
   TrashSyncRecord,
 } from "@/lib/shapes";
 import {
-  HISTORY_PAGE_SIZE,
   KEPT_REASON_LABEL,
   PLAN_ACTION_LABEL,
   PLAN_KIND_LABEL,
@@ -851,7 +850,7 @@ function History() {
                 </li>
               ))}
             </ul>
-            <Pagination page={page} pageSize={HISTORY_PAGE_SIZE} total={data.total} onPage={setPage} />
+            <Pagination page={page} pageSize={data.pageSize} total={data.total} onPage={setPage} />
           </>
         )
       }

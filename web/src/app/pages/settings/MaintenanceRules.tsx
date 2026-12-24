@@ -15,7 +15,6 @@ import {
   maintenanceStatusQuery,
   newRule,
   OUTCOME_LABEL,
-  RUN_PAGE_SIZE,
   type RuleDraft,
   type RunView,
 } from "@/lib/maintenance";
@@ -492,7 +491,7 @@ function Runs({ rules, ruleId, onRule }: { rules: MaintenanceRule[]; ruleId: num
                   <RunRow key={run.id} run={run} />
                 ))}
               </ul>
-              <Pagination page={view.page} pageSize={RUN_PAGE_SIZE} total={page.total} onPage={(next) => setView({ ...view, page: next })} />
+              <Pagination page={view.page} pageSize={page.pageSize} total={page.total} onPage={(next) => setView({ ...view, page: next })} />
             </>
           )
         }
