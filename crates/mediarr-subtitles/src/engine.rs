@@ -627,9 +627,6 @@ impl Subtitles {
     ) -> Option<Vec<(PathBuf, SubLang, Stamp)>> {
         let fs = self.core().fs();
         let stem = media.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        if !fs.exists(&media.path).await {
-            return None;
-        }
         let beside = media.path.parent().map(Path::to_path_buf).unwrap_or_default();
         let mut listed = fs.read_dir(&beside).await.ok()?;
         // Videos beside this one whose longer names start with its name: theirs are not ours.
@@ -712,7 +709,9 @@ impl Subtitles {
                 out.push((entry.path.clone(), lang, stamp));
             }
         }
-        Some(out)
+        // Asked last: a rename moves the video before its subtitles, so while it is still here none
+        // of those was missed because it had its new name already.
+        fs.exists(&media.path).await.then_some(out)
     }
 
     /// The text of a subtitle file, unless it is too large to be one.
