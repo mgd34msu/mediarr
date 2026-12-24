@@ -15,7 +15,7 @@ use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseTransaction, EntityTrait, QueryFilter};
 
 use crate::entity::map;
-use crate::model::Progress;
+use crate::model::{Progress, SourceApp};
 use crate::report::Tally;
 use crate::source::SourceData;
 
@@ -103,6 +103,23 @@ impl Ctx {
             .iter()
             .find(|(k, id)| **id == target && k.kind == kind && !(k.app == app && k.instance == src.instance))
             .map(|(k, _)| crate::source::key_of_raw(&k.app, &k.instance))
+    }
+
+    /// The installs other than `src` that have a record of a kind which became `target`, each
+    /// as its application and instance.
+    pub fn other_owners(&self, src: &SourceData, kind: &str, target: i64) -> Vec<(SourceApp, String)> {
+        let app = src.app.map(|a| a.as_str()).unwrap_or_default();
+        let mut out: Vec<(SourceApp, String)> = self
+            .maps
+            .iter()
+            .filter(|(k, id)| {
+                **id == target && k.kind == kind && !(k.app == app && k.instance == src.instance)
+            })
+            .filter_map(|(k, _)| Some((SourceApp::parse(&k.app)?, k.instance.clone())))
+            .collect();
+        out.sort();
+        out.dedup();
+        out
     }
 
     /// Remembers what a source record became. Written with the next batch.

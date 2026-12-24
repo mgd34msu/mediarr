@@ -36,13 +36,16 @@ macro_rules! step {
     }};
 }
 
-/// The order installs are taken in: by application, the default install of each first.
+/// The place of an install among all: by application, the default install of each first.
+fn rank(app: SourceApp, instance: &str) -> (usize, bool, &str) {
+    let place = SourceApp::ALL.iter().position(|a| *a == app).unwrap_or(SourceApp::ALL.len());
+    (place, instance != crate::model::DEFAULT_INSTANCE, instance)
+}
+
+/// The installs in the order they are taken in.
 fn ordered(sources: &[SourceData]) -> Vec<&SourceData> {
     let mut out: Vec<&SourceData> = sources.iter().filter(|s| s.app.is_some()).collect();
-    out.sort_by_key(|s| {
-        let app = s.app.map(|a| SourceApp::ALL.iter().position(|x| *x == a).unwrap_or(99)).unwrap_or(99);
-        (app, s.instance != crate::model::DEFAULT_INSTANCE, s.key.clone())
-    });
+    out.sort_by(|a, b| a.app.map(|app| rank(app, &a.instance)).cmp(&b.app.map(|app| rank(app, &b.instance))));
     out
 }
 
