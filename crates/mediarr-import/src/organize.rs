@@ -8,7 +8,7 @@ use mediarr_core::announce::{Body, DeleteReason, RenamedFile};
 use mediarr_core::files::{MediaFile, MediaFiles, relative_to};
 use mediarr_core::folders::{Folders, Relation};
 use mediarr_core::history::{HistoryEventType, NewHistory};
-use mediarr_core::media::folders::FolderOfVersion;
+use mediarr_core::media::folders::{FolderOfVersion, names_apart};
 use mediarr_core::media::library::{Title, TitleDetail, Version, VersionChange};
 use mediarr_core::{Error, Result};
 use mediarr_releases::custom_formats::FileFormats;
@@ -246,14 +246,11 @@ impl Pipeline {
         let root = self.core().root_folders().get_without_unmapped(root_id).await?;
         let mut path = PathBuf::from(&root.path).join(name);
         if detail.title.versions.len() > 1 {
-            let apart = |open: char, close: char| {
-                PathBuf::from(format!("{} {open}{}{close}", path.display(), version.name))
-            };
+            let own = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let [apart, bracketed] = names_apart(&own, &version.name).map(|name| path.with_file_name(name));
             // A folder that names its version keeps doing so, in either way of writing it.
-            if let Some(as_it_is) =
-                [apart('(', ')'), apart('[', ']')].into_iter().find(|p| p == Path::new(&version.path))
-            {
-                return Ok(Some(as_it_is));
+            if [&apart, &bracketed].into_iter().any(|p| p == Path::new(&version.path)) {
+                return Ok(Some(PathBuf::from(&version.path)));
             }
             // In one root folder a later version keeps apart from the first. A root folder of
             // its own needs no such thing: there the folder has the title's name.
@@ -263,7 +260,7 @@ impl Pipeline {
                 .iter()
                 .any(|v| v.position < version.position && v.root_folder_id == version.root_folder_id);
             if is_later {
-                path = apart('(', ')');
+                path = apart;
             }
         }
         Ok(Some(path))
