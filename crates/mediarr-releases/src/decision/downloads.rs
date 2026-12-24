@@ -1,6 +1,7 @@
 //! The engine's lookups over the download service (blocklist, queue, grab history) and the
 //! core's filesystem gate (free space, missing files). All of them only read.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -92,14 +93,16 @@ impl BlocklistLookup for DownloadsBlocklist {
     }
 }
 
-/// The download queue of the download service.
+/// The download queue of the download service, and the database its grabs are recorded in.
 #[derive(Debug, Clone)]
-pub struct DownloadsQueue(pub Arc<Downloads>);
+pub struct DownloadsQueue(pub Arc<Downloads>, pub Db);
 
 #[async_trait]
 impl QueueLookup for DownloadsQueue {
     async fn queued(&self, media_type: &str, title_id: i64) -> Result<Vec<QueuedRelease>> {
         let mut out = Vec::new();
+        // The grab behind each entry of `out`.
+        let mut grabbed_as = Vec::new();
         let mut page = 1;
         loop {
             let paging = Paging::new(page, MAX_PAGE_SIZE)?;
@@ -108,6 +111,7 @@ impl QueueLookup for DownloadsQueue {
             // The queue also shows the releases that wait to be grabbed, under negative ids. They
             // are no downloads: one would stand in the way of its own grab, and of any better one.
             for item in found.records.into_iter().filter(|q| q.id >= 0 && q.title_id == Some(title_id)) {
+                grabbed_as.push(item.grab_id);
                 out.push(QueuedRelease {
                     title: item.title,
                     version_id: item.version_id,
@@ -127,6 +131,22 @@ impl QueueLookup for DownloadsQueue {
                 break;
             }
             page += 1;
+        }
+        // The queue shows no indexer flags, and a format can ask for one: what was grabbed
+        // has them.
+        let ids: Vec<i64> = grabbed_as.iter().flatten().copied().collect();
+        if !ids.is_empty() {
+            let rows = grab::Entity::find().filter(grab::Column::Id.is_in(ids)).all(self.1.conn()).await?;
+            let flags: HashMap<i64, Vec<String>> = rows
+                .into_iter()
+                .filter_map(|row| {
+                    let release: GrabRelease = serde_json::from_value(row.release).ok()?;
+                    Some((row.id, release.indexer_flags))
+                })
+                .collect();
+            for (queued, id) in out.iter_mut().zip(grabbed_as) {
+                queued.indexer_flags = id.and_then(|id| flags.get(&id).cloned()).unwrap_or_default();
+            }
         }
         Ok(out)
     }
@@ -213,7 +233,7 @@ pub fn lookups(core: &Core, parser: Arc<dyn ReleaseParsing>) -> Result<DecisionL
         .ok_or_else(|| Error::Internal("the download service is not running".into()))?;
     Ok(DecisionLookups {
         blocklist: Arc::new(DownloadsBlocklist(downloads.clone())),
-        queue: Arc::new(DownloadsQueue(downloads)),
+        queue: Arc::new(DownloadsQueue(downloads, core.db().clone())),
         history: Arc::new(DownloadsHistory(core.db().clone())),
         disk: Arc::new(CoreDisk(core.clone())),
         parser,
