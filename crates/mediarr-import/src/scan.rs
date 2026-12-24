@@ -709,20 +709,6 @@ impl Pipeline {
         Ok(())
     }
 
-    /// Scans every title of the media types the pipeline handles.
-    pub async fn rescan_all(&self) -> Result<usize> {
-        let mut scanned = 0;
-        for media_type in self.media_types() {
-            for title_id in self.core().library().title_ids(&media_type).await? {
-                if let Err(error) = self.rescan_title(title_id).await {
-                    tracing::warn!(title_id, %error, "a title could not be scanned");
-                }
-                scanned += 1;
-            }
-        }
-        Ok(scanned)
-    }
-
     /// The version of a title a request names, or its first.
     pub async fn version_of(&self, title_id: i64, version_id: Option<i64>) -> Result<(TitleDetail, Version)> {
         let detail = self.core().library().get_title(title_id).await?;
