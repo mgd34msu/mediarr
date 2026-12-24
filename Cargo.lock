@@ -2961,6 +2961,7 @@ dependencies = [
  "mediarr-db",
  "mediarr-http",
  "regex",
+ "ring",
  "roxmltree",
  "rust-embed",
  "scraper",

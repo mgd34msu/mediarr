@@ -17,6 +17,7 @@ use mediarr_db::sea_orm::sea_query::OnConflict;
 use mediarr_db::sea_orm::{
     ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect,
 };
+use ring::{aead, hmac};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use sha1::Digest;
@@ -2650,10 +2651,52 @@ impl Indexers {
         h.finalize().iter().take(16).map(|b| format!("{b:02x}")).collect()
     }
 
+    /// A key for one use, made from the kept secret.
+    fn key_for(&self, purpose: &str) -> hmac::Tag {
+        let secret = hmac::Key::new(hmac::HMAC_SHA256, self.secret().as_bytes());
+        hmac::sign(&secret, purpose.as_bytes())
+    }
+
+    fn link_cipher(&self) -> Option<aead::LessSafeKey> {
+        let key = self.key_for("link cipher");
+        aead::UnboundKey::new(&aead::AES_256_GCM, key.as_ref()).ok().map(aead::LessSafeKey::new)
+    }
+
+    /// Enciphers a link: a download address can hold the indexer's API key or a passkey. The
+    /// nonce is made from what is enciphered, so a release has the same link every time and
+    /// two links do not share a nonce.
+    fn seal(&self, indexer_id: i64, link: &str) -> Vec<u8> {
+        let owner = indexer_id.to_string();
+        let nonces = hmac::Key::new(hmac::HMAC_SHA256, self.key_for("link nonce").as_ref());
+        let tag = hmac::sign(&nonces, format!("{owner}\n{link}").as_bytes());
+        let mut nonce = [0; aead::NONCE_LEN];
+        nonce.copy_from_slice(&tag.as_ref()[..aead::NONCE_LEN]);
+        let mut data = link.as_bytes().to_vec();
+        let sealed = self.link_cipher().is_some_and(|cipher| {
+            let nonce = aead::Nonce::assume_unique_for_key(nonce);
+            cipher.seal_in_place_append_tag(nonce, aead::Aad::from(owner.as_bytes()), &mut data).is_ok()
+        });
+        // A link that could not be enciphered is one that does not open, never a plain one.
+        if !sealed {
+            data.clear();
+        }
+        [nonce.as_slice(), data.as_slice()].concat()
+    }
+
+    fn unseal(&self, indexer_id: i64, sealed: &[u8]) -> Option<String> {
+        let (nonce, data) = sealed.split_at_checked(aead::NONCE_LEN)?;
+        let nonce = aead::Nonce::try_assume_unique_for_key(nonce).ok()?;
+        let mut data = data.to_vec();
+        let owner = indexer_id.to_string();
+        let plain =
+            self.link_cipher()?.open_in_place(nonce, aead::Aad::from(owner.as_bytes()), &mut data).ok()?;
+        String::from_utf8(plain.to_vec()).ok()
+    }
+
     /// The address below the API a release's file is fetched from through Mediarr.
     pub fn proxied_link(&self, indexer_id: i64, link: &str, title: &str) -> String {
         use base64::Engine as _;
-        let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(link.as_bytes());
+        let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(self.seal(indexer_id, link));
         format!(
             "indexer/{indexer_id}/download?link={encoded}&sig={}&file={}",
             self.signature(indexer_id, link),
@@ -2664,14 +2707,43 @@ impl Indexers {
     /// Reads a link made by [`Self::proxied_link`]; a link that was not made here is refused.
     pub fn open_link(&self, indexer_id: i64, encoded: &str, sig: &str) -> Result<String> {
         use base64::Engine as _;
-        let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        let link = base64::engine::general_purpose::URL_SAFE_NO_PAD
             .decode(encoded.trim_end_matches('='))
-            .map_err(|_| Error::invalid("the link is not valid"))?;
-        let link = String::from_utf8(bytes).map_err(|_| Error::invalid("the link is not valid"))?;
-        if self.signature(indexer_id, &link) != sig {
-            return Err(Error::invalid("the link was not made by this server"));
+            .ok()
+            .and_then(|sealed| self.unseal(indexer_id, &sealed))
+            .filter(|link| self.signature(indexer_id, link) == sig);
+        link.ok_or_else(|| Error::invalid("the link was not made by this server"))
+    }
+
+    /// The address behind a link of [`Self::proxied_link`], as search answers give it.
+    fn behind(&self, indexer_id: i64, link: &str) -> Result<String> {
+        let query = link
+            .strip_prefix(&format!("indexer/{indexer_id}/download?"))
+            .ok_or_else(|| Error::invalid("the link is not one of this indexer"))?;
+        let of = |name: &str| {
+            url::form_urlencoded::parse(query.as_bytes())
+                .find(|(n, _)| n == name)
+                .map(|(_, v)| v.into_owned())
+                .unwrap_or_default()
+        };
+        self.open_link(indexer_id, &of("link"), &of("sig"))
+    }
+
+    /// Takes out of a release that is shown to others what its addresses may hold: the
+    /// indexer's API key or a passkey. An address is replaced by the link the file is fetched
+    /// through Mediarr with, which [`Self::download`] takes too, and a guid that is the address
+    /// by a name that stands for it. A magnet link stays.
+    pub fn conceal(&self, indexer_id: i64, release: &mut Release) {
+        let title = release.title.clone().unwrap_or_else(|| "release".into());
+        for address in [&mut release.download_url, &mut release.magnet_url].into_iter().flatten() {
+            if address.trim().is_empty() || address.starts_with("magnet:") {
+                continue;
+            }
+            if release.guid.as_deref() == Some(address.as_str()) {
+                release.guid = Some(format!("urn:mediarr:{}", self.signature(indexer_id, address)));
+            }
+            *address = self.proxied_link(indexer_id, address, &title);
         }
-        Ok(link)
     }
 
     /// Fetches a release's file through its indexer.
@@ -2680,6 +2752,14 @@ impl Indexers {
         if !row.enable {
             return Err(Error::conflict(format!("indexer {} is disabled", row.name)));
         }
+        // A release from a search answer comes with a link of Mediarr in place of its address.
+        let opened;
+        let link = if link.starts_with("indexer/") {
+            opened = self.behind(indexer_id, link)?;
+            opened.as_str()
+        } else {
+            link
+        };
         // To the site, fetching a file is a grab.
         if self.http.safe_mode() && !link.starts_with("magnet:") {
             return Err(Error::conflict(format!("safe mode is on: no release is fetched from {}", row.name)));

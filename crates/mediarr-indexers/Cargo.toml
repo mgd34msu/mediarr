@@ -19,6 +19,7 @@ mediarr-core.workspace = true
 mediarr-db.workspace = true
 mediarr-http.workspace = true
 regex.workspace = true
+ring = "0.17"
 roxmltree.workspace = true
 rust-embed.workspace = true
 scraper.workspace = true

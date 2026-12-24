@@ -411,7 +411,16 @@ pub async fn search(State(core): State<Core>, Query(p): Query<SearchParams>) -> 
         indexer_ids: id_list(p.indexer_ids.as_deref())?,
         mode: SearchMode::Interactive,
     };
-    Ok(Json(service(&core)?.search(request, "Search page").await?))
+    answered(service(&core)?, request, "Search page").await
+}
+
+/// A search's results as they are answered: without the indexers' keys in their addresses.
+async fn answered(indexers: Arc<Indexers>, request: SearchRequest, source: &str) -> ApiResult<SearchResults> {
+    let mut results = indexers.search(request, source).await?;
+    for found in &mut results.releases {
+        indexers.conceal(found.indexer_id, &mut found.release);
+    }
+    Ok(Json(results))
 }
 
 /// Searches indexers with every parameter a search can have.
@@ -424,7 +433,7 @@ pub async fn search_with(
 ) -> ApiResult<SearchResults> {
     request.query.term =
         mediarr_core::text::optional("the search terms", request.query.term.as_deref(), 500)?;
-    Ok(Json(service(&core)?.search(request, "API").await?))
+    answered(service(&core)?, request, "API").await
 }
 
 #[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
@@ -543,7 +552,7 @@ pub async fn newznab(
     let source =
         headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or("Newznab API").to_string();
     let mode = if query.is_rss() { SearchMode::Rss } else { SearchMode::Automatic };
-    let results = indexers.search(SearchRequest { query, indexer_ids: vec![id], mode }, &source).await?;
+    let mut results = indexers.search(SearchRequest { query, indexer_ids: vec![id], mode }, &source).await?;
     // A search the indexer has no answer to finds nothing; the asking program did nothing wrong.
     let nothing_to_ask = |why: &&str| [UNSUPPORTED_SEARCH, NO_MORE_PAGES, NO_SUCH_CATEGORY].contains(why);
     if let Some(outcome) = results.indexers.iter().find(|o| o.indexer_id == id)
@@ -551,6 +560,10 @@ pub async fn newznab(
             outcome.error.as_deref().or(outcome.skipped.as_deref().filter(|why| !nothing_to_ask(why)))
     {
         return Ok(xml(StatusCode::OK, feed::error(900, e)));
+    }
+    // The guid of a release can be its address, key and all.
+    for found in &mut results.releases {
+        indexers.conceal(found.indexer_id, &mut found.release);
     }
     Ok(xml(
         StatusCode::OK,
