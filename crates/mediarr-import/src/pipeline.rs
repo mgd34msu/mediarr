@@ -106,6 +106,71 @@ impl ImportResult {
             errors: vec![error.to_string()],
         }
     }
+
+    fn refused(path: &str, rejections: Vec<Rejection>) -> Self {
+        Self {
+            path: path.to_string(),
+            imported: false,
+            destination: None,
+            file_id: None,
+            rejections,
+            errors: Vec::new(),
+        }
+    }
+
+    /// Nobody can tell what the file holds.
+    fn unmatched(path: &str, reason: String) -> Self {
+        Self {
+            rejections: vec![Rejection::permanent("unknownItems", reason)],
+            ..Self::failed(path, "the file could not be matched")
+        }
+    }
+}
+
+/// A file with everything known about it but the decision.
+struct Ready {
+    local: LocalFile,
+    version: Version,
+    /// What it holds.
+    items: Vec<i64>,
+    /// The decisions of its group, for a media type that tells files apart in groups.
+    rejections: Vec<Rejection>,
+}
+
+/// What a larger file of the same import holds. A download can hold the same thing twice, or a
+/// second video beside the film, and one must not replace the other.
+struct Held {
+    version_id: i64,
+    items: Vec<i64>,
+    /// It is in the library now. Otherwise it could not be imported yet, and nothing smaller may
+    /// take its place meanwhile: that could be a making-of.
+    imported: bool,
+}
+
+impl Held {
+    /// Why `file` is not imported, when it holds the same.
+    fn refuses(&self, kind: ReleaseKind, file: &Ready) -> Option<Rejection> {
+        let same = self.version_id == file.version.id
+            && (kind == ReleaseKind::Movie || self.items.iter().any(|item| file.items.contains(item)));
+        if !same {
+            return None;
+        }
+        let what = match kind {
+            ReleaseKind::Movie => "film",
+            ReleaseKind::Episode => "episode",
+            ReleaseKind::Music => "track",
+        };
+        Some(if self.imported {
+            Rejection::permanent(
+                "alreadyInThisImport",
+                format!("Another file of this import holds the {what}"),
+            )
+        } else {
+            let message =
+                format!("Another file of this import holds the {what} and could not be imported yet");
+            Rejection::temporary("waitsForAnotherFile", message)
+        })
+    }
 }
 
 /// The library's files, for every media type that registered its part.
@@ -232,22 +297,16 @@ impl Pipeline {
     async fn identify_request(
         &self,
         request: &ImportRequest,
+        detail: &TitleDetail,
         items: &[&ImportItem],
     ) -> HashMap<String, Identified> {
         let mut out = HashMap::new();
-        let mut entries = Vec::new();
-        for item in items.iter().copied() {
-            let Ok(detail) = self.core.library().get_title(item.title_id).await else { continue };
-            if self.group_handler(&detail.title.media_type).is_none() {
-                continue;
-            }
-            entries.push((item.title_id, item.version_id, PathBuf::from(&item.path), item));
-        }
-        for ((title_id, version_id, _), items) in crate::group::groups(entries) {
-            let Ok(detail) = self.core.library().get_title(title_id).await else { continue };
-            let Some(group) = self.group_handler(&detail.title.media_type) else { continue };
-            let Ok(handler) = self.handler(&detail.title.media_type) else { continue };
-            let Ok(version) = pick_version(&detail, version_id) else { continue };
+        let Some(group) = self.group_handler(&detail.title.media_type) else { return out };
+        let Ok(handler) = self.handler(&detail.title.media_type) else { return out };
+        let title_id = detail.title.id;
+        let entries = items.iter().map(|i| (title_id, i.version_id, PathBuf::from(&i.path), *i)).collect();
+        for ((_, version_id, _), items) in crate::group::groups(entries) {
+            let Ok(version) = pick_version(detail, version_id) else { continue };
             let mut locals = Vec::new();
             let mut given = Vec::new();
             for item in &items {
@@ -282,7 +341,7 @@ impl Pipeline {
             let mut given: Vec<i64> = given.into_iter().flatten().collect();
             given.sort_unstable();
             given.dedup();
-            let found = group.identify(&detail, &version, &locals, &given, context).await;
+            let found = group.identify(detail, &version, &locals, &given, context).await;
             for (local, identified) in locals.iter().zip(found) {
                 out.insert(local.path.display().to_string(), identified);
             }
@@ -482,7 +541,8 @@ impl Pipeline {
     }
 
     /// Imports files; each is decided on, put in place and recorded on its own, and the
-    /// results are in the order of the request. The files of one title are imported in one
+    /// results are in the order of the request. What a request holds twice for one version is
+    /// imported once, from the largest file. The files of one title are imported in one
     /// turn of that title (see [`crate::turns`]), so that nothing comes between those of a
     /// pack. When its files are being moved, scanned or otherwise worked on for longer than an
     /// import waits, all of them are turned down for the time being, with the reason [`BUSY`].
@@ -499,31 +559,15 @@ impl Pipeline {
             let imported = self
                 .import_in_turn(title_id, async {
                     let items: Vec<&ImportItem> = request.items.iter().filter(|i| of_title(i)).collect();
-                    let identified = self.identify_request(&request, &items).await;
-                    let mut done = Vec::with_capacity(items.len());
-                    for item in items {
-                        done.push(match self.import_one(&request, item, identified.get(&item.path)).await {
-                            Ok(result) => result,
-                            Err(error) => {
-                                tracing::warn!(file = %item.path, %error, "a file could not be imported");
-                                ImportResult::failed(&item.path, error)
-                            }
-                        });
-                    }
-                    done
+                    self.import_of_title(&request, title_id, &items).await
                 })
                 .await;
             let mut imported = match imported {
                 Ok(done) => done.into_iter(),
                 Err(message) => {
                     tracing::debug!(title_id, %message, "files were not imported for the time being");
-                    let refused = |item: &ImportItem| ImportResult {
-                        path: item.path.clone(),
-                        imported: false,
-                        destination: None,
-                        file_id: None,
-                        rejections: vec![Rejection::temporary(BUSY, message.clone())],
-                        errors: Vec::new(),
+                    let refused = |item: &ImportItem| {
+                        ImportResult::refused(&item.path, vec![Rejection::temporary(BUSY, message.clone())])
                     };
                     request.items.iter().filter(|i| of_title(i)).map(refused).collect::<Vec<_>>().into_iter()
                 }
@@ -581,17 +625,84 @@ impl Pipeline {
         });
     }
 
-    /// Imports one file. The caller has the turn of its title.
-    async fn import_one(
+    /// Imports the files of one title that `items` names; one result for each, in their order.
+    /// The caller has the turn of the title.
+    async fn import_of_title(
+        &self,
+        request: &ImportRequest,
+        title_id: i64,
+        items: &[&ImportItem],
+    ) -> Vec<ImportResult> {
+        let failed = |item: &ImportItem, error: Error| {
+            tracing::warn!(file = %item.path, %error, "a file could not be imported");
+            ImportResult::failed(&item.path, error)
+        };
+        let title = async {
+            let detail = self.core.library().get_title(title_id).await?;
+            let handler = self.handler(&detail.title.media_type)?;
+            Ok::<_, Error>((detail, handler))
+        };
+        let (detail, handler) = match title.await {
+            Ok(found) => found,
+            Err(error) => {
+                let message = error.to_string();
+                return items.iter().map(|item| failed(item, Error::invalid(message.clone()))).collect();
+            }
+        };
+        let kind = handler.kind();
+        let identified = self.identify_request(request, &detail, items).await;
+        let mut results: Vec<Option<ImportResult>> = items.iter().map(|_| None).collect();
+        let mut ready = Vec::with_capacity(items.len());
+        for (place, item) in items.iter().enumerate() {
+            match self.prepare(request, item, &detail, handler.as_ref(), identified.get(&item.path)).await {
+                Ok(Ok(file)) => ready.push((place, file)),
+                Ok(Err(refused)) => results[place] = Some(*refused),
+                Err(error) => results[place] = Some(failed(item, error)),
+            }
+        }
+        // In the order of the title, so that history and announcements follow the episodes. Of
+        // several files with the same content the largest comes first: a making-of or a sample
+        // is smaller than the film (upstream's `ImportApprovedMovie`).
+        ready.sort_by_key(|(_, file)| {
+            let first = detail.items.iter().position(|item| file.items.contains(&item.id));
+            (first.unwrap_or(usize::MAX), std::cmp::Reverse(file.local.size))
+        });
+        let mut held: Vec<Held> = Vec::new();
+        for (place, file) in ready {
+            let item = items[place];
+            if let Some(refused) = held.iter().find_map(|other| other.refuses(kind, &file)) {
+                results[place] = Some(ImportResult::refused(&item.path, vec![refused]));
+                continue;
+            }
+            let (version_id, held_items) = (file.version.id, file.items.clone());
+            let result = match self.import_one(request, item, &detail, handler.as_ref(), file).await {
+                Ok(result) => result,
+                Err(error) => failed(item, error),
+            };
+            // A file that was turned down for good leaves its place to the next one.
+            if result.imported
+                || !result.errors.is_empty()
+                || result.rejections.iter().any(|r| r.kind == "temporary")
+            {
+                held.push(Held { version_id, items: held_items, imported: result.imported });
+            }
+            results[place] = Some(result);
+        }
+        results.into_iter().flatten().collect()
+    }
+
+    /// Gathers what is known of a file: where it goes and what it holds. `Err` is the answer for
+    /// a file of which that cannot be told.
+    async fn prepare(
         &self,
         request: &ImportRequest,
         item: &ImportItem,
+        detail: &TitleDetail,
+        handler: &dyn MediaImport,
         identified: Option<&Identified>,
-    ) -> Result<ImportResult> {
-        let detail = self.core.library().get_title(item.title_id).await?;
-        let handler = self.handler(&detail.title.media_type)?;
+    ) -> Result<std::result::Result<Ready, Box<ImportResult>>> {
         let kind = handler.kind();
-        let version = pick_version(&detail, item.version_id)?;
+        let version = pick_version(detail, item.version_id)?;
         let source = PathBuf::from(&item.path);
         let grab = match (&request.grab, &item.download_id) {
             (Some(grab), _) => Some(grab.clone()),
@@ -624,28 +735,34 @@ impl Pipeline {
         let items = match (identified.map(|f| &f.items), &item.item_ids) {
             (Some(Ok(ids)), _) => ids.clone(),
             (Some(Err(reason)), _) => {
-                return Ok(ImportResult {
-                    rejections: vec![Rejection::permanent("unknownItems", reason.clone())],
-                    ..ImportResult::failed(&item.path, "the file could not be matched")
-                });
+                return Ok(Err(Box::new(ImportResult::unmatched(&item.path, reason.clone()))));
             }
             (None, Some(ids)) => ids.clone(),
-            (None, None) => match handler.items_of(&detail, &local) {
+            (None, None) => match handler.items_of(detail, &local) {
                 Ok(ids) => ids,
-                Err(reason) => {
-                    return Ok(ImportResult {
-                        rejections: vec![Rejection::permanent("unknownItems", reason)],
-                        ..ImportResult::failed(&item.path, "the file could not be matched")
-                    });
-                }
+                Err(reason) => return Ok(Err(Box::new(ImportResult::unmatched(&item.path, reason)))),
             },
         };
-        let formats = self.score(&mut local, &detail, &version).await;
+        let rejections = identified.map(|found| found.rejections.clone()).unwrap_or_default();
+        Ok(Ok(Ready { local, version, items, rejections }))
+    }
+
+    /// Decides on one file, puts it in place and records it. The caller has the turn of its
+    /// title.
+    async fn import_one(
+        &self,
+        request: &ImportRequest,
+        item: &ImportItem,
+        detail: &TitleDetail,
+        handler: &dyn MediaImport,
+        file: Ready,
+    ) -> Result<ImportResult> {
+        let Ready { mut local, version, items, rejections: of_group } = file;
+        let source = PathBuf::from(&item.path);
+        let formats = self.score(&mut local, detail, &version).await;
         let existing = self.core.files().of_version(version.id).await?;
-        let mut rejections = self.decide(&local, &detail, &version, &items, &existing, request.manual).await;
-        if let Some(found) = identified {
-            rejections.extend(found.rejections.iter().cloned());
-        }
+        let mut rejections = self.decide(&local, detail, &version, &items, &existing, request.manual).await;
+        rejections.extend(of_group);
         // A title whose folder is no longer in a root folder Mediarr manages takes no files
         // (upstream Lidarr's `ArtistPathInRootFolderSpecification`).
         let in_root = match version.root_folder_id {
@@ -659,16 +776,9 @@ impl Pipeline {
             ));
         }
         if !rejections.is_empty() {
-            return Ok(ImportResult {
-                path: item.path.clone(),
-                imported: false,
-                destination: None,
-                file_id: None,
-                errors: Vec::new(),
-                rejections,
-            });
+            return Ok(ImportResult::refused(&item.path, rejections));
         }
-        let relative = self.file_name_for(&detail, &version, &items, &local, &formats).await?;
+        let relative = self.file_name_for(detail, &version, &items, &local, &formats).await?;
         let destination = PathBuf::from(mediarr_core::files::join_path(&version.path, &relative));
         let replaced: Vec<MediaFile> = existing
             .iter()
@@ -725,15 +835,14 @@ impl Pipeline {
             });
             deleted.push(info);
         }
-        let moved = self
-            .put_in_place(handler.as_ref(), &detail, &version, &local, &source, &destination, request)
-            .await?;
+        let moved =
+            self.put_in_place(handler, detail, &version, &local, &source, &destination, request).await?;
         tracing::info!(from = %source.display(), to = %destination.display(), how = ?moved, "imported a file");
         transfer::set_file_date(
             self.core.fs(),
             &settings,
             &destination,
-            handler.release_date(&detail, &items),
+            handler.release_date(detail, &items),
         )
         .await;
         let media_info = match &local.media_info {
