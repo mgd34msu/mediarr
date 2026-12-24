@@ -13,6 +13,7 @@
 //! them twice, does each original go at once; the same move, done again, carries on from there.
 //! The old folder itself is only ever removed empty.
 
+use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -79,7 +80,7 @@ pub(crate) struct FolderMove<'a> {
 }
 
 fn is_gone(error: &FsError) -> bool {
-    error.io_kind() == Some(std::io::ErrorKind::NotFound)
+    error.io_kind() == Some(ErrorKind::NotFound)
 }
 
 /// Whether two files of one name are the same file, copied: some disks keep the time to two
@@ -261,9 +262,11 @@ impl<'a> FolderMove<'a> {
                 self.pieces.push(Piece { from: entry.path, to, state: State::Moved });
                 return Ok(());
             }
-            Err(error) if error.is_safe_mode() => return Err(error.into()),
-            // Another disk, as a rule. For any other reason the copy says what is wrong.
-            Err(_) => {}
+            Err(error) if error.io_kind() == Some(ErrorKind::CrossesDevices) => {}
+            Err(error) if is_gone(&error) && !self.fs.exists(&entry.path).await => return Ok(()),
+            // Without the right to take the file out of its folder, for example, a copy would
+            // only leave it in both.
+            Err(error) => return Err(error.into()),
         }
         match self.fs.copy(&entry.path, &to).await {
             Err(error) if is_gone(&error) && !self.fs.exists(&entry.path).await => return Ok(()),
