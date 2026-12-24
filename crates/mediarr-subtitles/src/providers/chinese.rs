@@ -300,7 +300,8 @@ impl SubHd {
                 best = Some((member, score));
             }
         }
-        best.filter(|(_, s)| *s > -50).map(|(m, _)| m.data.clone())
+        // A file that scores below nothing is in the other script or of another episode.
+        best.filter(|(_, s)| *s > -1).map(|(m, _)| m.data.clone())
     }
 }
 
@@ -442,13 +443,15 @@ impl Provider for SubHd {
                 .map(fix_line_ending)
                 .ok_or_else(|| {
                     cx.err(
-                        ProviderErrorKind::Other,
+                        ProviderErrorKind::SubtitleUnavailable,
                         "the archive holds no usable subtitle (image subtitles are not supported)",
                     )
                 });
         }
         if bytes.starts_with(b"PG") || file_url.to_lowercase().ends_with(".sup") {
-            return Err(cx.err(ProviderErrorKind::Other, "the subtitle is a picture-based SUP file"));
+            return Err(
+                cx.err(ProviderErrorKind::SubtitleUnavailable, "the subtitle is a picture-based SUP file")
+            );
         }
         Ok(fix_line_ending(bytes))
     }
