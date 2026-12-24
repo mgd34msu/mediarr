@@ -484,7 +484,7 @@ impl RootFolders {
     /// Why `bin` cannot be used as the recycle bin, if it cannot: it is a root folder or the
     /// data directory, or contains one, so that emptying it would delete what is in there. Both
     /// sides are compared as they are on disk.
-    pub(crate) async fn recycle_bin_refusal(&self, bin: &Path) -> Result<Option<String>> {
+    pub async fn recycle_bin_refusal(&self, bin: &Path) -> Result<Option<String>> {
         let around = |how| matches!(how, Relation::Is | Relation::Contains);
         let rows = root_folder::Entity::find().all(self.db.conn()).await?;
         for root in rows {
