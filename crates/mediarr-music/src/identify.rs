@@ -9,8 +9,10 @@
 //! missing on either side. The release at the least distance is the match.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::LazyLock;
 
 use mediarr_core::media::library::{Item, TitleDetail};
+use regex::Regex;
 use unicode_normalization::UnicodeNormalization;
 
 use crate::data;
@@ -20,6 +22,14 @@ use crate::tags::FileTags;
 /// automatically, nor is one with a track further than the track threshold.
 pub const ALBUM_THRESHOLD: f64 = 0.20;
 pub const TRACK_THRESHOLD: f64 = 0.40;
+
+/// How alike an album's name and the title in the tags must be for the files to be compared
+/// with that album (upstream `TitleFuzzThreshold`).
+const NEAR_TITLE: f64 = 0.7;
+
+/// The share of the files whose recordings a release must hold to be compared with them
+/// because of their fingerprints (upstream's).
+const COMMON_RECORDINGS: f64 = 0.6;
 
 /// Countries preferred when the files say none (upstream `PreferredCountries`).
 const PREFERRED_COUNTRIES: [&str; 4] = ["US", "GB", "XE", "XW"];
@@ -49,13 +59,14 @@ pub struct Distance {
     penalties: BTreeMap<&'static str, Vec<f64>>,
 }
 
+/// Lower case, without accents.
+fn plain(text: &str) -> impl Iterator<Item = char> + '_ {
+    text.nfd().filter(|c| !unicode_normalization::char::is_combining_mark(*c)).flat_map(char::to_lowercase)
+}
+
 /// Lower case, without accents, letters and digits only.
 pub fn clean(text: &str) -> String {
-    text.nfd()
-        .filter(|c| !unicode_normalization::char::is_combining_mark(*c))
-        .flat_map(char::to_lowercase)
-        .filter(|c| c.is_alphanumeric())
-        .collect()
+    plain(text).filter(|c| c.is_alphanumeric()).collect()
 }
 
 fn levenshtein(a: &[char], b: &[char]) -> usize {
@@ -234,9 +245,93 @@ fn nonempty(text: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_string())
 }
 
+/// What brackets hold in the title of an album: `(Remastered)`, `[2 CD]`.
+static BRACKETS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\([^()]*\)|\[[^\[\]]*\]|\{[^{}]*\}").expect("a fixed pattern"));
+/// What follows a dash or a colon in the title of an album: ` - 25th Anniversary Edition`.
+static SUBTITLE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?:\s[-\u{2013}\u{2014}]\s|:\s).*$").expect("a fixed pattern"));
+
+/// The words of a title, in lower case and without accents.
+fn words(text: &str) -> Vec<String> {
+    let plain: String = plain(text).collect();
+    plain.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect()
+}
+
+/// How near an album's name is to a title in the tags, from 0 to 1, in the best of the forms
+/// upstream compares (`AlbumService.AlbumScoringFunctions`): the title as written, without
+/// what its brackets hold, without its subtitle, and with the album's name somewhere in it.
+fn title_nearness(tagged: &str, name: &str) -> f64 {
+    let bare = BRACKETS.replace_all(tagged, " ");
+    let shorter = [bare.to_string(), SUBTITLE.replace(tagged, "").into(), SUBTITLE.replace(&bare, "").into()];
+    let forms =
+        std::iter::once(tagged).chain(shorter.iter().map(String::as_str).filter(|f| !f.trim().is_empty()));
+    let cleaned = clean(name);
+    let nearest = forms
+        .map(|form| {
+            let form_cleaned = clean(form);
+            if form_cleaned.is_empty() || cleaned.is_empty() {
+                // A name made of signs only: `( )`, `+`.
+                let signs = |t: &str| t.to_lowercase().split_whitespace().collect::<String>();
+                if signs(form) == signs(name) { 1.0 } else { 0.0 }
+            } else {
+                similarity(&form_cleaned, &cleaned)
+            }
+        })
+        .fold(0.0, f64::max);
+    let (title, name) = (words(tagged), words(name));
+    if nearest < NEAR_TITLE && !name.is_empty() && title.windows(name.len()).any(|w| w == name) {
+        return NEAR_TITLE;
+    }
+    nearest
+}
+
+/// What a word in the title of an album says of its recordings, when it says that they are
+/// not those of the studio album of that name.
+fn recording_kind(word: &str) -> Option<&'static str> {
+    match word {
+        "live" | "vivo" | "unplugged" => Some("live"),
+        "demo" | "demos" => Some("demo"),
+        "remixes" => Some("remix"),
+        "acoustic" => Some("acoustic"),
+        "instrumental" | "instrumentals" => Some("instrumental"),
+        "karaoke" => Some("karaoke"),
+        _ => None,
+    }
+}
+
+/// Whether the title in the tags says that the files are other recordings than the album's:
+/// `Stone Garden (Live)` is not the studio album, although its songs and their order may be
+/// the same, and its files must not be replaced by those of the studio album.
+fn other_recordings(detail: &TitleDetail, tagged: &str, album: &Item) -> bool {
+    let kinds = |text: &str| words(text).iter().filter_map(|w| recording_kind(w)).collect::<Vec<_>>();
+    let told = kinds(tagged);
+    if told.is_empty() {
+        return false;
+    }
+    let types: Vec<String> =
+        data::strings(&album.data, "secondaryTypes").iter().map(|t| t.to_lowercase()).collect();
+    let mut known = kinds(&album.name);
+    for release in data::releases_of(detail, album.id) {
+        known.extend(kinds(&release.name));
+        known.extend(kinds(&data::text(&release.data, "disambiguation").unwrap_or_default()));
+    }
+    told.iter().any(|kind| !known.contains(kind) && !types.iter().any(|t| t == kind))
+}
+
+/// The releases of an album that have tracks, as candidates.
+fn releases_as_candidates<'a>(detail: &'a TitleDetail, album: &'a Item) -> Vec<Candidate<'a>> {
+    data::releases_of(detail, album.id)
+        .into_iter()
+        .map(|release| Candidate { album, release, tracks: candidate_tracks(detail, release) })
+        .filter(|c| !c.tracks.is_empty())
+        .collect()
+}
+
 /// The candidate releases of an artist: every release of the albums given, or else those
-/// the tags point at, or else the albums whose title is near the one in the tags, or else
-/// every release (upstream `CandidateService.GetDbCandidatesFromTags`).
+/// the tags point at, or else those of the albums whose title is near the one in the tags
+/// (upstream `CandidateService.GetDbCandidatesFromTags`). None when no album is: the files
+/// are then of an album the library does not know, and whatever is nearest is another one.
 pub fn candidates<'a>(
     detail: &'a TitleDetail,
     locals: &[LocalTrack],
@@ -244,13 +339,7 @@ pub fn candidates<'a>(
     release_given: Option<i64>,
 ) -> Vec<Candidate<'a>> {
     let all_albums = data::albums(detail);
-    let releases_of = |album: &'a Item| -> Vec<Candidate<'a>> {
-        data::releases_of(detail, album.id)
-            .into_iter()
-            .map(|release| Candidate { album, release, tracks: candidate_tracks(detail, release) })
-            .filter(|c| !c.tracks.is_empty())
-            .collect()
-    };
+    let releases_of = |album: &'a Item| releases_as_candidates(detail, album);
     if let Some(release_id) = release_given
         && let Some(release) = detail.items.iter().find(|i| i.id == release_id && i.kind == "release")
         && let Some(album) = data::parent(detail, release)
@@ -286,19 +375,37 @@ pub fn candidates<'a>(
         }
     }
     // By the album title in the tags.
-    if let Some(title) = most_common(locals, |l| nonempty(&l.tags.album)) {
-        let wanted = clean(&title);
-        let mut near: Vec<(f64, &Item)> = all_albums
-            .iter()
-            .map(|a| (similarity(&clean(&a.name), &wanted), *a))
-            .filter(|(score, _)| *score >= 0.7)
-            .collect();
-        near.sort_by(|a, b| b.0.total_cmp(&a.0));
-        if !near.is_empty() {
-            return near.into_iter().take(5).flat_map(|(_, a)| releases_of(a)).collect();
-        }
-    }
-    all_albums.iter().flat_map(|a| releases_of(a)).collect()
+    let Some(title) = most_common(locals, |l| nonempty(&l.tags.album)) else { return Vec::new() };
+    let mut near: Vec<(f64, &Item)> = all_albums
+        .iter()
+        .map(|a| (title_nearness(&title, &a.name), *a))
+        .filter(|(score, a)| *score >= NEAR_TITLE && !other_recordings(detail, &title, a))
+        .collect();
+    near.sort_by(|a, b| b.0.total_cmp(&a.0));
+    near.into_iter().flat_map(|(_, a)| releases_of(a)).collect()
+}
+
+/// The releases of an artist that hold the recordings most of the files were found to be of by
+/// their fingerprints, those with the nearest number of tracks first (upstream
+/// `CandidateService.GetDbCandidatesFromFingerprint`).
+pub fn candidates_by_recording<'a>(detail: &'a TitleDetail, locals: &[LocalTrack]) -> Vec<Candidate<'a>> {
+    let mut found: Vec<(usize, usize, Candidate<'a>)> = data::albums(detail)
+        .into_iter()
+        .flat_map(|album| releases_as_candidates(detail, album))
+        .filter_map(|candidate| {
+            let held = locals
+                .iter()
+                .filter_map(|l| l.acoustid.as_ref())
+                .filter(|found| {
+                    candidate.tracks.iter().filter_map(|t| t.recording.as_ref()).any(|r| found.contains(r))
+                })
+                .count();
+            (held as f64 > locals.len() as f64 * COMMON_RECORDINGS)
+                .then(|| (candidate.tracks.len().abs_diff(locals.len()), held, candidate))
+        })
+        .collect();
+    found.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
+    found.into_iter().take(10).map(|(_, _, candidate)| candidate).collect()
 }
 
 fn candidate_tracks<'a>(detail: &'a TitleDetail, release: &Item) -> Vec<CandidateTrack<'a>> {

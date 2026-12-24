@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use chrono::{DateTime, Utc};
 use mediarr_core::Core;
@@ -18,6 +18,7 @@ use mediarr_import::{GroupContext, GroupImport, Identified, MediaImport};
 use mediarr_releases::ReleaseKind;
 use mediarr_releases::naming::{NamingFile, NamingSubject, NamingTitle};
 use mediarr_releases::parser::{ParsedRelease, clean_title_for, parse_audio_quality};
+use regex::Regex;
 
 use crate::data;
 use crate::fingerprint;
@@ -42,6 +43,22 @@ impl MusicImport {
 fn folder_album(local: &LocalFile) -> Option<(String, String)> {
     let parsed = local.folder_info.as_ref().or(local.grab_info.as_ref())?.album.as_ref()?;
     Some((parsed.artist_name.clone(), parsed.album_title.clone()))
+}
+
+/// `CD 1`, `Disc 02 - Night`: the folder of one disc of an album.
+static DISC_FOLDER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^\s*(?:cd|dis[ck])[\W_]*\d+\b").expect("a fixed pattern"));
+
+/// The name of the folder of an album a file lies in, for files that say nothing of it
+/// themselves: `Stone Garden (2001)`, also above the folder of a disc. The folder of the
+/// artist is not one.
+fn album_folder(version: &Version, file: &Path) -> Option<String> {
+    let artist = Path::new(&version.path);
+    let named = |folder: &Path| folder.file_name().map(|n| n.to_string_lossy().into_owned());
+    let folder = file.parent().filter(|f| *f != artist)?;
+    let name = named(folder)?;
+    let above = folder.parent().filter(|f| *f != artist).and_then(named);
+    if DISC_FOLDER.is_match(&name) { above.or(Some(name)) } else { Some(name) }
 }
 
 fn percent(value: f64) -> String {
@@ -209,6 +226,9 @@ impl GroupImport for MusicImport {
             };
             let folder = folder_album(file);
             read.fill_from_name(&file.path, folder.as_ref().map(|(a, b)| (a.as_str(), b.as_str())));
+            if read.album.trim().is_empty() {
+                read.album = album_folder(version, &file.path).unwrap_or_default();
+            }
             locals.push(LocalTrack { tags: read, acoustid: None });
         }
         let (albums_given, release_given) = given(detail, items_given);
@@ -225,16 +245,16 @@ impl GroupImport for MusicImport {
                     .collect()
             })
             .unwrap_or_default();
-        let present: HashMap<i64, Vec<i64>> = candidates
-            .iter()
-            .map(|c| {
-                (
-                    c.release.id,
-                    c.tracks.iter().map(|t| t.item.id).filter(|t| tracks_with_files.contains(t)).collect(),
-                )
-            })
-            .collect();
-        let mut best = identify::best_release(detail, &locals, &candidates, &present);
+        let present_in = |candidates: &[identify::Candidate<'_>]| -> HashMap<i64, Vec<i64>> {
+            candidates
+                .iter()
+                .map(|c| {
+                    let tracks = c.tracks.iter().map(|t| t.item.id);
+                    (c.release.id, tracks.filter(|t| tracks_with_files.contains(t)).collect())
+                })
+                .collect()
+        };
+        let mut best = identify::best_release(detail, &locals, &candidates, &present_in(&candidates));
         // Fingerprints when the tags leave doubt (upstream `ShouldFingerprint`).
         if best.as_ref().is_none_or(identify::should_fingerprint)
             && settings.fingerprints(context.new_download)
@@ -245,25 +265,18 @@ impl GroupImport for MusicImport {
                 for (local, recordings) in locals.iter_mut().zip(found) {
                     local.acoustid = recordings.filter(|r| !r.is_empty());
                 }
-                let refound = identify::candidates(detail, &locals, &albums_given, release_given);
-                let present: HashMap<i64, Vec<i64>> = refound
-                    .iter()
-                    .map(|c| {
-                        (
-                            c.release.id,
-                            c.tracks
-                                .iter()
-                                .map(|t| t.item.id)
-                                .filter(|t| tracks_with_files.contains(t))
-                                .collect(),
-                        )
-                    })
-                    .collect();
-                if let Some(better) = identify::best_release(detail, &locals, &refound, &present)
-                    && best.as_ref().is_none_or(|b| better.distance.normalized() < b.distance.normalized())
-                {
-                    best = Some(better);
+                // Releases that hold the recordings are compared too, unless the album was
+                // named; and all of them again, since what the files are speaks against the
+                // wrong ones as much as for the right one.
+                let mut candidates = candidates;
+                if albums_given.is_empty() && release_given.is_none() {
+                    for candidate in identify::candidates_by_recording(detail, &locals) {
+                        if candidates.iter().all(|c| c.release.id != candidate.release.id) {
+                            candidates.push(candidate);
+                        }
+                    }
                 }
+                best = identify::best_release(detail, &locals, &candidates, &present_in(&candidates));
             }
         }
         let Some(found) = best else {
