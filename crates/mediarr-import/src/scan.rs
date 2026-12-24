@@ -4,7 +4,6 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 use std::time::Duration;
 
 use mediarr_core::announce::{Body, DeleteReason};
@@ -17,15 +16,14 @@ use mediarr_db::sea_orm::{EntityTrait, QuerySelect};
 use mediarr_fs::Fs;
 use mediarr_releases::ReleaseKind;
 use mediarr_releases::quality::StoredQuality;
-use regex::Regex;
 use serde::Serialize;
 use utoipa::ToSchema;
 
 use crate::announce::{file_info, item_infos, title_info};
 use crate::film::plain;
-use crate::group::{GroupContext, Identified, groups};
+use crate::group::{GroupContext, Identified, disc_folder, groups, source_folder_name};
 use crate::local::LocalFile;
-use crate::pipeline::{Pipeline, is_skipped_folder, pick_version, record_of};
+use crate::pipeline::{Pipeline, can_hold_media, is_skipped_file, pick_version, record_of};
 use crate::turns::Work;
 
 /// What a scan of a version's folder found.
@@ -50,40 +48,13 @@ pub struct ScanResult {
 /// How old an unfinished file is before it counts as left behind. No copy takes that long.
 const UNFINISHED_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// The endings Plex, Jellyfin and Emby know extras of a film or series by, before the extension
-/// (upstream's `ExcludedExtraFilesRegex`).
-static EXTRA_VIDEO: LazyLock<Option<Regex>> = LazyLock::new(|| {
-    Regex::new(r"(?i)-(?:trailer|other|behindthescenes|deleted|featurette|interview|scene|short)\.[^.]+$")
-        .ok()
-});
-
-/// Whether a file beside a film or an episode is an extra by its name, such as
-/// `Heat (1995)-trailer.mkv`, and not the film or the episode. Music has no such names.
-pub fn is_extra_video(kind: ReleaseKind, name: &str) -> bool {
-    kind != ReleaseKind::Music && EXTRA_VIDEO.as_ref().is_some_and(|extra| extra.is_match(name))
-}
-
-/// Whether the files in a folder below the folder of a film or series can be its media.
-fn holds_videos(name: &str) -> bool {
-    !name.starts_with('.')
-        && !is_skipped_folder(name)
-        && !["sample", "samples"].iter().any(|n| name.eq_ignore_ascii_case(n))
-}
-
-/// Whether the files in a folder below the folder of an artist can be its tracks. Fewer folders
-/// are left out than for videos: albums are called `Other`, `Scenes` or `Trailers`.
-fn holds_tracks(name: &str) -> bool {
-    !name.starts_with('.')
-        && !["extras", "extrafanart", "@eadir", "plex versions", "$recycle.bin", "lost+found"]
-            .iter()
-            .any(|n| name.eq_ignore_ascii_case(n))
-}
-
 /// Which folders below a title's folder are looked into for its media.
 fn holds_media(kind: ReleaseKind) -> fn(&str) -> bool {
     match kind {
-        ReleaseKind::Music => holds_tracks,
-        ReleaseKind::Movie | ReleaseKind::Episode => holds_videos,
+        ReleaseKind::Music => |name| !name.starts_with('.') && can_hold_media(ReleaseKind::Music, name),
+        ReleaseKind::Movie | ReleaseKind::Episode => {
+            |name| !name.starts_with('.') && can_hold_media(ReleaseKind::Movie, name)
+        }
     }
 }
 
@@ -93,7 +64,7 @@ fn is_passed_over(kind: ReleaseKind, relative: &str) -> bool {
     let enter = holds_media(kind);
     let mut parts: Vec<&str> = relative.split('/').collect();
     let name = parts.pop().unwrap_or_default();
-    name.starts_with('.') || is_extra_video(kind, name) || parts.iter().any(|folder| !enter(folder))
+    name.starts_with('.') || is_skipped_file(kind, name) || parts.iter().any(|folder| !enter(folder))
 }
 
 /// Whether a recorded file was in the library from the start, and not imported from elsewhere. One
@@ -105,41 +76,9 @@ fn was_found_here(version: &Version, roots: &[String], file: &MediaFile) -> bool
     first.is_none_or(|path| folders.any(|folder| Path::new(path).starts_with(folder)))
 }
 
-/// The folder of one disc of an album, such as `CD1`, `Disc 2` or `Stone Garden (Disk 02)`:
-/// what comes before the number, without the word for the disc (upstream Lidarr's
-/// `MultiDiscMarkers`), and what follows it.
-static DISC_FOLDER: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r"(?i)^(?:(.*[\W_]))?(?:dis[ck]|cd)[\W_]*\d{1,3}(\D.*)?$").ok());
-
-/// What is in brackets in the name of a folder, such as a year or a format.
-static IN_BRACKETS: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"\([^()]*\)|\[[^\[\]]*\]").ok());
-
-/// For a folder that holds one disc of an album, the name of the album in front of the disc's
-/// number, which can be empty, and whether another name follows the number: that of the disc,
-/// or of an album in a box of several.
-fn disc_folder(name: &str) -> Option<(String, bool)> {
-    let found = DISC_FOLDER.as_ref()?.captures(name)?;
-    let part = |number| found.get(number).map(|m| m.as_str()).unwrap_or_default();
-    let album = part(1).trim_end_matches(|c: char| !c.is_alphanumeric() && c != ')' && c != ']');
-    let rest = IN_BRACKETS.as_ref()?.replace_all(part(2), "");
-    Some((album.to_string(), rest.chars().any(char::is_alphanumeric)))
-}
-
-/// The folder whose name says what a file is of: the one it lies in, or the one above it when
-/// that one is named for a disc alone. `None` when that is the folder of the version.
-fn naming_folder(version: &Version, file: &Path) -> Option<String> {
-    let top = Path::new(&version.path);
-    let name = |folder: &Path| folder.file_name().map(|n| n.to_string_lossy().into_owned());
-    let folder = file.parent().filter(|folder| *folder != top)?;
-    let own = name(folder)?;
-    if disc_folder(&own).is_none_or(|(album, has_name)| has_name || !album.is_empty()) {
-        return Some(own);
-    }
-    folder.parent().filter(|folder| *folder != top).and_then(name)
-}
-
 /// Where a file would lie if the discs of an album did not have folders of their own, so that
-/// the folders that can hold the discs of one album are looked at together.
+/// the folders that can hold the discs of one album are looked at together. Those are more than
+/// an import takes for one album: here each folder is matched by itself first.
 fn beside_other_discs(file: &Path) -> PathBuf {
     let together = || {
         let folder = file.parent()?;
@@ -488,7 +427,7 @@ impl Pipeline {
         let mut unknown = Vec::new();
         for path in found.iter().filter(|p| crate::local::is_media(kind, p) && !known.contains(p.as_path())) {
             let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-            if is_extra_video(kind, &name) {
+            if is_skipped_file(kind, &name) {
                 result.skipped.push(format!("{}: it is an extra by its name", path.display()));
             } else {
                 unknown.push(path.clone());
@@ -686,7 +625,7 @@ impl Pipeline {
         for (_, members) in groups(entries) {
             let mut folders: BTreeMap<PathBuf, Vec<LocalFile>> = BTreeMap::new();
             for path in members {
-                let folder_name = naming_folder(version, &path);
+                let folder_name = source_folder_name(handler.kind(), &path, Some(Path::new(&version.path)));
                 match self.local_file(handler.kind(), &path, folder_name, None, true).await {
                     Ok(local) => {
                         let folder = path.parent().unwrap_or(&path).to_path_buf();
@@ -733,7 +672,10 @@ impl Pipeline {
         let (local, identified) = identified.map_or((None, None), |(local, found)| (local, Some(found)));
         let mut local = match local {
             Some(local) => local,
-            None => self.local_file(handler.kind(), path, naming_folder(version, path), None, true).await?,
+            None => {
+                let folder_name = source_folder_name(handler.kind(), path, Some(Path::new(&version.path)));
+                self.local_file(handler.kind(), path, folder_name, None, true).await?
+            }
         };
         if let Some(found) = &identified {
             if let Some(quality) = found.quality.filter(|_| local.quality.quality.id == 0) {

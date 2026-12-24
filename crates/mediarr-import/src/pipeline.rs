@@ -2292,7 +2292,7 @@ pub fn is_skipped_folder(name: &str) -> bool {
 /// Whether a folder with this name is looked into for files to import. An album can be called
 /// Other, Scenes or Samples, so for music only the folders no album has are passed over
 /// (upstream Lidarr's `DiskScanService`).
-fn can_hold_media(kind: ReleaseKind, name: &str) -> bool {
+pub(crate) fn can_hold_media(kind: ReleaseKind, name: &str) -> bool {
     if kind != ReleaseKind::Music {
         return !is_skipped_folder(name);
     }

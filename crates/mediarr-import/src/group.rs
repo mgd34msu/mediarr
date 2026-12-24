@@ -274,25 +274,34 @@ impl GroupImport for ByAlbum {
     }
 }
 
-/// The name of a folder with one disc of an album, such as `CD1`, `Disc 02` or
-/// `Album (Disc 2)`, up to its number (upstream's `TrackGroupingService`). More than three
-/// digits are a year or a catalogue number.
+/// The folder of one disc of an album, such as `CD1`, `Disc 2` or `Stone Garden (Disk 02)`:
+/// what comes before the number, without the word for the disc, and what follows it (upstream's
+/// `MultiDiscMarkers`). More than three digits are a year or a catalogue number.
 static DISC_FOLDER: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r"(?i)^(?P<text>.*(?:dis[ck]|cd))[\W_]*\d{1,3}[)\]}\s]*$").ok());
+    LazyLock::new(|| Regex::new(r"(?i)^(?:(.*[\W_]))?(?:dis[ck]|cd)[\W_]*\d{1,3}(\D.*)?$").ok());
 
-/// What the name of a disc's folder says before the number: the same for all discs of an album.
-fn before_disc_number(folder: &str) -> Option<String> {
-    let found = DISC_FOLDER.as_ref()?.captures(folder)?;
-    Some(found.name("text")?.as_str().to_lowercase())
+/// What is in brackets in the name of a folder, such as a year or a format.
+static IN_BRACKETS: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"\([^()]*\)|\[[^\[\]]*\]").ok());
+
+/// For a folder that holds one disc of an album, the name of the album in front of the disc's
+/// number, which can be empty, and whether another name follows the number: that of the disc,
+/// or of an album in a box of several.
+pub(crate) fn disc_folder(name: &str) -> Option<(String, bool)> {
+    let found = DISC_FOLDER.as_ref()?.captures(name)?;
+    let part = |number| found.get(number).map(|m| m.as_str()).unwrap_or_default();
+    let album = part(1).trim_end_matches(|c: char| !c.is_alphanumeric() && c != ')' && c != ']');
+    let rest = IN_BRACKETS.as_ref()?.replace_all(part(2), "");
+    Some((album.to_string(), rest.chars().any(char::is_alphanumeric)))
 }
 
 /// The folder a file is grouped by: its own, or one name for the folders of all discs that lie
-/// side by side.
-fn group_folder(path: &Path) -> PathBuf {
+/// side by side. Those whose discs have names of their own can be albums of a box, and each is a
+/// group by itself.
+pub(crate) fn group_folder(path: &Path) -> PathBuf {
     let Some(folder) = path.parent() else { return PathBuf::new() };
-    let disc = folder.file_name().and_then(|name| before_disc_number(&name.to_string_lossy()));
+    let disc = folder.file_name().and_then(|name| disc_folder(&name.to_string_lossy()));
     match (folder.parent(), disc) {
-        (Some(above), Some(text)) => above.join(text),
+        (Some(above), Some((album, false))) => above.join(format!("{} disc", album.to_lowercase())),
         _ => folder.to_path_buf(),
     }
 }
@@ -308,9 +317,7 @@ pub fn source_folder_name(kind: ReleaseKind, path: &Path, below: Option<&Path>) 
     let folder = path.parent()?;
     let own = name(folder)?;
     let only_disc = kind == ReleaseKind::Music
-        && before_disc_number(&own).is_some_and(|text| {
-            matches!(text.trim_start_matches(|c: char| !c.is_alphanumeric()), "cd" | "disc" | "disk")
-        });
+        && disc_folder(&own).is_some_and(|(album, has_name)| album.is_empty() && !has_name);
     if only_disc { folder.parent().and_then(name) } else { Some(own) }
 }
 

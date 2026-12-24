@@ -10,8 +10,7 @@ use mediarr_core::files::MediaFile;
 use mediarr_core::media::library::{TitleDetail, Version};
 use mediarr_releases::{ReleaseKind, parser};
 
-use crate::pipeline::Pipeline;
-use crate::scan::is_extra_video;
+use crate::pipeline::{Pipeline, is_skipped_file};
 
 /// How many videos of one folder are analysed at most: a copied disc has hundreds.
 const ANALYSED: usize = 20;
@@ -116,7 +115,7 @@ impl Pipeline {
             })
         };
         narrow(&mut videos, |video| {
-            !video.names.last().is_some_and(|name| is_extra_video(ReleaseKind::Movie, name))
+            !video.names.last().is_some_and(|name| is_skipped_file(ReleaseKind::Movie, name))
         });
         videos.sort_by_cached_key(|video| Reverse((is_named(video), video.size)));
         for video in videos.iter_mut().take(ANALYSED).filter(|video| video.seconds.is_none()) {

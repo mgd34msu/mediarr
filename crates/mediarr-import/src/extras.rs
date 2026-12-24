@@ -12,8 +12,7 @@ use mediarr_releases::parser::model::ParsedEpisode;
 
 use crate::local::{LocalFile, SUBTITLE_EXTENSIONS, is_media, is_subtitle, language_of_code};
 use crate::moving;
-use crate::pipeline::{ImportRequest, Pipeline};
-use crate::scan::is_extra_video;
+use crate::pipeline::{ImportRequest, Pipeline, is_skipped_file};
 use crate::transfer::{self, ImportMode};
 
 /// Tags a subtitle name carries besides its language.
@@ -209,7 +208,7 @@ pub async fn import_extras(
         .filter(|path| {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             *path == local.path
-                || !(name.to_ascii_lowercase().contains("sample") || is_extra_video(kind, &name))
+                || !(name.to_ascii_lowercase().contains("sample") || is_skipped_file(kind, &name))
         })
         .collect();
     let media: Vec<String> = videos.iter().map(|path| stem_of(path)).collect();
