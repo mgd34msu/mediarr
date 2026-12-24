@@ -8,6 +8,7 @@
 
 pub mod announce;
 pub mod extras;
+mod film;
 pub mod follow;
 pub mod group;
 pub mod kind;

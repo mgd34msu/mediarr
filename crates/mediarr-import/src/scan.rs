@@ -1,7 +1,7 @@
 //! Reading what is on disk into the record of the library (upstream's `DiskScanService`,
 //! `MediaFileTableCleanupService` and `UpdateMediaInfoService`).
 
-use std::cmp::{Ordering, Reverse};
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -20,6 +20,7 @@ use serde::Serialize;
 use utoipa::ToSchema;
 
 use crate::announce::{file_info, item_infos, title_info};
+use crate::film::plain;
 use crate::group::{GroupContext, Identified, groups};
 use crate::local::LocalFile;
 use crate::pipeline::{Pipeline, is_skipped_folder, pick_version};
@@ -136,11 +137,6 @@ fn beside_other_discs(file: &Path) -> PathBuf {
         Some(folder.parent()?.join(album).join(file.file_name()?))
     };
     together().unwrap_or_else(|| file.to_path_buf())
-}
-
-/// Letters and digits in lower case, so that names can be looked for in each other.
-fn plain(name: &str) -> String {
-    name.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
 /// How well the folders a file lies in are named for the item it is said to hold, by the names
@@ -362,7 +358,9 @@ impl Pipeline {
         }
         // The next better release replaces every recorded file of a film.
         if kind == ReleaseKind::Movie && kept.len() > 1 {
-            let film = kept.iter().max_by_key(|f| (!was_found_here(version, f), f.size)).map(|f| f.id);
+            let imported: Vec<_> = kept.iter().filter(|f| !was_found_here(version, f)).collect();
+            let of = if imported.is_empty() { kept.iter().collect() } else { imported };
+            let film = self.film_of_recorded(detail, version, &of).await?;
             let (film, others): (Vec<_>, Vec<_>) = kept.into_iter().partition(|f| Some(f.id) == film);
             for file in &others {
                 self.drop_record(file, "is not the film, which has one file", result).await?;
@@ -450,7 +448,7 @@ impl Pipeline {
         }
         self.leave_to_others(version, &mut unknown).await?;
         if kind == ReleaseKind::Movie {
-            self.leave_the_film(recorded, &mut unknown, result).await;
+            self.leave_the_film(detail, version, recorded, &mut unknown, result).await?;
         }
         let mut identified = self.identify_existing(detail, version, &unknown).await;
         let mut files = Vec::new();
@@ -505,32 +503,25 @@ impl Pipeline {
         Ok(())
     }
 
-    /// Leaves only the file of a film: none when one is recorded already, else the largest.
+    /// Leaves only the file of a film, and none when one is recorded already.
     async fn leave_the_film(
         &self,
+        detail: &TitleDetail,
+        version: &Version,
         recorded: &[MediaFile],
         unknown: &mut Vec<PathBuf>,
         result: &mut ScanResult,
-    ) {
+    ) -> Result<()> {
         if recorded.is_empty() && unknown.len() < 2 {
-            return;
+            return Ok(());
         }
-        let mut sizes = Vec::new();
-        if recorded.is_empty() {
-            for path in unknown.iter() {
-                let size = self.core().fs().metadata(path).await.map(|meta| meta.len()).unwrap_or(0);
-                sizes.push((size, path));
-            }
-        }
-        // A link to the film is as large as the film; the one nearer to the top is taken.
-        let film = sizes
-            .into_iter()
-            .max_by_key(|(size, path)| (*size, Reverse(path.components().count())))
-            .map(|(_, path)| path.clone());
+        let film =
+            if recorded.is_empty() { self.film_of_found(detail, version, unknown).await? } else { None };
         for path in unknown.iter().filter(|path| Some(*path) != film.as_ref()) {
             result.skipped.push(format!("{}: it is not the film, which has one file", path.display()));
         }
         *unknown = film.into_iter().collect();
+        Ok(())
     }
 
     /// Sorts files so that of several for the same item the first is the one to record: the one
