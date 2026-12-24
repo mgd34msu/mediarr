@@ -1115,6 +1115,15 @@ impl SeriesService {
         Ok(())
     }
 
+    /// Refuses a version name that none of the titles has: it was mistyped.
+    pub async fn check_version(&self, title_ids: &[i64], name: &str) -> Result<()> {
+        let titles = self.core.library().titles(title_ids).await?;
+        if titles.iter().flat_map(|t| &t.versions).any(|v| same_name(&v.name, name)) {
+            return Ok(());
+        }
+        Err(Error::invalid(format!("no series of the selection has a version named {name}")))
+    }
+
     /// Changes many series at once.
     pub async fn edit(&self, change: EditorChange) -> Result<Vec<Title>> {
         self.core.events().allow_change()?;
@@ -1136,11 +1145,12 @@ impl SeriesService {
         if change.version.is_some() && change.all_versions {
             return Err(Error::invalid("name one version or choose all of them, not both"));
         }
-        if let Some(name) = &change.version {
-            let titles = self.core.library().titles(&change.title_ids).await?;
-            if !titles.iter().flat_map(|t| &t.versions).any(|v| same_name(&v.name, name)) {
-                return Err(Error::invalid(format!("no series of the selection has a version named {name}")));
-            }
+        // Asked for one title at a time, a title without the version keeps its versions as they
+        // are; whoever asks that way checks the name once, with check_version.
+        if let Some(name) = &change.version
+            && change.title_ids.len() > 1
+        {
+            self.check_version(&change.title_ids, name).await?;
         }
         // Moving the files may take hours, longer than anybody waits for an answer: a command
         // does that once everything else is saved.
