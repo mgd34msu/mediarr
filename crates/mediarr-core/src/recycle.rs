@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use mediarr_fs::Fs;
+use mediarr_fs::{Fs, FsError};
 
 use crate::commands::{CommandContext, CommandHandler, Exclusivity};
 use crate::error::{Error, Result};
@@ -30,7 +30,7 @@ pub const CLEAN_UP_RECYCLE_BIN: &str = "CleanUpRecycleBin";
 pub const EMPTY_RECYCLE_BIN: &str = "EmptyRecycleBin";
 
 /// How often a folder that is moved file by file is gone through again for files that came in
-/// while it was moved.
+/// while it was moved, and how often a file is tried whose folder in the bin is cleared away.
 const PASSES: u32 = 3;
 
 #[derive(Debug, Clone)]
@@ -47,8 +47,19 @@ pub struct RecycleBin {
 /// Whether a rename failed only because the two places are on different disks, so that a copy
 /// does what the rename cannot. After any other refusal the original could often not be
 /// removed either, and a copy would be left behind.
-fn other_disk(error: &mediarr_fs::FsError) -> bool {
+fn other_disk(error: &FsError) -> bool {
     error.io_kind() == Some(std::io::ErrorKind::CrossesDevices)
+}
+
+/// Whether a link could not be made for a reason that a disk without links gives. FAT says that
+/// it is not permitted, which has the number that Windows calls an incorrect function; other
+/// disks and shares say that it is not supported. Without a special right, Windows makes no
+/// links at all (1314).
+fn no_links(error: &FsError) -> bool {
+    let FsError::Io { source, .. } = error else { return false };
+    source.kind() == std::io::ErrorKind::Unsupported
+        || source.raw_os_error() == Some(1)
+        || (cfg!(windows) && source.raw_os_error() == Some(1314))
 }
 
 /// How many of the entries that could not be removed from the bin are named in the log.
@@ -64,7 +75,7 @@ struct Cleared {
 impl Cleared {
     /// Counts an entry that stays because of `error`. One that is gone by now is none, and
     /// safe mode is no matter of one entry.
-    fn keep(&mut self, path: &Path, error: mediarr_fs::FsError) -> Result<()> {
+    fn keep(&mut self, path: &Path, error: FsError) -> Result<()> {
         if error.is_safe_mode() {
             return Err(error.into());
         }
@@ -233,11 +244,12 @@ impl RecycleBin {
     }
 
     /// Moves a file or a link to another disk: copies it, then removes the original. Of a link
-    /// it is the link that goes, as within one disk, and not what it leads to.
-    async fn move_one_across(&self, from: &Path, to: &Path) -> Result<()> {
+    /// it is the link that goes, as within one disk, and not what it leads to. Says whether it
+    /// is in the bin now (see [`Self::copy_link`]).
+    async fn move_one_across(&self, from: &Path, to: &Path) -> Result<bool> {
         let copied = if self.fs.symlink_metadata(from).await?.file_type().is_symlink() {
             // Nothing moves along with it, so there is no folder it could lead into.
-            self.copy_link(from, to, to, to).await
+            self.copy_link(from, to, to, to).await?
         } else {
             self.fs.copy(from, to).await?;
             self.date_from_now(to).await;
@@ -251,7 +263,7 @@ impl RecycleBin {
                 }
                 Err(e.into())
             }
-            _ => Ok(()),
+            _ => Ok(copied),
         }
     }
 
@@ -264,17 +276,32 @@ impl RecycleBin {
         self.fs.remove_file(path).await
     }
 
-    /// Makes a link anew in the bin (see [`Fs::copy_link`]) and says whether that worked. A disk
-    /// that cannot hold links is no reason to keep one: no file is lost with it, and the log says
-    /// where it led.
-    async fn copy_link(&self, link: &Path, to: &Path, from_folder: &Path, to_folder: &Path) -> bool {
-        let Err(error) = self.fs.copy_link(link, to, from_folder, to_folder).await else { return true };
+    /// Makes a link anew in the bin (see [`Fs::copy_link`]) and says whether it is there. A disk
+    /// that cannot hold links is no reason to keep one in the library: no file is lost with it,
+    /// and the log says where it led. When the bin takes nothing at all, because it is full or
+    /// may not be written to, that is an error, as it is for a file.
+    async fn copy_link(
+        &self,
+        link: &Path,
+        to: &Path,
+        from_folder: &Path,
+        to_folder: &Path,
+    ) -> mediarr_fs::Result<bool> {
+        let Err(error) = self.fs.copy_link(link, to, from_folder, to_folder).await else {
+            return Ok(true);
+        };
+        // A folder that is locked against changes gives the same answer as a disk without links,
+        // but does not take a file either.
+        if !no_links(&error) || self.fs.create_new(to).await.is_err() {
+            return Err(error);
+        }
+        self.take_back(to).await;
         let leads_to = self.fs.read_link(link).await.unwrap_or_default();
         tracing::warn!(
             link = %link.display(), leads_to = %leads_to.display(), %error,
-            "a link could not be moved to the recycle bin and is deleted"
+            "the disk of the recycle bin cannot hold links, so this one is not kept there"
         );
-        false
+        Ok(false)
     }
 
     /// Removes a copy from the bin whose original stays.
@@ -290,7 +317,7 @@ impl RecycleBin {
     /// Links are left alone: setting the date of one sets that of the file it leads to, which
     /// can be a file of the library.
     async fn date_from_now(&self, path: &Path) {
-        let gone = |e: &mediarr_fs::FsError| e.io_kind() == Some(std::io::ErrorKind::NotFound);
+        let gone = |e: &FsError| e.io_kind() == Some(std::io::ErrorKind::NotFound);
         let Ok(meta) = self.fs.symlink_metadata(path).await else { return };
         let mut folders = if meta.is_dir() { vec![path.to_path_buf()] } else { Vec::new() };
         let mut files = if meta.is_file() { vec![path.to_path_buf()] } else { Vec::new() };
@@ -330,8 +357,14 @@ impl RecycleBin {
         self.taken.lock().unwrap_or_else(|e| e.into_inner()).contains(path)
     }
 
+    /// Whether something is being moved into `folder` in the bin at the moment.
+    fn is_filled(&self, folder: &Path) -> bool {
+        self.taken.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|place| place.starts_with(folder))
+    }
+
     /// Deletes a file: into the recycle bin (below `subfolder`, the name of the title's
-    /// folder) when one is set, else for good. Says where it went.
+    /// folder) when one is set, else for good. Says where it went, and nothing when it is gone
+    /// for good.
     pub async fn delete_file(&self, path: &Path, subfolder: Option<&str>) -> Result<Option<PathBuf>> {
         let Some(bin) = self.bin_to_fill().await? else {
             self.fs.remove_file(path).await?;
@@ -349,9 +382,23 @@ impl RecycleBin {
         self.fs.create_dir_all(&folder).await?;
         let name = path.file_name().unwrap_or(OsStr::new("file"));
         let place = Arc::new(self.free_place(&folder, name).await?);
-        match self.rename_into(path, &place).await {
-            Err(Error::Fs(e)) if other_disk(&e) => self.move_one_across(path, &place.path).await?,
-            done => done?,
+        let mut tries = 1;
+        let kept = loop {
+            let moved = match self.rename_into(path, &place).await {
+                Err(Error::Fs(e)) if other_disk(&e) => self.move_one_across(path, &place.path).await,
+                done => done.map(|()| true),
+            };
+            if moved.is_ok() || tries == PASSES || self.fs.exists(&folder).await {
+                break moved?;
+            }
+            // The clean-up was just removing the folder, which was empty, when the place in it
+            // was taken.
+            tries += 1;
+            self.fs.create_dir_all(&folder).await?;
+        };
+        if !kept {
+            tracing::info!(link = %path.display(), "deleted a link");
+            return Ok(None);
         }
         let destination = place.path.clone();
         tracing::info!(file = %path.display(), to = %destination.display(), "moved a file to the recycle bin");
@@ -395,17 +442,22 @@ impl RecycleBin {
         self.fs.create_dir_all(&bin).await?;
         let name = path.file_name().unwrap_or(OsStr::new("folder"));
         let place = Arc::new(self.free_place(&bin, name).await?);
-        match self.rename_into(path, &place).await {
+        let kept = match self.rename_into(path, &place).await {
             Err(Error::Fs(e)) if other_disk(&e) => self.move_across(path, &place.path).await?,
-            done => done?,
+            done => done.map(|()| true)?,
+        };
+        if !kept {
+            tracing::info!(link = %path.display(), "deleted the link that was a folder");
+            return Ok(());
         }
         tracing::info!(folder = %path.display(), to = %place.path.display(), "moved a folder to the recycle bin");
         Ok(())
     }
 
     /// Moves a folder to another disk file by file. An original is removed only once the copies
-    /// of all are complete, and only when it is still what was copied.
-    async fn move_across(&self, from: &Path, to: &Path) -> Result<()> {
+    /// of all are complete, and only when it is still what was copied. Of a folder that is a link
+    /// only the link is moved. Says whether there is something in the bin now.
+    async fn move_across(&self, from: &Path, to: &Path) -> Result<bool> {
         if self.fs.symlink_metadata(from).await?.file_type().is_symlink() {
             return self.move_one_across(from, to).await;
         }
@@ -445,7 +497,7 @@ impl RecycleBin {
             }
             left = self.fs.remove_empty_folders(from).await?;
             if left.is_empty() {
-                return Ok(());
+                return Ok(true);
             }
         }
         let names: Vec<String> = left.iter().take(5).map(|path| path.display().to_string()).collect();
@@ -453,7 +505,7 @@ impl RecycleBin {
             folder = %from.display(), left = left.len(), names = names.join(", "),
             "a folder was moved to the recycle bin except for what is in use or cannot be moved"
         );
-        Ok(())
+        Ok(true)
     }
 
     /// The size and the time of the last change of a file, by which a changed one is noticed.
@@ -465,7 +517,7 @@ impl RecycleBin {
     /// Copies what is in the folder `from` into `to` and adds each file to `copied`, also when
     /// it fails halfway. What disappears meanwhile is left out.
     async fn copy_tree(&self, from: &Path, to: &Path, copied: &mut Vec<Copied>) -> Result<()> {
-        let gone = |e: &mediarr_fs::FsError| e.io_kind() == Some(std::io::ErrorKind::NotFound);
+        let gone = |e: &FsError| e.io_kind() == Some(std::io::ErrorKind::NotFound);
         let mut pending = vec![(from.to_path_buf(), to.to_path_buf())];
         while let Some((source, target)) = pending.pop() {
             let entries = match self.fs.read_dir(&source).await {
@@ -483,7 +535,13 @@ impl RecycleBin {
                 }
                 let place = self.free_place(&target, &entry.file_name).await?;
                 if entry.is_symlink {
-                    let made = self.copy_link(&entry.path, &place.path, from, to).await;
+                    let made = match self.copy_link(&entry.path, &place.path, from, to).await {
+                        // Not `exists`: that asks for what the link leads to.
+                        Err(e) if gone(&e) && self.fs.symlink_metadata(&entry.path).await.is_err() => {
+                            continue;
+                        }
+                        made => made?,
+                    };
                     let copy = made.then(|| place.path.clone());
                     copied.push(Copied { original: entry.path, copy, before: None });
                     continue;
@@ -569,7 +627,7 @@ impl RecycleBin {
                 Box::pin(self.remove_from_bin(&inner, older_than, cleared)).await?;
             }
             match self.fs.read_dir(&entry.path).await {
-                Ok(left) if left.is_empty() => {
+                Ok(left) if left.is_empty() && !self.is_filled(&entry.path) => {
                     if let Err(error) = self.fs.remove_dir(&entry.path).await {
                         cleared.keep(&entry.path, error)?;
                     }
