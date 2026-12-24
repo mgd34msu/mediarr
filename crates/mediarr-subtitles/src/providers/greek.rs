@@ -370,9 +370,9 @@ impl XSubs {
     }
 
     async fn show_ids(&self, cx: &Cx) -> PResult<Vec<(String, i64)>> {
-        let text = match cx.recall_fresh("shows", SHOWS_CACHE).await {
-            Some(t) => t,
-            None => self.xml(cx, "/series/all.xml").await?,
+        let (text, downloaded) = match cx.recall_fresh("shows", SHOWS_CACHE).await {
+            Some(t) => (t, false),
+            None => (self.xml(cx, "/series/all.xml").await?, true),
         };
         let doc = roxmltree::Document::parse(&text).map_err(|e| cx.parse_error(e))?;
         let mut ids = Vec::new();
@@ -387,7 +387,8 @@ impl XSubs {
                 }
             }
         }
-        if !ids.is_empty() {
+        // Only a list just downloaded is stored, so that its age counts from the download.
+        if downloaded && !ids.is_empty() {
             cx.remember_fresh("shows", text).await;
         }
         Ok(ids)
