@@ -7,9 +7,9 @@ use std::sync::Mutex;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use hmac::{Hmac, KeyInit, Mac};
-use mediarr_core::announce::{Announcement, AnnouncementKind, Body, FileInfo, TitleInfo};
+use mediarr_core::announce::{Announcement, AnnouncementKind, Body, FileInfo, ItemInfo, TitleInfo};
 use mediarr_http::Request;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use sha1::{Digest, Sha1};
 
 use crate::error::{Error, Result};
@@ -413,13 +413,43 @@ impl Trakt {
     }
 }
 
-fn trakt_ids(title: &TitleInfo) -> Value {
-    let mut ids = serde_json::Map::new();
-    if let Some(tmdb) = title.links.get("tmdb").and_then(|t| t.parse::<i64>().ok()) {
+/// Trakt's list of shows, in which an entry can name single episodes.
+const TRAKT_SHOWS: &str = "shows";
+
+/// A title as an entry of `list`.
+fn trakt_title(title: &TitleInfo, list: &str) -> Value {
+    let id = |source: &str| title.links.get(source).and_then(|t| t.parse::<i64>().ok());
+    let mut ids = Map::new();
+    if let Some(tmdb) = id("tmdb") {
         ids.insert("tmdb".into(), tmdb.into());
     }
+    if let Some(tvdb) = id("tvdb").filter(|_| list == TRAKT_SHOWS) {
+        ids.insert("tvdb".into(), tvdb.into());
+    }
     ids.insert("imdb".into(), title.links.get("imdb").cloned().unwrap_or_default().into());
-    Value::Object(ids)
+    json!({ "title": title.name, "year": title.year, "ids": ids })
+}
+
+/// The episodes `items` of a show, each with what `details` says of its file. Nothing when no
+/// episode is known by its number: Trakt takes a show without episodes for all of them.
+fn trakt_episodes(title: &TitleInfo, items: &[ItemInfo], details: &Map<String, Value>) -> Option<Value> {
+    let mut seasons: BTreeMap<i32, Vec<Value>> = BTreeMap::new();
+    for item in items {
+        let (Some(season), Some(number)) = (item.parent_number, item.number) else { continue };
+        let mut episode = details.clone();
+        episode.insert("number".into(), number.into());
+        seasons.entry(season).or_default().push(episode.into());
+    }
+    if seasons.is_empty() {
+        tracing::debug!(show = %title.name, "Trakt is not told about a file without numbered episodes");
+        return None;
+    }
+    let mut show = trakt_title(title, TRAKT_SHOWS);
+    show["seasons"] = seasons
+        .into_iter()
+        .map(|(number, episodes)| json!({ "number": number, "episodes": episodes }))
+        .collect();
+    Some(show)
 }
 
 fn trakt_resolution(file: &FileInfo) -> &'static str {
@@ -507,42 +537,75 @@ fn trakt_hdr(range: &str) -> Option<&'static str> {
     }
 }
 
-fn trakt_added(title: &TitleInfo, file: &FileInfo) -> Value {
+/// What a file is like, in Trakt's words.
+fn trakt_details(file: &FileInfo) -> Map<String, Value> {
     let info = file.media_info.as_ref();
-    let mut item = json!({
-        "title": title.name,
-        "year": title.year,
-        "collected_at": mediarr_db::now().to_rfc3339(),
-        "resolution": trakt_resolution(file),
-        "media_type": trakt_media(file),
-        "audio_channels": info.and_then(|m| m.audio_channels).filter(|c| *c > 0.0).map(|c| format!("{c:.1}")).unwrap_or_default(),
-        "audio": info.and_then(|m| m.audio_codec.as_deref()).map(trakt_audio).unwrap_or(""),
-        "ids": trakt_ids(title),
-    });
+    let channels = info.and_then(|m| m.audio_channels).filter(|c| *c > 0.0);
+    let mut details = Map::new();
+    details.insert("resolution".into(), trakt_resolution(file).into());
+    details.insert("media_type".into(), trakt_media(file).into());
+    details.insert("audio_channels".into(), channels.map(|c| format!("{c:.1}")).unwrap_or_default().into());
+    details.insert(
+        "audio".into(),
+        info.and_then(|m| m.audio_codec.as_deref()).map(trakt_audio).unwrap_or("").into(),
+    );
     if let Some(hdr) = info.and_then(|m| m.video_dynamic_range.as_deref()).and_then(trakt_hdr) {
-        item["hdr"] = hdr.into();
+        details.insert("hdr".into(), hdr.into());
     }
-    item
+    details
+}
+
+/// The entries of `list` that say `files` were collected: one for each file of a film, one
+/// with all episodes for a show.
+fn trakt_added(title: &TitleInfo, list: &str, items: &[ItemInfo], files: &[FileInfo]) -> Vec<Value> {
+    let collected_at = Value::from(mediarr_db::now().to_rfc3339());
+    let mut all = files.iter().map(|file| {
+        let mut details = trakt_details(file);
+        details.insert("collected_at".into(), collected_at.clone());
+        details
+    });
+    if list != TRAKT_SHOWS {
+        return all
+            .map(|details| {
+                let mut entry = trakt_title(title, list);
+                for (name, value) in details {
+                    entry[name] = value;
+                }
+                entry
+            })
+            .collect();
+    }
+    let Some(mut details) = all.next() else { return Vec::new() };
+    // Which file holds which episode is not known here, so only what all files share is said.
+    for other in all {
+        details.retain(|name, value| other.get(name) == Some(value));
+    }
+    trakt_episodes(title, items, &details).into_iter().collect()
 }
 
 #[async_trait::async_trait]
 impl Target for Trakt {
     async fn send(&self, ctx: &Ctx, announcement: &Announcement) -> Result<()> {
         let Some(list) = ctx.usage_of(announcement).trakt_list else { return Ok(()) };
-        match &announcement.body {
-            Body::Download { title, file, .. } => {
-                self.collection(ctx, false, vec![trakt_added(title, file)], list).await
+        let (remove, entries) = match &announcement.body {
+            Body::Download { title, items, file, .. } => {
+                (false, trakt_added(title, list, items, std::slice::from_ref(file)))
             }
-            Body::ImportComplete { title, files, .. } if !files.is_empty() => {
-                let added = files.iter().map(|file| trakt_added(title, file)).collect();
-                self.collection(ctx, false, added, list).await
+            Body::ImportComplete { title, items, files, .. } => {
+                (false, trakt_added(title, list, items, files))
+            }
+            Body::FileDelete { title, items, .. } if list == TRAKT_SHOWS => {
+                (true, trakt_episodes(title, items, &Map::new()).into_iter().collect())
             }
             Body::FileDelete { title, .. } | Body::TitleDelete { title, .. } => {
-                let item = json!({ "title": title.name, "year": title.year, "ids": trakt_ids(title) });
-                self.collection(ctx, true, vec![item], list).await
+                (true, vec![trakt_title(title, list)])
             }
-            _ => Ok(()),
+            _ => return Ok(()),
+        };
+        if entries.is_empty() {
+            return Ok(());
         }
+        self.collection(ctx, remove, entries, list).await
     }
 
     async fn test(&self, ctx: &Ctx) -> Result<()> {
