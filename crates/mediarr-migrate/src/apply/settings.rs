@@ -256,8 +256,8 @@ fn lower_case(value: &Value) -> Option<Value> {
     value.as_str().map(|s| json!(s.to_ascii_lowercase()))
 }
 
-/// Radarr's number of the language it shows movies in, as the code of that language.
-fn language_code(value: &Value) -> Option<Value> {
+/// Radarr's number of a language, as the code of that language.
+pub(super) fn language_code(value: &Value) -> Option<Value> {
     const CODES: &[(i64, &str)] = &[
         (1, "en"),
         (2, "fr"),
