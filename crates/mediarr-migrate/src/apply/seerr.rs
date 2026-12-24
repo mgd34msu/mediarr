@@ -364,7 +364,16 @@ pub async fn request_settings(ctx: &mut Ctx, src: &SourceData, installs: &[&Sour
                 (defaults.get("versionName").cloned(), defaults.get("fourKVersionName").cloned());
             for server in src.list(kind) {
                 let four_k = v::flag(server, "is4k");
-                if !four_k && !v::flag(server, "isDefault") {
+                if !v::flag(server, "isDefault") {
+                    if four_k {
+                        ctx.tally.unmapped(
+                            &src.key,
+                            format!("request server: {}", v::name_of(server)),
+                            "is4k",
+                            Some("true".into()),
+                            "it is not the default 4K server, so Seerr sends it only what is chosen by hand",
+                        );
+                    }
                     continue;
                 }
                 let prefix = if four_k { "fourK" } else { "" };
