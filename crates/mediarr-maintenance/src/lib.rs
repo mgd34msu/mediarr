@@ -83,7 +83,7 @@ impl CommandHandler for RulesCommand {
         Exclusivity::Type
     }
 
-    async fn run(&self, _ctx: &CommandContext, _body: serde_json::Value) -> Result<Option<String>, String> {
-        self.0.tick().await.map(Some).map_err(|error| error.to_string())
+    async fn run(&self, ctx: &CommandContext, _body: serde_json::Value) -> Result<Option<String>, String> {
+        self.0.tick_for(Some(ctx)).await.map(Some).map_err(|error| error.to_string())
     }
 }

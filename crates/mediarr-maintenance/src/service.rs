@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Utc};
 use mediarr_core::announce::{Body, DeleteReason};
+use mediarr_core::commands::CommandContext;
 use mediarr_core::events::Action as EventAction;
 use mediarr_core::media::library::{Title, VersionChange};
 use mediarr_core::paging::{Page, Paging};
@@ -66,6 +67,18 @@ struct Done {
     outcome: Outcome,
     actions: Vec<ActionResult>,
     note: Option<String>,
+}
+
+/// What asked for a run.
+#[derive(Debug, Clone, Copy)]
+enum Asked {
+    Schedule,
+    /// A person, who may say whether it is a dry run; `was_dry` is what the rule said when
+    /// they asked.
+    Person {
+        dry_run: Option<bool>,
+        was_dry: bool,
+    },
 }
 
 #[derive(Debug)]
@@ -519,6 +532,11 @@ impl Maintenance {
     /// What the scheduled command does: takes a look at the queue's downloads, then runs
     /// every enabled rule whose time has come.
     pub async fn tick(&self) -> Result<String> {
+        self.tick_for(None).await
+    }
+
+    /// [`Self::tick`] as a command, which can be asked to stop.
+    pub(crate) async fn tick_for(&self, command: Option<&CommandContext>) -> Result<String> {
         if let Err(error) = self.sample().await {
             tracing::warn!(%error, "the queue could not be looked at for stalled downloads");
         }
@@ -533,10 +551,13 @@ impl Maintenance {
             .collect::<Vec<_>>();
         let mut lines = Vec::new();
         for row in due {
-            let name = row.name.clone();
-            match self.run_row(row, None, "scheduled").await {
-                Ok(detail) => lines.push(format!("{name}: {}", detail.run.message)),
-                Err(error) => lines.push(format!("{name}: {error}")),
+            if command.is_some_and(CommandContext::is_cancelled) {
+                break;
+            }
+            match self.run_rule(row.id, Asked::Schedule, command).await {
+                Ok(Some(detail)) => lines.push(format!("{}: {}", row.name, detail.run.message)),
+                Ok(None) => {}
+                Err(error) => lines.push(format!("{}: {error}", row.name)),
             }
         }
         Ok(if lines.is_empty() { "No rule was due".into() } else { lines.join("; ") })
@@ -555,13 +576,48 @@ impl Maintenance {
         if !dry_run {
             self.core().events().allow_change()?;
         }
-        self.run_row(row, Some(dry_run), "manual").await
+        let asked = Asked::Person { dry_run: request.dry_run, was_dry: row.dry_run };
+        self.run_rule(id, asked, None).await?.ok_or_else(|| Error::not_found(format!("maintenance rule {id}")))
     }
 
-    async fn run_row(&self, row: rule::Model, dry_run: Option<bool>, trigger: &str) -> Result<RunDetail> {
+    /// Why a run must not act on anything more, when it must not.
+    async fn stop_reason(&self, row: &rule::Model, command: Option<&CommandContext>) -> Option<String> {
+        if command.is_some_and(CommandContext::is_cancelled) {
+            return Some("the run was stopped".into());
+        }
+        match self.row(row.id).await {
+            Ok(now) if now.updated_at == row.updated_at => None,
+            Ok(_) | Err(Error::NotFound(_)) => Some("the rule was changed or deleted while it ran".into()),
+            Err(error) => Some(format!("the rule could not be read again: {error}")),
+        }
+    }
+
+    /// Runs a rule as it is when its turn has come: another rule may have been running for a
+    /// long while, and this one changed meanwhile. Nothing, for a scheduled run of a rule that
+    /// is gone, switched off or no longer due.
+    async fn run_rule(
+        &self,
+        id: i64,
+        asked: Asked,
+        command: Option<&CommandContext>,
+    ) -> Result<Option<RunDetail>> {
         let _one_at_a_time = self.inner.running.lock().await;
+        let row = match (self.row(id).await, asked) {
+            (Ok(row), Asked::Schedule)
+                if !row.enabled || row.next_run_at.is_some_and(|next| next > mediarr_db::now()) =>
+            {
+                return Ok(None);
+            }
+            (Err(Error::NotFound(_)), Asked::Schedule) => return Ok(None),
+            (row, _) => row?,
+        };
         let input = input_of(&row);
-        let dry_run = dry_run.unwrap_or(input.dry_run);
+        let (dry_run, trigger) = match asked {
+            Asked::Schedule => (row.dry_run, "scheduled"),
+            // Unless the person said which, a rule that was a dry run when they asked, or is
+            // one now, only reports.
+            Asked::Person { dry_run, was_dry } => (dry_run.unwrap_or(was_dry || row.dry_run), "manual"),
+        };
         let started = mediarr_db::now();
         let refused = !dry_run && input.actions.iter().any(|a| a.deletes()) && self.core().fs().safe_mode();
         let found = match input.kind {
@@ -575,11 +631,30 @@ impl Maintenance {
             Ok(found) => {
                 let waiting = self.grace(row.id, &input, &found, started).await?;
                 let mut done = Vec::with_capacity(found.len());
+                let mut stopped: Option<String> = None;
                 for item in found {
-                    done.push(self.decide(&input, item, &waiting, dry_run, refused).await);
+                    let acts = !dry_run
+                        && !refused
+                        && item.excluded.is_none()
+                        && !waiting.contains_key(&item.key);
+                    if acts && stopped.is_none() {
+                        stopped = self.stop_reason(&row, command).await;
+                    }
+                    done.push(match &stopped {
+                        Some(why) if acts => Done {
+                            found: item,
+                            outcome: Outcome::Refused,
+                            actions: Vec::new(),
+                            note: Some(format!("not done: {why}")),
+                        },
+                        _ => self.decide(&input, item, &waiting, dry_run, refused).await,
+                    });
                 }
                 let status = if refused { RunStatus::Refused } else { RunStatus::Completed };
-                let message = Self::message(&input, &done, dry_run, refused);
+                let mut message = Self::message(&input, &done, dry_run, refused);
+                if let Some(why) = stopped {
+                    message.push_str(&format!(", stopped: {why}"));
+                }
                 (status, done, message)
             }
         };
@@ -648,7 +723,7 @@ impl Maintenance {
             self.notify(&input, &done);
         }
         tracing::info!(rule = %row.name, dry_run, status = status.as_str(), "{message}");
-        Ok(detail)
+        Ok(Some(detail))
     }
 
     fn message(input: &RuleInput, done: &[Done], dry_run: bool, refused: bool) -> String {
