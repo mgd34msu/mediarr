@@ -6,7 +6,7 @@
 //! monitored state: two Radarr installs of the same movie give one movie with two versions.
 //! The files are recorded as they are on disk; nothing is moved, renamed or downloaded.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use mediarr_core::files::NewMediaFile;
 use mediarr_core::media::library::{
@@ -24,6 +24,7 @@ use serde_json::{Map, Value, json};
 use super::basics::{real, tags_of};
 use super::connect::availability;
 use super::quality::quality_id;
+use super::rank;
 use crate::ctx::Ctx;
 use crate::model::SourceApp;
 use crate::source::SourceData;
@@ -648,7 +649,24 @@ struct Library<'a> {
     file_items: HashMap<i64, Vec<String>>,
     by_link: HashMap<String, i64>,
     /// The folders of titles that no root folder here contains, by the folder they are in.
-    detached: std::collections::BTreeMap<String, usize>,
+    detached: BTreeMap<String, usize>,
+    /// The versions other installs of the same application became, with their instances.
+    others: HashMap<i64, Vec<String>>,
+    /// How many titles were left out because another install has their folder, by the folder
+    /// they are in and that install.
+    taken: BTreeMap<(String, String), usize>,
+}
+
+impl Library<'_> {
+    /// The other install of the same application a version is of. When it is of this one too
+    /// (`own`), only an install that goes before this one counts.
+    fn goes_before(&self, src: &SourceData, version: i64, own: bool) -> Option<String> {
+        let others = self.others.get(&version)?.iter();
+        others
+            .filter(|i| !own || rank(self.app, i) < rank(self.app, &src.instance))
+            .min_by_key(|i| rank(self.app, i))
+            .cloned()
+    }
 }
 
 fn parent_of(record: &Value, keys: &[&str]) -> Option<i64> {
@@ -762,6 +780,8 @@ pub async fn library(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         file_items,
         by_link: by_link.into_iter().map(|(k, id)| (k.to_lowercase(), id)).collect(),
         detached: Default::default(),
+        others: ctx.of_other_instances(src, "version"),
+        taken: Default::default(),
     };
     let total = titles.len() as u64;
     for (n, record) in titles.iter().enumerate() {
@@ -790,6 +810,20 @@ pub async fn library(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             ),
         );
     }
+    for ((parent, other), count) in std::mem::take(&mut lib.taken) {
+        ctx.tally.unmapped(
+            &src.key,
+            "library",
+            parent.clone(),
+            Some(format!("{count} titles")),
+            format!(
+                "{other} has the same titles in {parent}, and what is in one folder is one version of a title: these \
+                 titles were left out. When {parent} is another folder at {} than at {other}, import {} in a run of \
+                 its own, with its own folder mapping for it. That also puts right the titles only {} has there.",
+                src.key, src.key, src.key
+            ),
+        );
+    }
     ctx.flush().await
 }
 
@@ -799,6 +833,36 @@ fn root_for(lib: &Library<'_>, path: &str) -> Option<(i64, String)> {
         lib.roots.iter().find(|(root, _)| inside(root, path) && trimmed(root) != trimmed(path))?;
     let rest = relative(root, path)?;
     Some((*id, rest))
+}
+
+/// The folder a title's folder is in.
+fn parent_folder(path: &str) -> String {
+    path.trim_end_matches(['/', '\\'])
+        .rsplit_once(['/', '\\'])
+        .map(|(parent, _)| if parent.is_empty() { "/".to_string() } else { parent.to_string() })
+        .unwrap_or_else(|| path.to_string())
+}
+
+/// The other install of the same application that has the folder of a title, by its instance:
+/// its files are the version of that install. Of two installs that have become the same
+/// version, it is the one that goes first.
+fn taken_by(
+    ctx: &Ctx,
+    src: &SourceData,
+    lib: &Library<'_>,
+    versions: &[Version],
+    own: Option<i64>,
+    path: &str,
+) -> Option<String> {
+    if let Some(instance) = ctx.folders.get(&(lib.app, trimmed(path).to_string()))
+        && *instance != src.instance
+    {
+        return Some(instance.clone());
+    }
+    versions
+        .iter()
+        .filter(|v| trimmed(&v.path) == trimmed(path))
+        .find_map(|v| lib.goes_before(src, v.id, own == Some(v.id)))
 }
 
 async fn title(
@@ -822,18 +886,41 @@ async fn title(
         ctx.tally.skipped(&src.key, "title", name, "it has no folder");
         return Ok(());
     };
+    // The title, as imported before or as Mediarr has it already.
+    let known = match ctx.mapped(src, "title", &source_id) {
+        Some(t) if t > 0 => Some(t),
+        Some(t) if ctx.dry_run => Some(t),
+        _ => lib.by_link.get(&link_value.to_lowercase()).copied(),
+    };
+    let detail = match known.filter(|t| *t > 0) {
+        Some(t) => match ctx.core.library().get_title(t).await {
+            Ok(detail) => Some(detail),
+            Err(Error::NotFound(_)) => None,
+            Err(e) => return Err(e),
+        },
+        None => None,
+    };
+
+    // Two installs in containers can call two folders by one name: the second one's titles are
+    // not the version in the first one's folder.
+    let own = ctx.mapped(src, "version", &source_id);
+    let versions = detail.as_ref().map(|d| d.title.versions.as_slice()).unwrap_or_default();
+    if let Some(other) = taken_by(ctx, src, lib, versions, own, &path) {
+        let other = crate::source::key_of(lib.app, &other);
+        ctx.tally.skipped(&src.key, "title", name, format!("{other} has it in the same folder, {path}"));
+        *lib.taken.entry((parent_folder(&path), other)).or_default() += 1;
+        ctx.set_aside(src, "title", &source_id);
+        ctx.set_aside(src, "version", &source_id);
+        return Ok(());
+    }
+    ctx.folders.insert((lib.app, trimmed(&path).to_string()), src.instance.clone());
     // A folder no root folder here contains, such as one on a disk of the install's machine,
     // still brings the title over: its version is kept at that path without a root folder.
     let placement = root_for(lib, &path);
     let detached = placement.is_none();
     let (root_id, folder) = placement.unwrap_or((0, String::new()));
     if detached {
-        let parent = path
-            .trim_end_matches(['/', '\\'])
-            .rsplit_once(['/', '\\'])
-            .map(|(parent, _)| if parent.is_empty() { "/".to_string() } else { parent.to_string() })
-            .unwrap_or_else(|| path.clone());
-        *lib.detached.entry(parent).or_default() += 1;
+        *lib.detached.entry(parent_folder(&path)).or_default() += 1;
     }
     let source_numeric = v::i(record, "id").unwrap_or(0);
     let nodes = match lib.app {
@@ -871,21 +958,6 @@ async fn title(
     let tags = tags_of(ctx, src, record);
     let monitored = v::b(record, "monitored").unwrap_or(true);
     let data = version_data(lib.app, record);
-
-    // The title, as imported before or as Mediarr has it already.
-    let known = match ctx.mapped(src, "title", &source_id) {
-        Some(t) if t > 0 => Some(t),
-        Some(t) if ctx.dry_run => Some(t),
-        _ => lib.by_link.get(&link_value.to_lowercase()).copied(),
-    };
-    let detail = match known.filter(|t| *t > 0) {
-        Some(t) => match ctx.core.library().get_title(t).await {
-            Ok(detail) => Some(detail),
-            Err(Error::NotFound(_)) => None,
-            Err(e) => return Err(e),
-        },
-        None => None,
-    };
 
     if ctx.dry_run {
         let (title_id, version_found) = match &detail {
@@ -994,11 +1066,13 @@ async fn title(
         }
         Some(detail) => {
             ctx.tally.merged(&src.key, "title");
+            // One it became together with an install that goes before it is that one's.
+            let own = own.filter(|id| lib.goes_before(src, *id, true).is_none());
             let version = existing_version(
                 ctx,
                 src,
                 &detail,
-                &source_id,
+                own,
                 &path,
                 &version_name_wanted,
                 (!detached).then_some(root_id),
@@ -1078,7 +1152,7 @@ async fn existing_version(
     ctx: &mut Ctx,
     src: &SourceData,
     detail: &TitleDetail,
-    source_id: &str,
+    own: Option<i64>,
     path: &str,
     wanted_name: &str,
     root_id: Option<i64>,
@@ -1090,8 +1164,7 @@ async fn existing_version(
     single_folder: bool,
 ) -> Result<Version> {
     let versions = &detail.title.versions;
-    let found = ctx
-        .mapped(src, "version", source_id)
+    let found = own
         .and_then(|id| versions.iter().find(|v| v.id == id))
         .or_else(|| versions.iter().find(|v| trimmed(&v.path) == trimmed(path)));
     let library = ctx.core.library();

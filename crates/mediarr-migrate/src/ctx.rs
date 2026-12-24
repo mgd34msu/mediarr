@@ -45,6 +45,9 @@ pub struct Ctx {
     next_placeholder: i64,
     /// Things this run has done once already, such as setting a media type's naming.
     pub marks: std::collections::HashSet<String>,
+    /// The folders of the titles this run went through, with the instance of the application
+    /// each is of.
+    pub folders: HashMap<(SourceApp, String), String>,
 }
 
 impl Ctx {
@@ -68,6 +71,7 @@ impl Ctx {
             pending: Vec::new(),
             next_placeholder: -1,
             marks: Default::default(),
+            folders: Default::default(),
         })
     }
 
@@ -120,6 +124,25 @@ impl Ctx {
         out.sort();
         out.dedup();
         out
+    }
+
+    /// What records of a kind became at the other installs of the same application: the
+    /// instances each target belongs to.
+    pub fn of_other_instances(&self, src: &SourceData, kind: &str) -> HashMap<i64, Vec<String>> {
+        let app = src.app.map(|a| a.as_str()).unwrap_or_default();
+        let mut out: HashMap<i64, Vec<String>> = HashMap::new();
+        for (key, id) in &self.maps {
+            if key.kind == kind && key.app == app && key.instance != src.instance {
+                out.entry(*id).or_default().push(key.instance.clone());
+            }
+        }
+        out
+    }
+
+    /// Leaves out for the rest of this run what a source record became before, so that nothing
+    /// more is imported for it. The next run knows it again.
+    pub fn set_aside(&mut self, src: &SourceData, kind: &str, source_id: &str) {
+        self.maps.remove(&Self::key(src, kind, source_id));
     }
 
     /// Remembers what a source record became. Written with the next batch.
