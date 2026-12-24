@@ -75,6 +75,27 @@ async fn seed_goals(through: &dyn IndexerFetch, indexer_id: i64, season_pack: bo
     }
 }
 
+/// Hands a torrent to the client. A client that has it already may refuse it, for example when
+/// two versions of a title want the same one: then the grab is for the download that is there.
+async fn add_torrent(client: &dyn DownloadClient, request: &AddRequest<'_>) -> Result<String> {
+    let error = match client.add(request).await {
+        Err(error) if !error.is_safe_mode() => error,
+        other => return other,
+    };
+    let hash = match &request.payload {
+        Payload::Magnet { hash, .. } | Payload::TorrentFile { hash, .. } => hash,
+        Payload::Nzb { .. } => return Err(error),
+    };
+    let listed = client.items().await.unwrap_or_default();
+    match listed.into_iter().find(|item| item.download_id.eq_ignore_ascii_case(hash)) {
+        Some(item) => {
+            tracing::debug!(%error, download = %item.title, "the client has the torrent already");
+            Ok(item.download_id)
+        }
+        None => Err(error),
+    }
+}
+
 impl Downloads {
     /// Sends `request.release` to a download client.
     pub async fn grab(&self, request: GrabRequest) -> Result<GrabResult> {
@@ -272,7 +293,7 @@ impl Downloads {
                         self.check_hash(release, &hash, title_id).await?;
                         let file_name = format!("{}.torrent", crate::paths::clean_file_name(&release.title));
                         request.payload = Payload::TorrentFile { file_name, bytes, hash };
-                        client.add(&request).await
+                        add_torrent(client, &request).await
                     }
                 }
             }
@@ -289,7 +310,7 @@ impl Downloads {
         let magnet = torrent::magnet(link)?;
         self.check_hash(request.release, &magnet.hash, title_id).await?;
         request.payload = Payload::Magnet { uri: link.trim().to_string(), hash: magnet.hash };
-        client.add(request).await
+        add_torrent(client, request).await
     }
 
     /// Refuses a torrent whose hash differs from what the indexer said, or that is blocked.
