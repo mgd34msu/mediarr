@@ -1,10 +1,12 @@
 //! OpenSubtitles.com, through its REST API. It needs an account and an API consumer key of the
 //! user's own (made at opensubtitles.com/consumers).
 
+use std::time::Duration;
+
 use serde_json::{Value, json};
 
 use super::util::{jarr, jbool, jint, jstr};
-use super::{Cx, Found, PResult, Provider, ProviderInfo, SubtitleProviderField as F};
+use super::{Cx, Found, PResult, Provider, ProviderInfo, Req, SubtitleProviderField as F};
 use crate::error::ProviderErrorKind;
 use crate::language::{Language, SubLang};
 use crate::video::Video;
@@ -71,23 +73,47 @@ impl OpenSubtitlesCom {
         if token.is_empty() {
             return Err(cx.parse_error("the sign-in answer carries no token"));
         }
-        cx.remember("token", token.clone()).await;
         let server = jstr(&response, "base_url");
         if !server.is_empty() {
             cx.remember("server", server).await;
         }
+        cx.remember("token", token.clone()).await;
         Ok(token)
     }
 
     async fn token(&self, cx: &Cx) -> PResult<String> {
+        if let Some(token) = cx.recall("token").await {
+            return Ok(token);
+        }
+        // The API takes one sign-in a second. When several requests need one at once, the
+        // first makes it and the others find its token after their wait.
+        cx.pace(Duration::from_secs(1)).await;
         match cx.recall("token").await {
             Some(token) => Ok(token),
             None => self.login(cx).await,
         }
     }
 
+    /// Sends a request that carries the sign-in, made by `build` from the API's address and
+    /// the token. A sign-in runs out after some hours, and the API says so only by refusing the
+    /// token: then a new one is made, and the request is sent once more.
+    async fn signed_in(&self, cx: &Cx, build: impl Fn(&str, &str) -> PResult<Req>) -> PResult<Value> {
+        let token = self.token(cx).await?;
+        match self.checked(cx, build(&self.base(cx).await, &token)?).await {
+            Err(e) if e.kind == ProviderErrorKind::Authentication => {}
+            answer => return answer,
+        }
+        // Another request may have signed in again already; its token stays.
+        if cx.recall("token").await.as_ref() == Some(&token) {
+            cx.forget("token").await;
+            cx.forget("server").await;
+        }
+        let token = self.token(cx).await?;
+        self.checked(cx, build(&self.base(cx).await, &token)?).await
+    }
+
     /// Sends a request and reads its JSON, turning the API's statuses into errors.
-    async fn checked(&self, cx: &Cx, req: super::Req) -> PResult<Value> {
+    async fn checked(&self, cx: &Cx, req: Req) -> PResult<Value> {
         let response = cx.send_any(req).await?;
         let status = response.status().as_u16();
         let body = response.text().await.map_err(|e| cx.transport_error(e))?;
@@ -101,11 +127,7 @@ impl OpenSubtitlesCom {
                 }
             }
             400 => Err(cx.config_error(jstr(&parsed, "message"))),
-            401 => {
-                cx.forget("token").await;
-                cx.forget("server").await;
-                Err(cx.err(ProviderErrorKind::Authentication, "the sign-in was refused"))
-            }
+            401 => Err(cx.err(ProviderErrorKind::Authentication, "the sign-in was refused")),
             403 => Err(cx.config_error("the API key was refused")),
             406 => Err(cx.err(
                 ProviderErrorKind::DownloadLimitExceeded,
@@ -126,12 +148,18 @@ impl OpenSubtitlesCom {
     }
 
     async fn get(&self, cx: &Cx, path: &str, params: &[(String, String)]) -> PResult<Value> {
+        let key = self.api_key(cx)?;
+        let request = |base: &str| -> PResult<Req> {
+            Ok(cx.get(&format!("{base}{path}"))?.header("Api-Key", &key).query(params))
+        };
         let base = self.base(cx).await;
-        let mut req = cx.get(&format!("{base}{path}"))?.header("Api-Key", &self.api_key(cx)?).query(params);
         if base.contains("vip") {
-            req = req.header("Authorization", &format!("Bearer {}", self.token(cx).await?));
+            let vip = |base: &str, token: &str| {
+                Ok(request(base)?.header("Authorization", &format!("Bearer {token}")))
+            };
+            return self.signed_in(cx, vip).await;
         }
-        self.checked(cx, req).await
+        self.checked(cx, request(&base)?).await
     }
 
     async fn search_title(&self, cx: &Cx, video: &Video) -> PResult<Option<u64>> {
@@ -299,16 +327,18 @@ impl Provider for OpenSubtitlesCom {
     }
 
     async fn download(&self, cx: &Cx, found: &Found) -> PResult<Vec<u8>> {
-        let token = self.token(cx).await?;
-        let base = self.base(cx).await;
+        let key = self.api_key(cx)?;
         let file_id = jint(&found.data, "file_id").or_else(|| found.id.parse().ok()).unwrap_or_default();
-        let req = cx
-            .post(&format!("{base}download"))?
-            .header("Api-Key", &self.api_key(cx)?)
-            .header("Accept", "application/json")
-            .header("Authorization", &format!("Bearer {token}"))
-            .json(&json!({"file_id": file_id, "sub_format": "srt"}));
-        let answer = self.checked(cx, req).await?;
+        let answer = self
+            .signed_in(cx, |base, token| {
+                Ok(cx
+                    .post(&format!("{base}download"))?
+                    .header("Api-Key", &key)
+                    .header("Accept", "application/json")
+                    .header("Authorization", &format!("Bearer {token}"))
+                    .json(&json!({"file_id": file_id, "sub_format": "srt"})))
+            })
+            .await?;
         let link = jstr(&answer, "link");
         if link.is_empty() {
             return Err(cx.parse_error("the download answer carries no link"));
@@ -318,9 +348,9 @@ impl Provider for OpenSubtitlesCom {
 
     async fn test(&self, cx: &Cx) -> PResult<String> {
         cx.forget("token").await;
-        self.login(cx).await?;
+        cx.forget("server").await;
+        let token = self.login(cx).await?;
         let base = self.base(cx).await;
-        let token = self.token(cx).await?;
         let req = cx
             .get(&format!("{base}infos/user"))?
             .header("Api-Key", &self.api_key(cx)?)
