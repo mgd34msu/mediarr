@@ -187,10 +187,12 @@ impl LogSettings {
             // Indexer responses are written only when asked for, whatever the levels.
             return self.log_indexer_response;
         }
-        if entry.notice || entry.level >= level {
-            return true;
+        // The database's own detail is written when it is asked for, and then whatever the
+        // levels are; without that a low level does not fill the log with statements.
+        if is_sql(&entry.logger) && entry.level < LogLevel::Info {
+            return self.log_sql && entry.level >= LogLevel::Debug;
         }
-        self.log_sql && entry.level >= LogLevel::Debug && is_sql(&entry.logger)
+        entry.notice || entry.level >= level
     }
 
     /// The Logs page's filters, ready to use; `None` when neither is set.
