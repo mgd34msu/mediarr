@@ -29,6 +29,10 @@ use crate::model::{
 pub const FORMAT_LINK: &str = "customFormat";
 /// Link kind of quality profiles.
 pub const PROFILE_LINK: &str = "qualityProfile";
+/// Link kind, and the one entry, of what was last written to the quality sizes.
+pub const SIZES_LINK: &str = "qualitySizes";
+/// The same for the naming settings.
+pub const NAMING_LINK: &str = "naming";
 
 /// The fields of a profile that can be pinned besides the scores.
 pub const PROFILE_FIELDS: [&str; 7] = [
@@ -64,9 +68,12 @@ pub enum Work {
     },
     Sizes {
         changes: Vec<QualityDefinitionInput>,
+        snapshot: Value,
     },
+    /// Without a configuration only what counts as written is noted.
     Naming {
-        config: NamingConfig,
+        config: Option<NamingConfig>,
+        snapshot: Value,
     },
     /// Nothing to write.
     Nothing,
@@ -1080,12 +1087,25 @@ fn size_text(min: Option<f64>, preferred: Option<f64>, max: Option<f64>) -> Stri
     format!("{} / {} / {}", one(min), one(preferred), one(max))
 }
 
-fn same_size(a: Option<f64>, b: Option<f64>) -> bool {
-    match (a, b) {
-        (Some(a), Some(b)) => (a - b).abs() < 0.001,
-        (None, None) => true,
-        _ => false,
-    }
+/// A quality's sizes as the sync compares them.
+fn size_value(min: Option<f64>, preferred: Option<f64>, max: Option<f64>) -> Value {
+    let round = |v: Option<f64>| v.map(|v| (v * 1000.0).round() / 1000.0);
+    json!([round(min), round(preferred), round(max)])
+}
+
+fn size_value_text(value: &Value) -> String {
+    size_text(value[0].as_f64(), value[1].as_f64(), value[2].as_f64())
+}
+
+/// What the sync noted as written under a link without a guide entry of its own.
+fn written_before<'a>(cx: &'a Context<'_>, kind: &str) -> Option<&'a serde_json::Map<String, Value>> {
+    cx.links.iter().find(|l| l.kind == kind).and_then(|l| l.snapshot.as_object())
+}
+
+/// Until what is there has been noted as written, a change by hand could not be told from an
+/// older value of the guide, so noting it is something to apply.
+fn link_change(guide_id: Option<&str>) -> TrashFieldChange {
+    change("link", "Linked to the guide", None, Some(guide_id.unwrap_or("naming").to_string()))
 }
 
 fn plan_sizes(cx: &Context<'_>, sizes_id: &str) -> Planned {
@@ -1103,6 +1123,9 @@ fn plan_sizes(cx: &Context<'_>, sizes_id: &str) -> Planned {
         requires: Vec::new(),
     };
     let mut changes = Vec::new();
+    let before = written_before(cx, SIZES_LINK);
+    let mut written = before.cloned().unwrap_or_default();
+    let mut unrecorded = false;
     if let Some(sizes) = cx.guide.sizes(sizes_id) {
         item.name = format!("Quality sizes: {}", sizes.name);
         for size in &sizes.qualities {
@@ -1136,18 +1159,23 @@ fn plan_sizes(cx: &Context<'_>, sizes_id: &str) -> Planned {
             {
                 preferred = Some(m);
             }
-            if same_size(local.min_size, min)
-                && same_size(local.max_size, max)
-                && same_size(local.preferred_size, preferred)
-            {
-                continue;
-            }
-            item.changes.push(change(
-                format!("size:{}", local.quality_name),
-                local.quality_name.clone(),
-                Some(size_text(local.min_size, local.preferred_size, local.max_size)),
-                Some(size_text(min, preferred, max)),
-            ));
+            let key = local.quality.to_string();
+            let last = before.and_then(|b| b.get(&key));
+            unrecorded |= last.is_none();
+            let decided = decide(
+                &format!("size:{}", local.quality_name),
+                &local.quality_name,
+                Some(&size_value(local.min_size, local.preferred_size, local.max_size)),
+                &size_value(min, preferred, max),
+                None,
+                last,
+                cx.settings.keep_local_edits,
+                &size_value_text,
+            );
+            item.kept.extend(decided.kept);
+            written.insert(key, decided.written);
+            let Some(changed) = decided.change else { continue };
+            item.changes.push(changed);
             changes.push(QualityDefinitionInput {
                 quality: local.quality,
                 title: local.title.clone(),
@@ -1157,10 +1185,18 @@ fn plan_sizes(cx: &Context<'_>, sizes_id: &str) -> Planned {
             });
         }
     }
-    if !changes.is_empty() {
+    if item.changes.is_empty() && unrecorded {
+        item.changes.push(link_change(Some(sizes_id)));
+    }
+    if !item.changes.is_empty() {
         item.action = PlanAction::Update;
     }
-    Planned { item, work: if changes.is_empty() { Work::Nothing } else { Work::Sizes { changes } } }
+    let work = if item.changes.is_empty() {
+        Work::Nothing
+    } else {
+        Work::Sizes { changes, snapshot: Value::Object(written) }
+    };
+    Planned { item, work }
 }
 
 fn plan_naming(cx: &Context<'_>, problems: &mut Vec<String>) -> Planned {
@@ -1177,15 +1213,30 @@ fn plan_naming(cx: &Context<'_>, problems: &mut Vec<String>) -> Planned {
         kept: Vec::new(),
         requires: Vec::new(),
     };
+    let before = written_before(cx, NAMING_LINK);
+    let mut written = before.cloned().unwrap_or_default();
+    let mut unrecorded = false;
+    let mut rewrites = false;
+    let mut weigh = |key: &str,
+                     field: &str,
+                     label: &str,
+                     local: Option<Value>,
+                     guide: Value,
+                     item: &mut TrashPlanItem| {
+        let last = before.and_then(|b| b.get(key));
+        unrecorded |= last.is_none();
+        let keep = cx.settings.keep_local_edits;
+        let decided = decide(field, label, local.as_ref(), &guide, None, last, keep, &shown);
+        item.kept.extend(decided.kept);
+        written.insert(key.to_string(), decided.written);
+        let changes = decided.change.is_some();
+        item.changes.extend(decided.change);
+        rewrites |= changes;
+        changes
+    };
     if let Some(rename) = cx.selection.rename
-        && config.rename != rename
+        && weigh("rename", "rename", "Rename files", Some(json!(config.rename)), json!(rename), &mut item)
     {
-        item.changes.push(change(
-            "rename",
-            "Rename files",
-            Some(shown(&json!(config.rename))),
-            Some(shown(&json!(rename))),
-        ));
         config.rename = rename;
     }
     for (slot, preset) in &cx.selection.naming {
@@ -1201,18 +1252,22 @@ fn plan_naming(cx: &Context<'_>, problems: &mut Vec<String>) -> Planned {
             continue;
         };
         let target = field(&mut config);
-        if target.as_deref() != Some(format.as_str()) {
-            item.changes.push(change(
-                format!("naming:{slot}"),
-                format!("{label} ({preset})"),
-                target.clone(),
-                Some(format.clone()),
-            ));
+        let local = target.clone().map(Value::String);
+        let name = format!("naming:{slot}");
+        if weigh(slot, &name, &format!("{label} ({preset})"), local, json!(format), &mut item) {
             *target = Some(format.clone());
         }
+    }
+    if item.changes.is_empty() && unrecorded {
+        item.changes.push(link_change(None));
     }
     if !item.changes.is_empty() {
         item.action = PlanAction::Update;
     }
-    Planned { work: if item.changes.is_empty() { Work::Nothing } else { Work::Naming { config } }, item }
+    let work = if item.changes.is_empty() {
+        Work::Nothing
+    } else {
+        Work::Naming { config: rewrites.then_some(config), snapshot: Value::Object(written) }
+    };
+    Planned { work, item }
 }

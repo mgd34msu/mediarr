@@ -25,7 +25,9 @@ use tokio::sync::{Mutex, RwLock};
 use crate::entity::{cache, history, link, pin, preview, selection};
 use crate::guide::{App, Guide, Origin};
 use crate::model::*;
-use crate::plan::{self, Context, FORMAT_LINK, PROFILE_FIELDS, PROFILE_LINK, Planned, Work};
+use crate::plan::{
+    self, Context, FORMAT_LINK, NAMING_LINK, PROFILE_FIELDS, PROFILE_LINK, Planned, SIZES_LINK, Work,
+};
 use crate::source::{self, Head};
 
 /// Name of the scheduled command.
@@ -903,13 +905,17 @@ impl Trash {
                 };
                 self.link(media_type, PROFILE_LINK, trash_id, profile.id, target.snapshot.clone()).await
             }
-            Work::Sizes { changes } => {
-                releases.update_definitions(media_type, changes.clone()).await?;
-                Ok(())
+            Work::Sizes { changes, snapshot } => {
+                if !changes.is_empty() {
+                    releases.update_definitions(media_type, changes.clone()).await?;
+                }
+                self.link(media_type, SIZES_LINK, SIZES_LINK, 0, snapshot.clone()).await
             }
-            Work::Naming { config } => {
-                releases.set_naming(media_type, config.clone()).await?;
-                Ok(())
+            Work::Naming { config, snapshot } => {
+                if let Some(config) = config {
+                    releases.set_naming(media_type, config.clone()).await?;
+                }
+                self.link(media_type, NAMING_LINK, NAMING_LINK, 0, snapshot.clone()).await
             }
         }
     }
