@@ -27,11 +27,10 @@ impl From<Error> for ApiError {
             Error::Conflict(_) => {
                 Self { status: StatusCode::CONFLICT, code: "conflict", message: error.to_string() }
             }
-            Error::SafeMode(_) => Self {
-                status: StatusCode::FORBIDDEN,
-                code: "safe_mode",
-                message: format!("Safe mode is on, so this was not done: {error}"),
-            },
+            // The error says itself that safe mode is on and what was left undone.
+            Error::SafeMode(_) => {
+                Self { status: StatusCode::FORBIDDEN, code: "safe_mode", message: error.to_string() }
+            }
             Error::Fetch(_) | Error::RateLimited { .. } => Self {
                 status: StatusCode::SERVICE_UNAVAILABLE,
                 code: "unavailable",
