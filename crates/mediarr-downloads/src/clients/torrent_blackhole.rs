@@ -167,7 +167,10 @@ impl DownloadClient for TorrentBlackhole {
                 "a blackhole cannot remove a download without deleting its files".into(),
             ));
         }
-        folder::delete_data(&self.context, item, &[]).await
+        // The folder for the torrents can lie in the watch folder and look like a download there.
+        let shared =
+            [&self.settings.watch_folder, &self.settings.torrent_folder].map(|folder| paths::clean(folder));
+        folder::delete_data(&self.context, item, &shared).await
     }
 
     async fn status(&self) -> Result<ClientStatus> {
