@@ -4,7 +4,9 @@ import { type ReactNode, useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import type { Album, Artist, Credit, Episode, Freshness, Image, MediaTypeDescriptor, Movie, Rating, Release, Series } from "@/lib/api-types";
 import { formatDateTime, formatRuntime } from "@/lib/format";
+import { useCan } from "@/lib/auth";
 import { duration, imageSrc, metadataAlbumQuery, metadataMediaTypesQuery, metadataTitleQuery, pickImage, primaryId, staleNote } from "@/lib/metadata";
+import { titleQuery } from "@/lib/queries";
 import { usePageTitle } from "@/lib/usePageTitle";
 import { Badge, Banner, EmptyState } from "@/ui/feedback";
 import { Button, buttonClass } from "@/ui/Button";
@@ -469,6 +471,7 @@ function MetadataTitle({ area, source, id }: { area: string; source: string; id:
   const library = useInLibrary(type?.id, data?.movie?.title ?? data?.series?.title ?? data?.artist?.name ?? "");
   const found = data?.movie ?? data?.series ?? data?.artist;
   const owned = found ? library.find(found.ids) : undefined;
+  const manages = useCan()("MANAGE_SETTINGS");
 
   if (known && !type) return <NotFound />;
   if (!type) return <AreaUnknown types={types} />;
@@ -483,11 +486,15 @@ function MetadataTitle({ area, source, id }: { area: string; source: string; id:
             <Icon name="library" className="size-5" />
             {t("In the library")}
           </Link>
-        ) : data && !library.pending ? (
+        ) : !data || library.pending ? null : manages ? (
           <Button variant="primary" icon="plus" onClick={() => setAdding(true)}>
             {t("Add to the library")}
           </Button>
-        ) : null}
+        ) : (
+          <Link to="/discover/title/$mediaType/$id" params={{ mediaType: type.id, id }} search={{ source }} className={buttonClass("primary")}>
+            {t("To the request page")}
+          </Link>
+        )}
       </div>
       {adding && data && owned === undefined ? (
         <AddToLibraryDialog type={type} source={source} id={id} name={data.movie?.title ?? data.series?.title ?? data.artist?.name ?? type.titleLabel} onClose={() => setAdding(false)} />
@@ -523,6 +530,15 @@ function MetadataAlbum({ area, source, id }: { area: string; source: string; id:
   const mbid = album?.ids.musicbrainz;
   const [adding, setAdding] = useState(false);
   usePageTitle(known && !type ? t("Not found") : (album?.title ?? t("Album")));
+  const manages = useCan()("MANAGE_SETTINGS");
+  // It is there as a part of its artist, whose other albums are listed as well: only one that is
+  // monitored needs no adding.
+  const artist = album?.artists[0];
+  const library = useInLibrary(type?.id, artist?.name ?? "");
+  const artistId = artist ? library.find(artist.ids) : undefined;
+  const title = useQuery({ ...titleQuery(artistId ?? 0), enabled: artistId !== undefined });
+  const owned = mbid !== undefined && title.data?.items.some((item) => item.kind === "album" && item.foreignId?.toLowerCase() === mbid.toLowerCase() && item.monitoredIn.length > 0);
+  const pending = library.pending || (artistId !== undefined && title.isPending);
 
   if (known && !type) return <NotFound />;
   if (!type) return <AreaUnknown types={types} />;
@@ -532,13 +548,18 @@ function MetadataAlbum({ area, source, id }: { area: string; source: string; id:
     <>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <BackLink type={type} />
-        {mbid !== undefined ? (
+        {owned && artistId !== undefined ? (
+          <Link to="/$area/$titleId" params={{ area: type.area, titleId: String(artistId) }} className={buttonClass("primary")}>
+            <Icon name="library" className="size-5" />
+            {t("In the library")}
+          </Link>
+        ) : manages && mbid !== undefined && !pending ? (
           <Button variant="primary" icon="plus" onClick={() => setAdding(true)}>
             {t("Add to the library")}
           </Button>
         ) : null}
       </div>
-      {adding && album && mbid !== undefined ? <AddAlbumDialog type={type} id={mbid} name={album.title} onClose={() => setAdding(false)} /> : null}
+      {adding && album && mbid !== undefined && !owned ? <AddAlbumDialog type={type} id={mbid} name={album.title} onClose={() => setAdding(false)} /> : null}
       <QueryView query={answer} loading={t("Asking the providers about this album")} failure={t("The album could not be loaded.")}>
         {(value) => <AlbumDetail album={value.album} type={type} freshness={value.freshness} />}
       </QueryView>
