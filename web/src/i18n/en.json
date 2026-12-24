@@ -2636,7 +2636,7 @@
   "Telegram topic id": "Telegram topic id",
   "Telegram without sound": "Telegram without sound",
   "Telling others": "Telling others",
-  "Tells the server to scan a library when Mediarr imports into one of its folders.": "Tells the server to scan a library when Mediarr imports into one of its folders.",
+  "Tells the server to scan a folder when Mediarr imports into it, and its libraries of that kind as a whole when it sees the folder under another path.": "Tells the server to scan a folder when Mediarr imports into it, and its libraries of that kind as a whole when it sees the folder under another path.",
   "Template variables for request notices": "Template variables for request notices",
   "Term or /regular expression/i": "Term or /regular expression/i",
   "Test": "Test",

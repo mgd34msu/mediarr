@@ -20,6 +20,7 @@ pub mod organize;
 pub mod pipeline;
 mod rows;
 pub mod scan;
+mod script;
 pub mod specs;
 pub mod transfer;
 pub mod turns;
@@ -76,6 +77,8 @@ impl Extension for ImportExtension {
         core.commands().register(Arc::new(TitleSearch(core.clone())))?;
         core.commands().register(Arc::new(RenameFiles(pipeline.clone())))?;
         core.commands().register(Arc::new(ManualImportCommand(pipeline.clone())))?;
+        let asked = Arc::downgrade(&pipeline);
+        core.commands().ask_about_titles(move |id| asked.upgrade().is_some_and(|p| p.work_on(id).is_some()));
         core.provide(pipeline);
         Ok(())
     }
@@ -266,6 +269,10 @@ impl mediarr_core::commands::CommandHandler for RenameFiles {
         }
     }
 
+    fn titles(&self, body: &serde_json::Value) -> Vec<i64> {
+        title_id_of(body).into_iter().collect()
+    }
+
     async fn run(
         &self,
         _ctx: &mediarr_core::commands::CommandContext,
@@ -296,6 +303,13 @@ impl mediarr_core::commands::CommandHandler for ManualImportCommand {
         serde_json::from_value::<manual::ManualImport>(body.clone())
             .map(|_| ())
             .map_err(|e| format!("the manual import is not well formed: {e}"))
+    }
+
+    fn titles(&self, body: &serde_json::Value) -> Vec<i64> {
+        let files = body.get("files").and_then(serde_json::Value::as_array);
+        let ids = files.into_iter().flatten().filter_map(|file| file.get("titleId")?.as_i64());
+        let distinct: std::collections::BTreeSet<i64> = ids.collect();
+        distinct.into_iter().collect()
     }
 
     async fn run(

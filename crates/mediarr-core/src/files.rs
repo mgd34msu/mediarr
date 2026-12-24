@@ -61,6 +61,10 @@ pub struct MediaFile {
     /// time.
     #[schema(required = true)]
     pub original_path: Option<String>,
+    /// For an episode file, what the release it came from holds, such as `seasonPack`; absent
+    /// when only the names above say it.
+    #[serde(default)]
+    pub release_type: Option<String>,
     pub indexer_flags: Vec<String>,
     pub added_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -94,6 +98,8 @@ pub struct NewMediaFile {
     pub scene_name: Option<String>,
     #[serde(default)]
     pub original_path: Option<String>,
+    #[serde(default)]
+    pub release_type: Option<String>,
     #[serde(default)]
     pub indexer_flags: Vec<String>,
 }
@@ -424,6 +430,7 @@ impl MediaFiles {
                     edition: Set(new.edition.clone()),
                     scene_name: Set(new.scene_name.clone()),
                     original_path: Set(new.original_path.clone()),
+                    release_type: Set(new.release_type.clone()),
                     indexer_flags: Set(serde_json::json!(new.indexer_flags)),
                     added_at: Set(added_at),
                     updated_at: Set(now),
@@ -484,6 +491,7 @@ impl MediaFiles {
                     active.edition = Set(new.edition.clone());
                     active.scene_name = Set(new.scene_name.clone());
                     active.original_path = Set(new.original_path.clone());
+                    active.release_type = Set(new.release_type.clone());
                     active.indexer_flags = Set(serde_json::json!(new.indexer_flags));
                     active.updated_at = Set(mediarr_db::now());
                     active.update(&*txn).await?;
@@ -535,6 +543,7 @@ impl MediaFiles {
             edition: file.edition.clone(),
             scene_name: file.scene_name.clone(),
             original_path: file.original_path.clone(),
+            release_type: file.release_type.clone(),
             indexer_flags: file.indexer_flags.clone(),
         }
     }
@@ -707,6 +716,7 @@ fn view(r: media_file::Model, folder: &str) -> MediaFile {
         edition: r.edition,
         scene_name: r.scene_name,
         original_path: r.original_path,
+        release_type: r.release_type,
         indexer_flags: strings(&r.indexer_flags),
         added_at: r.added_at,
         updated_at: r.updated_at,

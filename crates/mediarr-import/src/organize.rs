@@ -2,15 +2,17 @@
 //! `RenameMovieFileService`, `MoveMovieService`, `MediaFileDeletionService` and
 //! `DeleteMediaFileReason`).
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use mediarr_core::announce::{Body, DeleteReason, RenamedFile};
 use mediarr_core::files::{MediaFile, MediaFiles, relative_to};
 use mediarr_core::folders::{Folders, Relation};
 use mediarr_core::history::{HistoryEventType, NewHistory};
-use mediarr_core::media::folders::FolderOfVersion;
+use mediarr_core::media::folders::{FolderOfVersion, names_apart};
 use mediarr_core::media::library::{Title, TitleDetail, Version, VersionChange};
 use mediarr_core::{Error, Result};
+use mediarr_fs::Mutation;
 use mediarr_releases::custom_formats::FileFormats;
 use mediarr_releases::naming::build_folder_name;
 use mediarr_releases::profiles::QualityProfile;
@@ -152,9 +154,17 @@ impl Pipeline {
         let formats = FileFormats::load(self.core(), &detail.title.media_type).await?;
         let settings = self.settings();
         let fs = self.core().fs();
+        let wanted = |p: &&RenamePreview| file_ids.is_empty() || file_ids.contains(&p.file_id);
+        // Before anything is made: a new folder would make a disk that is away seem to be back.
+        for version in &detail.title.versions {
+            if previews.iter().filter(wanted).any(|p| p.version_id == version.id) {
+                self.refuse_when_away(version).await?;
+            }
+        }
         let mut renamed = Vec::new();
         let mut versions_touched = Vec::new();
-        for preview in previews.iter().filter(|p| file_ids.is_empty() || file_ids.contains(&p.file_id)) {
+        let mut looked_at = HashSet::new();
+        for preview in previews.iter().filter(wanted) {
             let Some(version) = detail.title.versions.iter().find(|v| v.id == preview.version_id) else {
                 continue;
             };
@@ -167,11 +177,23 @@ impl Pipeline {
                 tracing::warn!(file = %file.path, to = %target.display(), "a file was not renamed: the new name is taken");
                 continue;
             }
+            if fs.symlink_metadata(from).await.is_err() {
+                tracing::warn!(file = %file.path, "a file was not renamed: it is not there");
+                continue;
+            }
+            // Of safe mode the person is told, and what is refused is the file, not its new folder.
+            fs.check_entry(Mutation::Rename, &target)?;
             if let Some(parent) = target.parent()
-                && let Err(error) = transfer::ensure_folder(fs, &settings, parent).await
+                && let root = self.root_of(version).await?
+                && let Err(error) = transfer::ensure_folder(fs, &settings, &root, parent).await
             {
                 tracing::warn!(%error, "the folder of a renamed file could not be created");
                 continue;
+            }
+            if let Some(folder) = from.parent()
+                && looked_at.insert(folder.to_path_buf())
+            {
+                crate::extras::record_beside(self, version, folder).await;
             }
             if let Err(error) = moving::rename_file(fs, from, &target).await {
                 tracing::warn!(file = %file.path, %error, "a file could not be renamed");
@@ -245,17 +267,14 @@ impl Pipeline {
         let name = build_folder_name(handler.kind(), &config, &handler.naming_title(detail))
             .map_err(|e| Error::invalid(format!("the folder name could not be built: {e}")))?;
         let Some(root_id) = version.root_folder_id else { return Ok(None) };
-        let root = self.core().root_folders().get(root_id).await?;
+        let root = self.core().root_folders().get_without_unmapped(root_id).await?;
         let mut path = PathBuf::from(&root.path).join(name);
         if detail.title.versions.len() > 1 {
-            let apart = |open: char, close: char| {
-                PathBuf::from(format!("{} {open}{}{close}", path.display(), version.name))
-            };
+            let own = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let [apart, bracketed] = names_apart(&own, &version.name).map(|name| path.with_file_name(name));
             // A folder that names its version keeps doing so, in either way of writing it.
-            if let Some(as_it_is) =
-                [apart('(', ')'), apart('[', ']')].into_iter().find(|p| p == Path::new(&version.path))
-            {
-                return Ok(Some(as_it_is));
+            if [&apart, &bracketed].into_iter().any(|p| p == Path::new(&version.path)) {
+                return Ok(Some(PathBuf::from(&version.path)));
             }
             // In one root folder a later version keeps apart from the first. A root folder of
             // its own needs no such thing: there the folder has the title's name.
@@ -265,7 +284,7 @@ impl Pipeline {
                 .iter()
                 .any(|v| v.position < version.position && v.root_folder_id == version.root_folder_id);
             if is_later {
-                path = apart('(', ')');
+                path = apart;
             }
         }
         Ok(Some(path))
@@ -395,7 +414,9 @@ impl Pipeline {
         let target = Path::new(held.path());
         let settings = self.settings();
         let moving = if move_files && source != target && self.has_files_to_move(&version, target).await? {
-            Some(FolderMove::start(self.core().fs(), &settings, source, target).await?)
+            let root =
+                self.core().root_folders().state_of(Some(held.root_folder_id()), held.path()).await?.path;
+            Some(FolderMove::start(self.core().fs(), &settings, source, target, root).await?)
         } else {
             None
         };
@@ -482,6 +503,11 @@ impl Pipeline {
         let mut others = self.core().library().versions_inside(Path::new(&version.path), leave_out).await?;
         others.retain(|other| other.version_id != version.id);
         Ok(others)
+    }
+
+    /// The root folder that holds a version's folder. Folders are made below it only.
+    pub(crate) async fn root_of(&self, version: &Version) -> Result<PathBuf> {
+        Ok(self.core().root_folders().state_of(version.root_folder_id, &version.path).await?.path)
     }
 
     /// Fails when the disk of a version's root folder seems to be away. Asked when something of

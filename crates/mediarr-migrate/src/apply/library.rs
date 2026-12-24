@@ -20,6 +20,7 @@ use mediarr_indexers::model::IndexerFlag;
 use mediarr_releases::ReleaseKind;
 use mediarr_releases::custom_formats::indexer_flags;
 use mediarr_releases::language::Language;
+use mediarr_releases::parser::model::EpisodeReleaseType;
 use mediarr_releases::quality::{self, Revision, StoredQuality};
 use serde_json::{Map, Value, json};
 
@@ -1891,6 +1892,9 @@ async fn adopt_files(
             edition: v::s(file, "edition").filter(|e| !e.is_empty()),
             scene_name: v::s(file, "sceneName").filter(|s| !s.is_empty()),
             original_path: v::s(file, "originalFilePath").filter(|s| !s.is_empty()),
+            release_type: v::s(file, "releaseType")
+                .filter(|t| EpisodeReleaseType::by_name(t).is_some())
+                .or_else(|| existing.and_then(|f| f.release_type.clone())),
             indexer_flags: flags(lib.kind, file)
                 .or_else(|| existing.map(|f| f.indexer_flags.clone()))
                 .unwrap_or_default(),

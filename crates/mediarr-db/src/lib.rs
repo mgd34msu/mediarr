@@ -535,6 +535,23 @@ impl Db {
         rows.into_iter().map(|r| r.try_get::<String>("", "name").map_err(Error::from)).collect()
     }
 
+    /// When a migration was applied to this database; `None` when it was not.
+    pub async fn migrated_at(&self, name: &str) -> Result<Option<chrono::DateTime<chrono::Utc>>, Error> {
+        let row = self
+            .conn
+            .query_one_raw(Statement::from_sql_and_values(
+                self.db_backend(),
+                match self.backend {
+                    Backend::Sqlite => "SELECT applied_at FROM schema_migration WHERE name = ?",
+                    Backend::Postgres => "SELECT applied_at FROM schema_migration WHERE name = $1",
+                },
+                [name.into()],
+            ))
+            .await?;
+        let Some(row) = row else { return Ok(None) };
+        Ok(chrono::DateTime::from_timestamp_micros(row.try_get::<i64>("", "applied_at")?))
+    }
+
     /// The server's own version string, for the status page.
     pub async fn server_version(&self) -> Result<String, Error> {
         let sql = match self.backend {

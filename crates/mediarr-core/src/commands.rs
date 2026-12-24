@@ -950,14 +950,17 @@ impl CommandQueue {
         let _ = self.inner.title_busy.set(Box::new(busy));
     }
 
-    /// Whether every one of these titles is being worked on; no for none.
+    /// Whether every one of these titles is being worked on; no for none. A running command that
+    /// names one title counts as working on it. One that names many goes through them one after
+    /// the other, and which of them it is at is for those to say who are asked: a refresh of a
+    /// thousand titles does not keep each of them waiting until the last is done.
     fn all_busy(&self, titles: &[i64]) -> bool {
         let running = self.inner.running.lock().unwrap_or_else(|e| e.into_inner());
         let asked = self.inner.title_busy.get();
         !titles.is_empty()
-            && titles.iter().all(|id| {
-                running.values().any(|r| r.titles.contains(id)) || asked.is_some_and(|busy| busy(*id))
-            })
+            && titles
+                .iter()
+                .all(|id| running.values().any(|r| r.titles == [*id]) || asked.is_some_and(|busy| busy(*id)))
     }
 
     fn running_now(&self) -> Vec<Occupied> {

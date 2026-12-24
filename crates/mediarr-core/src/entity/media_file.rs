@@ -29,6 +29,7 @@ pub struct Model {
     pub scene_name: Option<String>,
     #[sea_orm(column_type = "Text", nullable)]
     pub original_path: Option<String>,
+    pub release_type: Option<String>,
     pub indexer_flags: Json,
     pub added_at: DateTimeUtc,
     pub updated_at: DateTimeUtc,

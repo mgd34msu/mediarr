@@ -7,13 +7,13 @@ use std::path::{Path, PathBuf};
 use mediarr_core::files::{ExtraKind, MediaFile, NewExtraFile, relative_to};
 use mediarr_core::media::library::Version;
 use mediarr_fs::{Entry, Fs};
+use mediarr_metafiles::MetadataFiles;
 use mediarr_releases::ReleaseKind;
 use mediarr_releases::parser::model::ParsedEpisode;
 
 use crate::local::{LocalFile, SUBTITLE_EXTENSIONS, is_media, is_subtitle, language_of_code};
 use crate::moving;
-use crate::pipeline::{ImportRequest, Pipeline};
-use crate::scan::is_extra_video;
+use crate::pipeline::{ImportRequest, Pipeline, is_skipped_file};
 use crate::transfer::{self, ImportMode};
 
 /// Tags a subtitle name carries besides its language.
@@ -81,6 +81,19 @@ fn is_text_subtitle(stem: &str, name: &str, ext: &str) -> bool {
         && suffix_after(stem, name).is_some_and(|suffix| {
             parts_of(&suffix).all(says_which_subtitle) && subtitle_language(&suffix).0.is_some()
         })
+}
+
+/// Whether a file can be one that Kodi and other players read about the video with this stem, by
+/// its name: `Film.nfo`, `Film-thumb.jpg`, or `movie.nfo` for the only one of a folder.
+fn may_describe(stem: &str, name: &str, ext: &str) -> bool {
+    let is_picture = matches!(ext, "jpg" | "jpeg" | "png");
+    let of_folder = ["movie.nfo", "movie.xml"].iter().any(|n| name.eq_ignore_ascii_case(n));
+    match rest_after(stem, name) {
+        _ if of_folder => true,
+        Some("") => is_picture || matches!(ext, "nfo" | "xml" | "metathumb"),
+        Some("-thumb") => is_picture,
+        _ => false,
+    }
 }
 
 /// The folders releases keep their subtitles in.
@@ -209,7 +222,7 @@ pub async fn import_extras(
         .filter(|path| {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             *path == local.path
-                || !(name.to_ascii_lowercase().contains("sample") || is_extra_video(kind, &name))
+                || !(name.to_ascii_lowercase().contains("sample") || is_skipped_file(kind, &name))
         })
         .collect();
     let media: Vec<String> = videos.iter().map(|path| stem_of(path)).collect();
@@ -295,6 +308,77 @@ pub async fn import_extras(
     }
 }
 
+/// Takes files that an import script made anew off the record of the file they were of, so that
+/// they are not deleted with it.
+pub(crate) async fn keep(pipeline: &Pipeline, version_id: i64, made: &[PathBuf]) {
+    let store = pipeline.core().files();
+    if made.is_empty() {
+        return;
+    }
+    let Ok(extras) = store.extras_of_version(version_id).await else { return };
+    for extra in extras.iter().filter(|extra| made.iter().any(|path| Path::new(&extra.path) == path)) {
+        if let Err(error) = store.remove_extra(extra.id).await {
+            tracing::warn!(%error, "the record of an extra file could not be removed");
+        }
+    }
+}
+
+/// Records files that an import script made beside the media file, which it made as `before` and
+/// which may have another name since.
+pub(crate) async fn record_made(
+    pipeline: &Pipeline,
+    version: &Version,
+    record: &MediaFile,
+    before: &Path,
+    made: &[PathBuf],
+) {
+    let fs = pipeline.core().fs();
+    let now = Path::new(&record.path);
+    let kind = if is_media(ReleaseKind::Music, now) { ReleaseKind::Music } else { ReleaseKind::Movie };
+    for path in made {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let is_file = fs.metadata(path).await.is_ok_and(|meta| meta.is_file());
+        if !is_file || is_media(kind, path) || relative_to(&version.path, path).is_none() {
+            tracing::warn!(file = %path.display(), "an extra file named by an import script is not one of the title's folder");
+            continue;
+        }
+        let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        let suffix = rest_after(&stem_of(before), &name);
+        let mut path = path.clone();
+        if let Some(suffix) = suffix
+            && before != now
+        {
+            let target = now.with_file_name(format!("{}{suffix}.{ext}", stem_of(now)));
+            if fs.symlink_metadata(&target).await.is_err() {
+                match moving::rename_file(fs, &path, &target).await {
+                    Ok(()) => path = target,
+                    Err(error) => {
+                        tracing::warn!(file = %path.display(), %error, "an extra file could not be renamed");
+                    }
+                }
+            }
+        }
+        let Some(relative_path) = relative_to(&version.path, &path) else { continue };
+        let subtitle = is_subtitle(&path) || is_text_subtitle(&stem_of(before), &name, &ext);
+        let (language, language_tags) =
+            if subtitle { subtitle_language(suffix.unwrap_or_default()) } else { (None, Vec::new()) };
+        let new = NewExtraFile {
+            title_id: record.title_id,
+            version_id: record.version_id,
+            media_file_id: Some(record.id),
+            kind: if subtitle { ExtraKind::Subtitle } else { ExtraKind::Other },
+            consumer: None,
+            relative_path,
+            language,
+            language_tags,
+            hash: None,
+        };
+        if let Err(error) = pipeline.core().files().put_extra(new).await {
+            tracing::warn!(%error, "an extra file made by an import script could not be recorded");
+        }
+    }
+}
+
 /// The folder of a media file's version, from its whole and relative paths.
 fn pipeline_version_path(file: &MediaFile) -> String {
     file.path
@@ -310,11 +394,11 @@ fn iso_code(name: &str) -> String {
     let code = match name {
         "English" => "en",
         "French" => "fr",
-        "Spanish" => "es",
+        "Spanish" | "Spanish (Latino)" => "es",
         "German" => "de",
         "Italian" => "it",
         "Danish" => "da",
-        "Dutch" => "nl",
+        "Dutch" | "Flemish" => "nl",
         "Japanese" => "ja",
         "Icelandic" => "is",
         "Chinese" => "zh",
@@ -348,9 +432,56 @@ fn iso_code(name: &str) -> String {
         "Serbian" => "sr",
         "Slovenian" => "sl",
         "Estonian" => "et",
+        "Bosnian" => "bs",
+        "Tamil" => "ta",
+        "Telugu" => "te",
+        "Macedonian" => "mk",
+        "Malayalam" => "ml",
+        "Kannada" => "kn",
+        "Albanian" => "sq",
+        "Afrikaans" => "af",
+        "Marathi" => "mr",
+        "Tagalog" => "tl",
+        "Urdu" => "ur",
+        "Romansh" => "rm",
+        "Mongolian" => "mn",
+        "Georgian" => "ka",
+        "Irish" => "ga",
+        "Azerbaijani" => "az",
+        "Uzbek" => "uz",
+        "Malay" => "ms",
         _ => "",
     };
     code.to_string()
+}
+
+/// Records the extra files in a folder that are named for a video or track there and have no
+/// record yet, such as a subtitle that came after the last scan, so that they go along when it
+/// is renamed.
+pub(crate) async fn record_beside(pipeline: &Pipeline, version: &Version, folder: &Path) {
+    let Ok(files) = pipeline.core().files().of_version(version.id).await else { return };
+    let Ok(entries) = pipeline.core().fs().read_dir_through_links(folder).await else { return };
+    let stems: Vec<String> = files
+        .iter()
+        .map(|file| Path::new(&file.path))
+        .filter(|path| path.parent() == Some(folder))
+        .map(stem_of)
+        .collect();
+    let found: Vec<PathBuf> = entries
+        .into_iter()
+        .filter(|entry| entry.is_file)
+        .filter(|entry| {
+            let name = entry.file_name.to_string_lossy();
+            is_media(ReleaseKind::Movie, &entry.path)
+                || is_media(ReleaseKind::Music, &entry.path)
+                || stems.iter().any(|stem| {
+                    let ext = entry.path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase());
+                    suffix_after(stem, &name).is_some() || may_describe(stem, &name, &ext.unwrap_or_default())
+                })
+        })
+        .map(|entry| entry.path)
+        .collect();
+    discover_extras(pipeline, version, &files, &found, &HashSet::new()).await;
 }
 
 /// Moves the extra files of a media file along when it is renamed.
@@ -474,6 +605,18 @@ pub(crate) async fn discover_extras(
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let subtitle = SUBTITLE_EXTENSIONS.contains(&ext.as_str()) && ext != "txt"
             || files.iter().any(|f| is_text_subtitle(&stem_of(Path::new(&f.path)), &name, &ext));
+        if !subtitle
+            && files.iter().any(|f| may_describe(&stem_of(Path::new(&f.path)), &name, &ext))
+            && let Some(new) =
+                MetadataFiles::recognise(pipeline.core(), version.title_id, version.id, path).await
+        {
+            if new.media_file_id.is_some()
+                && let Err(error) = store.put_extra(new).await
+            {
+                tracing::debug!(%error, "a metadata file found on disk could not be recorded");
+            }
+            continue;
+        }
         if !subtitle && !wanted.contains(&ext) {
             continue;
         }

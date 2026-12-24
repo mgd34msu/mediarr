@@ -512,6 +512,16 @@ impl TitleIndex {
     }
 }
 
+/// What the name of a release says of it.
+#[derive(Debug, Clone)]
+pub struct NamedRelease {
+    /// The title of the library it is of.
+    pub title: TitleDetail,
+    pub quality: crate::quality::QualityModel,
+    /// The episodes or albums it holds, none for a film; or why that cannot be said.
+    pub items: std::result::Result<Vec<i64>, String>,
+}
+
 /// A release found by a search, kept so a person can grab it.
 #[derive(Debug, Clone)]
 struct Cached {
@@ -581,6 +591,46 @@ impl ReleaseSearch {
         tokio::task::spawn_blocking(move || TitleIndex::new(kind, &titles, planner.as_deref(), &names))
             .await
             .map_err(|e| Error::Internal(format!("the names of the titles could not be read: {e}")))
+    }
+
+    /// What a release is that is known by its name only, such as a download somebody added to
+    /// a download client; `None` when it is of no title of the media type.
+    pub async fn read_name(&self, media_type: &str, name: &str) -> Result<Option<NamedRelease>> {
+        let kind = self.releases.kind_of(media_type)?;
+        let mut parsed = parser::parse(kind, name);
+        let resource = ReleaseResource {
+            release: mediarr_indexers::model::Release { title: Some(name.to_string()), ..Default::default() },
+            indexer_id: 0,
+            indexer: String::new(),
+            protocol: mediarr_indexers::model::Protocol::Torrent,
+            privacy: mediarr_indexers::model::Privacy::Public,
+            indexer_priority: 0,
+            age: 0,
+            age_hours: 0.0,
+            leechers: None,
+            proxied_download_url: None,
+            file_name: name.to_string(),
+        };
+        let index = self.title_index(kind, media_type).await?;
+        let Some(title_id) = index.find(kind, &parsed, &resource) else { return Ok(None) };
+        let title = self.core.library().get_title(title_id).await?;
+        let planner = self.planner(media_type);
+        let names = self.names.of(kind, &title.title, planner.as_deref());
+        if let Some(again) = read_again(kind, &title, &names, &parsed) {
+            parsed = again;
+        }
+        let quality = parsed.quality;
+        let whole = SearchScope::Title;
+        let planned = planner.and_then(|p| p.map_items(&title, &whole, &[], &parsed, &resource.release));
+        let items = match (planned, title.title.versions.first()) {
+            (Some(mapped), _) => mapped.map(|(items, _)| items),
+            (None, Some(version)) => {
+                let target = target_of(kind, &title, version, Vec::new(), &HashSet::new());
+                map_items(kind, &title, &target, &names, &whole, &[], &parsed, &resource)
+            }
+            (None, None) => Err(format!("{} has no version", title.title.name)),
+        };
+        Ok(Some(NamedRelease { title, quality, items }))
     }
 
     /// The media types that search indexers for releases.

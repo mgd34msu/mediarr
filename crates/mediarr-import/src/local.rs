@@ -7,12 +7,12 @@ use std::path::{Path, PathBuf};
 use mediarr_core::files::MediaFile;
 use mediarr_core::media_info::MediaInfo;
 use mediarr_releases::ReleaseKind;
-use mediarr_releases::custom_formats::{Condition, CustomFormat, FileFormats, KnownFile};
+use mediarr_releases::custom_formats::{CustomFormat, FileFormats, KnownFile};
 use mediarr_releases::language::Language;
 use mediarr_releases::parser::model::{EpisodeReleaseType, ParsedRelease};
 use mediarr_releases::parser::{self};
 use mediarr_releases::quality::{
-    self, DetectionSource, Modifier, Quality, QualityModel, QualitySource, StoredQuality,
+    DetectionSource, QualityModel, StoredQuality, find_by_source_and_resolution,
 };
 use serde::Serialize;
 use utoipa::ToSchema;
@@ -99,11 +99,8 @@ pub struct LocalFile {
     /// Whether other videos came with it. What the names of the folder and of the grabbed
     /// release say is then of all of them together, and not of this file alone.
     pub other_videos: bool,
-    /// The name of a release that held more than this file, when the file's kind of release
-    /// (a season pack, say) can only be read from it.
-    kind_name: Option<String>,
-    /// That name, once [`LocalFile::score`] found a format that asks for the kind.
-    recorded_as: Option<String>,
+    /// What the release of an episode file holds, such as a whole season.
+    pub release_type: Option<EpisodeReleaseType>,
     /// The name it gets in the library, below its version's folder; none while that is not
     /// known, and for a file that is there already.
     pub library_name: Option<String>,
@@ -152,8 +149,8 @@ fn parsed_quality_known(parsed: &ParsedRelease) -> bool {
 }
 
 /// Upstream's `AggregateQuality`: the most confident of the file name, the folder name and
-/// the grabbed release, with the revision of whichever says more; what is in the file decides
-/// the resolution when no name does.
+/// the grabbed release, with the revision of whichever says more. The resolution is that of the
+/// picture where it could be measured, whatever the names say.
 fn aggregate_quality(kind: ReleaseKind, local: &LocalFile) -> QualityModel {
     let names: Vec<&ParsedRelease> = std::iter::once(&local.file_info)
         .chain(local.folder_info.iter())
@@ -161,6 +158,7 @@ fn aggregate_quality(kind: ReleaseKind, local: &LocalFile) -> QualityModel {
         .collect();
     let mut chosen =
         names.iter().find(|p| parsed_quality_known(p)).map(|p| p.quality).unwrap_or(local.file_info.quality);
+    let by_name = chosen.quality.id;
     if let Some(info) = &local.media_info {
         let height = info.height.unwrap_or(0);
         let width = info.width.unwrap_or(0);
@@ -174,12 +172,14 @@ fn aggregate_quality(kind: ReleaseKind, local: &LocalFile) -> QualityModel {
         };
         if resolution > 0 && kind != ReleaseKind::Music {
             let current = chosen.quality;
-            if current.id == 0 || chosen.resolution_detection != DetectionSource::Name {
-                let found = quality_at(kind, current.source, resolution, current.modifier);
-                if found.id != 0 {
-                    chosen.quality = found;
-                    chosen.resolution_detection = DetectionSource::MediaInfo;
-                }
+            let is_named = current.id != 0 && chosen.resolution_detection == DetectionSource::Name;
+            let found = find_by_source_and_resolution(kind, current.source, resolution, current.modifier);
+            // Where the source has no quality of that size the nearest is one of another source,
+            // which is no better than what the name says.
+            let differs = current.resolution != resolution && found.source == current.source;
+            if found.id != 0 && (!is_named || differs) {
+                chosen.quality = found;
+                chosen.resolution_detection = DetectionSource::MediaInfo;
             }
         }
     }
@@ -193,53 +193,21 @@ fn aggregate_quality(kind: ReleaseKind, local: &LocalFile) -> QualityModel {
         && !matches!(chosen.resolution_detection, DetectionSource::Name | DetectionSource::MediaInfo)
         && let Some(named) = named_resolution
     {
-        let found =
-            quality_at(kind, chosen.quality.source, named.quality.resolution, chosen.quality.modifier);
+        let (source, modifier) = (chosen.quality.source, chosen.quality.modifier);
+        let found = find_by_source_and_resolution(kind, source, named.quality.resolution, modifier);
         if found.id != 0 {
             chosen.quality = found;
             chosen.resolution_detection = DetectionSource::Name;
         }
     }
     for parsed in &names {
-        if parsed.quality.quality.id == chosen.quality.id
+        if [chosen.quality.id, by_name].contains(&parsed.quality.quality.id)
             && parsed.quality.revision.compare(&chosen.revision) == std::cmp::Ordering::Greater
         {
             chosen.revision = parsed.quality.revision;
         }
     }
     chosen
-}
-
-/// The quality of a source at the resolution found in the file (upstream's `QualityFinder`, of
-/// Radarr for films and of Sonarr for episodes).
-fn quality_at(kind: ReleaseKind, source: QualitySource, resolution: i32, modifier: Modifier) -> Quality {
-    let all = quality::catalog(kind);
-    let film = kind == ReleaseKind::Movie;
-    let fits = |q: &Quality| !film || q.modifier == modifier;
-    if let Some(found) = all.iter().find(|q| q.source == source && q.resolution == resolution && fits(q)) {
-        return *found;
-    }
-    if film {
-        // A film's DVD, camera and telesync copies are one quality whatever their size.
-        let any_size = all.iter().find(|q| q.source == source && q.resolution == 0 && fits(q) && q.id != 0);
-        if let Some(found) = any_size {
-            return *found;
-        }
-    } else if resolution < 720 {
-        // Television and web files of 576 lines are not Blu-ray.
-        match source {
-            QualitySource::Television => return quality::episode::SDTV,
-            QualitySource::Web => return quality::episode::WEBDL480P,
-            QualitySource::WebRip => return quality::episode::WEBRIP480P,
-            _ => {}
-        }
-    }
-    let order = |source: QualitySource| source.upstream_id(kind);
-    all.iter()
-        .filter(|q| q.resolution == resolution && fits(q) && order(q.source) >= order(source))
-        .min_by_key(|q| order(q.source))
-        .copied()
-        .unwrap_or_else(|| quality::unknown(kind))
 }
 
 /// Upstream's `AggregateLanguage`: the file name, else the folder, else the grabbed release,
@@ -272,68 +240,10 @@ fn aggregate_languages(local: &LocalFile) -> Vec<Language> {
     vec![Language::UNKNOWN]
 }
 
-/// The language of an ISO 639-2 code, as media analysis reports audio streams.
+/// The language of a two- or three-letter code, as media analysis reports audio streams and as
+/// subtitles are named.
 pub fn language_of_code(code: &str) -> Option<Language> {
-    let name = match code.to_ascii_lowercase().as_str() {
-        "eng" | "en" => "English",
-        "fre" | "fra" | "fr" => "French",
-        "spa" | "es" => "Spanish",
-        "ger" | "deu" | "de" => "German",
-        "ita" | "it" => "Italian",
-        "dan" | "da" => "Danish",
-        "dut" | "nld" | "nl" => "Dutch",
-        "jpn" | "ja" => "Japanese",
-        "ice" | "isl" | "is" => "Icelandic",
-        // TMDB writes `cn` for Cantonese.
-        "chi" | "zho" | "zh" | "cn" => "Chinese",
-        "rus" | "ru" => "Russian",
-        "pol" | "pl" => "Polish",
-        "vie" | "vi" => "Vietnamese",
-        "swe" | "sv" => "Swedish",
-        "nor" | "nob" | "nno" | "no" | "nb" | "nn" => "Norwegian",
-        "fin" | "fi" => "Finnish",
-        "tur" | "tr" => "Turkish",
-        "por" | "pt" => "Portuguese",
-        "gre" | "ell" | "el" => "Greek",
-        "kor" | "ko" => "Korean",
-        "hun" | "hu" => "Hungarian",
-        "heb" | "he" => "Hebrew",
-        "lit" | "lt" => "Lithuanian",
-        "cze" | "ces" | "cs" => "Czech",
-        "hin" | "hi" => "Hindi",
-        "rum" | "ron" | "ro" | "mo" => "Romanian",
-        "tha" | "th" => "Thai",
-        "bul" | "bg" => "Bulgarian",
-        "ara" | "ar" => "Arabic",
-        "ukr" | "uk" => "Ukrainian",
-        "per" | "fas" | "fa" => "Persian",
-        "ben" | "bn" => "Bengali",
-        "slo" | "slk" | "sk" => "Slovak",
-        "lav" | "lv" => "Latvian",
-        "ind" | "id" => "Indonesian",
-        "cat" | "ca" => "Catalan",
-        "hrv" | "hr" => "Croatian",
-        "srp" | "sr" => "Serbian",
-        "slv" | "sl" => "Slovenian",
-        "est" | "et" => "Estonian",
-        "tam" | "ta" => "Tamil",
-        "tel" | "te" => "Telugu",
-        "mal" | "ml" => "Malayalam",
-        "kan" | "kn" => "Kannada",
-        "alb" | "sqi" | "sq" => "Albanian",
-        "afr" | "af" => "Afrikaans",
-        "mac" | "mkd" | "mk" => "Macedonian",
-        "geo" | "kat" | "ka" => "Georgian",
-        "tgl" | "fil" | "tl" => "Tagalog",
-        "urd" | "ur" => "Urdu",
-        "mar" | "mr" => "Marathi",
-        "mon" | "mn" => "Mongolian",
-        "gle" | "ga" => "Irish",
-        "bos" | "bs" => "Bosnian",
-        "roh" | "rm" => "Romansh",
-        _ => return None,
-    };
-    Language::by_name(name)
+    Language::by_code(code)
 }
 
 /// The three-letter code of a language, as scripts written for Sonarr and Radarr know it; nothing
@@ -395,6 +305,9 @@ pub(crate) fn three_letter_code(language: Language) -> &'static str {
         Language::MONGOLIAN => "mon",
         Language::GEORGIAN => "kat",
         Language::IRISH => "gle",
+        Language::AZERBAIJANI => "aze",
+        Language::UZBEK => "uzb",
+        Language::MALAY => "msa",
         _ => "",
     }
 }
@@ -447,8 +360,7 @@ impl LocalFile {
             custom_format_score: 0,
             existing_file,
             other_videos: false,
-            kind_name: None,
-            recorded_as: None,
+            release_type: None,
             library_name: None,
         }
     }
@@ -505,12 +417,7 @@ impl LocalFile {
             .or_else(|| self.folder_info.as_ref().and_then(edition))
             .or_else(|| self.grab_info.as_ref().and_then(edition));
         self.scene_name = self.release_name(kind);
-        self.kind_name = self.release_kind_name(kind);
-    }
-
-    /// The release name the library keeps with the file.
-    pub(crate) fn recorded_name(&self) -> Option<String> {
-        self.recorded_as.clone().or_else(|| self.scene_name.clone())
+        self.release_type = self.type_of_release(kind);
     }
 
     fn grabbed_title(&self) -> Option<&str> {
@@ -546,23 +453,18 @@ impl LocalFile {
         })
     }
 
-    /// The grabbed release's name, else the folder's, when it says the file is of another kind
-    /// of release than the name it is recorded as does (upstream takes the kind from the grabbed
-    /// release, then the folder, then the file).
-    fn release_kind_name(&self, kind: ReleaseKind) -> Option<String> {
+    /// What the grabbed release holds by its name, else the folder, else the file (as upstream).
+    fn type_of_release(&self, kind: ReleaseKind) -> Option<EpisodeReleaseType> {
         if kind != ReleaseKind::Episode {
             return None;
         }
-        let kind_of = |p: &ParsedRelease| {
-            p.episode.as_ref().map(|e| e.release_type()).filter(|t| *t != EpisodeReleaseType::Unknown)
-        };
-        let grabbed = self.grabbed_title().zip(self.grab_info.as_ref());
         let folder = self.folder_name.as_deref().zip(self.folder_info.as_ref());
-        let folder = folder.filter(|(name, _)| parser::is_scene_title(kind, name));
-        let (name, said) =
-            [grabbed, folder].into_iter().flatten().find_map(|(name, info)| Some((name, kind_of(info)?)))?;
-        let recorded = self.scene_name.clone().unwrap_or_else(|| self.file_name());
-        (kind_of(&parser::parse(kind, &recorded)) != Some(said)).then(|| name.to_string())
+        let folder = folder.filter(|(name, _)| parser::is_scene_title(kind, name)).map(|(_, info)| info);
+        [self.grab_info.as_ref(), folder, Some(&self.file_info)]
+            .into_iter()
+            .flatten()
+            .filter_map(|info| Some(info.episode.as_ref()?.release_type()))
+            .find(|t| *t != EpisodeReleaseType::Unknown)
     }
 
     /// Takes over what is recorded of the file, for one that is in the library already: more was
@@ -577,8 +479,7 @@ impl LocalFile {
         self.release_group = file.release_group.clone();
         self.edition = file.edition.clone();
         self.scene_name = file.scene_name.clone();
-        self.kind_name = None;
-        self.recorded_as = None;
+        self.release_type = file.release_type.as_deref().and_then(EpisodeReleaseType::by_name);
         if self.media_info.is_none() {
             self.media_info = file.media_info.clone();
         }
@@ -613,17 +514,9 @@ impl LocalFile {
         original_language: Option<Language>,
         year: Option<i32>,
     ) {
-        // The library keeps no release type with a file: it reads it from the release's name.
-        // Where a format asks for it, that name is recorded, or the file would count for less
-        // than the release it came from and be downloaded again and again. The file is still
-        // named by its own.
-        let asks_kind = |format: &CustomFormat| {
-            format.specifications.iter().any(|s| matches!(s.condition, Condition::ReleaseType(_)))
-        };
-        self.recorded_as = self.kind_name.clone().filter(|_| formats.iter().any(asks_kind));
         let path = self.path.to_string_lossy();
         let known = KnownFile {
-            scene_name: self.recorded_as.as_deref().or(self.scene_name.as_deref()),
+            scene_name: self.scene_name.as_deref(),
             original_path: self.library_name.as_ref().map(|_| &*path),
             path: self.library_name.as_deref().unwrap_or(&path),
             quality: self.quality.quality,
@@ -632,7 +525,7 @@ impl LocalFile {
             edition: self.edition.as_deref(),
             size: self.size,
             indexer_flags: self.grab.as_ref().map_or(&[], |g| g.indexer_flags.as_slice()),
-            release_type: None,
+            release_type: self.release_type,
         };
         let ready = FileFormats::new(kind, formats.iter().cloned());
         let found = ready.matching(&known, original_language, year);

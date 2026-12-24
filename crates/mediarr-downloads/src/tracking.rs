@@ -1478,6 +1478,17 @@ impl Downloads {
         }
     }
 
+    /// Whether the files of a download may be moved away from its client, as an import of the
+    /// handling is told; not while another version waits for them. `None` for an id that is not
+    /// followed.
+    pub async fn can_move_files(&self, download_id: &str) -> Option<bool> {
+        let tracker = self.inner.tracker.lock().await;
+        let mut of_id =
+            tracker.all().filter(|t| t.item.download_id.eq_ignore_ascii_case(download_id)).peekable();
+        of_id.peek()?;
+        Some(of_id.all(|t| t.item.can_move_files && !tracker.wanted_by_another(t)))
+    }
+
     /// Finishes a download whose files a person has imported, all of them: it counts as imported
     /// for every version that waits for it, gets the post-import category and leaves its client
     /// under the same rules as after an import of the handling. Nothing is done for an id that

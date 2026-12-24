@@ -24,6 +24,7 @@ mod command_run;
 mod extra_file_indexes;
 mod history_download_id;
 mod library_files;
+mod media_file_release_type;
 mod sigma_keys;
 
 pub fn all() -> Vec<Box<dyn MigrationTrait>> {
@@ -42,6 +43,7 @@ pub fn all() -> Vec<Box<dyn MigrationTrait>> {
         Box::new(history_download_id::HistoryDownloadId),
         Box::new(sigma_keys::SigmaKeys),
         Box::new(command_name_index::CommandNameIndex),
+        Box::new(media_file_release_type::MediaFileReleaseType),
     ]
 }
 

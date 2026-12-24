@@ -197,7 +197,7 @@ function ServerDialog({ server, onClose }: { server: MediaServerView | null; onC
         />
         <Switch label={t("Enabled")} checked={input.enabled} onChange={(enabled) => set({ enabled })} />
         <Switch label={t("Read what was watched")} help={t("Play counts and watched episodes, from the server's own accounts.")} checked={input.syncWatchStatus} onChange={(syncWatchStatus) => set({ syncWatchStatus })} />
-        <Switch label={t("Scan after imports")} help={t("Tells the server to scan a library when Mediarr imports into one of its folders.")} checked={input.scanOnImport} onChange={(scanOnImport) => set({ scanOnImport })} />
+        <Switch label={t("Scan after imports")} help={t("Tells the server to scan a folder when Mediarr imports into it, and its libraries of that kind as a whole when it sees the folder under another path.")} checked={input.scanOnImport} onChange={(scanOnImport) => set({ scanOnImport })} />
         {tested ? (
           <Banner tone={tested.ok ? "ok" : "danger"} title={tested.message}>
             {tested.identity ? (
