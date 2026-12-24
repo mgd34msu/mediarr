@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
 import { apiPost, urlBase } from "@/lib/api";
 import { formatBytes } from "@/lib/format";
@@ -482,6 +482,7 @@ export function SearchPage() {
   const [indexer, setIndexer] = useState("");
   const [protocol, setProtocol] = useState<"" | "usenet" | "torrent">("");
   const [view, setView] = useState<SearchView | null>(null);
+  const queryClient = useQueryClient();
   const keys = DETAILS_OF[type];
   const problems = new Map(
     keys
@@ -497,14 +498,20 @@ export function SearchPage() {
     // Only what the kind of search takes is sent; what was typed for another kind stays in the form.
     const sent: SearchDetails = { ...NO_DETAILS };
     for (const key of keys) sent[key] = details[key].trim();
-    setView({
+    const next: SearchView = {
       query: text.trim(),
       type,
       details: sent,
       categories: category ? [Number(category)] : [],
       indexers: indexer ? [Number(indexer)] : [],
       protocol: protocol === "" ? null : protocol,
-    });
+    };
+    // Every press asks the indexers: the answer kept from the last time the same was asked
+    // is thrown away, unless it is on its way right now.
+    const { queryKey } = searchQuery(next);
+    if (queryClient.isFetching({ queryKey, exact: true }) === 0)
+      void queryClient.resetQueries({ queryKey, exact: true });
+    setView(next);
   };
   const enabled = (indexers.data ?? []).filter((item) => item.enable);
   const offered = enabled.filter(
