@@ -1439,13 +1439,13 @@ async fn rollback(fs: &Fs, config: &Config, pending: Pending, reason: String) {
                         let _ = fs.remove_dir_all(&paths.rollback()).await;
                     }
                     Err(error) => message.push_str(&format!(
-                        " The database could not be put back ({error}); restore the backup {} if the previous version does not start.",
+                        " The database could not be put back ({error}). A previous version that does not start has no Backups page to restore from: give it an empty database first and restore the backup {} there. See 'Going back to an older version' in docs/install.md.",
                         pending.backup.as_deref().unwrap_or("made before the update")
                     )),
                 }
             }
             None => message.push_str(&format!(
-                " The PostgreSQL database was not put back: if the previous version does not start, restore the backup {}.",
+                " The PostgreSQL database was not put back. A previous version that does not start has no Backups page to restore from: give it an empty database first and restore the backup {} there. See 'Going back to an older version' in docs/install.md.",
                 pending.backup.as_deref().unwrap_or("made before the update")
             )),
         }
