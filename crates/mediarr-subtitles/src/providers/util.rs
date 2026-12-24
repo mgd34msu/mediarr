@@ -234,12 +234,11 @@ pub fn name_query(video: &Video) -> String {
     }
 }
 
-/// The language asked for with this two-letter code; the plain one before its forced or
-/// hearing-impaired variants.
+/// The language to give a find on a site that does not say which of its subtitles are forced
+/// or for the hearing impaired: the plain one with this two-letter code. Nothing when only a
+/// forced or hearing-impaired variant is asked for, as such a site cannot answer that.
 pub fn asked(languages: &[SubLang], code2: &str) -> Option<SubLang> {
-    let mut found: Vec<&SubLang> = languages.iter().filter(|l| l.language.code2 == code2).collect();
-    found.sort_by_key(|l| (l.forced, l.hi));
-    found.first().map(|l| **l)
+    languages.iter().find(|l| l.language.code2 == code2 && !l.forced && !l.hi).copied()
 }
 
 /// The asked-for language matching this one, with the marks the provider gave it when they
@@ -250,8 +249,8 @@ pub fn asked_as(languages: &[SubLang], language: &Language, forced: bool, hi: bo
         .find(|l| l.language.code2 == language.code2 && l.forced == forced && l.hi == hi)
         .copied()
         .or_else(|| {
-            let plain = asked(languages, language.code2)?;
-            Some(SubLang::new(plain.language, forced, hi))
+            let other = languages.iter().find(|l| l.language.code2 == language.code2)?;
+            Some(SubLang::new(other.language, forced, hi))
         })
 }
 

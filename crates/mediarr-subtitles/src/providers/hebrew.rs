@@ -433,7 +433,8 @@ impl Provider for SubsCenter {
     }
 
     async fn search(&self, cx: &Cx, video: &Video, languages: &[SubLang]) -> PResult<Vec<Found>> {
-        if asked(languages, "he").is_none() {
+        // Hearing-impaired subtitles are marked here; forced ones are not told apart.
+        if !languages.iter().any(|l| l.language.code2 == "he" && !l.forced) {
             return Ok(Vec::new());
         }
         let title = video.title.clone();

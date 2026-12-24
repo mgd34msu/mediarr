@@ -5,8 +5,8 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::util::{
-    all, attr, doc_all, doc_first, first, fix_line_ending, framerate_equal, jarr, jstr, parse_html, re,
-    set_cookies, text,
+    all, asked, asked_languages, attr, doc_all, doc_first, first, fix_line_ending, framerate_equal, jarr,
+    jstr, parse_html, re, set_cookies, text,
 };
 use super::{BOTH, Cx, Found, PResult, Provider, ProviderInfo, SubtitleProviderField as F};
 use crate::archive;
@@ -664,7 +664,8 @@ impl Provider for Pipocas {
         };
         let query = if query.trim().is_empty() { video.stem() } else { query };
         let mut scored: Vec<((i64, i64), Found)> = Vec::new();
-        for lang in languages {
+        for language in asked_languages(languages) {
+            let Some(lang) = asked(languages, language.code2) else { continue };
             let site = match lang.language.code2 {
                 "pt" => "portugues",
                 "pb" => "brasileiro",
@@ -744,7 +745,7 @@ impl Provider for Pipocas {
                 let link = format!("{PIPOCAS}/legendas/download/{id}");
                 scored.push((
                     (stars, hits),
-                    Found::new("pipocas", format!("pipocas_{id}"), *lang)
+                    Found::new("pipocas", format!("pipocas_{id}"), lang)
                         .release(release)
                         .link(link.clone())
                         .uploader(uploader.unwrap_or_else(|| "pipocas-bot".into()))

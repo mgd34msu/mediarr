@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::util::{all, asked, attr, doc_all, first, parse_html, re, text};
+use super::util::{all, asked, asked_languages, attr, doc_all, first, parse_html, re, text};
 use super::{BOTH, Cx, Found, PResult, Provider, ProviderInfo};
 use crate::archive;
 use crate::error::ProviderErrorKind;
@@ -211,9 +211,7 @@ impl Provider for SubtitrariNoi {
     }
 
     async fn search(&self, cx: &Cx, video: &Video, languages: &[SubLang]) -> PResult<Vec<Found>> {
-        let Some(lang) = languages.iter().find(|l| l.language.code2 == "ro").copied() else {
-            return Ok(Vec::new());
-        };
+        let Some(lang) = asked(languages, "ro") else { return Ok(Vec::new()) };
         let query = imdb_digits(video).unwrap_or_else(|| fix_naming(&video.title));
         let form = [
             ("search_q", "1"),
@@ -354,7 +352,11 @@ impl Provider for Titrari {
 
     async fn search(&self, cx: &Cx, video: &Video, languages: &[SubLang]) -> PResult<Vec<Found>> {
         let mut out = Vec::new();
-        for lang in languages.iter().filter(|l| matches!(l.language.code2, "ro" | "en")) {
+        let wanted = asked_languages(languages)
+            .into_iter()
+            .filter(|l| matches!(l.code2, "ro" | "en"))
+            .filter_map(|l| asked(languages, l.code2));
+        for lang in wanted {
             let page_param = self.search_page(cx).await;
             let mut params: Vec<(&str, String)> = vec![
                 ("page", page_param),
@@ -432,7 +434,7 @@ impl Provider for Titrari {
                         listing_matches(video, &title, imdb.as_deref(), year, &comments, season_hit);
                     listed.push((
                         downloads,
-                        Found::new("titrari", format!("{}:{href}", lang.language.code2), *lang)
+                        Found::new("titrari", format!("{}:{href}", lang.language.code2), lang)
                             .release(comments)
                             .link(page_link)
                             .uploader(uploader)
