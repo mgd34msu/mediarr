@@ -20,6 +20,7 @@ mod backup;
 pub mod cleanup;
 pub mod copy;
 mod instance;
+mod json;
 mod source;
 mod time;
 mod write;
@@ -40,6 +41,7 @@ pub use backup::{Contents, Exported, Incoming};
 pub use instance::{
     InstanceLock, SAFE_MODE_TABLE, SafeModeMark, lock_instance, safe_mode_marked, sqlite_lock_file,
 };
+pub use json::{index_json_text, json_text};
 pub use sea_orm;
 pub use sea_orm_migration;
 pub use source::SourceDb;
