@@ -39,7 +39,7 @@ use crate::service::Releases;
 
 /// How long releases found by an interactive search can be grabbed by their key.
 const CACHE_MINUTES: i64 = 30;
-/// Releases of something that came out within this many days go to the client's recent priority.
+/// Episodes and albums that came out within this many days go to the client's recent priority.
 const RECENT_DAYS: i64 = 14;
 
 /// The parser, for the releases the engine knows only by title.
@@ -588,15 +588,13 @@ impl ReleaseSearch {
         let version = pick_version(&detail, request.version_id)?;
         let (mut decided, _) = self.search(request, &detail, &[version], source, true).await?;
         let Some((ctx, decisions)) = decided.pop() else { return Ok(Vec::new()) };
-        let target = grab_target(&ctx);
         let now = Utc::now();
         let mut out = Vec::with_capacity(decisions.len());
         let mut cache =
             self.cache.lock().map_err(|_| Error::Internal("the release cache is poisoned".into()))?;
         cache.retain(|_, c| now - c.found_at < Duration::minutes(CACHE_MINUTES));
         for decision in decisions {
-            let mut target = target.clone();
-            target.item_ids = decision.candidate.item_ids.clone();
+            let target = grab_target(&ctx, decision.candidate.item_ids.clone());
             let key = cache_key(&decision.candidate, &target);
             cache.insert(
                 key.clone(),
@@ -661,7 +659,6 @@ impl ReleaseSearch {
         result: &mut AutomaticSearchResult,
     ) -> Result<()> {
         let downloads = self.downloads()?;
-        let target = grab_target(ctx);
         let covered =
             |set: &BTreeSet<i64>, whole: bool, items: &[i64]| whole || items.iter().any(|i| set.contains(i));
         let mut taken: BTreeSet<i64> = BTreeSet::new();
@@ -678,8 +675,7 @@ impl ReleaseSearch {
             if covered(&taken, whole_taken, items) {
                 continue;
             }
-            let mut target = target.clone();
-            target.item_ids = items.clone();
+            let target = grab_target(ctx, items.clone());
             let release = downloads::grab_release(candidate, source);
             let reason = if decision.temporarily_rejected() {
                 Some(PendingReason::Delay)
@@ -1591,20 +1587,33 @@ fn resource_of(
     }
 }
 
-fn grab_target(ctx: &DecisionContext) -> GrabTarget {
-    let now = ctx.now;
-    let recent_date = |d: &DateTime<Utc>| *d <= now && now - *d <= Duration::days(RECENT_DAYS);
-    let recent = ctx.target.items.iter().filter_map(|i| i.air_date.as_ref()).any(recent_date)
-        || ctx.target.availability.is_some_and(|a| {
-            [a.in_cinemas, a.physical_release, a.digital_release].iter().flatten().any(recent_date)
-        });
+/// Whether what a release holds came out lately enough for the client's recent priority
+/// (upstream's `IsRecentEpisode`, `IsRecentAlbum` and `IsRecentMovie`). A date still to come
+/// counts as well.
+fn is_recent(ctx: &DecisionContext, item_ids: &[i64]) -> bool {
+    let within = |date: Option<DateTime<Utc>>, days: i64| {
+        date.is_some_and(|date| ctx.now - date <= Duration::days(days))
+    };
+    match ctx.kind {
+        ReleaseKind::Movie => ctx.target.availability.is_some_and(|a| {
+            within(a.in_cinemas, 120) || within(a.physical_release, 21) || within(a.digital_release, 21)
+        }),
+        _ => ctx
+            .target
+            .items
+            .iter()
+            .any(|i| item_ids.contains(&i.id) && within(i.air_date, RECENT_DAYS)),
+    }
+}
+
+fn grab_target(ctx: &DecisionContext, item_ids: Vec<i64>) -> GrabTarget {
     GrabTarget {
         media_type: Some(ctx.media_type.clone()),
         title_id: Some(ctx.target.title_id),
         version_id: ctx.target.version_id,
-        item_ids: Vec::new(),
+        recent: is_recent(ctx, &item_ids),
+        item_ids,
         tags: ctx.target.tags.clone(),
-        recent,
     }
 }
 
