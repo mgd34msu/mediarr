@@ -492,7 +492,17 @@ impl TitleIndex {
                     return Some(*id);
                 }
                 let episode = parsed.episode.as_ref()?;
-                self.by_names(kind, std::slice::from_ref(&episode.series_title), None)
+                let info = &episode.series_title_info;
+                // A name such as "Serie / Series" holds several, and a year after the name may
+                // be no part of it (upstream's `ParsingService.GetSeries`).
+                let names: Vec<String> = std::iter::once(&episode.series_title)
+                    .chain(&info.all_titles)
+                    .cloned()
+                    .collect();
+                self.by_names(kind, &names, None).or_else(|| {
+                    let year = Some(info.year?);
+                    self.by_names(kind, std::slice::from_ref(&info.title_without_year), year)
+                })
             }
             ReleaseKind::Music => {
                 let album = parsed.album.as_ref()?;
