@@ -90,28 +90,31 @@ impl<'a> Parser<'a> {
         self.pos > start
     }
 
+    /// What the escape at this place stands for: a character by its hexadecimal number, or the
+    /// next character as it is.
+    fn escape(&mut self) -> Option<char> {
+        self.pos += 1;
+        let start = self.pos;
+        while self.peek().is_some_and(|c| c.is_ascii_hexdigit()) && self.pos - start < 6 {
+            self.pos += 1;
+        }
+        if self.pos == start {
+            let next = self.peek()?;
+            self.pos += 1;
+            return Some(next);
+        }
+        let hex: String = self.s[start..self.pos].iter().collect();
+        if self.peek() == Some(' ') {
+            self.pos += 1;
+        }
+        u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32)
+    }
+
     fn ident(&mut self) -> Result<String, String> {
         let mut out = String::new();
         while let Some(c) = self.peek() {
             if c == '\\' {
-                self.pos += 1;
-                // A hexadecimal escape, or the next character as it is.
-                let start = self.pos;
-                while self.peek().is_some_and(|c| c.is_ascii_hexdigit()) && self.pos - start < 6 {
-                    self.pos += 1;
-                }
-                if self.pos > start {
-                    let hex: String = self.s[start..self.pos].iter().collect();
-                    if let Some(ch) = u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
-                        out.push(ch);
-                    }
-                    if self.peek() == Some(' ') {
-                        self.pos += 1;
-                    }
-                } else if let Some(c) = self.peek() {
-                    out.push(c);
-                    self.pos += 1;
-                }
+                out.extend(self.escape());
             } else if is_ident_char(c) {
                 out.push(c);
                 self.pos += 1;
@@ -373,11 +376,21 @@ impl<'a> Parser<'a> {
             ("contains", Some(a)) => {
                 let a = a.trim();
                 let chars: Vec<char> = a.chars().collect();
+                let mut p = Parser { s: &chars, pos: 0 };
                 let text = if a.starts_with('"') || a.starts_with('\'') {
-                    let mut p = Parser { s: &chars, pos: 0 };
                     p.string_or_ident()?
                 } else {
-                    a.to_string()
+                    // `\00a0GB` is a size with a no-break space before its unit.
+                    let mut text = String::new();
+                    while let Some(c) = p.peek() {
+                        if c == '\\' {
+                            text.extend(p.escape());
+                        } else {
+                            text.push(c);
+                            p.pos += 1;
+                        }
+                    }
+                    text
                 };
                 Simple::Contains(text)
             }
