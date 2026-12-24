@@ -1268,13 +1268,13 @@ impl Library {
     /// The ids of every title of a media type, oldest first.
     pub async fn title_ids(&self, media_type: &str) -> Result<Vec<i64>> {
         Ok(title::Entity::find()
+            .select_only()
+            .column(title::Column::Id)
             .filter(title::Column::MediaType.eq(media_type))
             .order_by_asc(title::Column::Id)
+            .into_tuple()
             .all(self.db.conn())
-            .await?
-            .into_iter()
-            .map(|t| t.id)
-            .collect())
+            .await?)
     }
 
     /// Several titles, without their items, in the order asked for; those that are gone are
