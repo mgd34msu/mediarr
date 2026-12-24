@@ -9,6 +9,7 @@ import { usePageTitle } from "@/lib/usePageTitle";
 import { Badge, Banner, EmptyState } from "@/ui/feedback";
 import { Button } from "@/ui/Button";
 import { Icon } from "@/ui/Icon";
+import { AddAlbumDialog } from "./AddAlbum";
 import { AddToLibraryDialog } from "./AddToLibrary";
 import { AreaUnknown, useArea } from "./Library";
 import { Artwork } from "./MetadataSearch";
@@ -499,7 +500,11 @@ export function MetadataAlbumPage() {
   const { area, source, id } = useParams({ from: "/$area/album/$source/$id" });
   const { type, known, types, metadataKnown, sources } = useMetadataType(area);
   const answer = useQuery({ ...metadataAlbumQuery(type?.id ?? "", source, id), enabled: sources !== undefined });
-  usePageTitle(known && !type ? t("Not found") : (answer.data?.album.title ?? t("Album")));
+  const album = answer.data?.album;
+  // The library knows albums by their MusicBrainz id.
+  const mbid = album?.ids.musicbrainz;
+  const [adding, setAdding] = useState(false);
+  usePageTitle(known && !type ? t("Not found") : (album?.title ?? t("Album")));
 
   if (known && !type) return <NotFound />;
   if (!type) return <AreaUnknown types={types} />;
@@ -507,7 +512,15 @@ export function MetadataAlbumPage() {
 
   return (
     <>
-      <BackLink type={type} />
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <BackLink type={type} />
+        {mbid !== undefined ? (
+          <Button variant="primary" icon="plus" onClick={() => setAdding(true)}>
+            {t("Add to the library")}
+          </Button>
+        ) : null}
+      </div>
+      {adding && album && mbid !== undefined ? <AddAlbumDialog type={type} id={mbid} name={album.title} onClose={() => setAdding(false)} /> : null}
       <QueryView query={answer} loading={t("Asking the providers about this album")} failure={t("The album could not be loaded.")}>
         {(value) => <AlbumDetail album={value.album} type={type} freshness={value.freshness} />}
       </QueryView>
