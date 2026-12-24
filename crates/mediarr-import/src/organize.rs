@@ -188,8 +188,10 @@ impl Pipeline {
             }
             new.relative_path =
                 relative_to(&version.path, &target).unwrap_or_else(|| preview.new_path.clone());
-            let updated = self.core().files().update(file.id, new).await?;
+            // The new name is announced only when all that belongs to the file has its new name too:
+            // whoever hears of it looks at once for what lies beside the file.
             crate::extras::rename_extras(self, &file, &target, &version.path).await;
+            let updated = self.core().files().update(file.id, new).await?;
             self.remove_empty_parents(Path::new(&file.path), &version.path).await;
             self.core()
                 .history()
