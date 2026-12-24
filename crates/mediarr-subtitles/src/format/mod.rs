@@ -307,12 +307,14 @@ static ASS_TAG_SPLIT: LazyLock<Regex> = LazyLock::new(|| {
         .unwrap_or_else(|e| panic!("{e}"))
 });
 
-/// What of the override blocks goes into SubRip or WebVTT besides italic, bold, underline,
-/// strike-out and colour.
+/// How a document's text goes into SubRip or WebVTT, and what of the override blocks goes with
+/// it besides italic, bold, underline, strike-out and colour.
 #[derive(Debug, Clone, Copy)]
 struct Kept {
     /// Text in braces that is no tag: words in a SubRip or WebVTT file, a comment in ASS.
     braces: bool,
+    /// `\h` is the hard space of ASS; in the other formats it is text, such as `C:\home`.
+    hard_spaces: bool,
     /// The placement tags, which SubRip players read.
     placement: Placement,
 }
@@ -396,7 +398,9 @@ fn ass_to_html(text: &str, kept: Kept) -> String {
     if color_open {
         out.push_str("</font>");
     }
-    let out = out.replace("\\h", " ");
+    if kept.hard_spaces {
+        out = out.replace("\\h", " ");
+    }
     let lines: Vec<&str> = out.split('\n').filter(|line| !line.trim().is_empty()).collect();
     lines.join("\n").trim_end().to_string()
 }
@@ -713,6 +717,7 @@ impl SubDoc {
         let ass = matches!(self.format, SubFormat::Ass | SubFormat::Ssa);
         let kept = Kept {
             braces: matches!(self.format, SubFormat::Srt | SubFormat::Vtt),
+            hard_spaces: ass,
             placement: match self.format {
                 _ if vtt => Placement::None,
                 _ if ass => Placement::Alignment,
