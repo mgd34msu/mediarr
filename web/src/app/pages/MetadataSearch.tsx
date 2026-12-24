@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
+import { useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import type { Hit, MediaSources, MediaTypeDescriptor } from "@/lib/api-types";
 import { imageSrc, metadataMediaTypesQuery, metadataSearchQuery, pickImage, primaryId, staleNote } from "@/lib/metadata";
@@ -16,15 +17,26 @@ import { moduleOf } from "@/app/media/registry";
 
 /** A poster, cover or picture of a person, or the media type's sign where there is none. */
 export function Artwork({ src, alt, icon, className }: { src: string | undefined; alt: string; icon: string; className?: string }) {
+  // It may still come: a picture that failed is asked for again (`askAgainForPictures`).
+  const [failed, setFailed] = useState<string>();
   return (
     <div className={`relative overflow-hidden rounded-lg bg-line/40 ${className ?? ""}`}>
       {src ? (
-        <img src={src} alt={alt} loading="lazy" decoding="async" className="absolute inset-0 size-full object-cover" />
-      ) : (
+        <img
+          src={src}
+          alt={alt}
+          loading="lazy"
+          decoding="async"
+          onError={() => setFailed(src)}
+          onLoad={() => setFailed(undefined)}
+          className="absolute inset-0 size-full object-cover"
+        />
+      ) : null}
+      {!src || failed === src ? (
         <div className="absolute inset-0 flex items-center justify-center text-ink-muted">
           <Icon name={icon} className="size-10" />
         </div>
-      )}
+      ) : null}
     </div>
   );
 }
