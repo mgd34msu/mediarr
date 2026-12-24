@@ -2,8 +2,8 @@
 
 use std::path::Path;
 
-use mediarr_core::Result;
 use mediarr_core::root_folders::{NewRootFolder, RootFolder};
+use mediarr_core::{Error, Result};
 use serde_json::Value;
 
 use crate::ctx::Ctx;
@@ -160,7 +160,16 @@ pub async fn root_folders(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 continue;
             }
         }
+        let new = NewRootFolder { media_type: media_type.to_string(), path: path.clone(), name: None };
+        let refused = |e: Error| {
+            format!("{e}; its titles come over without a root folder and are attached when it is added")
+        };
         if ctx.dry_run {
+            let there: Vec<String> = existing.iter().map(|r| r.path.clone()).collect();
+            if let Err(e) = ctx.core.root_folders().check_new(&new, &there).await {
+                ctx.tally.skipped(&src.key, "rootFolder", &path, refused(e));
+                continue;
+            }
             let stand_in = ctx.mapped(src, "rootFolder", &id).unwrap_or_else(|| ctx.placeholder());
             ctx.tally.imported(&src.key, "rootFolder");
             ctx.remember(src, "rootFolder", &id, stand_in).await?;
@@ -178,23 +187,13 @@ pub async fn root_folders(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             });
             continue;
         }
-        let added = ctx
-            .core
-            .root_folders()
-            .add(NewRootFolder { media_type: media_type.to_string(), path: path.clone(), name: None })
-            .await;
-        match added {
+        match ctx.core.root_folders().add(new).await {
             Ok(folder) => {
                 ctx.tally.imported(&src.key, "rootFolder");
                 ctx.remember(src, "rootFolder", &id, folder.id).await?;
                 existing.push(folder);
             }
-            Err(e) => ctx.tally.skipped(
-                &src.key,
-                "rootFolder",
-                &path,
-                format!("{e}; its titles come over without a root folder and are attached when it is added"),
-            ),
+            Err(e) => ctx.tally.skipped(&src.key, "rootFolder", &path, refused(e)),
         }
     }
     ctx.plan("rootFolder", existing);
