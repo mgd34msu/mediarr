@@ -2108,7 +2108,7 @@
   "Remove": "Remove",
   "Remove a title's folder when its last file was deleted or moved away.": "Remove a title's folder when its last file was deleted or moved away.",
   "Remove and delete files": "Remove and delete files",
-  "Remove and delete removes the files of the title too: with lists that are empty by mistake that can wipe the library.": "Remove and delete removes the files of the title too: with lists that are empty by mistake that can wipe the library.",
+  "Remove and delete removes the files of the title too: with lists that are empty by mistake that can wipe the library. A title without an id of the kind the lists give, such as a TMDB id, cannot be compared with them and is left as it is.": "Remove and delete removes the files of the title too: with lists that are empty by mistake that can wipe the library. A title without an id of the kind the lists give, such as a TMDB id, cannot be compared with them and is left as it is.",
   "Remove and keep files": "Remove and keep files",
   "Remove client": "Remove client",
   "Remove completed downloads": "Remove completed downloads",

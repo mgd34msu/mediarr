@@ -152,7 +152,7 @@ export const SECTIONS: Record<string, SectionSpec> = {
       listSyncLevel: {
         label: t("Clean library level"),
         help: t(
-          "Remove and delete removes the files of the title too: with lists that are empty by mistake that can wipe the library.",
+          "Remove and delete removes the files of the title too: with lists that are empty by mistake that can wipe the library. A title without an id of the kind the lists give, such as a TMDB id, cannot be compared with them and is left as it is.",
         ),
         options: [
           ["disabled", t("Disabled")],
