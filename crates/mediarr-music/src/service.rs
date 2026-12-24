@@ -498,9 +498,23 @@ impl ArtistService {
             &options,
             known.filter_map(|a| data::foreign_of(&a.ids).map(|id| (id, a.title.as_str()))),
         );
+        // A name the program makes itself may be another artist's; a second one of that name is
+        // told apart by what MusicBrainz says of it. The folder stays reserved until the artist
+        // is recorded.
+        let mut reserved = None;
         let folder = match &request.folder {
             Some(folder) if !folder.trim().is_empty() => folder.trim().to_string(),
-            _ => self.folder_name(&artist).await?,
+            _ => {
+                let wanted = self.folder_name(&artist).await?;
+                let free = self
+                    .core
+                    .library()
+                    .free_folder(request.root_folder_id, &wanted, artist.disambiguation.as_deref())
+                    .await?;
+                let name = free.name();
+                reserved = Some(free);
+                name
+            }
         };
         let descriptor = self.core.library().registry().require(MEDIA_TYPE)?.clone();
         let mut version_data = json!({});
@@ -572,6 +586,7 @@ impl ArtistService {
             links: data::links_of(&artist),
         };
         let detail = self.core.library().add_title(new).await?;
+        drop(reserved);
         let title_id = detail.title.id;
         tracing::info!(artist = %artist.name, title_id, albums = albums.len(), "added an artist");
         if let Some(version) = detail.title.versions.first() {
