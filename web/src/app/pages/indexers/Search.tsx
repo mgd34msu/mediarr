@@ -145,6 +145,9 @@ function Results({ view }: { view: SearchView }) {
       />
     );
   const failures = results.data.indexers.filter((outcome) => outcome.error);
+  // Left out before anything was asked: turned off, over a limit, or resting after failures.
+  const skipped = results.data.indexers.filter((outcome) => outcome.skipped);
+  const asked = results.data.indexers.length - skipped.length;
   const rows = sorted(results.data.releases, sort);
   const columns: Column<ReleaseResource>[] = [
     {
@@ -238,14 +241,28 @@ function Results({ view }: { view: SearchView }) {
           </ul>
         </Banner>
       ) : null}
+      {skipped.length > 0 ? (
+        <Banner
+          tone="warn"
+          title={tn(
+            "One indexer was left out of this search",
+            "{count} indexers were left out of this search",
+            skipped.length,
+          )}
+        >
+          <ul>
+            {skipped.map((outcome) => (
+              <li key={outcome.indexerId}>
+                {outcome.indexer}: {outcome.skipped}
+              </li>
+            ))}
+          </ul>
+        </Banner>
+      ) : null}
       <div className="flex flex-wrap items-end justify-between gap-3">
         <p className="text-sm text-ink-muted" aria-live="polite">
           {tn("One release", "{count} releases", results.data.releases.length)}{" "}
-          {tn(
-            "from one indexer",
-            "from {count} indexers",
-            results.data.indexers.length,
-          )}
+          {tn("from one indexer", "from {count} indexers", asked)}
         </p>
         <div className="w-48">
           <SelectField
@@ -260,7 +277,15 @@ function Results({ view }: { view: SearchView }) {
           </SelectField>
         </div>
       </div>
-      {results.data.releases.length === 0 ? (
+      {asked === 0 ? (
+        <EmptyState icon="search" title={t("No indexer was searched")}>
+          {skipped.length > 0
+            ? t(
+                "Every indexer of this search was left out, for the reasons above. Releases may exist all the same.",
+              )
+            : t("No enabled indexer takes part in this search.")}
+        </EmptyState>
+      ) : results.data.releases.length === 0 ? (
         <EmptyState icon="search" title={t("Nothing found")}>
           {t("No indexer had a release for this search.")}
         </EmptyState>
