@@ -41,7 +41,7 @@ use mediarr_core::events::Action;
 use mediarr_core::paging::{Page, Paging};
 use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::sea_query::Expr;
-use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter};
+use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QuerySelect};
 
 use crate::blocklist::{Block, title_names};
 use crate::clients::DownloadClient;
@@ -667,7 +667,8 @@ impl Downloads {
                 tracker.listing += 1;
                 Asked { listing: tracker.listing, at: mediarr_db::now() }
             };
-            let items = match client.items().await {
+            let sent = self.awaited(&stored).await?;
+            let items = match client.items_and(&sent).await {
                 Ok(items) => {
                     self.record_success(stored.row.id).await;
                     items
@@ -696,6 +697,19 @@ impl Downloads {
         } else {
             format!("{seen} downloads checked; could not be read: {}", failed.join(", "))
         })
+    }
+
+    /// The client's ids of the downloads that were sent to it and are not dealt with yet.
+    async fn awaited(&self, stored: &Stored) -> Result<Vec<String>> {
+        let ids: Vec<Option<String>> = grab::Entity::find()
+            .select_only()
+            .column(grab::Column::DownloadId)
+            .filter(grab::Column::ClientId.eq(stored.row.id))
+            .filter(grab::Column::FinishedAt.is_null())
+            .into_tuple()
+            .all(self.inner.db.conn())
+            .await?;
+        Ok(ids.into_iter().flatten().collect())
     }
 
     /// The download by which another version of the title is getting this very release, while
