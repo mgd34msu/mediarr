@@ -654,8 +654,10 @@ impl Pipeline {
                     command.progress(format!("{searched} of {} searched for", requests.len())).await;
                 }
             }
-            match search.automatic(request, source).await {
-                Ok(result) => grabbed += result.grabbed.len(),
+            let stop = || command.is_some_and(CommandContext::is_cancelled);
+            match search.automatic_until(request, source, &stop).await {
+                Ok(Some(result)) => grabbed += result.grabbed.len(),
+                Ok(None) => break,
                 Err(error) => {
                     tracing::debug!(title = %name, %error, "a wanted title could not be searched for");
                     failed += 1;
