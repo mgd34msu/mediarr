@@ -167,8 +167,10 @@ To keep Mediarr's tables apart from others in a shared database, give a schema w
 (`@` as `%40`). Options of the connection go into the URL's query, such as
 `?sslmode=require`.
 
-Moving between SQLite and PostgreSQL: make a backup (System › Backups), start Mediarr on the
-other database, and restore the backup there.
+**Choose the database when you set Mediarr up.** An installation cannot be moved from SQLite to
+PostgreSQL or back: nothing converts the data, and a [backup](#backups) is restored only on the
+kind of database it was made on. Started on the other kind, Mediarr is a new, empty
+installation. The old database stays as it was, so putting the old setting back returns to it.
 
 ## URL base
 
@@ -478,6 +480,10 @@ holds in memory describes the old data. On PostgreSQL the restore replaces the d
 transaction at once; on SQLite the checked copy waits and is put in place at the next start,
 before the database is opened (System › Backups shows a restore that is waiting, and can call
 it off).
+
+A backup is restored on the kind of database it was made on. One made with SQLite can be
+uploaded to an installation on PostgreSQL, and the other way round, but restoring it there is
+refused.
 
 A backup does not hold `token.key`, so that it gives none of the tokens encrypted with it away.
 To restore into a new data directory, such as on another machine, copy `token.key` from the old
