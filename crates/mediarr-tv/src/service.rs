@@ -12,11 +12,13 @@ use std::sync::{Arc, LazyLock};
 use chrono::{DateTime, Duration, Utc};
 use mediarr_core::announce::{Body, DeleteReason};
 use mediarr_core::commands::{Priority, Trigger};
+use mediarr_core::entity::title_version;
 use mediarr_core::media::library::{
     AddFromSource, ItemChange, NewItem, NewTitle, NewVersion, Title, TitleAdder, TitleChange, TitleDetail,
     VersionChange,
 };
 use mediarr_core::{Core, Error, Result};
+use mediarr_db::sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use mediarr_import::Pipeline;
 use mediarr_metadata::Gateway;
 use mediarr_metadata::fetch::Mode;
@@ -392,6 +394,32 @@ impl SeriesService {
             .map_err(|e| Error::invalid(format!("the folder name could not be built: {e}")))
     }
 
+    /// The folder a new series gets in a root folder when the program names it: the name the
+    /// naming settings make, or, when another title of the library is there, that name with the
+    /// year and then with a number, so that a second series of one name can be added.
+    async fn free_folder(&self, root_folder_id: i64, wanted: &str, year: Option<i32>) -> Result<String> {
+        let root = self.core.root_folders().get(root_folder_id).await?;
+        // As the library joins the two when it records a version.
+        let separator = if root.path.contains('\\') && !root.path.contains('/') { '\\' } else { '/' };
+        let base = root.path.trim_end_matches(['/', '\\']);
+        let dated = year
+            .map(|year| format!("({year})"))
+            .filter(|year| !wanted.ends_with(year.as_str()))
+            .map(|year| format!("{wanted} {year}"));
+        let stem = dated.clone().unwrap_or_else(|| wanted.to_string());
+        let numbered = (2..100).map(|n| format!("{stem} ({n})"));
+        for name in [wanted.to_string()].into_iter().chain(dated).chain(numbered) {
+            let taken = title_version::Entity::find()
+                .filter(title_version::Column::Path.eq(format!("{base}{separator}{name}")))
+                .one(self.core.db().conn())
+                .await?;
+            if taken.is_none() {
+                return Ok(name);
+            }
+        }
+        Ok(wanted.to_string())
+    }
+
     /// The title of the library a series is already in, by any of its ids.
     async fn existing(&self, series: &Series) -> Result<Option<i64>> {
         for scheme in ["tvdb", "tmdb", "tvmaze", "imdb"] {
@@ -430,7 +458,10 @@ impl SeriesService {
         let monitor = MonitorType::of(&options);
         let folder = match &request.folder {
             Some(folder) if !folder.trim().is_empty() => folder.trim().to_string(),
-            _ => self.folder_name(&series, series_type).await?,
+            _ => {
+                let wanted = self.folder_name(&series, series_type).await?;
+                self.free_folder(request.root_folder_id, &wanted, series.year).await?
+            }
         };
         let descriptor = self.core.library().registry().require(MEDIA_TYPE)?.clone();
         let mut version_data = json!({});
