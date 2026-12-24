@@ -1645,7 +1645,7 @@ impl Pipeline {
             && file.instead.is_none()
             && let Some(place) = self.place_in(&file.version, &source).await?
         {
-            return self.record_in_place(item, detail, handler.kind(), file, place).await;
+            return self.record_in_place(request, item, detail, handler.kind(), file, place).await;
         }
         let Ready { mut local, version, items, rejections: of_group, instead, folder } = file;
         let formats = self.score_for_import(&mut local, detail, &version, &items).await;
@@ -1925,6 +1925,7 @@ impl Pipeline {
     /// the request leaves out stays as it was recorded.
     async fn record_in_place(
         &self,
+        request: &ImportRequest,
         item: &ImportItem,
         detail: &TitleDetail,
         kind: ReleaseKind,
@@ -1963,10 +1964,20 @@ impl Pipeline {
             }
             None => files.add(new).await?,
         };
-        if kind == ReleaseKind::Movie {
-            // A film has one file, and this is it. The others stay on disk.
-            for other in recorded.iter().filter(|f| f.id != record.id) {
+        // A film has one file, and so has an episode or a track, and this is it. The others stay on
+        // disk, and are recorded for what else they hold.
+        for other in recorded.iter().filter(|f| f.id != record.id) {
+            let rest: Vec<i64> =
+                other.item_ids.iter().copied().filter(|item| !record.item_ids.contains(item)).collect();
+            if kind != ReleaseKind::Movie && rest.len() == other.item_ids.len() {
+                continue;
+            }
+            // One whose own turn comes in the same request keeps what is recorded of it.
+            let is_asked_for = request.items.iter().any(|item| item.path == other.path);
+            if kind == ReleaseKind::Movie || (rest.is_empty() && !is_asked_for) {
                 files.remove(other.id).await?;
+            } else {
+                files.update(other.id, NewMediaFile { item_ids: rest, ..MediaFiles::as_new(other) }).await?;
             }
         }
         if let Some(group) = self.group_handler(&detail.title.media_type) {
