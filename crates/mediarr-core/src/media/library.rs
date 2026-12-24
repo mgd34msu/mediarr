@@ -1369,16 +1369,19 @@ impl Library {
     /// The title each of some items belongs to, with the item's kind: (item, title, kind).
     /// Items that are gone are left out.
     pub async fn titles_of_items(&self, item_ids: &[i64]) -> Result<Vec<(i64, i64, String)>> {
-        if item_ids.is_empty() {
-            return Ok(Vec::new());
+        // In parts: one question can only name so many, and a search command can name more.
+        let mut ids = item_ids.to_vec();
+        ids.sort_unstable();
+        ids.dedup();
+        let mut out = Vec::new();
+        for chunk in ids.chunks(500) {
+            let found = item::Entity::find()
+                .filter(item::Column::Id.is_in(chunk.iter().copied()))
+                .all(self.db.conn())
+                .await?;
+            out.extend(found.into_iter().map(|i| (i.id, i.title_id, i.kind)));
         }
-        Ok(item::Entity::find()
-            .filter(item::Column::Id.is_in(item_ids.iter().copied()))
-            .all(self.db.conn())
-            .await?
-            .into_iter()
-            .map(|i| (i.id, i.title_id, i.kind))
-            .collect())
+        Ok(out)
     }
 
     /// The ids of every title of a media type, oldest first.
