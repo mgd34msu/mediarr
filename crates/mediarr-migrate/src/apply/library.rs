@@ -7,11 +7,11 @@
 //! The files are recorded as they are on disk; nothing is moved, renamed or downloaded.
 
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use mediarr_core::files::NewMediaFile;
 use mediarr_core::media::library::{
-    Item, NewItem, NewTitle, NewVersion, TitleDetail, Version, VersionChange,
+    Item, ItemChange, NewItem, NewTitle, NewVersion, TitleDetail, Version, VersionChange,
 };
 use mediarr_core::media_info::{MediaInfo, SCHEMA_REVISION};
 use mediarr_core::{Error, Result};
@@ -476,6 +476,135 @@ fn missing(
     if !new_here.is_empty() {
         out.push((parent, new_here));
     }
+}
+
+/// What has to change where the install has an item at another place than the title.
+#[derive(Default)]
+struct Moves {
+    /// Parents the title lacks and something moves below, without their children: below what,
+    /// the item, and the id it goes by until it is there.
+    parents: Vec<(Option<i64>, NewItem, i64)>,
+    changes: Vec<ItemChange>,
+}
+
+/// The item of the title with the node's foreign id, wherever it is.
+fn known_as(items: &[Item], node: &NewItem) -> Option<usize> {
+    let foreign = node.foreign_id.as_deref()?;
+    items.iter().position(|i| {
+        i.kind == node.kind && i.foreign_id.as_deref().is_some_and(|f| f.eq_ignore_ascii_case(foreign))
+    })
+}
+
+/// Puts `items` where the install has them: an episode or track known by its foreign id in
+/// another season or under another number goes there, so that it is not taken for new, which
+/// its id would forbid. Changes `items` and notes in `moves` what is to be stored.
+fn follow_moves(items: &mut Vec<Item>, parent: Option<i64>, nodes: &[Node], moves: &mut Moves) {
+    for node in nodes {
+        let id = match matching(items, parent, &node.item) {
+            Some(found) => found.id,
+            None if node.children.iter().any(|c| known_as(items, &c.item).is_some()) => {
+                let stand_in = -1 - i64::try_from(moves.parents.len()).unwrap_or(0);
+                let mut bare = node.item.clone();
+                bare.children = Vec::new();
+                items.push(Item {
+                    id: stand_in,
+                    title_id: 0,
+                    parent_id: parent,
+                    kind: bare.kind.clone(),
+                    number: bare.number,
+                    name: bare.name.clone(),
+                    foreign_id: bare.foreign_id.clone(),
+                    data: bare.data.clone(),
+                    monitored_in: Vec::new(),
+                });
+                moves.parents.push((parent, bare, stand_in));
+                stand_in
+            }
+            None => continue,
+        };
+        for child in &node.children {
+            let Some(at) = known_as(items, &child.item) else { continue };
+            let item = &mut items[at];
+            let number = child.item.number.or(item.number);
+            if item.parent_id != Some(id) || item.number != number {
+                (item.parent_id, item.number) = (Some(id), number);
+                moves.changes.push(ItemChange {
+                    id: item.id,
+                    parent_id: Some(id),
+                    number: Some(number),
+                    ..ItemChange::default()
+                });
+            }
+        }
+        follow_moves(items, Some(id), &node.children, moves);
+    }
+}
+
+/// Stores what [`follow_moves`] found. What cannot be moved stays where it is, and then shows
+/// as an item that could not be added.
+async fn store_moves(ctx: &Ctx, title_id: i64, mut moves: Moves) {
+    let library = ctx.core.library();
+    let mut added: HashMap<i64, i64> = HashMap::new();
+    for (parent, item, stand_in) in moves.parents {
+        let parent = parent.map(|p| added.get(&p).copied().unwrap_or(p));
+        match library.add_items(title_id, parent, vec![item]).await {
+            Ok(ids) => added.extend(ids.first().map(|id| (stand_in, *id))),
+            Err(e) => tracing::warn!(title_id, "an item could not be added: {e}"),
+        }
+    }
+    for change in &mut moves.changes {
+        change.parent_id = change.parent_id.map(|p| added.get(&p).copied().unwrap_or(p));
+    }
+    moves.changes.retain(|c| c.parent_id.is_none_or(|p| p > 0));
+    // All together, as one can take the place another leaves; else whichever can.
+    if library.update_items(title_id, &moves.changes).await.is_err() {
+        for change in &moves.changes {
+            if let Err(e) = library.update_items(title_id, std::slice::from_ref(change)).await {
+                tracing::warn!(title_id, "an item could not be moved: {e}");
+            }
+        }
+    }
+}
+
+/// Adds items below `parent` and returns how many went in, with why each of the others did
+/// not. When they cannot go in together each is added alone, so that one item does not keep
+/// its whole season out.
+async fn add_missing(
+    ctx: &Ctx,
+    title_id: i64,
+    parent: Option<i64>,
+    items: Vec<NewItem>,
+) -> (usize, Vec<String>) {
+    let library = ctx.core.library();
+    let all: usize = items.iter().map(count_items).sum();
+    if library.add_items(title_id, parent, items.clone()).await.is_ok() {
+        return (all, Vec::new());
+    }
+    let (mut added, mut failed) = (0, Vec::new());
+    let mut queue: VecDeque<(Option<i64>, NewItem)> = items.into_iter().map(|i| (parent, i)).collect();
+    while let Some((parent, mut item)) = queue.pop_front() {
+        let count = count_items(&item);
+        let error = match library.add_items(title_id, parent, vec![item.clone()]).await {
+            Ok(_) => {
+                added += count;
+                continue;
+            }
+            Err(e) => e,
+        };
+        let children = std::mem::take(&mut item.children);
+        let below = match children.is_empty() {
+            true => None,
+            false => library.add_items(title_id, parent, vec![item]).await.ok(),
+        };
+        match below.as_deref().and_then(<[i64]>::first) {
+            Some(id) => {
+                added += 1;
+                queue.extend(children.into_iter().map(|c| (Some(*id), c)));
+            }
+            None => failed.extend(std::iter::repeat_n(error.to_string(), count)),
+        }
+    }
+    (added, failed)
 }
 
 /// The ids the source's items have in the title, with what is monitored and what is not.
@@ -1185,8 +1314,12 @@ async fn title(
         }
         let mut matched = 0;
         if let Some(d) = &detail {
+            let mut items = d.items.clone();
+            let mut moves = Moves::default();
+            follow_moves(&mut items, None, &nodes, &mut moves);
             let mut out = Vec::new();
-            missing(&d.items, None, &nodes, &mut out, &mut matched);
+            missing(&items, None, &nodes, &mut out, &mut matched);
+            matched -= moves.parents.len();
         }
         for _ in 0..matched {
             ctx.tally.merged(&src.key, "item");
@@ -1298,19 +1431,21 @@ async fn title(
                 single_folder,
             )
             .await?;
+            let mut items = detail.items.clone();
+            let mut moves = Moves::default();
+            follow_moves(&mut items, None, &nodes, &mut moves);
+            let mut added = moves.parents.len();
+            store_moves(ctx, detail.title.id, moves).await;
+            let items = ctx.core.library().get_title(detail.title.id).await?.items;
             let mut out = Vec::new();
             let mut matched = 0;
-            missing(&detail.items, None, &nodes, &mut out, &mut matched);
-            let mut added = 0;
+            missing(&items, None, &nodes, &mut out, &mut matched);
+            matched = matched.saturating_sub(added);
             for (parent, items) in out {
-                let count: usize = items.iter().map(count_items).sum();
-                match ctx.core.library().add_items(detail.title.id, parent, items).await {
-                    Ok(_) => added += count,
-                    Err(e) => {
-                        for _ in 0..count {
-                            ctx.tally.failed(&src.key, "item", name, e.to_string());
-                        }
-                    }
+                let (count, failed) = add_missing(ctx, detail.title.id, parent, items).await;
+                added += count;
+                for why in failed {
+                    ctx.tally.failed(&src.key, "item", name, why);
                 }
             }
             for _ in 0..matched {
