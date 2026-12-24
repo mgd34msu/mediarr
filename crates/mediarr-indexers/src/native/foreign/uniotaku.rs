@@ -55,6 +55,11 @@ const CATEGORIES: &[(u32, u32, &str)] = &[
     (58, TV_OTHER, "Live Action"),
 ];
 
+/// The page the torrent list is asked from.
+const LIST: &str = "torrents_.php";
+/// The page the login form is sent to, and guests are sent to.
+const LOGIN_PAGE: &str = "account-login.php";
+
 static INFO: LazyLock<IndexerInfo> =
     LazyLock::new(|| common::torrent_info(META, PARAMS, common::category_map(CATEGORIES)));
 
@@ -117,6 +122,12 @@ fn has_member_cookies(cookies: &[(String, String)]) -> bool {
     cookies.iter().any(|(n, _)| n == "uid") && cookies.iter().any(|(n, _)| n == "pass")
 }
 
+/// Whether the site answered with its login page, or sends the reader there.
+fn at_login(response: &HttpResponse) -> bool {
+    response.url.path().ends_with(LOGIN_PAGE)
+        || response.header("location").is_some_and(|l| l.contains(LOGIN_PAGE))
+}
+
 /// A cell as a whole number, whether the JSON holds it as a number or as text.
 fn cell_int(cell: Option<&Value>) -> Option<i32> {
     match cell? {
@@ -131,6 +142,24 @@ fn cell_text(cell: Option<&Value>) -> String {
         Some(Value::String(s)) => s.clone(),
         Some(Value::Number(n)) => n.to_string(),
         _ => String::new(),
+    }
+}
+
+impl Uniotaku {
+    /// The link to the torrent file on a release's details page, which shows it to members only.
+    async fn download_link(
+        &self,
+        session: &Session,
+        details: &Url,
+        cookies: Option<String>,
+    ) -> Result<Option<String>, IndexerError> {
+        let mut req = HttpRequest::get(details.as_str()).header("Accept", ACCEPT_HTML);
+        req.cookies = cookies;
+        req.timeout = Some(session.timeout);
+        let response = session.http.send(&req).await?;
+        common::check_status(&response, details.as_str())?;
+        let page = Page::parse(&response.text(UTF_8));
+        Ok(page.attr_of(page.root(), "a[href^=\"download.php?id=\"]", "href").map(|h| h.trim().to_string()))
     }
 }
 
@@ -168,7 +197,7 @@ impl Indexer for Uniotaku {
             ("search[value]", term),
             ("search[regex]", "false".to_string()),
         ];
-        let url = format!("{}torrents_.php?{}", self.base_url, common::query_string(&params));
+        let url = format!("{}{LIST}?{}", self.base_url, common::query_string(&params));
         Ok(vec![vec![vec![IndexerRequest::new(HttpRequest::get(url).header("Accept", ACCEPT_HTML))]]])
     }
 
@@ -240,6 +269,15 @@ impl Indexer for Uniotaku {
     }
 
     fn login_needed(&self, response: &HttpResponse) -> bool {
+        // Members get the list in JSON; a page in its place is one for guests, however long ago
+        // the login was.
+        if at_login(response)
+            || (response.is_success()
+                && response.request_url.path().ends_with(LIST)
+                && serde_json::from_slice::<Value>(&response.body).is_err())
+        {
+            return true;
+        }
         if !common::is_page(response) || has_member_cookies(&response.set_cookies()) {
             return false;
         }
@@ -253,7 +291,7 @@ impl Indexer for Uniotaku {
             ("password".to_string(), self.password.clone()),
             ("manter".to_string(), "1".to_string()),
         ];
-        let mut req = HttpRequest::post(format!("{}account-login.php", self.base_url))
+        let mut req = HttpRequest::post(format!("{}{LOGIN_PAGE}", self.base_url))
             .form(&form, UTF_8)
             .header("Referer", &self.base_url);
         req.timeout = Some(session.timeout);
@@ -275,15 +313,16 @@ impl Indexer for Uniotaku {
 
     /// The download link is the details page; the torrent file is linked from it.
     async fn download_request(&self, session: &Session, link: &Url) -> Result<HttpRequest, IndexerError> {
-        let page_request = HttpRequest::get(link.as_str()).header("Accept", ACCEPT_HTML);
-        let response = common::fetch_page(session, page_request).await?;
-        let page = Page::parse(&response.text(UTF_8));
-        let href = page
-            .attr_of(page.root(), "a[href^=\"download.php?id=\"]", "href")
-            .map(|h| h.trim().to_string())
-            .ok_or_else(|| IndexerError::Download(format!("Failed to fetch download link from {link}")))?;
+        let mut cookies = session.cookies.clone();
+        let mut href = self.download_link(session, link, cookies.clone()).await?;
+        if href.is_none() {
+            cookies = self.login(session).await?.cookies.flatten();
+            href = self.download_link(session, link, cookies.clone()).await?;
+        }
+        let href =
+            href.ok_or_else(|| IndexerError::Download(format!("Failed to fetch download link from {link}")))?;
         let mut req = HttpRequest::get(format!("{}{href}", self.base_url));
-        req.cookies = session.cookies.clone();
+        req.cookies = cookies;
         Ok(req)
     }
 }
