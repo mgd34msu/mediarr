@@ -23,7 +23,7 @@ use mediarr_releases::decision::DecisionSettings;
 use mediarr_releases::language::Language;
 use mediarr_releases::naming::{NamingCustomFormat, NamingFile, NamingMediaInfo, build_file_name};
 use mediarr_releases::profiles::QualityProfile;
-use mediarr_releases::quality::StoredQuality;
+use mediarr_releases::quality::{QualityModel, StoredQuality};
 use mediarr_releases::service::Releases;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -46,7 +46,8 @@ pub struct ImportItem {
     #[serde(default)]
     pub folder_name: Option<String>,
     pub title_id: i64,
-    /// The version it goes to; the title's first when left out.
+    /// The version it goes to. When left out it is the one its release was grabbed for, else the
+    /// one whose quality profile allows the file.
     #[serde(default)]
     pub version_id: Option<i64>,
     /// The items it holds; read from its name when left out.
@@ -208,6 +209,33 @@ pub fn pick_version(detail: &TitleDetail, version_id: Option<i64>) -> Result<Ver
     }
 }
 
+/// The version files of a title go to, as far as that is said: the one the request names, else
+/// the one the release was grabbed for, else the only one there is. `None` leaves it to the
+/// quality of the files, see [`Pipeline::version_for`].
+pub(crate) fn version_said(
+    detail: &TitleDetail,
+    version_id: Option<i64>,
+    grab: Option<&GrabInfo>,
+) -> Result<Option<Version>> {
+    let versions = &detail.title.versions;
+    if version_id.is_some() || versions.len() < 2 {
+        return pick_version(detail, version_id).map(Some);
+    }
+    let grabbed = grab.filter(|g| g.title_id == Some(detail.title.id)).and_then(|g| g.version_id);
+    Ok(versions.iter().find(|v| Some(v.id) == grabbed).cloned())
+}
+
+fn version_names<'a>(versions: impl IntoIterator<Item = &'a Version>) -> String {
+    versions.into_iter().map(|v| v.name.as_str()).collect::<Vec<_>>().join(", ")
+}
+
+/// What is known of a file whose media type tells files apart in groups.
+struct InGroup {
+    found: Identified,
+    /// Where its group goes, or why that cannot be told.
+    version: std::result::Result<Version, Rejection>,
+}
+
 /// What names show of media info.
 pub fn naming_media_info(info: &MediaInfo) -> NamingMediaInfo {
     NamingMediaInfo {
@@ -244,6 +272,7 @@ fn grab_from_row(row: mediarr_downloads::entity::grab::Model) -> GrabInfo {
         indexer_flags: release.as_ref().map(|r| r.indexer_flags.clone()).unwrap_or_default(),
         size: release.as_ref().and_then(|r| r.size),
         title_id: row.title_id,
+        version_id: row.version_id,
         item_ids: row
             .item_ids
             .as_array()
@@ -299,38 +328,41 @@ impl Pipeline {
         request: &ImportRequest,
         detail: &TitleDetail,
         items: &[&ImportItem],
-    ) -> HashMap<String, Identified> {
+    ) -> HashMap<String, InGroup> {
         let mut out = HashMap::new();
         let Some(group) = self.group_handler(&detail.title.media_type) else { return out };
         let Ok(handler) = self.handler(&detail.title.media_type) else { return out };
         let title_id = detail.title.id;
-        let entries = items.iter().map(|i| (title_id, i.version_id, PathBuf::from(&i.path), *i)).collect();
-        for ((_, version_id, _), items) in crate::group::groups(entries) {
-            let Ok(version) = pick_version(detail, version_id) else { continue };
+        let mut entries = Vec::new();
+        for item in items.iter().copied() {
+            let grab = self.grab_of(request, item).await;
+            // The error is found again, and told, when the file itself is looked at.
+            let Ok(said) = version_said(detail, item.version_id, grab.as_ref()) else { continue };
+            entries.push((title_id, said.map(|v| v.id), PathBuf::from(&item.path), (item, grab)));
+        }
+        for ((_, version_id, _), members) in crate::group::groups(entries) {
             let mut locals = Vec::new();
             let mut given = Vec::new();
-            for item in &items {
-                let grab = match (&request.grab, &item.download_id) {
-                    (Some(grab), _) => Some(grab.clone()),
-                    (None, Some(id)) => self.grab_by_download(id).await,
-                    (None, None) => None,
-                };
+            for (item, grab) in members {
                 let mut ids = item.item_ids.clone().unwrap_or_default();
                 if ids.is_empty()
                     && let Some(grab) = grab.as_ref().filter(|g| g.title_id == Some(title_id))
                 {
                     ids = grab.item_ids.clone();
                 }
-                match self
-                    .local_file(handler.kind(), Path::new(&item.path), item.folder_name.clone(), grab, false)
-                    .await
-                {
-                    Ok(local) => {
+                let path = Path::new(&item.path);
+                match self.local_file(handler.kind(), path, item.folder_name.clone(), grab, false).await {
+                    Ok(mut local) => {
+                        if let Some(quality) = item.quality {
+                            local.quality = quality.resolve(handler.kind());
+                        }
                         locals.push(local);
                         given.push(ids);
                     }
                     Err(error) => {
-                        out.insert(item.path.clone(), Identified::unknown(error.to_string()));
+                        let found = Identified::unknown(error.to_string());
+                        let version = Err(Rejection::temporary("unreadable", error.to_string()));
+                        out.insert(item.path.clone(), InGroup { found, version });
                     }
                 }
             }
@@ -341,12 +373,97 @@ impl Pipeline {
             let mut given: Vec<i64> = given.into_iter().flatten().collect();
             given.sort_unstable();
             given.dedup();
-            let found = group.identify(detail, &version, &locals, &given, context).await;
-            for (local, identified) in locals.iter().zip(found) {
-                out.insert(local.path.display().to_string(), identified);
+            let Ok((version, found)) =
+                self.identify_group(group.as_ref(), detail, version_id, &locals, &given, context).await
+            else {
+                continue;
+            };
+            for (local, found) in locals.iter().zip(found) {
+                out.insert(local.path.display().to_string(), InGroup { found, version: version.clone() });
             }
         }
         out
+    }
+
+    /// Identifies the files of one group for the version they go to, and says which that is.
+    /// When nothing names it, the qualities found in the files decide, for all of them together.
+    pub(crate) async fn identify_group(
+        &self,
+        group: &dyn GroupImport,
+        detail: &TitleDetail,
+        version_id: Option<i64>,
+        locals: &[LocalFile],
+        given: &[i64],
+        context: GroupContext,
+    ) -> Result<(std::result::Result<Version, Rejection>, Vec<Identified>)> {
+        let first = pick_version(detail, version_id)?;
+        let found = group.identify(detail, &first, locals, given, context).await;
+        if version_id.is_some() || detail.title.versions.len() < 2 {
+            return Ok((Ok(first), found));
+        }
+        let qualities: Vec<QualityModel> = locals
+            .iter()
+            .zip(&found)
+            .map(|(local, found)| {
+                found.quality.filter(|_| local.quality.quality.id == 0).unwrap_or(local.quality)
+            })
+            .collect();
+        let version = self.version_for(detail, &qualities).await;
+        let found = match &version {
+            Ok(other) if other.id != first.id => group.identify(detail, other, locals, given, context).await,
+            _ => found,
+        };
+        Ok((version, found))
+    }
+
+    /// Where files of a title with several versions go when nothing names the version: the one
+    /// whose quality profile allows them. `Err` when that is none or more than one, because a
+    /// guess could replace the file of the wrong version. A file of unknown quality goes with the
+    /// others.
+    pub(crate) async fn version_for(
+        &self,
+        detail: &TitleDetail,
+        qualities: &[QualityModel],
+    ) -> std::result::Result<Version, Rejection> {
+        let mut quality: Vec<_> = qualities.iter().map(|q| q.quality).collect();
+        if quality.iter().any(|q| q.id != 0) {
+            quality.retain(|q| q.id != 0);
+        }
+        let mut allowing: Vec<&Version> = Vec::new();
+        for version in &detail.title.versions {
+            let profile = self.profile_of(&detail.title.media_type, version).await;
+            if profile.is_none_or(|p| quality.iter().all(|q| p.allows(q.id))) {
+                allowing.push(version);
+            }
+        }
+        if let [only] = allowing.as_slice() {
+            return Ok((*only).clone());
+        }
+        let mut quality: Vec<&str> = quality.iter().map(|q| q.name).collect();
+        quality.sort_unstable();
+        quality.dedup();
+        let (name, quality) = (&detail.title.name, quality.join(", "));
+        let message = if allowing.is_empty() {
+            let versions = version_names(&detail.title.versions);
+            format!(
+                "{name} has several versions ({versions}), and the quality profile of none of them allows {quality}. Choose the version it goes to."
+            )
+        } else {
+            let versions = version_names(allowing);
+            format!(
+                "{name} has several versions whose quality profile allows {quality} ({versions}). Choose the one it goes to."
+            )
+        };
+        Err(Rejection::permanent("unknownVersion", message))
+    }
+
+    /// The grab a file of a request came from.
+    async fn grab_of(&self, request: &ImportRequest, item: &ImportItem) -> Option<GrabInfo> {
+        match (&request.grab, &item.download_id) {
+            (Some(grab), _) => Some(grab.clone()),
+            (None, Some(id)) => self.grab_by_download(id).await,
+            (None, None) => None,
+        }
     }
 
     pub fn handler(&self, media_type: &str) -> Result<Arc<dyn MediaImport>> {
@@ -610,8 +727,10 @@ impl Pipeline {
             if !result.imported {
                 continue;
             }
+            let Some(file_id) = result.file_id else { continue };
+            let Ok(file) = self.core.files().get(file_id).await else { continue };
             let Ok(detail) = self.core.library().get_title(item.title_id).await else { continue };
-            let Ok(version) = pick_version(&detail, item.version_id) else { continue };
+            let Ok(version) = pick_version(&detail, Some(file.version_id)) else { continue };
             if !folders.contains(&version.path) {
                 folders.push(version.path);
             }
@@ -699,16 +818,13 @@ impl Pipeline {
         item: &ImportItem,
         detail: &TitleDetail,
         handler: &dyn MediaImport,
-        identified: Option<&Identified>,
+        in_group: Option<&InGroup>,
     ) -> Result<std::result::Result<Ready, Box<ImportResult>>> {
         let kind = handler.kind();
-        let version = pick_version(detail, item.version_id)?;
         let source = PathBuf::from(&item.path);
-        let grab = match (&request.grab, &item.download_id) {
-            (Some(grab), _) => Some(grab.clone()),
-            (None, Some(id)) => self.grab_by_download(id).await,
-            (None, None) => None,
-        };
+        let grab = self.grab_of(request, item).await;
+        let said = version_said(detail, item.version_id, grab.as_ref())?;
+        let identified = in_group.map(|g| &g.found);
         let mut local = self.local_file(kind, &source, item.folder_name.clone(), grab, false).await?;
         if let Some(quality) = item.quality {
             local.quality = quality.resolve(kind);
@@ -742,6 +858,15 @@ impl Pipeline {
                 Ok(ids) => ids,
                 Err(reason) => return Ok(Err(Box::new(ImportResult::unmatched(&item.path, reason)))),
             },
+        };
+        let version = match (said, in_group) {
+            (Some(version), _) => Ok(version),
+            (None, Some(group)) => group.version.clone(),
+            (None, None) => self.version_for(detail, &[local.quality]).await,
+        };
+        let version = match version {
+            Ok(version) => version,
+            Err(unknown) => return Ok(Err(Box::new(ImportResult::refused(&item.path, vec![unknown])))),
         };
         let rejections = identified.map(|found| found.rejections.clone()).unwrap_or_default();
         Ok(Ok(Ready { local, version, items, rejections }))
@@ -1009,7 +1134,11 @@ impl Pipeline {
     ) {
         let detail = self.core.library().get_title(title_id).await.ok();
         let title = match &detail {
-            Some(detail) => Some(title_info(&self.core, &detail.title, detail.title.versions.first()).await),
+            Some(detail) => {
+                let versions = &detail.title.versions;
+                let version = versions.iter().find(|v| Some(v.id) == job.version_id).or(versions.first());
+                Some(title_info(&self.core, &detail.title, version).await)
+            }
             None => None,
         };
         let items = match (&detail, grab) {
@@ -1271,6 +1400,7 @@ impl Importer for DownloadImporter {
                 indexer_flags: job.release.indexer_flags.clone(),
                 size: job.release.size,
                 title_id: job.title_id,
+                version_id: job.version_id,
                 item_ids: job.item_ids.clone(),
             })
         });

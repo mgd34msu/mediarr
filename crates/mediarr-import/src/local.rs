@@ -62,6 +62,8 @@ pub struct GrabInfo {
     pub indexer_flags: Vec<String>,
     pub size: Option<i64>,
     pub title_id: Option<i64>,
+    /// The version of the title it was grabbed for.
+    pub version_id: Option<i64>,
     pub item_ids: Vec<i64>,
 }
 

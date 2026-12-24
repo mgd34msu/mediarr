@@ -10,7 +10,7 @@ use utoipa::ToSchema;
 
 use crate::group::source_folder_name;
 use crate::local::Rejection;
-use crate::pipeline::{ImportItem, ImportRequest, ImportResult, Pipeline, pick_version};
+use crate::pipeline::{ImportItem, ImportRequest, ImportResult, Pipeline, version_said};
 use crate::transfer::ImportMode;
 
 /// A candidate whose items wait for the rest of its group.
@@ -19,7 +19,8 @@ struct Pending {
     index: usize,
     local: crate::local::LocalFile,
     detail: mediarr_core::media::library::TitleDetail,
-    version: mediarr_core::media::library::Version,
+    /// None when the quality of the group has to say it.
+    version: Option<mediarr_core::media::library::Version>,
 }
 
 /// What a manual import would make of a file.
@@ -40,6 +41,8 @@ pub struct ManualImportItem {
     pub title_id: Option<i64>,
     #[schema(required = true)]
     pub title_name: Option<String>,
+    /// None when the title has several versions and it cannot be told which one the file is for;
+    /// the rejections say so then.
     #[schema(required = true)]
     pub version_id: Option<i64>,
     pub item_ids: Vec<i64>,
@@ -180,12 +183,11 @@ impl Pipeline {
                     continue;
                 };
                 let detail = self.core().library().get_title(title_id).await?;
-                let version = pick_version(&detail, None)?;
+                let said = version_said(&detail, None, grab.as_ref())?;
                 item.title_id = Some(title_id);
                 item.title_name = Some(detail.title.name.clone());
-                item.version_id = Some(version.id);
                 if group.is_some() {
-                    pending.push(Pending { index: out.len(), local, detail, version });
+                    pending.push(Pending { index: out.len(), local, detail, version: said });
                     out.push(item);
                     continue;
                 }
@@ -198,6 +200,19 @@ impl Pipeline {
                     }
                 };
                 item.item_ids = items.clone();
+                let version = match said {
+                    Some(version) => Ok(version),
+                    None => self.version_for(&detail, &[local.quality]).await,
+                };
+                let version = match version {
+                    Ok(version) => version,
+                    Err(unknown) => {
+                        item.rejections.push(unknown);
+                        out.push(item);
+                        continue;
+                    }
+                };
+                item.version_id = Some(version.id);
                 let formats = self.score(&mut local, &detail, &version).await;
                 item.custom_formats = crate::pipeline::format_names(&formats, &local.custom_formats);
                 item.custom_format_score = local.custom_format_score;
@@ -223,17 +238,21 @@ impl Pipeline {
     ) -> Result<()> {
         let entries = pending
             .into_iter()
-            .map(|p| (p.detail.title.id, Some(p.version.id), p.local.path.clone(), p))
+            .map(|p| (p.detail.title.id, p.version.as_ref().map(|v| v.id), p.local.path.clone(), p))
             .collect();
-        for ((title_id, _, _), members) in crate::group::groups(entries) {
+        for ((title_id, version_id, _), members) in crate::group::groups(entries) {
             let Some(first) = members.first() else { continue };
-            let (detail, version) = (first.detail.clone(), first.version.clone());
+            let detail = first.detail.clone();
             let given: Vec<i64> =
                 grab.filter(|g| g.title_id == Some(title_id)).map(|g| g.item_ids.clone()).unwrap_or_default();
             let locals: Vec<crate::local::LocalFile> = members.iter().map(|m| m.local.clone()).collect();
             let context = crate::group::GroupContext { new_download: true, manual: true };
-            let found = group.identify(&detail, &version, &locals, &given, context).await;
-            let existing = self.core().files().of_version(version.id).await?;
+            let (version, found) =
+                self.identify_group(group, &detail, version_id, &locals, &given, context).await?;
+            let existing = match &version {
+                Ok(version) => self.core().files().of_version(version.id).await?,
+                Err(_) => Vec::new(),
+            };
             for (mut member, identified) in members.into_iter().zip(found) {
                 let item = &mut out[member.index];
                 if let Some(quality) = identified.quality.filter(|_| member.local.quality.quality.id == 0) {
@@ -252,11 +271,18 @@ impl Pipeline {
                     }
                 };
                 item.item_ids = items.clone();
-                let formats = self.score(&mut member.local, &detail, &version).await;
+                let version = match &version {
+                    Ok(version) => version,
+                    Err(unknown) => {
+                        item.rejections.push(unknown.clone());
+                        continue;
+                    }
+                };
+                item.version_id = Some(version.id);
+                let formats = self.score(&mut member.local, &detail, version).await;
                 item.custom_formats = crate::pipeline::format_names(&formats, &member.local.custom_formats);
                 item.custom_format_score = member.local.custom_format_score;
-                item.rejections =
-                    self.decide(&member.local, &detail, &version, &items, &existing, true).await;
+                item.rejections = self.decide(&member.local, &detail, version, &items, &existing, true).await;
                 item.rejections.extend(identified.rejections);
             }
         }
