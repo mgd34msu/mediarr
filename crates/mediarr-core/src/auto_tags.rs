@@ -390,16 +390,20 @@ impl AutoTagging {
     /// The tags a title has once the rules are applied to it, when they differ from those it
     /// has.
     pub fn retag(rules: &[AutoTag], title: &Title, root_paths: &[(i64, String)]) -> Option<Vec<i64>> {
-        let mut tags: BTreeSet<i64> = title.tags.iter().copied().collect();
+        // What all the rules give is added after what they take away is removed, so that a
+        // tag one rule gives stays when another rule for it does not match.
+        let mut given = BTreeSet::new();
+        let mut taken = BTreeSet::new();
         for rule in rules {
             if matches(rule, title, root_paths) {
-                tags.extend(rule.tags.iter().copied());
+                given.extend(rule.tags.iter().copied());
             } else if rule.remove_tags_automatically {
-                for tag in &rule.tags {
-                    tags.remove(tag);
-                }
+                taken.extend(rule.tags.iter().copied());
             }
         }
+        let mut tags: BTreeSet<i64> = title.tags.iter().copied().collect();
+        tags.retain(|tag| !taken.contains(tag));
+        tags.extend(given);
         let tags: Vec<i64> = tags.into_iter().collect();
         let mut before = title.tags.clone();
         before.sort_unstable();
