@@ -35,6 +35,8 @@ pub struct Ctx {
     pub db: mediarr_db::Db,
     /// For what a payload names beyond what an announcement carries.
     pub library: mediarr_core::media::library::Library,
+    /// For what is left of a title when a file of it is deleted.
+    pub files: mediarr_core::files::MediaFiles,
     /// The keys Web Push messages are signed with.
     pub vapid: Arc<crate::webpush::Vapid>,
 }

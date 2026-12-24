@@ -596,12 +596,24 @@ impl Target for Trakt {
             Body::ImportComplete { title, items, files, .. } => {
                 (false, trakt_added(title, list, items, files))
             }
-            Body::FileDelete { title, items, .. } if list == TRAKT_SHOWS => {
-                (true, trakt_episodes(title, items, &Map::new()).into_iter().collect())
+            Body::FileDelete { title, items, file, .. } => {
+                // What another version still has a file of stays collected.
+                let mut left = ctx.files.of_title(title.id).await?;
+                left.retain(|other| other.id != file.id);
+                if list == TRAKT_SHOWS {
+                    let gone: Vec<ItemInfo> = items
+                        .iter()
+                        .filter(|item| !left.iter().any(|other| other.item_ids.contains(&item.id)))
+                        .cloned()
+                        .collect();
+                    (true, trakt_episodes(title, &gone, &Map::new()).into_iter().collect())
+                } else if left.is_empty() {
+                    (true, vec![trakt_title(title, list)])
+                } else {
+                    return Ok(());
+                }
             }
-            Body::FileDelete { title, .. } | Body::TitleDelete { title, .. } => {
-                (true, vec![trakt_title(title, list)])
-            }
+            Body::TitleDelete { title, .. } => (true, vec![trakt_title(title, list)]),
             _ => return Ok(()),
         };
         if entries.is_empty() {
