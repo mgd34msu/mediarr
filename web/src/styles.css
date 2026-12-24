@@ -153,6 +153,16 @@ body {
   unicode-bidi: plaintext;
 }
 
+/*
+ * A column's heading stands where its cells stand. The browser centres headings of its own
+ * accord; a class that says otherwise still has the last word.
+ */
+@layer base {
+  th {
+    text-align: inherit;
+  }
+}
+
 /* One focus ring everywhere, only for keyboard use. */
 :focus-visible {
   outline: 2px solid var(--accent);
