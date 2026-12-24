@@ -172,7 +172,8 @@ export function ActivityHistoryPage() {
           {t("History")}
         </h2>
         <div className="flex flex-wrap items-end gap-3">
-          <div className="max-w-full min-w-[min(12rem,100%)]">
+          {/* In vw, not %: a row as wide as its contents does not count a percentage, and wraps. */}
+          <div className="max-w-full min-w-[min(12rem,50vw)]">
             <SelectField label={t("Event")} value={view.eventType} onChange={(event) => void navigate({ search: { eventType: event.target.value } })}>
               <option value="">{t("All events")}</option>
               {Object.entries(EVENTS).map(([value, event]) => (
