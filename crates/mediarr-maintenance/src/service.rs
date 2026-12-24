@@ -1108,6 +1108,7 @@ impl Maintenance {
         let items = self.queue().await?;
         let max_gap = self.max_sample_gap().await;
         let (items, answers) = (&items, &answers);
+        let forgotten = mediarr_db::now() - Duration::minutes(MAX_WINDOW_MINUTES);
         self.core()
             .db()
             .write(|txn| async move {
@@ -1116,9 +1117,12 @@ impl Maintenance {
                 let mut by_key: HashMap<String, download_watch::Model> = HashMap::new();
                 for row in known {
                     let key = format!("{}:{}", row.client_id, row.download_id);
+                    // After a start the queue is empty until the clients have answered, which says
+                    // nothing about their downloads yet.
+                    let answered = answers.contains_key(&row.client_id);
                     if present.contains(&key) {
                         by_key.insert(key, row);
-                    } else {
+                    } else if answered || row.sampled_at < forgotten {
                         download_watch::Entity::delete_by_id(row.id).exec(&*txn).await?;
                     }
                 }
