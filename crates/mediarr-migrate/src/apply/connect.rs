@@ -34,7 +34,7 @@ fn any(record: &Value, keys: &[&str]) -> bool {
 fn triggers_of(record: &Value) -> Triggers {
     Triggers {
         on_grab: any(record, &["onGrab"]),
-        on_download: any(record, &["onDownload", "onReleaseImport"]),
+        on_download: any(record, &["onDownload"]),
         on_upgrade: any(record, &["onUpgrade"]),
         on_rename: any(record, &["onRename"]),
         on_title_added: any(
@@ -52,7 +52,9 @@ fn triggers_of(record: &Value) -> Triggers {
         on_health_restored: any(record, &["onHealthRestored"]),
         on_application_update: any(record, &["onApplicationUpdate"]),
         on_manual_interaction_required: any(record, &["onManualInteractionRequired"]),
-        on_import_complete: any(record, &["onImportComplete"]),
+        // Lidarr's On Release Import is told once for a whole download, not for each of its
+        // files.
+        on_import_complete: any(record, &["onImportComplete", "onReleaseImport"]),
         on_item_delete: any(record, &["onAlbumDelete"]),
         on_retag: any(record, &["onTrackRetag"]),
         on_download_failure: any(record, &["onDownloadFailure"]),
@@ -75,6 +77,11 @@ fn either(a: &Triggers, b: &Triggers) -> Triggers {
         }
     }
     serde_json::from_value(both).unwrap_or_else(|_| a.clone())
+}
+
+/// Whether an import is announced file by file and as a whole.
+fn twice(triggers: &Triggers) -> bool {
+    triggers.on_download && triggers.on_import_complete
 }
 
 pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
@@ -148,11 +155,22 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 all_tags.extend(tags);
                 all_tags.sort_unstable();
                 all_tags.dedup();
+                let both = either(&current.triggers, &triggers);
+                if twice(&both) && !twice(&current.triggers) && !twice(&triggers) {
+                    ctx.tally.unmapped(
+                        &src.key,
+                        format!("notification: {name}"),
+                        "onDownload",
+                        None,
+                        "it now has both On Import and On Import Complete on, so an import is told once for each \
+                         file and once more for the whole download; turn one of the two off",
+                    );
+                }
                 let input = Input {
                     name: current.name.clone(),
                     implementation: kind.id.clone(),
                     settings: Value::Object(settings),
-                    triggers: either(&current.triggers, &triggers),
+                    triggers: both,
                     tags: all_tags,
                 };
                 service.update(current.id, input).await.map(|n| (n, false))
