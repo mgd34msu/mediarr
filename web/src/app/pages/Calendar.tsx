@@ -5,7 +5,7 @@ import { QueryView } from "@/app/QueryView";
 import type { CalendarEntry, MediaTypeDescriptor } from "@/lib/api-types";
 import { calendarFeedUrl, calendarQuery, pictureSrc } from "@/lib/library";
 import { mediaTypesQuery } from "@/lib/queries";
-import { formatPattern } from "@/lib/format";
+import { formatPattern, formatTime } from "@/lib/format";
 import { useUiSettings } from "@/lib/uiSettings";
 import { usePageTitle } from "@/lib/usePageTitle";
 import { Button, IconButton } from "@/ui/Button";
@@ -14,13 +14,8 @@ import { Switch } from "@/ui/form";
 import { PageHeader } from "@/ui/PageHeader";
 import { useToast } from "@/ui/toast";
 import { Artwork } from "./MetadataSearch";
+import { isOut, localDay, type Release, releaseOf } from "./releaseDay";
 import { locale, t } from "@/lib/i18n";
-
-function iso(date: Date): string {
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${date.getFullYear()}-${month}-${day}`;
-}
 
 /** The first day of the month of `month` (yyyy-MM), and the six weeks shown for it, weeks starting on `weekStart` (0 Sunday, 1 Monday). */
 function weeksOf(month: string, weekStart = 0): { first: Date; days: Date[] } {
@@ -37,29 +32,67 @@ function weeksOf(month: string, weekStart = 0): { first: Date; days: Date[] } {
   return { first, days };
 }
 
+function shiftDays(date: Date, by: number): Date {
+  const shifted = new Date(date);
+  shifted.setDate(date.getDate() + by);
+  return shifted;
+}
+
 function shiftMonth(month: string, by: number): string {
   const { first } = weeksOf(month);
   first.setMonth(first.getMonth() + by);
-  return iso(first).slice(0, 7);
+  return localDay(first).slice(0, 7);
 }
 
-function tone(entry: CalendarEntry) {
+/** An entry with the day and time it comes out for the reader. */
+interface Dated {
+  entry: CalendarEntry;
+  release: Release;
+}
+
+/** The moment an episode airs, which its item carries beside the day at the network. */
+function airMoment(entry: CalendarEntry): string | undefined {
+  const data = entry.item?.data;
+  if (entry.dateKey !== "airDate" || data === null || typeof data !== "object") return undefined;
+  const moment = (data as Record<string, unknown>).airDateUtc;
+  return typeof moment === "string" ? moment : undefined;
+}
+
+/** The entries by the reader's own day, those of a day in the order they come out. */
+function byLocalDay(list: CalendarEntry[]): Map<string, Dated[]> {
+  const dated = list.map((entry): Dated => ({ entry, release: releaseOf(entry.date, airMoment(entry)) }));
+  // Several episodes of a series on one day are set apart by their running time, counted from
+  // midnight when the air time is not known. Where the first has no time, the others have none.
+  const day = (entry: CalendarEntry) => `${entry.titleId}:${entry.date.slice(0, 10)}`;
+  const untimed = new Set(dated.filter(({ release }) => release.at === null).map(({ entry }) => day(entry)));
+  const days = new Map<string, Dated[]>();
+  for (const { entry, release } of dated) {
+    const known = untimed.has(day(entry)) ? releaseOf(entry.date) : release;
+    days.set(known.day, [...(days.get(known.day) ?? []), { entry, release: known }]);
+  }
+  for (const entries of days.values()) entries.sort((a, b) => (a.release.at?.getTime() ?? 0) - (b.release.at?.getTime() ?? 0));
+  return days;
+}
+
+function tone({ entry, release }: Dated) {
   if (entry.hasFile) return "ok" as const;
   if (!entry.monitored) return "neutral" as const;
-  return new Date(entry.date) < new Date() ? ("danger" as const) : ("accent" as const);
+  return isOut(release) ? ("danger" as const) : ("accent" as const);
 }
 
-function EntryLink({ entry, types }: { entry: CalendarEntry; types: MediaTypeDescriptor[] }) {
+function EntryLink({ dated, types }: { dated: Dated; types: MediaTypeDescriptor[] }) {
+  const { entry, release } = dated;
   const type = types.find((candidate) => candidate.id === entry.mediaType);
+  const time = release.at ? formatTime(release.at.toISOString()) : null;
   const text = `${entry.titleName}${entry.item ? ` · ${entry.item.name}` : ""}`;
   const body = (
     <span className="flex items-center gap-1.5">
-      <Badge tone={tone(entry)}>{entry.dateLabel}</Badge>
+      <Badge tone={tone(dated)}>{time ?? entry.dateLabel}</Badge>
       <span className="truncate">{text}</span>
     </span>
   );
   return type ? (
-    <Link to="/$area/$titleId" params={{ area: type.area, titleId: String(entry.titleId) }} className="block min-w-0 rounded px-1 py-0.5 text-xs hover:bg-line/40" title={text}>
+    <Link to="/$area/$titleId" params={{ area: type.area, titleId: String(entry.titleId) }} className="block min-w-0 rounded px-1 py-0.5 text-xs hover:bg-line/40" title={[entry.dateLabel, time, text].filter(Boolean).join(" · ")}>
       {body}
     </Link>
   ) : (
@@ -67,23 +100,26 @@ function EntryLink({ entry, types }: { entry: CalendarEntry; types: MediaTypeDes
   );
 }
 
+const keyOf = (entry: CalendarEntry) => `${entry.titleId}-${entry.item?.id ?? 0}-${entry.dateKey}`;
+
 /** What comes out when, for every media type with release dates. */
 export function CalendarPage() {
   const view = useSearch({ from: "/calendar" });
   const navigate = useNavigate({ from: "/calendar" });
   const toast = useToast();
-  const month = view.month || iso(new Date()).slice(0, 7);
+  const month = view.month || localDay(new Date()).slice(0, 7);
   const ui = useUiSettings();
   const { first, days } = weeksOf(month, ui.firstDayOfWeek);
   const [unmonitored, setUnmonitored] = useState(false);
   const [weekOnly, setWeekOnly] = useState(false);
   // The week shown on its own: the one with today in it in this month, else the month's first.
-  const todayKey = iso(new Date());
-  const weekIndex = Math.max(0, Math.floor(days.findIndex((day) => iso(day) === todayKey) / 7));
+  const todayKey = localDay(new Date());
+  const weekIndex = Math.max(0, Math.floor(days.findIndex((day) => localDay(day) === todayKey) / 7));
   const shown = weekOnly ? days.slice(weekIndex * 7, weekIndex * 7 + 7) : days;
   const weekdays = days.slice(0, 7).map((day) => new Intl.DateTimeFormat(locale(), { weekday: "short" }).format(day));
   const types = useQuery(mediaTypesQuery());
-  const entries = useQuery(calendarQuery({ start: iso(days[0] ?? first), end: iso(days[41] ?? first), unmonitored }));
+  // The server goes by the day at the network, which can be the one before or after the reader's.
+  const entries = useQuery(calendarQuery({ start: localDay(shiftDays(days[0] ?? first, -1)), end: localDay(shiftDays(days[41] ?? first, 1)), unmonitored }));
   const heading = new Intl.DateTimeFormat(locale(), { month: "long", year: "numeric" }).format(first);
   usePageTitle(heading, t("Calendar"));
   const today = todayKey;
@@ -125,11 +161,8 @@ export function CalendarPage() {
       </div>
       <QueryView query={entries} loading={t("Loading the calendar")} failure={t("The calendar could not be loaded.")}>
         {(list) => {
-          const byDay = new Map<string, CalendarEntry[]>();
-          for (const entry of list) {
-            const key = entry.date.slice(0, 10);
-            byDay.set(key, [...(byDay.get(key) ?? []), entry]);
-          }
+          const byDay = byLocalDay(list);
+          const listed = days.map(localDay).filter((key) => byDay.has(key));
           const all = types.data ?? [];
           return (
             <>
@@ -144,14 +177,14 @@ export function CalendarPage() {
                 </div>
                 <div className="grid grid-cols-7">
                   {shown.map((day) => {
-                    const key = iso(day);
+                    const key = localDay(day);
                     const outside = day.getMonth() !== first.getMonth();
                     return (
                       <div key={key} className={`min-h-28 border-e border-b border-line p-1 ${outside ? "bg-canvas text-ink-muted" : "bg-surface"}`}>
                         <div className={`mb-1 px-1 text-xs ${key === today ? "font-semibold text-accent" : ""}`}>{day.getDate()}</div>
                         <div className="flex flex-col gap-0.5">
-                          {(byDay.get(key) ?? []).map((entry) => (
-                            <EntryLink key={`${entry.titleId}-${entry.item?.id ?? 0}-${entry.dateKey}`} entry={entry} types={all} />
+                          {(byDay.get(key) ?? []).map((dated) => (
+                            <EntryLink key={keyOf(dated.entry)} dated={dated} types={all} />
                           ))}
                         </div>
                       </div>
@@ -161,27 +194,26 @@ export function CalendarPage() {
               </div>
               {/* The same as a list on a phone. */}
               <ol className="flex flex-col gap-4 md:hidden">
-                {[...byDay.entries()]
-                  .sort(([a], [b]) => a.localeCompare(b))
-                  .map(([key, dayEntries]) => (
-                    <li key={key}>
-                      <h2 className="mb-2 text-sm font-semibold text-ink-muted">{formatPattern(new Date(`${key}T00:00:00`), ui.longDateFormat)}</h2>
-                      <ul className="flex flex-col gap-2">
-                        {dayEntries.map((entry) => {
-                          const type = all.find((candidate) => candidate.id === entry.mediaType);
-                          return (
-                            <li key={`${entry.titleId}-${entry.item?.id ?? 0}-${entry.dateKey}`} className="flex items-center gap-3 rounded-xl border border-line bg-surface p-2">
-                              <Artwork src={entry.poster ? pictureSrc(entry.poster, 180) : undefined} alt="" icon={type?.icon ?? "library"} className="aspect-[2/3] w-12 shrink-0" />
-                              <div className="min-w-0">
-                                <EntryLink entry={entry} types={all} />
-                              </div>
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    </li>
-                  ))}
-                {byDay.size === 0 ? <li className="text-sm text-ink-muted">{t("Nothing comes out this month.")}</li> : null}
+                {listed.map((key) => (
+                  <li key={key}>
+                    <h2 className="mb-2 text-sm font-semibold text-ink-muted">{formatPattern(new Date(`${key}T00:00:00`), ui.longDateFormat)}</h2>
+                    <ul className="flex flex-col gap-2">
+                      {(byDay.get(key) ?? []).map((dated) => {
+                        const { entry } = dated;
+                        const type = all.find((candidate) => candidate.id === entry.mediaType);
+                        return (
+                          <li key={keyOf(entry)} className="flex items-center gap-3 rounded-xl border border-line bg-surface p-2">
+                            <Artwork src={entry.poster ? pictureSrc(entry.poster, 180) : undefined} alt="" icon={type?.icon ?? "library"} className="aspect-[2/3] w-12 shrink-0" />
+                            <div className="min-w-0">
+                              <EntryLink dated={dated} types={all} />
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </li>
+                ))}
+                {listed.length === 0 ? <li className="text-sm text-ink-muted">{t("Nothing comes out this month.")}</li> : null}
               </ol>
             </>
           );
