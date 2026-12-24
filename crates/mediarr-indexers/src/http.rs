@@ -3,7 +3,6 @@
 //! encoding of the site.
 
 use std::collections::HashMap;
-use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -248,8 +247,7 @@ impl FlareSolverr {
             body["postData"] = String::from_utf8_lossy(form).into_owned().into();
         }
         let site = Url::parse(&req.url).ok();
-        let site = site.as_ref().and_then(Url::host_str).unwrap_or("");
-        if let Some(proxy) = self.proxy.as_ref().filter(|p| !bypasses(p, site)) {
+        if let Some(proxy) = self.proxy.as_ref().filter(|p| site.as_ref().is_none_or(|s| p.carries(s))) {
             body["proxy"] = proxy_json(proxy);
         }
         let mut out =
@@ -274,23 +272,6 @@ impl FlareSolverr {
     fn way(&self) -> String {
         self.proxy.as_ref().map(|p| format!("{:?} {}:{}", p.kind, p.host.trim(), p.port)).unwrap_or_default()
     }
-}
-
-/// Whether a proxy's own settings send requests to a host around it.
-fn bypasses(proxy: &OutboundProxy, host: &str) -> bool {
-    let local = match host.trim_matches(['[', ']']).parse() {
-        Ok(IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
-        Ok(IpAddr::V6(ip)) => ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
-        Err(_) => host == "localhost",
-    };
-    if local && proxy.bypass_local {
-        return true;
-    }
-    proxy
-        .bypass
-        .iter()
-        .map(|b| b.trim().trim_start_matches('*').trim_start_matches('.'))
-        .any(|b| !b.is_empty() && (host == b || host.ends_with(&format!(".{b}"))))
 }
 
 /// A proxy as FlareSolverr takes it.
@@ -548,8 +529,9 @@ impl IndexerHttp {
     }
 
     fn prepare(&self, req: &HttpRequest) -> Result<Request, HttpError> {
+        // Errors do not repeat the address: it can hold a key, and they are kept in the history.
         let url = Url::parse(&req.url)
-            .map_err(|_| HttpError::Invalid(format!("{:?} is not an address", req.url)))?;
+            .map_err(|_| HttpError::Invalid("the address to ask is not an address".into()))?;
         let host = url.host_str().unwrap_or("");
         if is_servarr_host(host) {
             return Err(HttpError::Refused(format!(
@@ -646,7 +628,8 @@ impl IndexerHttp {
                 None => return Ok(HttpResponse { request_url, elapsed, ..response }),
             }
         }
-        Err(HttpError::Transport(format!("too many redirects from {}", req.url)))
+        let site = asked.map(|url| url.origin().ascii_serialization()).unwrap_or_default();
+        Err(HttpError::Transport(format!("too many redirects from {site}")))
     }
 
     async fn transmit(
@@ -679,8 +662,12 @@ impl IndexerHttp {
     }
 }
 
+/// What a request fails with when the proxy on its way does not take the user it was given.
+pub(crate) const PROXY_SIGN_IN: &str = "the proxy refused the username and password";
+
 fn classify(e: mediarr_http::Error) -> HttpError {
     match e {
+        _ if e.is_proxy_sign_in() => HttpError::Connect(PROXY_SIGN_IN.into()),
         mediarr_http::Error::Refused { .. } => HttpError::Refused(e.to_string()),
         mediarr_http::Error::InvalidUrl(_)
         | mediarr_http::Error::InvalidHeader(_)

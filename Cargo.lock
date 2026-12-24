@@ -2953,6 +2953,7 @@ dependencies = [
  "encoding_rs",
  "fancy-regex",
  "futures-util",
+ "md-5",
  "mediarr-core",
  "mediarr-db",
  "mediarr-http",

@@ -18,7 +18,7 @@ use crate::service::SchemaField;
 
 use super::util::{
     Params, TokenUse, api_key_field, browse_results, category_map, flag, gazelle_categories, html_decode,
-    int, json_answer, long, member, newest_first, prefer_token, present, private_info, set_categories,
+    int, json_answer, long, member, newest_first, present, private_info, send_with_token, set_categories,
     site_time, site_url, text, text_or_empty, token_field, torrent_page,
 };
 
@@ -331,9 +331,16 @@ impl Indexer for MusicApi {
         Ok(browse_results(&document).map(|r| self.parse_results(r, now)).unwrap_or_default())
     }
 
-    async fn download_request(&self, session: &Session, link: &Url) -> Result<HttpRequest, IndexerError> {
-        let request = HttpRequest::get(link.as_str()).header("Authorization", &self.authorization());
-        prefer_token(session, request, self.token, self.rate_limit()).await
+    async fn download_request(&self, _session: &Session, link: &Url) -> Result<HttpRequest, IndexerError> {
+        Ok(HttpRequest::get(link.as_str()).header("Authorization", &self.authorization()))
+    }
+
+    async fn send_download(
+        &self,
+        session: &Session,
+        request: &HttpRequest,
+    ) -> Result<HttpResponse, IndexerError> {
+        send_with_token(session, request, self.token).await
     }
 
     fn cleanup(&self, releases: Vec<Release>, query: &SearchQuery) -> Vec<Release> {
