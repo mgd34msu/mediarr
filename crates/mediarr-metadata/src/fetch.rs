@@ -264,6 +264,8 @@ pub struct Runtime {
     /// The limit of the hosts that serve pictures.
     pub(crate) pictures: Limiter,
     state: Mutex<State>,
+    /// One writer of the provider's row at a time: the one that writes last has read last.
+    saving: tokio::sync::Mutex<()>,
     credentials: RwLock<BTreeMap<String, String>>,
     /// Tokens the provider was given in exchange for the credentials.
     concealed: RwLock<Vec<String>>,
@@ -304,6 +306,7 @@ impl Runtime {
             limiter,
             pictures: Limiter::new(PICTURE_LIMIT),
             state: Mutex::new(state),
+            saving: tokio::sync::Mutex::new(()),
             credentials: RwLock::new(credentials),
             concealed: RwLock::new(Vec::new()),
         }
@@ -487,6 +490,7 @@ impl Shared {
 
     /// Writes the provider's state and tells subscribers when `announce` is set.
     pub(crate) async fn save(&self, runtime: &Runtime, announce: bool) {
+        let turn = runtime.saving.lock().await;
         let now = mediarr_db::now();
         let state = runtime.change(|state| {
             state.saved_at = Some(now);
@@ -526,6 +530,7 @@ impl Shared {
         if let Err(error) = written {
             tracing::warn!(provider = runtime.id(), %error, "the state of a metadata provider could not be saved");
         }
+        drop(turn);
         if announce {
             self.events.publish(PROVIDER_EVENT, Action::Updated, None, &runtime.status());
         }
