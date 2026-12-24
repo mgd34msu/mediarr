@@ -89,6 +89,28 @@ pub async fn send(ctx: &Ctx, service: &str, request: Request) -> Result<Answer> 
     if answer.status.is_success() { Ok(answer) } else { Err(failure(service, answer.status, &answer.body)) }
 }
 
+/// The largest picture fetched to be put into a message; a poster is well under it.
+const PICTURE: usize = 2_500_000;
+
+/// The picture at `url` with its type, for a service that takes the picture itself and not its
+/// address. `None` when it cannot be had: the message then goes without it.
+pub async fn picture(ctx: &Ctx, url: &str) -> Option<(String, Vec<u8>)> {
+    let request = Request::get(url).ok()?.timeout(Duration::from_secs(20));
+    let mut response = ctx.http.execute(request).await.ok()?;
+    let kind = response.headers().get("content-type")?.to_str().ok()?.to_string();
+    if !response.status().is_success() || !kind.starts_with("image/") {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if bytes.len() + chunk.len() > PICTURE {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Some((kind, bytes))
+}
+
 /// What a status that is not a success means for `service`.
 pub fn failure(service: &str, status: StatusCode, body: &str) -> Error {
     let said: String = body.chars().filter(|c| !c.is_control() || *c == ' ').take(300).collect();

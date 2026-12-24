@@ -1,6 +1,8 @@
 //! The targets that take a title and a line of text: Apprise, Gotify, Join, Ntfy, Prowl,
 //! Pushcut, Pushover, Pushsafer, Signal, Simplepush and Telegram.
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use mediarr_core::announce::Announcement;
 use mediarr_http::Request;
 use serde_json::{Value, json};
@@ -875,7 +877,7 @@ struct Pushover(Cfg);
 
 impl Pushover {
     async fn push(&self, ctx: &Ctx, title: &str, text: &str) -> Result<()> {
-        self.push_with(ctx, title, text, None).await
+        self.push_with(ctx, title, text, None, None).await
     }
 
     async fn push_with(
@@ -884,6 +886,7 @@ impl Pushover {
         title: &str,
         text: &str,
         url: Option<(String, String)>,
+        picture: Option<(String, Vec<u8>)>,
     ) -> Result<()> {
         let c = &self.0;
         let mut form: Vec<(&str, String)> = vec![
@@ -909,6 +912,10 @@ impl Pushover {
             form.push(("url_title", label));
             form.push(("html", "0".into()));
         }
+        if let Some((kind, bytes)) = picture {
+            form.push(("attachment_base64", BASE64.encode(bytes)));
+            form.push(("attachment_type", kind));
+        }
         let request = built(Request::post("https://api.pushover.net/1/messages.json"))?
             .form(&form)
             .map_err(Error::from)?;
@@ -922,7 +929,12 @@ impl Target for Pushover {
         if let mediarr_core::announce::Body::Request { notice } = &announcement.body {
             let link = (crate::request::link(ctx, notice), format!("View in {}", ctx.app_title()));
             let title = format!("{} - {}", notice.event.label(), notice.subject);
-            return self.push_with(ctx, &title, &crate::request::text(notice), Some(link)).await;
+            let image = crate::request::image(ctx, notice).filter(|_| self.0.flag("embedPoster"));
+            let picture = match image {
+                Some(image) => net::picture(ctx, &image).await,
+                None => None,
+            };
+            return self.push_with(ctx, &title, &crate::request::text(notice), Some(link), picture).await;
         }
         let (_, note) = usage_and_note(ctx, announcement);
         self.push(ctx, &note.title, &note.body).await
