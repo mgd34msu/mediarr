@@ -69,9 +69,13 @@ const LONGEST_REST: Duration = Duration::from_secs(3600);
 const PAGE_PATIENCE: Duration = Duration::from_secs(2);
 /// After how long a page asks again for a picture that is on its way.
 const ON_ITS_WAY: Duration = Duration::from_secs(3);
-/// How long a picture host that did not answer is not asked again for a page.
+/// How long a picture whose host did not answer is not asked for again for a page, and how long
+/// no page waits for hosts that were slow or did not answer.
 pub(crate) const SILENCE: Duration = Duration::from_secs(10);
-/// The most pictures fetched for pages at once from a host that takes longer than pages wait.
+/// How many pictures have to fail, with no answer in between, before no page waits for their
+/// hosts. A provider spreads its pictures over many servers, so one that fails says little.
+const FAILURES_IN_A_ROW: usize = 3;
+/// The most pictures fetched for pages at once from hosts that no page waits for.
 const MOST_AT_ONCE: usize = 20;
 /// The file name extensions a resized copy can have.
 const COPIES: [&str; 2] = ["jpg", "png"];
@@ -83,6 +87,8 @@ pub(crate) struct Fetching {
     asked: Pending<Result<image_row::Model>>,
     /// Addresses whose host has no picture, and until when that is believed.
     absent: Mutex<HashMap<String, Instant>>,
+    /// Addresses whose host did not answer, and until when they are left alone.
+    failed: Mutex<HashMap<String, Instant>>,
     /// The pictures whose files somebody reads or changes, or waits to.
     turns: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
     /// The pictures that tasks of their own fetch for pages, by address.
@@ -103,17 +109,15 @@ struct Carried {
 /// How long to go easy on the picture hosts of a provider. Any answer of theirs ends it.
 #[derive(Debug, Default, Clone, Copy)]
 struct Host {
-    /// They could not be reached, and are not asked for pages until then.
-    silent_until: Option<Instant>,
-    /// They take longer than a page waits, and no page waits for them until then.
+    /// They take longer than a page waits, or do not answer: no page waits for them until then.
+    /// Their pictures are fetched all the same, a few at a time, or those of a host that is well
+    /// would never come when they are asked for after those of one that is not.
     slow_until: Option<Instant>,
+    /// How many pictures failed since the last answer.
+    failures: usize,
 }
 
 impl Host {
-    fn silent_for(&self) -> Option<Duration> {
-        self.silent_until.and_then(|until| until.checked_duration_since(Instant::now()))
-    }
-
     fn is_slow(&self) -> bool {
         self.slow_until.is_some_and(|until| until > Instant::now())
     }
@@ -162,9 +166,25 @@ impl Fetching {
         self.hosts.lock().unwrap_or_else(|e| e.into_inner()).remove(provider);
     }
 
-    fn note_silence(&self, provider: &'static str) {
+    /// How long the picture at `url` is still left alone because its host did not answer.
+    fn rest_of(&self, url: &str) -> Option<Duration> {
+        let failed = self.failed.lock().unwrap_or_else(|e| e.into_inner());
+        failed.get(url).and_then(|until| until.checked_duration_since(Instant::now()))
+    }
+
+    fn note_failure(&self, provider: &'static str, url: &str) {
+        let now = Instant::now();
+        let until = now + SILENCE;
+        let mut failed = self.failed.lock().unwrap_or_else(|e| e.into_inner());
+        failed.retain(|_, until| *until > now);
+        failed.insert(url.to_string(), until);
+        drop(failed);
         let mut hosts = self.hosts.lock().unwrap_or_else(|e| e.into_inner());
-        hosts.entry(provider).or_default().silent_until = Some(Instant::now() + SILENCE);
+        let host = hosts.entry(provider).or_default();
+        host.failures += 1;
+        if host.failures >= FAILURES_IN_A_ROW {
+            host.slow_until = Some(until);
+        }
     }
 
     fn note_slowness(&self, provider: &'static str) {
@@ -391,8 +411,8 @@ impl Gateway {
     }
 
     /// Has a task fetch the picture at the address `key`, unless one is at it already. The task
-    /// goes on when nobody waits for it any longer. Refuses while the host does not answer, and
-    /// when enough pictures are on their way from one that is slow.
+    /// goes on when nobody waits for it any longer. Refuses for a while after the picture failed,
+    /// and when enough pictures are on their way from hosts that are slow.
     fn carry(self: &Arc<Self>, runtime: &Runtime, key: &str, height: Option<u32>) -> Result<Outcome> {
         let host = self.fetching.host(runtime.id());
         let mut carried = self.fetching.carried.lock().unwrap_or_else(|e| e.into_inner());
@@ -401,7 +421,7 @@ impl Gateway {
         if let Some(one) = carried.get(key) {
             return Ok(one.outcome.clone());
         }
-        if let Some(rest) = host.silent_for() {
+        if let Some(rest) = self.fetching.rest_of(key) {
             return Err(not_yet(runtime, rest));
         }
         let from_here = carried.values().filter(|one| one.provider == runtime.id()).count();
@@ -524,7 +544,7 @@ impl Gateway {
         let mut response = self.shared.http.execute(request).await.map_err(|error| {
             // A refusal of our own says nothing about the host.
             if !error.is_refused() {
-                self.fetching.note_silence(runtime.id());
+                self.fetching.note_failure(runtime.id(), key);
             }
             Error::Unreachable { provider: name.clone(), detail: runtime.redact(&error.to_string()) }
         })?;

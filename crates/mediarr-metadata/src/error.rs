@@ -19,7 +19,7 @@ pub enum Error {
     KeyRejected { provider: String },
     #[error("{provider} allows no further request for {} seconds", retry_after.as_secs().max(1))]
     RateLimited { provider: String, retry_after: Duration },
-    /// A picture is on its way, or its host is given a rest: it can be asked for again later.
+    /// A picture is on its way, or left alone after it failed: it can be asked for again later.
     #[error("the picture at {provider} is not here yet")]
     NotYet { provider: String, retry_after: Duration },
     #[error("{provider} could not be reached: {detail}")]
