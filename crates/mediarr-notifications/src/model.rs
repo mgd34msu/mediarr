@@ -96,6 +96,17 @@ impl Ctx {
         if found.is_empty() { vec![FALLBACK] } else { found }
     }
 
+    /// The same for a notification that is told about some media types only, so that what is
+    /// about none is worded for those.
+    pub fn limited_to(&self, media_types: &[String]) -> Self {
+        let mut ctx = self.clone();
+        let uses: Vec<_> = self.uses.iter().filter(|(id, _)| media_types.contains(id)).cloned().collect();
+        if !uses.is_empty() {
+            ctx.uses = Arc::new(uses);
+        }
+        ctx
+    }
+
     /// The words of every media type, for help texts: `movie`, or `movie / series`.
     pub fn nouns(&self) -> String {
         let mut nouns: Vec<String> = self.uses.iter().map(|(_, u)| u.noun()).collect();

@@ -5,7 +5,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use mediarr_core::announce::{Announcement, AnnouncementKind, Body, NoticeRecipient, RequestNotice};
+use mediarr_core::announce::{
+    Announcement, AnnouncementKind, Body, NoticeRecipient, RequestNotice, TitleInfo,
+};
 use mediarr_core::events::{Action, EventBus};
 use mediarr_db::Db;
 use serde_json::{Map, Value};
@@ -106,6 +108,11 @@ pub fn wanted(stored: &Stored, announcement: &Announcement) -> bool {
         Body::ApplicationUpdate { .. } | Body::Maintenance { .. } => true,
         Body::Request { notice } => notice.event.chosen_in(&t.request_types),
         body => {
+            let media_types = stored.media_types();
+            let other = |title: &TitleInfo| !media_types.contains(&title.media_type);
+            if !media_types.is_empty() && announcement.title().is_some_and(other) {
+                return false;
+            }
             let tags = stored.tags();
             if tags.is_empty() {
                 return true;
@@ -275,12 +282,26 @@ impl Notifications {
         let mut tags = input.tags.clone();
         tags.sort_unstable();
         tags.dedup();
+        let mut media_types = match (&input.media_types, stored) {
+            (Some(given), _) => given.clone(),
+            (None, Some(stored)) => stored.media_types(),
+            (None, None) => Vec::new(),
+        };
+        media_types.sort_unstable();
+        media_types.dedup();
+        if let Some(given) = &input.media_types
+            && let Some(unknown) =
+                given.iter().find(|id| !self.inner.ctx.uses.iter().any(|(known, _)| known == *id))
+        {
+            return Err(Error::invalid(format!("there is no media type {unknown}")));
+        }
         let checked = Checked {
             name,
             implementation: kind.id.to_string(),
             settings,
             triggers: input.triggers.clone(),
             tags,
+            media_types,
         };
         Ok((kind, checked))
     }
@@ -635,7 +656,11 @@ impl Notifications {
             .and_then(|kind| (kind.build)(&stored.row.settings))
         {
             Ok(target) => {
-                let send = target.send(&self.inner.ctx, announcement);
+                let ctx = match &announcement.body {
+                    Body::Request { .. } => self.inner.ctx.clone(),
+                    _ => self.inner.ctx.limited_to(&stored.media_types()),
+                };
+                let send = target.send(&ctx, announcement);
                 let outcome = if target.keeps_its_own_time() { send.await } else { self.limited(send).await };
                 self.keep_changes(id, target.as_ref()).await;
                 complaint = target.complaint();

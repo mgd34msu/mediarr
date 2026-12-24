@@ -43,6 +43,8 @@ pub mod notification {
         pub request_types: Option<Json>,
         /// Ids of the tags that limit the titles it is told about.
         pub tags: Json,
+        /// Ids of the media types it is told about; none, or an empty list, for every one.
+        pub media_types: Option<Json>,
         pub created_at: DateTimeUtc,
         pub updated_at: DateTimeUtc,
     }

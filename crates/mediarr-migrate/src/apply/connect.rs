@@ -256,6 +256,7 @@ async fn save_unfinished_notification(
         settings,
         triggers: stored.triggers(),
         tags: stored.tags(),
+        media_types: stored.media_types(),
     };
     service.store().update(id, &checked).await?;
     let view = service.get(id).await?;
@@ -372,6 +373,7 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     settings: Value::Object(settings),
                     triggers: both,
                     tags: all_tags,
+                    media_types: None,
                 }
             }
             None => Input {
@@ -380,6 +382,7 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 settings: Value::Object(filled.settings),
                 triggers,
                 tags,
+                media_types: None,
             },
         };
         let target = current.as_ref().map(|n| n.id);
