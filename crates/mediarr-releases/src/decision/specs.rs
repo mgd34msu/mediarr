@@ -1230,7 +1230,9 @@ fn monitored(s: &Subject<'_>) -> Check {
 }
 
 fn not_sample(s: &Subject<'_>) -> Check {
-    if s.c.title().to_lowercase().contains("sample") && s.c.size() < 70 * MEGABYTE {
+    // An EP or a label's sampler as MP3 is far smaller than any video that is not a sample.
+    let limit = if s.kind() == ReleaseKind::Music { 20 } else { 70 };
+    if s.c.title().to_lowercase().contains("sample") && s.c.size() < limit * MEGABYTE {
         return reject("Sample", "Sample");
     }
     accept()
