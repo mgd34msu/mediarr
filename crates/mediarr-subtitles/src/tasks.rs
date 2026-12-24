@@ -324,8 +324,9 @@ pub fn register(core: &Core, subtitles: &Subtitles) -> mediarr_core::Result<()> 
     Ok(())
 }
 
-/// Follows media files and imports: a media file that comes or changes is indexed, one that
-/// goes is forgotten, and one that is imported is searched for at once.
+/// Follows media files, titles and imports: a media file that comes or changes is indexed, one
+/// that goes, also with its title or version, is forgotten, and one that is imported is searched
+/// for at once.
 pub fn follow(core: &Core, subtitles: &Subtitles) {
     let mut events = core.events().subscribe();
     let me = subtitles.clone();
@@ -348,6 +349,20 @@ pub fn follow(core: &Core, subtitles: &Subtitles) {
                         };
                         if let Err(error) = outcome {
                             tracing::debug!(id, %error, "subtitles of a media file not indexed");
+                        }
+                    });
+                }
+                Received::Event(event) if event.resource == "title" => {
+                    let Some(id) = event.id else { continue };
+                    let deleted = match event.action {
+                        Action::Deleted => true,
+                        Action::Updated => false,
+                        Action::Created | Action::Sync => continue,
+                    };
+                    let me = me.clone();
+                    tokio::spawn(async move {
+                        if let Err(error) = me.prune_title(id, deleted).await {
+                            tracing::debug!(id, %error, "subtitles of removed files not forgotten");
                         }
                     });
                 }

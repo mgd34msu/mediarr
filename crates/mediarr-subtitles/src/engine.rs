@@ -10,13 +10,15 @@ use chrono::{Duration as ChronoDuration, Utc};
 use futures_util::FutureExt;
 use mediarr_core::events::Action;
 use mediarr_db::sea_orm::sea_query::Expr;
-use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, Set};
+use mediarr_db::sea_orm::{
+    ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect, Set,
+};
 use mediarr_import::local::is_media;
 use mediarr_releases::ReleaseKind;
 use serde_json::{Value, json};
 
 use crate::embedded::{self, Probe};
-use crate::entity::{file, history, probe, wanted};
+use crate::entity::{file, history, probe, title_profile, wanted};
 use crate::error::{Error, ProviderError, Result};
 use crate::format::{SubDoc, SubFormat, encoding};
 use crate::language::{Language, SubLang, is_named_for, parse_file_name};
@@ -575,20 +577,78 @@ impl Subtitles {
                 tracing::warn!(path = %media.path.display(), %error, "subtitles of a media file not indexed");
             }
         }
-        // Rows of media files that are gone.
-        let stale: Vec<i64> = file::Entity::find()
+        self.forget_gone(&known).await?;
+        Ok(all.len())
+    }
+
+    /// Forgets what is kept of media files and titles that are not in the library any more:
+    /// removing a title or a version takes its files along without an event for each.
+    async fn forget_gone(&self, known: &HashSet<i64>) -> Result<()> {
+        let mut kept: BTreeSet<i64> = file::Entity::find()
+            .select_only()
+            .column(file::Column::MediaFileId)
+            .distinct()
+            .into_tuple()
+            .all(self.db().conn())
+            .await?
+            .into_iter()
+            .collect();
+        kept.extend(
+            wanted::Entity::find()
+                .select_only()
+                .column(wanted::Column::MediaFileId)
+                .distinct()
+                .into_tuple::<i64>()
+                .all(self.db().conn())
+                .await?,
+        );
+        for id in kept.into_iter().filter(|id| !known.contains(id)) {
+            // It may have arrived since the files were listed.
+            if self.inner.files.file(id).await?.is_none() {
+                self.forget_media(id).await?;
+            }
+        }
+        // The profiles are read first: a title added meanwhile is then in the list of titles.
+        let chosen = title_profile::Entity::find().all(self.db().conn()).await?;
+        let mut titles = HashSet::new();
+        for media_type in self.core().media_types().descriptors() {
+            titles.extend(self.core().library().title_ids(&media_type.id).await?);
+        }
+        for row in chosen.into_iter().filter(|r| !titles.contains(&r.title_id)) {
+            title_profile::Entity::delete_by_id(row.title_id).exec(self.db().conn()).await?;
+        }
+        Ok(())
+    }
+
+    /// Forgets the subtitles of the files a title no longer has, and the profile of a title that
+    /// was deleted: its number can be given to the next title.
+    pub(crate) async fn prune_title(&self, title_id: i64, deleted: bool) -> Result<()> {
+        if deleted {
+            title_profile::Entity::delete_by_id(title_id).exec(self.db().conn()).await?;
+        }
+        let mut kept: BTreeSet<i64> = file::Entity::find()
+            .filter(file::Column::TitleId.eq(title_id))
             .all(self.db().conn())
             .await?
             .into_iter()
             .map(|r| r.media_file_id)
-            .filter(|id| !known.contains(id))
-            .collect::<BTreeSet<_>>()
-            .into_iter()
             .collect();
-        for id in stale {
+        kept.extend(
+            wanted::Entity::find()
+                .filter(wanted::Column::TitleId.eq(title_id))
+                .all(self.db().conn())
+                .await?
+                .into_iter()
+                .map(|r| r.media_file_id),
+        );
+        if kept.is_empty() {
+            return Ok(());
+        }
+        let files = self.core().files().of_title(title_id).await?;
+        for id in kept.into_iter().filter(|id| !files.iter().any(|f| f.id == *id)) {
             self.forget_media(id).await?;
         }
-        Ok(all.len())
+        Ok(())
     }
 
     /// Forgets the subtitles of a media file that is gone.
