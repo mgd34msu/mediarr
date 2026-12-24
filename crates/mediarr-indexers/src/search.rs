@@ -207,11 +207,38 @@ impl SearchQuery {
     /// in the order they are tried: by the best id the indexer knows, then by the title's name.
     /// The library fills in all it knows about a title, and few indexers take all of it, so each
     /// search holds only what the indexer takes. None when there is nothing it can be asked.
-    pub fn for_indexer(&self, caps: &Capabilities) -> Vec<SearchQuery> {
+    /// `sends` says whether a search by an id or by artist and album reaches the site with
+    /// these in it: some indexers list an id that they do not send.
+    pub fn for_indexer(&self, caps: &Capabilities, sends: impl Fn(&SearchQuery) -> bool) -> Vec<SearchQuery> {
         if self.is_rss() || matches!(self.kind, SearchType::Search | SearchType::Book) {
             return if self.supported_by(caps) { vec![self.clone()] } else { Vec::new() };
         }
-        self.by_id(caps).into_iter().chain(self.by_name(caps)).collect()
+        self.by_id(caps).into_iter().find(sends).into_iter().chain(self.by_name(caps)).collect()
+    }
+
+    /// The same search by id for another title, or by artist for another album. An indexer that
+    /// sends the same for both does not send what the title is found by.
+    pub fn for_another_title(&self) -> SearchQuery {
+        let mut out = self.clone();
+        if let Some(number) = crate::parse_util::imdb_id(self.imdb_id.as_deref()).filter(|n| *n > 0) {
+            out.imdb_id = Some(format!("tt{:07}", number + 1));
+        }
+        for id in [
+            &mut out.tmdb_id,
+            &mut out.tvdb_id,
+            &mut out.rage_id,
+            &mut out.tvmaze_id,
+            &mut out.trakt_id,
+            &mut out.douban_id,
+        ] {
+            *id = id.map(|id| id.saturating_add(1));
+        }
+        // By the artist alone the album may be missing among all the artist's releases.
+        let name = if present(&self.album) { &mut out.album } else { &mut out.artist };
+        if let Some(name) = name {
+            name.push('x');
+        }
+        out
     }
 
     /// What the search is, without anything it could be found by.
@@ -228,55 +255,51 @@ impl SearchQuery {
         }
     }
 
-    /// The search by the first id the indexer knows, or by artist and album. More than one id
-    /// at once would leave out releases the site gave only one of them.
-    fn by_id(&self, caps: &Capabilities) -> Option<SearchQuery> {
+    /// The searches by an id the indexer knows, the best one first, or by artist and album. Each
+    /// has one id: more at once would leave out releases the site gave only one of them.
+    fn by_id(&self, caps: &Capabilities) -> Vec<SearchQuery> {
         use SearchParam as P;
-        let mut out = self.bare();
-        match self.kind {
-            SearchType::Movie => {
-                let has = |p: P| caps.movie_search.contains(&p);
-                if self.tmdb_id.is_some() && has(P::TmdbId) {
-                    out.tmdb_id = self.tmdb_id;
-                } else if present(&self.imdb_id) && has(P::ImdbId) {
-                    out.imdb_id = self.imdb_id.clone();
-                } else {
-                    return None;
-                }
-            }
+        let bare = self.bare();
+        let (listed, searches) = match self.kind {
+            SearchType::Movie => (
+                &caps.movie_search,
+                vec![
+                    (P::TmdbId, SearchQuery { tmdb_id: self.tmdb_id, ..bare.clone() }),
+                    (P::ImdbId, SearchQuery { imdb_id: self.imdb_id.clone(), ..bare }),
+                ],
+            ),
             SearchType::Tv => {
                 let has = |p: P| caps.tv_search.contains(&p);
                 // By the id alone, without the season, the answer is the whole series.
                 if (self.season.is_some() && !has(P::Season)) || (present(&self.episode) && !has(P::Ep)) {
-                    return None;
+                    return Vec::new();
                 }
-                out.season = self.season;
-                out.episode = self.episode.clone();
-                if self.tvdb_id.is_some() && has(P::TvdbId) {
-                    out.tvdb_id = self.tvdb_id;
-                } else if present(&self.imdb_id) && has(P::ImdbId) {
-                    out.imdb_id = self.imdb_id.clone();
-                } else if self.rage_id.is_some() && has(P::RId) {
-                    out.rage_id = self.rage_id;
-                } else if self.tvmaze_id.is_some() && has(P::TvMazeId) {
-                    out.tvmaze_id = self.tvmaze_id;
-                } else if self.tmdb_id.is_some() && has(P::TmdbId) {
-                    out.tmdb_id = self.tmdb_id;
-                } else {
-                    return None;
-                }
+                let bare = SearchQuery { season: self.season, episode: self.episode.clone(), ..bare };
+                (
+                    &caps.tv_search,
+                    vec![
+                        (P::TvdbId, SearchQuery { tvdb_id: self.tvdb_id, ..bare.clone() }),
+                        (P::ImdbId, SearchQuery { imdb_id: self.imdb_id.clone(), ..bare.clone() }),
+                        (P::RId, SearchQuery { rage_id: self.rage_id, ..bare.clone() }),
+                        (P::TvMazeId, SearchQuery { tvmaze_id: self.tvmaze_id, ..bare.clone() }),
+                        (P::TmdbId, SearchQuery { tmdb_id: self.tmdb_id, ..bare }),
+                    ],
+                )
             }
             SearchType::Music => {
                 let has = |p: P| caps.music_search.contains(&p);
                 if !present(&self.artist) || !has(P::Artist) || (present(&self.album) && !has(P::Album)) {
-                    return None;
+                    return Vec::new();
                 }
-                out.artist = self.artist.clone();
-                out.album = self.album.clone();
+                return vec![SearchQuery { artist: self.artist.clone(), album: self.album.clone(), ..bare }];
             }
-            SearchType::Search | SearchType::Book => return None,
-        }
-        Some(out)
+            SearchType::Search | SearchType::Book => return Vec::new(),
+        };
+        searches
+            .into_iter()
+            .filter(|(id, search)| listed.contains(id) && search.is_id_search())
+            .map(|(_, search)| search)
+            .collect()
     }
 
     /// The search by the title's name: a movie's with its year, a series' with the season and
