@@ -682,7 +682,8 @@ function Section({
   const save = useAction(
     () => apiPut<Document>(`/settings/${encodeURIComponent(name)}`, document),
     {
-      refresh: [`settings/${name}`, "task"],
+      // The sign-in status carries the installation's language and name.
+      refresh: [`settings/${name}`, "task", "authStatus"],
       done: () => t("{title} settings were saved", { title }),
       failed: t("{title} settings were not saved.", { title }),
       onDone: () => setEdited(null),
