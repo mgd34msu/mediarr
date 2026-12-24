@@ -26,7 +26,7 @@ mod tmdb;
 mod tvmaze;
 mod whole;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -51,6 +51,10 @@ const UPDATED_RECENTLY: chrono::TimeDelta = chrono::TimeDelta::hours(20);
 
 /// A copy whose last update is longer ago than this has fallen behind its source.
 const BEHIND: chrono::TimeDelta = chrono::TimeDelta::days(3);
+
+/// While one copy takes long, the others are looked at this often: one that has fallen due,
+/// was switched on or was given its key does not wait for the long one to end.
+const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// How long the counted titles and answers of a copy are shown before they are counted again:
 /// counting over a million of them takes a while, and the status is asked every few seconds.
@@ -705,19 +709,57 @@ impl Gateway {
 
     /// Fills or updates the copies that are due, or the one given whether due or not. Each
     /// copy is updated on its own, side by side with the others; one that is being updated
-    /// already is left to that update.
+    /// already is left to that update. While one of them takes long, those that fall due in the
+    /// meantime are updated too.
     pub async fn sync_copies(
         self: &Arc<Self>,
         only: Option<&str>,
         ctx: Option<&CommandContext>,
     ) -> Result<String> {
-        let settings = self.copies().settings();
-        let runs = SOURCES
-            .into_iter()
-            .filter(|source| only.is_none_or(|o| o == *source))
-            .filter(|source| settings.mode(source) != CopyMode::Live && !settings.paused(source))
-            .map(|source| self.sync_one(source, only.is_some(), ctx));
-        let said: Vec<String> = futures_util::future::join_all(runs).await.into_iter().flatten().collect();
+        use futures_util::StreamExt as _;
+        let mut runs = futures_util::stream::FuturesUnordered::new();
+        let mut running: HashSet<&'static str> = HashSet::new();
+        // When each copy was started here, and with what: the key of its provider or the
+        // address of its server. It is started again for new ones, or a day later.
+        let mut started: HashMap<&'static str, (std::time::Instant, String)> = HashMap::new();
+        let mut said: Vec<String> = Vec::new();
+        loop {
+            let settings = self.copies().settings();
+            started.retain(|source, _| settings.mode(source) != CopyMode::Live && !settings.paused(source));
+            for source in SOURCES.into_iter().filter(|source| only.is_none_or(|o| o == *source)) {
+                if settings.mode(source) == CopyMode::Live
+                    || settings.paused(source)
+                    || running.contains(source)
+                    || ctx.is_some_and(CommandContext::is_cancelled)
+                {
+                    continue;
+                }
+                let with = if source == "musicbrainz" {
+                    settings.musicbrainz.server.clone()
+                } else {
+                    format!("{:?}", self.runtime(source).map(|r| r.credentials()).unwrap_or_default())
+                };
+                let lately = started.get(source).is_some_and(|(at, then)| {
+                    *then == with && at.elapsed() < UPDATED_RECENTLY.to_std().unwrap_or_default()
+                });
+                if lately {
+                    continue;
+                }
+                started.insert(source, (std::time::Instant::now(), with));
+                running.insert(source);
+                runs.push(async move { (source, self.sync_one(source, only.is_some(), ctx).await) });
+            }
+            if runs.is_empty() {
+                break;
+            }
+            tokio::select! {
+                Some((source, outcome)) = runs.next() => {
+                    running.remove(source);
+                    said.extend(outcome);
+                }
+                () = tokio::time::sleep(LOOK_AGAIN) => {}
+            }
+        }
         Ok(if said.is_empty() { "No copy was due".into() } else { said.join("; ") })
     }
 
