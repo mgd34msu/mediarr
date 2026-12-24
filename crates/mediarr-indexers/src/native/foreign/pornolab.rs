@@ -315,10 +315,12 @@ impl Indexer for PornoLab {
 
     fn parse(
         &self,
-        _request: &IndexerRequest,
+        request: &IndexerRequest,
         response: &HttpResponse,
         _now: DateTime<Utc>,
     ) -> Result<Vec<Release>, IndexerError> {
+        // A blocked account or address is answered with a page that has no rows.
+        common::check_status(response, &request.http.url)?;
         let page = Page::parse(&response.text(WINDOWS_1251));
         Ok(page
             .find_all(page.root(), "table#tor-tbl > tbody > tr")

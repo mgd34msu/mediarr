@@ -281,10 +281,12 @@ impl Indexer for Toloka {
 
     fn parse(
         &self,
-        _request: &IndexerRequest,
+        request: &IndexerRequest,
         response: &HttpResponse,
         now: DateTime<Utc>,
     ) -> Result<Vec<Release>, IndexerError> {
+        // A blocked account or address is answered with a page that has no rows.
+        common::check_status(response, &request.http.url)?;
         let page = Page::parse(&response.text(UTF_8));
         Ok(page
             .find_all(page.root(), "table.forumline > tbody > tr[class*=prow]")
