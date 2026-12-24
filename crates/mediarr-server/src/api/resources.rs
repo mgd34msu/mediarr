@@ -11,6 +11,7 @@ use mediarr_core::settings::Section;
 use mediarr_core::tags::{Tag, TagDetail};
 use mediarr_users::Identity;
 use mediarr_users::permissions as p;
+use mediarr_users::settings::MediaRequestSettings;
 
 use super::{ApiError, ApiResult, Body, Path, Query, answers};
 use crate::auth::{Caller, forbidden};
@@ -457,6 +458,11 @@ pub async fn put_settings(
             let before = core.settings().get::<MediaManagementSettings>();
             new.check_group(core.fs(), &before).await?;
         }
+    }
+    if section == MediaRequestSettings::KEY
+        && let Ok(new) = serde_json::from_value::<MediaRequestSettings>(value.clone())
+    {
+        super::auth::users(&core)?.check_request_settings(&new).await?;
     }
     let saved = core.settings().set_named(&section, value).await?;
     Ok(Json(masked(&section, saved)))

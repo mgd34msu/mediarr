@@ -89,8 +89,8 @@ pub async fn send(ctx: &Ctx, service: &str, request: Request) -> Result<Answer> 
     if answer.status.is_success() { Ok(answer) } else { Err(failure(service, answer.status, &answer.body)) }
 }
 
-/// The largest picture fetched to be put into a message; a poster is well under it.
-const PICTURE: usize = 2_500_000;
+/// The largest picture fetched to be put into a message: more Pushover does not take.
+const PICTURE: usize = 5_242_880;
 
 /// The picture at `url` with its type, for a service that takes the picture itself and not its
 /// address. `None` when it cannot be had: the message then goes without it.

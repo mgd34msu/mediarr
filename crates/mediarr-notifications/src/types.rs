@@ -90,6 +90,11 @@ pub struct Input {
     /// Ids of tags: only titles with one of them are told about.
     #[serde(default)]
     pub tags: Vec<i64>,
+    /// Ids of media types: only their titles are told about, and with none those of every one.
+    /// What is about no title, and notices of requests and issues, are always told. Left out, a
+    /// stored notification keeps its own.
+    #[serde(default)]
+    pub media_types: Option<Vec<String>>,
 }
 
 /// How a notification has been doing.
@@ -119,6 +124,8 @@ pub struct View {
     /// Whether any announcement is sent at all.
     pub enabled: bool,
     pub tags: Vec<i64>,
+    /// Ids of the media types it is told about; empty for every one.
+    pub media_types: Vec<String>,
     pub status: Option<StatusView>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,

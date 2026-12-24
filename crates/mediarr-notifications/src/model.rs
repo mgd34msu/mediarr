@@ -35,6 +35,8 @@ pub struct Ctx {
     pub db: mediarr_db::Db,
     /// For what a payload names beyond what an announcement carries.
     pub library: mediarr_core::media::library::Library,
+    /// For what is left of a title when a file of it is deleted.
+    pub files: mediarr_core::files::MediaFiles,
     /// The keys Web Push messages are signed with.
     pub vapid: Arc<crate::webpush::Vapid>,
 }
@@ -92,6 +94,17 @@ impl Ctx {
             None => self.uses.iter().map(|(_, u)| *u).collect(),
         };
         if found.is_empty() { vec![FALLBACK] } else { found }
+    }
+
+    /// The same for a notification that is told about some media types only, so that what is
+    /// about none is worded for those.
+    pub fn limited_to(&self, media_types: &[String]) -> Self {
+        let mut ctx = self.clone();
+        let uses: Vec<_> = self.uses.iter().filter(|(id, _)| media_types.contains(id)).cloned().collect();
+        if !uses.is_empty() {
+            ctx.uses = Arc::new(uses);
+        }
+        ctx
     }
 
     /// The words of every media type, for help texts: `movie`, or `movie / series`.

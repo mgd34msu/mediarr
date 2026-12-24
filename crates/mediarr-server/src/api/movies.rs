@@ -12,7 +12,7 @@ use mediarr_core::media::library::{Title, TitleDetail};
 use mediarr_movies::collections::{Collection, CollectionBulkChange, CollectionChange};
 use mediarr_movies::service::{DeleteOptions, EditorChange, ImportCandidate, ImportExisting, MovieService};
 
-use super::library::{Bulk, ImportFoldersQuery, LargeBody, folder_in, titles_named, titles_to_change};
+use super::library::{Bulk, ImportFoldersQuery, LargeBody, folder_in, titles_named};
 use super::{ApiError, ApiResult, Body, Path, Query, answers};
 
 pub(crate) fn movies(core: &Core) -> Result<Arc<MovieService>, ApiError> {
@@ -137,29 +137,19 @@ pub struct EditorDelete {
         answers::Internal
     )
 )]
-pub async fn edit(State(core): State<Core>, Body(mut change): Body<EditorChange>) -> ApiResult<Vec<Title>> {
+pub async fn edit(State(core): State<Core>, Body(change): Body<EditorChange>) -> ApiResult<Vec<Title>> {
     let service = movies(&core)?;
-    let ids = std::mem::take(&mut change.title_ids);
-    let titles = titles_to_change(
-        &core,
-        mediarr_movies::MEDIA_TYPE,
-        &ids,
-        change.tags.as_deref(),
-        change.apply_tags.as_deref(),
-    )
-    .await?;
-    let total = titles.len();
+    let edited = service.edit_many(change).await?;
+    let total = edited.titles.len() + edited.failed.len();
     let mut changes = Bulk::new(&core);
-    let mut changed = Vec::new();
-    for (id, name) in titles {
-        if changes.give_up() {
-            break;
-        }
-        let one = EditorChange { title_ids: vec![id], ..change.clone() };
-        changed.extend(changes.keep(name, service.edit(one).await).into_iter().flatten());
+    for title in &edited.titles {
+        changes.keep(title.name.clone(), Ok::<_, mediarr_core::Error>(()));
+    }
+    for (name, error) in edited.failed {
+        changes.keep(name, Err::<(), _>(error));
     }
     changes.finish("Changed", total)?;
-    Ok(Json(changed))
+    Ok(Json(edited.titles))
 }
 
 /// Deletes many movies at once.

@@ -175,7 +175,8 @@ impl mediarr_core::commands::CommandHandler for WantedSearch {
 }
 
 /// Looks for releases of one title of any media type, in some of its versions or all of
-/// them, and grabs what is wanted (what approved requests start).
+/// them, and grabs what is wanted (what approved requests start). With `scan` the folders of the
+/// title are read first, so that nothing is searched for that is there already.
 struct TitleSearch(Core);
 
 #[async_trait::async_trait]
@@ -204,6 +205,12 @@ impl mediarr_core::commands::CommandHandler for TitleSearch {
             .0
             .service::<ReleaseSearch>()
             .ok_or_else(|| "the release search is not running".to_string())?;
+        if body.get("scan").and_then(serde_json::Value::as_bool).unwrap_or(false)
+            && let Some(pipeline) = self.0.service::<Pipeline>()
+            && let Err(error) = pipeline.rescan_title(title_id).await
+        {
+            tracing::warn!(%error, title_id, "a title could not be scanned before the search for it");
+        }
         let detail = self.0.library().get_title(title_id).await.map_err(|e| e.to_string())?;
         let asked: Vec<i64> = body
             .get("versionIds")

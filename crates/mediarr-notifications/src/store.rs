@@ -67,6 +67,11 @@ impl Stored {
         self.row.tags.as_array().map(|a| a.iter().filter_map(Value::as_i64).collect()).unwrap_or_default()
     }
 
+    /// The media types it is told about; empty for every one.
+    pub fn media_types(&self) -> Vec<String> {
+        self.row.media_types.clone().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
+    }
+
     /// Whether it is being left alone because it keeps failing.
     pub fn blocked(&self, now: DateTime<Utc>) -> bool {
         self.status.as_ref().and_then(|s| s.disabled_till).is_some_and(|till| till > now)
@@ -90,6 +95,7 @@ impl Stored {
             enabled: triggers.any(),
             triggers,
             tags: self.tags(),
+            media_types: self.media_types(),
             status,
             created_at: self.row.created_at,
             updated_at: self.row.updated_at,
@@ -105,6 +111,7 @@ pub struct Checked {
     pub settings: Value,
     pub triggers: Triggers,
     pub tags: Vec<i64>,
+    pub media_types: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -139,6 +146,7 @@ fn fill(active: &mut notification::ActiveModel, checked: &Checked) {
     active.request_types =
         Set(Some(serde_json::to_value(&t.request_types).unwrap_or(Value::Array(Vec::new()))));
     active.tags = Set(Value::from(checked.tags.clone()));
+    active.media_types = Set(Some(Value::from(checked.media_types.clone())));
 }
 
 impl Store {

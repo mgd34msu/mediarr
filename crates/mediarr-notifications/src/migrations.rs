@@ -13,7 +13,28 @@ pub fn all() -> Vec<Box<dyn MigrationTrait>> {
         Box::new(MusicEvents),
         Box::new(MaintenanceTrigger),
         Box::new(RequestNotices),
+        Box::new(MediaTypes),
     ]
+}
+
+/// The setting to be told about some media types only.
+#[derive(Debug)]
+pub struct MediaTypes;
+
+impl MigrationName for MediaTypes {
+    fn name(&self) -> &str {
+        "notifications_0007_media_types"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for MediaTypes {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.alter_table(
+            Table::alter().table("notification").add_column(json_binary_null("media_types")).to_owned(),
+        )
+        .await
+    }
 }
 
 /// The settings to send request and issue notices, and the browsers that take push messages.

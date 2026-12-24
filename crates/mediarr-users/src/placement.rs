@@ -12,7 +12,7 @@ use mediarr_db::sea_orm::sea_query::Expr;
 use mediarr_db::sea_orm::{
     ActiveModelTrait, ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, QuerySelect,
 };
-use mediarr_mediaservers::entity::item as server_item;
+use mediarr_mediaservers::entity::{item as server_item, library as server_library, server};
 use mediarr_mediaservers::model::{MediaServerLibraryKind, MediaServerPresence, SeasonPresence};
 use mediarr_mediaservers::service::TitleIds;
 use mediarr_metadata::Kind;
@@ -32,6 +32,9 @@ const REFRESH_ALBUMS_COMMAND: &str = "RefreshAlbum";
 /// The command that reads an artist and the albums that are due, when the installation has one.
 const REFRESH_ARTIST_COMMAND: &str = "RefreshArtist";
 
+/// The statuses of the requests that follow what there is of their titles.
+const FOLLOWED: [&str; 4] = ["approved", "partiallyAvailable", "available", "deleted"];
+
 /// Whether an event says that a command which reads albums has ended.
 pub(crate) fn albums_were_read(event: &serde_json::Value) -> bool {
     let text = |key: &str| event.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
@@ -45,7 +48,8 @@ pub(crate) struct Placed {
     pub title_id: i64,
     pub version_id: i64,
     pub note: Option<String>,
-    /// The albums of the request that are searched for once their tracks are known.
+    /// The albums of the request that are looked at again once their tracks are known: whether
+    /// they are there already, and are searched for if not.
     pub search_due: Vec<i64>,
 }
 
@@ -139,13 +143,14 @@ pub(crate) fn part_status(
 }
 
 /// What there is of a title in one form: on the media servers, and in the files of the
-/// library. With no media server set up, the library is what says what is available.
+/// library. With no media server that can have such titles, the library is what says what is
+/// available.
 pub(crate) struct Holding {
     kind: Kind,
     form: Form,
     by_servers: bool,
-    /// Every media server has been read at least once, so what none of them lists is not
-    /// there.
+    /// Every media server that can have the title has been read at least once, so what none of
+    /// them lists is not there.
     servers_read: bool,
     presence: Vec<MediaServerPresence>,
     versions: Vec<Held>,
@@ -159,6 +164,11 @@ pub(crate) struct Holding {
 impl Holding {
     fn in_library(&self) -> bool {
         self.versions.iter().any(|version| version.newest_file.is_some())
+    }
+
+    /// Whether the library was given a file of this form after a moment.
+    pub(crate) fn added_since(&self, moment: chrono::DateTime<chrono::Utc>) -> bool {
+        self.versions.iter().filter_map(|version| version.newest_file).any(|added| added > moment)
     }
 
     /// Whether a copy of the film is left that lets a fulfilled request stay fulfilled.
@@ -370,9 +380,9 @@ impl Users {
             Ok(servers) => servers.rows().await?,
             Err(_) => Vec::new(),
         };
-        let enabled: Vec<_> = servers.iter().filter(|row| row.enabled).collect();
-        let by_servers = !enabled.is_empty();
-        let servers_read = enabled.iter().all(|row| row.last_sync_at.is_some());
+        let asked = self.servers_for(kind, &servers).await?;
+        let by_servers = !asked.is_empty();
+        let servers_read = asked.iter().all(|row| row.last_sync_at.is_some());
         let form = self.form(media_type, four_k);
         let four_k_name = self.request_settings().of(media_type).four_k_version_name;
         let versions = match library_title_by_ids(self, media_type, kind, ids).await? {
@@ -388,6 +398,36 @@ impl Users {
         let silent: Vec<i64> = servers.iter().filter(|row| !row.enabled).map(|row| row.id).collect();
         let on_silent_server = self.listed_on(&silent, kind, ids, four_k).await?;
         Ok(Holding { kind, form, by_servers, servers_read, presence, versions, others, on_silent_server })
+    }
+
+    /// The media servers that can say whether titles of a kind are there: those turned on that
+    /// have a library of the kind turned on, or whose libraries are not known yet.
+    async fn servers_for<'a>(
+        &self,
+        kind: Kind,
+        servers: &'a [server::Model],
+    ) -> Result<Vec<&'a server::Model>> {
+        let mut enabled: Vec<&server::Model> = servers.iter().filter(|row| row.enabled).collect();
+        if enabled.is_empty() {
+            return Ok(enabled);
+        }
+        let libraries = server_library::Entity::find()
+            .filter(server_library::Column::ServerId.is_in(enabled.iter().map(|row| row.id)))
+            .all(self.conn())
+            .await?;
+        enabled.retain(|row| {
+            let mut of_server = libraries.iter().filter(|library| library.server_id == row.id).peekable();
+            if of_server.peek().is_none() {
+                return row.last_sync_at.is_none();
+            }
+            of_server.any(|library| {
+                let has = MediaServerLibraryKind::parse(&library.kind);
+                library.enabled
+                    && (has == library_kind(kind)
+                        || (has == MediaServerLibraryKind::Mixed && kind != Kind::Music))
+            })
+        });
+        Ok(enabled)
     }
 
     /// Whether some media servers listed a title when they were last read, in 4K when that is
@@ -806,15 +846,19 @@ impl Users {
                 core.commands().push(command, body, Priority::High, Trigger::System).await?;
             }
         }
+        // The folder of a version added to a title may hold files already.
+        let mut scan = fresh_version && !title_is_new;
         let mut note = None;
         if !self.request_settings().of(&row.media_type).search_on_approve {
-            search_due.clear();
+            // What waits for its tracks may turn out to be there all the same.
         } else if named_albums && asked.is_empty() {
             note = Some("Nothing was searched for: MusicBrainz no longer lists the albums that were asked for under this artist.".to_string());
         } else if core.commands().names().contains(&SEARCH_COMMAND) {
             asked.retain(|id| !unread.contains(id));
             if unread.is_empty() || !asked.is_empty() {
-                let mut body = serde_json::json!({ "titleId": title_id, "versionIds": [version_id] });
+                let mut body =
+                    serde_json::json!({ "titleId": title_id, "versionIds": [version_id], "scan": scan });
+                scan = false;
                 if named_albums || !unread.is_empty() {
                     body["itemIds"] = serde_json::json!(asked);
                 }
@@ -824,54 +868,102 @@ impl Users {
             search_due.clear();
             note = Some("Added to the library. No search was started: this installation has no title search; the title is picked up by the next search of wanted items.".to_string());
         }
+        if scan {
+            let (command, key) = match summary.kind {
+                Kind::Movie => ("RescanMovie", "movieId"),
+                Kind::Series => ("RescanSeries", "seriesId"),
+                Kind::Music => ("RescanFolders", "artistId"),
+            };
+            if core.commands().names().contains(&command) {
+                let body = serde_json::json!({ key: title_id });
+                core.commands().push(command, body, Priority::Normal, Trigger::System).await?;
+            }
+        }
         Ok(Placed { title_id, version_id, note, search_due })
     }
 
-    /// Searches for the requested albums that waited for their tracks, as far as those are
-    /// known now. Without the length of its tracks every release of an album is refused.
+    /// Looks again at the requested albums that waited for their tracks, as far as those are
+    /// known now, and searches for them. Without the length of its tracks every release of an
+    /// album is refused.
     pub(crate) async fn search_read_albums(&self) -> Result<()> {
+        let requests: Vec<i64> = request_item::Entity::find()
+            .select_only()
+            .column(request_item::Column::RequestId)
+            .distinct()
+            .filter(request_item::Column::SearchDue.eq(true))
+            .order_by_asc(request_item::Column::RequestId)
+            .into_tuple()
+            .all(self.conn())
+            .await?;
+        for id in requests {
+            match self.search_albums_of(id).await {
+                // It was removed meanwhile.
+                Ok(()) | Err(Error::NotFound(_)) => {}
+                Err(other) => return Err(other),
+            }
+        }
+        Ok(())
+    }
+
+    async fn search_albums_of(&self, id: i64) -> Result<()> {
+        // With its tracks came the ids of the releases of an album, and a media server may name
+        // one it has by such an id: that album is there already.
+        self.refresh_request(id).await?;
+        let row = self.request_row(id).await?;
         let due = request_item::Entity::find()
+            .filter(request_item::Column::RequestId.eq(id))
             .filter(request_item::Column::SearchDue.eq(true))
             .order_by_asc(request_item::Column::Id)
             .all(self.conn())
             .await?;
-        let mut by_request: BTreeMap<i64, Vec<request_item::Model>> = BTreeMap::new();
-        for item in due {
-            by_request.entry(item.request_id).or_default().push(item);
-        }
-        for (id, due) in by_request {
-            let row = match self.request_row(id).await {
-                Ok(row) => row,
-                Err(Error::NotFound(_)) => continue,
-                Err(other) => return Err(other),
+        let status = MediaRequestStatus::parse(&row.status);
+        let waiting = matches!(status, MediaRequestStatus::Approved | MediaRequestStatus::PartiallyAvailable);
+        let detail = match (row.title_id, waiting || status == MediaRequestStatus::Available) {
+            (Some(title_id), true) => match self.core().library().get_title(title_id).await {
+                Ok(detail) => Some(detail),
+                Err(mediarr_core::Error::NotFound(_)) => None,
+                Err(other) => return Err(other.into()),
+            },
+            _ => None,
+        };
+        let version = detail
+            .as_ref()
+            .and_then(|detail| detail.title.versions.iter().find(|have| Some(have.id) == row.version_id));
+        let mut settled: Vec<i64> = due.iter().map(|item| item.id).collect();
+        if let (Some(detail), Some(version)) = (&detail, version) {
+            let title_id = detail.title.id;
+            let album = |item| detail.items.iter().find(|have| same_part(item, have));
+            let (there, missing): (Vec<_>, Vec<_>) = due
+                .iter()
+                .partition(|item| MediaRequestStatus::parse(&item.status) == MediaRequestStatus::Available);
+            // As when a whole artist is asked for, what is there is not followed, or the next
+            // release of it would be fetched. An album this version has files of stays followed.
+            let held = held(self, Kind::Music, &[title_id]).await?.remove(&title_id).unwrap_or_default();
+            let begun = |have: &Item| {
+                held.iter()
+                    .filter(|held| held.version == version.name)
+                    .flat_map(|held| held.parts.iter())
+                    .any(|part| part.have > 0 && part.is(None, have.foreign_id.as_deref()))
             };
-            let waiting = matches!(
-                MediaRequestStatus::parse(&row.status),
-                MediaRequestStatus::Approved | MediaRequestStatus::PartiallyAvailable
-            );
-            let detail = match (row.title_id, waiting) {
-                (Some(title_id), true) => match self.core().library().get_title(title_id).await {
-                    Ok(detail) => Some(detail),
-                    Err(mediarr_core::Error::NotFound(_)) => None,
-                    Err(other) => return Err(other.into()),
-                },
-                _ => None,
-            };
-            let mut settled: Vec<i64> = due.iter().map(|item| item.id).collect();
-            if let (Some(detail), Some(version_id)) = (&detail, row.version_id) {
+            let elsewhere: Vec<i64> =
+                there.into_iter().filter_map(album).filter(|have| !begun(have)).map(|have| have.id).collect();
+            if !elsewhere.is_empty() {
+                self.core().library().set_items_monitored(version.id, &elsewhere, false, true).await?;
+            }
+            if waiting {
                 let read = with_tracks(&detail.items);
-                let album = |item| detail.items.iter().find(|have| same_part(item, have));
-                settled = due
+                let unread: Vec<i64> = missing
                     .iter()
-                    .filter(|item| album(item).is_none_or(|have| read.contains(&have.id)))
+                    .filter(|item| album(item).is_some_and(|have| !read.contains(&have.id)))
                     .map(|item| item.id)
                     .collect();
-                let mut wanted: Vec<i64> = due.iter().filter_map(album).map(|have| have.id).collect();
+                settled.retain(|id| !unread.contains(id));
+                let mut wanted: Vec<i64> =
+                    missing.into_iter().filter_map(album).map(|have| have.id).collect();
                 wanted.retain(|id| read.contains(id));
-                if !wanted.is_empty() {
-                    let mut body =
-                        serde_json::json!({ "titleId": detail.title.id, "versionIds": [version_id] });
-                    if !row.whole || settled.len() < due.len() {
+                if !wanted.is_empty() && self.request_settings().of(&row.media_type).search_on_approve {
+                    let mut body = serde_json::json!({ "titleId": title_id, "versionIds": [version.id] });
+                    if !row.whole || wanted.len() < due.len() {
                         body["itemIds"] = serde_json::json!(wanted);
                     }
                     self.core()
@@ -880,9 +972,9 @@ impl Users {
                         .await?;
                 }
             }
-            if !settled.is_empty() {
-                self.set_search_due(&settled, false).await?;
-            }
+        }
+        if !settled.is_empty() {
+            self.set_search_due(&settled, false).await?;
         }
         Ok(())
     }
@@ -912,11 +1004,14 @@ impl Users {
         }
         let kind = self.kind_of(&row.media_type)?;
         let ids: BTreeMap<String, String> = serde_json::from_value(row.ids.clone()).unwrap_or_default();
-        // A server may still list what was deleted; that does not fulfil the request anew.
-        if over(&row, &self.hand_set(&row.media_type, &ids).await?) {
-            return Ok(());
-        }
+        let set = self.hand_set(&row.media_type, &ids).await?;
         let holding = self.holding(&row.media_type, kind, &ids, row.is_4k, &row.version_name).await?;
+        // A server may still list what was deleted; that does not fulfil the request anew. A
+        // file added to the library since then does.
+        let ended = over(&row, &set);
+        if ended && !deleted_at(&set, row.is_4k).is_some_and(|deleted| holding.added_since(deleted)) {
+            return self.take_back(row).await;
+        }
         let items = request_item::Entity::find()
             .filter(request_item::Column::RequestId.eq(id))
             .all(self.conn())
@@ -964,8 +1059,38 @@ impl Users {
             }
             whole_status(status, &statuses)
         };
+        // One that is over says what came back, but stays over: nothing looks for the rest of
+        // what it asked for, which has to be free to be asked for anew.
+        let moved_at = if ended { row.updated_at } else { mediarr_db::now() };
         // What comes back after it was removed was announced when it first arrived.
-        self.move_to(row, next, returned).await
+        self.move_to(row, next, moved_at, returned).await
+    }
+
+    /// Marks as deleted what a request had been given of a title that was marked deleted. The
+    /// time it last moved is left as it was: by that it is known to be over.
+    async fn take_back(&self, row: request::Model) -> Result<()> {
+        let given = [MediaRequestStatus::Available.as_str(), MediaRequestStatus::PartiallyAvailable.as_str()];
+        if !given.contains(&row.status.as_str()) {
+            return Ok(());
+        }
+        let deleted = MediaRequestStatus::Deleted.as_str();
+        request_item::Entity::update_many()
+            .col_expr(request_item::Column::Status, Expr::value(deleted))
+            .filter(request_item::Column::RequestId.eq(row.id))
+            .filter(request_item::Column::Status.is_in(given))
+            .exec(self.conn())
+            .await?;
+        let moved = request::Entity::update_many()
+            .col_expr(request::Column::Status, Expr::value(deleted))
+            .filter(request::Column::Id.eq(row.id))
+            .filter(request::Column::Status.eq(row.status))
+            .exec(self.conn())
+            .await?;
+        if moved.rows_affected > 0 {
+            let view = self.request_view(row.id).await?;
+            self.core().events().publish("mediaRequest", Action::Updated, Some(row.id), &view);
+        }
+        Ok(())
     }
 
     /// How many episodes the seasons of a request have that neither it nor the library
@@ -1006,7 +1131,13 @@ impl Users {
 
     /// Moves a request to a status, telling the requester when it became available unless
     /// `quiet`.
-    async fn move_to(&self, row: request::Model, next: MediaRequestStatus, quiet: bool) -> Result<()> {
+    async fn move_to(
+        &self,
+        row: request::Model,
+        next: MediaRequestStatus,
+        moved_at: chrono::DateTime<chrono::Utc>,
+        quiet: bool,
+    ) -> Result<()> {
         let id = row.id;
         if MediaRequestStatus::parse(&row.status) == next {
             return Ok(());
@@ -1015,7 +1146,7 @@ impl Users {
         // once: only the first of them tells of it.
         let moved = request::Entity::update_many()
             .col_expr(request::Column::Status, Expr::value(next.as_str()))
-            .col_expr(request::Column::UpdatedAt, Expr::value(mediarr_db::now()))
+            .col_expr(request::Column::UpdatedAt, Expr::value(moved_at))
             .filter(request::Column::Id.eq(id))
             .filter(request::Column::Status.eq(row.status))
             .exec(self.conn())
@@ -1034,20 +1165,43 @@ impl Users {
     /// Follows every approved request: what has arrived, and what was fulfilled and has been
     /// removed since.
     pub async fn refresh_availability(&self) -> Result<u64> {
-        self.refresh_statuses(&["approved", "partiallyAvailable", "available", "deleted"]).await
+        let rows = self.requests_in(&FOLLOWED).await?;
+        Ok(self.refresh_all(rows).await)
     }
 
     /// Follows the requests still waiting for something, for the many times a media server
     /// sync reports.
     pub(crate) async fn refresh_waiting(&self) -> Result<u64> {
-        self.refresh_statuses(&["approved", "partiallyAvailable"]).await
+        let rows = self.requests_in(&["approved", "partiallyAvailable"]).await?;
+        Ok(self.refresh_all(rows).await)
     }
 
-    async fn refresh_statuses(&self, statuses: &[&str]) -> Result<u64> {
-        let rows = request::Entity::find()
+    /// The status of a title was set or cleared by hand: its requests are looked at again at
+    /// once. What cannot be read now is left to the regular look at all requests.
+    pub(crate) async fn marked(&self, media_type: &str, source: &str, foreign_id: &str) {
+        let mut rows = match self.requests_in(&FOLLOWED).await {
+            Ok(rows) => rows,
+            Err(error) => {
+                tracing::warn!(media_type, source, foreign_id, %error, "the requests of a title could not be read");
+                return;
+            }
+        };
+        rows.retain(|row| {
+            let ids: BTreeMap<String, String> = serde_json::from_value(row.ids.clone()).unwrap_or_default();
+            row.media_type == media_type && ids.get(source).is_some_and(|id| id == foreign_id)
+        });
+        self.refresh_all(rows).await;
+    }
+
+    async fn requests_in(&self, statuses: &[&str]) -> Result<Vec<request::Model>> {
+        Ok(request::Entity::find()
             .filter(request::Column::Status.is_in(statuses.iter().copied()))
             .all(self.conn())
-            .await?;
+            .await?)
+    }
+
+    /// Looks at some requests again, and says how many of them changed.
+    async fn refresh_all(&self, rows: Vec<request::Model>) -> u64 {
         let mut changed = 0;
         for row in rows {
             let before = row.status.clone();
@@ -1060,7 +1214,7 @@ impl Users {
                 changed += 1;
             }
         }
-        Ok(changed)
+        changed
     }
 
     /// Files of a library title were imported: its requests are looked at again at once.

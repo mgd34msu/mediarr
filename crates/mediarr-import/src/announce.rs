@@ -6,9 +6,13 @@ use mediarr_core::Core;
 use mediarr_core::announce::{FileInfo, Image, ItemInfo, ReleaseInfo, TitleInfo};
 use mediarr_core::files::MediaFile;
 use mediarr_core::media::library::{Item, Title, Version};
+use mediarr_downloads::Downloads;
+use mediarr_releases::ReleaseKind;
+use mediarr_releases::custom_formats::original_language_of;
+use mediarr_releases::parser;
 use serde_json::Value;
 
-use crate::local::GrabInfo;
+use crate::local::{GrabInfo, three_letter_code};
 
 fn strings(value: Option<&Value>) -> Vec<String> {
     match value {
@@ -90,6 +94,10 @@ pub async fn title_info(core: &Core, title: &Title, version: Option<&Version>) -
         overview: title.overview.clone(),
         genres: strings(title.data.get("genres")),
         original_language: title.data.get("originalLanguage").and_then(Value::as_str).map(str::to_string),
+        original_language_code: original_language_of(title)
+            .map(three_letter_code)
+            .filter(|code| !code.is_empty())
+            .map(str::to_string),
         tags: labels,
         tag_ids,
         images: images_of(&title.data),
@@ -98,6 +106,7 @@ pub async fn title_info(core: &Core, title: &Title, version: Option<&Version>) -
         path: version.map(|v| v.path.clone()),
         ratings: ratings_of(&title.data),
         release_date,
+        data: title.data.clone(),
     }
 }
 
@@ -118,6 +127,8 @@ pub fn item_infos(items: &[Item], ids: &[i64]) -> Vec<ItemInfo> {
             date: ["airDate", "releaseDate"]
                 .iter()
                 .find_map(|k| item.data.get(*k).and_then(Value::as_str).map(str::to_string)),
+            foreign_id: item.foreign_id.clone(),
+            data: item.data.clone(),
         })
         .collect()
 }
@@ -142,26 +153,48 @@ pub fn file_info(file: &MediaFile, format_names: &[String], source_path: Option<
         media_info: file.media_info.as_ref().map(|m| m.summary()),
         added_at: file.added_at,
         source_path,
+        recycle_bin_path: None,
     }
 }
 
-/// The release a download was grabbed as, as announcements describe it.
-pub fn release_info(grab: &GrabInfo, quality: Option<String>, formats: &[String], score: i32) -> ReleaseInfo {
+/// The release a download was grabbed as, as announcements describe it. `kind` is what it is a
+/// release of, when it is for a title of the library.
+pub async fn release_info(
+    core: &Core,
+    kind: Option<ReleaseKind>,
+    grab: &GrabInfo,
+    quality: Option<String>,
+    formats: &[String],
+    score: i32,
+) -> ReleaseInfo {
+    let parsed = kind.map(|kind| parser::parse(kind, &grab.title));
+    let episodes = parsed.as_ref().and_then(|p| p.episode.as_ref());
+    let release_type = episodes
+        .and_then(|e| serde_json::to_value(e.release_type()).ok())
+        .and_then(|name| name.as_str().map(str::to_string));
     ReleaseInfo {
         title: grab.title.clone(),
         indexer: grab.indexer.clone(),
         size: grab.size,
         quality: quality.or_else(|| grab.quality.clone()),
-        quality_version: 1,
+        quality_version: parsed.as_ref().map_or(1, |p| p.quality.revision.version),
         custom_formats: formats.to_vec(),
         custom_format_score: score,
         languages: grab.languages.clone(),
-        release_group: None,
+        release_group: parsed.and_then(|p| p.release_group),
+        release_type,
         indexer_flags: grab.indexer_flags.clone(),
         protocol: grab.protocol.clone(),
         download_client: grab.client.clone(),
-        download_client_type: None,
+        download_client_type: client_type(core, grab.client.as_deref()).await,
         download_id: grab.download_id.clone(),
         published_at: None,
     }
+}
+
+/// What kind of client the one of this name is: `SABnzbd`.
+pub(crate) async fn client_type(core: &Core, name: Option<&str>) -> Option<String> {
+    let name = name.filter(|name| !name.is_empty())?;
+    let clients = core.service::<Downloads>()?.clients().await.ok()?;
+    clients.into_iter().find(|client| client.name == name).map(|client| client.implementation_name)
 }
