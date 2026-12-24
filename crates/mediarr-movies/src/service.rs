@@ -12,6 +12,7 @@ use mediarr_core::entity::title_version;
 use mediarr_core::media::library::{
     AddFromSource, NewTitle, NewVersion, Title, TitleAdder, TitleChange, TitleDetail, VersionChange,
 };
+use mediarr_core::root_folders::UnmappedFolder;
 use mediarr_core::{Core, Error, Result};
 use mediarr_db::sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use mediarr_import::Pipeline;
@@ -23,6 +24,7 @@ use mediarr_releases::naming::build_folder_name;
 use mediarr_releases::service::Releases;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::task::JoinSet;
 use utoipa::ToSchema;
 
 use crate::collections::Collections;
@@ -38,6 +40,33 @@ pub async fn is_excluded(core: &Core, tmdb_id: i64) -> bool {
             .unwrap_or(false),
         None => false,
     }
+}
+
+/// Folders looked up side by side; the providers' rate limits hold them back further.
+const LOOKUPS_AT_ONCE: usize = 8;
+
+/// The films a folder's name fits, the likeliest first.
+async fn films_named(gateway: &Gateway, folder: &str) -> Vec<Hit> {
+    let parsed = mediarr_releases::parser::parse(mediarr_releases::ReleaseKind::Movie, folder);
+    let (term, year) = match &parsed.movie {
+        Some(movie) => (movie.primary_title().to_string(), movie.year),
+        None => (folder.to_string(), None),
+    };
+    // A folder named with its ids is looked up by them.
+    let by_id = parsed.movie.as_ref().and_then(|m| {
+        m.tmdb_id.map(|t| ("tmdb", t.to_string())).or_else(|| m.imdb_id.clone().map(|i| ("imdb", i)))
+    });
+    let matches = match by_id {
+        Some((scheme, id)) => gateway.lookup(MEDIA_TYPE, scheme, &id).await.map(|(h, _)| h),
+        None => gateway
+            .search(MEDIA_TYPE, &Query { term, year, scope: Scope::Title, artist: None, limit: 10 })
+            .await
+            .map(|(h, _)| h),
+    };
+    matches.unwrap_or_else(|error| {
+        tracing::debug!(%folder, %error, "no film could be looked up for a folder");
+        Vec::new()
+    })
 }
 
 /// Upstream's `MonitorTypes` when adding a film.
@@ -692,45 +721,56 @@ impl MovieService {
 
     /// The folders of a root folder no film uses, each with the films its name fits.
     pub async fn import_candidates(&self, root_folder_id: i64) -> Result<Vec<ImportCandidate>> {
+        let folders = self.import_folders(root_folder_id).await?;
+        self.look_up_folders(folders).await
+    }
+
+    /// The folders of a root folder no film uses, not yet looked up.
+    pub async fn import_folders(&self, root_folder_id: i64) -> Result<Vec<UnmappedFolder>> {
         let root = self.core.root_folders().get(root_folder_id).await?;
         if root.media_type != MEDIA_TYPE {
             return Err(Error::invalid("that root folder is not for movies"));
         }
         let listed = self.core.root_folders().list_with(Some(MEDIA_TYPE), true).await?;
-        let folders = listed
+        Ok(listed
             .into_iter()
             .find(|r| r.id == root_folder_id)
             .map(|r| r.unmapped_folders)
-            .unwrap_or_default();
+            .unwrap_or_default())
+    }
+
+    /// Asks the providers which films the names of folders fit, several folders at a time:
+    /// one after another, a large collection would keep the person waiting for many minutes.
+    pub async fn look_up_folders(&self, folders: Vec<UnmappedFolder>) -> Result<Vec<ImportCandidate>> {
         let gateway = self.gateway()?;
         let links = self.core.library().links_of(MEDIA_TYPE, "tmdb").await?;
-        let mut out = Vec::new();
-        for folder in folders {
-            let parsed = mediarr_releases::parser::parse(mediarr_releases::ReleaseKind::Movie, &folder.name);
-            let (term, year) = match &parsed.movie {
-                Some(movie) => (movie.primary_title().to_string(), movie.year),
-                None => (folder.name.clone(), None),
-            };
-            // A folder named with its ids is looked up by them.
-            let by_id = parsed.movie.as_ref().and_then(|m| {
-                m.tmdb_id.map(|t| ("tmdb", t.to_string())).or_else(|| m.imdb_id.clone().map(|i| ("imdb", i)))
-            });
-            let matches = match by_id {
-                Some((scheme, id)) => gateway.lookup(MEDIA_TYPE, scheme, &id).await.map(|(h, _)| h),
-                None => gateway
-                    .search(MEDIA_TYPE, &Query { term, year, scope: Scope::Title, artist: None, limit: 10 })
-                    .await
-                    .map(|(h, _)| h),
-            };
-            let matches = matches.unwrap_or_else(|error| {
-                tracing::debug!(folder = %folder.name, %error, "no film could be looked up for a folder");
-                Vec::new()
-            });
-            let existing_title_id =
-                matches.first().and_then(|h| h.ids.get("tmdb")).and_then(|t| links.get(t)).copied();
-            out.push(ImportCandidate { name: folder.name, path: folder.path, matches, existing_title_id });
+        let mut waiting = folders.into_iter().enumerate();
+        let mut running = JoinSet::new();
+        let mut found = Vec::new();
+        loop {
+            while running.len() < LOOKUPS_AT_ONCE
+                && let Some((place, folder)) = waiting.next()
+            {
+                let gateway = gateway.clone();
+                running.spawn(async move {
+                    let matches = films_named(&gateway, &folder.name).await;
+                    (place, folder, matches)
+                });
+            }
+            match running.join_next().await {
+                Some(done) => found.push(done.map_err(|e| Error::Internal(e.to_string()))?),
+                None => break,
+            }
         }
-        Ok(out)
+        found.sort_by_key(|(place, ..)| *place);
+        Ok(found
+            .into_iter()
+            .map(|(_, folder, matches)| {
+                let existing_title_id =
+                    matches.first().and_then(|h| h.ids.get("tmdb")).and_then(|t| links.get(t)).copied();
+                ImportCandidate { name: folder.name, path: folder.path, matches, existing_title_id }
+            })
+            .collect())
     }
 
     /// Takes in folders already on disk as films of the library. One that fails does not stop

@@ -17,6 +17,7 @@ use mediarr_core::media::library::{
     AddFromSource, ItemChange, NewItem, NewTitle, NewVersion, Title, TitleAdder, TitleChange, TitleDetail,
     VersionChange,
 };
+use mediarr_core::root_folders::UnmappedFolder;
 use mediarr_core::{Core, Error, Result};
 use mediarr_db::sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use mediarr_import::Pipeline;
@@ -29,6 +30,7 @@ use mediarr_releases::service::Releases;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::task::JoinSet;
 use utoipa::ToSchema;
 
 use crate::data::{self, SeriesType};
@@ -250,6 +252,25 @@ fn read_folder(name: &str) -> (Vec<(String, String)>, String, Option<i32>) {
     let year = FOLDER_YEAR.captures(name).and_then(|c| c.get(1)).and_then(|y| y.as_str().parse().ok());
     let term = FOLDER_YEAR.replace_all(&FOLDER_IDS.replace_all(name, ""), "").replace(['.', '_'], " ");
     (ids, term.split_whitespace().collect::<Vec<_>>().join(" "), year)
+}
+
+/// Folders looked up side by side; the providers' rate limits hold them back further.
+const LOOKUPS_AT_ONCE: usize = 8;
+
+/// The series a folder's name fits, the likeliest first.
+async fn series_named(gateway: &Gateway, folder: &str) -> Vec<Hit> {
+    let (ids, term, year) = read_folder(folder);
+    let matches = match ids.first() {
+        Some((scheme, id)) => gateway.lookup(MEDIA_TYPE, scheme, id).await.map(|(h, _)| h),
+        None => gateway
+            .search(MEDIA_TYPE, &Query { term, year, scope: Scope::Title, artist: None, limit: 10 })
+            .await
+            .map(|(h, _)| h),
+    };
+    matches.unwrap_or_else(|error| {
+        tracing::debug!(%folder, %error, "no series could be looked up for a folder");
+        Vec::new()
+    })
 }
 
 const NOT_A_SERIES: &str = "the metadata service answered with something that is not a series";
@@ -1283,16 +1304,27 @@ impl SeriesService {
 
     /// The folders of a root folder no series uses, each with the series its name fits.
     pub async fn import_candidates(&self, root_folder_id: i64) -> Result<Vec<ImportCandidate>> {
+        let folders = self.import_folders(root_folder_id).await?;
+        self.look_up_folders(folders).await
+    }
+
+    /// The folders of a root folder no series uses, not yet looked up.
+    pub async fn import_folders(&self, root_folder_id: i64) -> Result<Vec<UnmappedFolder>> {
         let root = self.core.root_folders().get(root_folder_id).await?;
         if root.media_type != MEDIA_TYPE {
             return Err(Error::invalid("that root folder is not for series"));
         }
         let listed = self.core.root_folders().list_with(Some(MEDIA_TYPE), true).await?;
-        let folders = listed
+        Ok(listed
             .into_iter()
             .find(|r| r.id == root_folder_id)
             .map(|r| r.unmapped_folders)
-            .unwrap_or_default();
+            .unwrap_or_default())
+    }
+
+    /// Asks the providers which series the names of folders fit, several folders at a time:
+    /// one after another, a large collection would keep the person waiting for many minutes.
+    pub async fn look_up_folders(&self, folders: Vec<UnmappedFolder>) -> Result<Vec<ImportCandidate>> {
         let gateway = self.gateway()?;
         let mut links: HashMap<(String, String), i64> = HashMap::new();
         for scheme in ["tvdb", "tmdb", "tvmaze"] {
@@ -1300,26 +1332,34 @@ impl SeriesService {
                 links.insert((scheme.to_string(), id), title);
             }
         }
-        let mut out = Vec::new();
-        for folder in folders {
-            let (ids, term, year) = read_folder(&folder.name);
-            let matches = match ids.first() {
-                Some((scheme, id)) => gateway.lookup(MEDIA_TYPE, scheme, id).await.map(|(h, _)| h),
-                None => gateway
-                    .search(MEDIA_TYPE, &Query { term, year, scope: Scope::Title, artist: None, limit: 10 })
-                    .await
-                    .map(|(h, _)| h),
-            };
-            let matches = matches.unwrap_or_else(|error| {
-                tracing::debug!(folder = %folder.name, %error, "no series could be looked up for a folder");
-                Vec::new()
-            });
-            let existing_title_id = matches.first().and_then(|hit| {
-                hit.ids.iter().find_map(|(scheme, id)| links.get(&(scheme.clone(), id.clone())).copied())
-            });
-            out.push(ImportCandidate { name: folder.name, path: folder.path, matches, existing_title_id });
+        let mut waiting = folders.into_iter().enumerate();
+        let mut running = JoinSet::new();
+        let mut found = Vec::new();
+        loop {
+            while running.len() < LOOKUPS_AT_ONCE
+                && let Some((place, folder)) = waiting.next()
+            {
+                let gateway = gateway.clone();
+                running.spawn(async move {
+                    let matches = series_named(&gateway, &folder.name).await;
+                    (place, folder, matches)
+                });
+            }
+            match running.join_next().await {
+                Some(done) => found.push(done.map_err(|e| Error::Internal(e.to_string()))?),
+                None => break,
+            }
         }
-        Ok(out)
+        found.sort_by_key(|(place, ..)| *place);
+        Ok(found
+            .into_iter()
+            .map(|(_, folder, matches)| {
+                let existing_title_id = matches.first().and_then(|hit| {
+                    hit.ids.iter().find_map(|(scheme, id)| links.get(&(scheme.clone(), id.clone())).copied())
+                });
+                ImportCandidate { name: folder.name, path: folder.path, matches, existing_title_id }
+            })
+            .collect())
     }
 
     /// Takes in folders already on disk as series of the library. One that fails does not stop
