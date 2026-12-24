@@ -247,7 +247,8 @@ impl Pipeline {
         let others = self.folders_of_others(version, &found).await?;
         let kept = self.check_recorded(detail, version, recorded, &found, &others, &mut result).await?;
         found.retain(|path| !path.parent().is_some_and(|folder| others.contains(folder)));
-        let (kept, identified) = self.look_again(detail, version, kept, &found, &mut result).await?;
+        let (mut kept, identified) = self.look_again(detail, version, kept, &found, &mut result).await?;
+        self.read_qualities(detail, version, &mut kept, &mut result).await?;
         self.analyze_again(&kept, &mut result).await?;
         self.record_unknown(detail, version, &kept, &found, identified, &mut result).await?;
         let now_recorded = self.core().files().of_version(version.id).await?;
@@ -541,6 +542,52 @@ impl Pipeline {
         let kept =
             kept.into_iter().filter_map(|file| changed.remove(&file.id).unwrap_or(Some(file))).collect();
         Ok((kept, out))
+    }
+
+    /// Reads the quality of files that are recorded without one, where it can be read from inside
+    /// the file. An older program did not know that of every file, such as an MP3 of a variable
+    /// bitrate, and any other copy is taken for a better one than a file of no known quality.
+    async fn read_qualities(
+        &self,
+        detail: &TitleDetail,
+        version: &Version,
+        kept: &mut [MediaFile],
+        result: &mut ScanResult,
+    ) -> Result<()> {
+        if self.group_handler(&detail.title.media_type).is_none() {
+            return Ok(());
+        }
+        let kind = self.handler(&detail.title.media_type)?.kind();
+        let mut unknown = Vec::new();
+        for file in kept.iter() {
+            let stored = serde_json::from_value::<StoredQuality>(file.quality.clone());
+            if stored.is_ok_and(|stored| stored.resolve(kind).quality.id != 0) {
+                continue;
+            }
+            let mut state = std::hash::DefaultHasher::new();
+            ("quality", file.id, &file.path, file.size).hash(&mut state);
+            if self.looked_at.lock().unwrap_or_else(|e| e.into_inner()).insert(state.finish()) {
+                unknown.push(PathBuf::from(&file.path));
+            }
+        }
+        if unknown.is_empty() {
+            return Ok(());
+        }
+        let mut matched = self.identify_existing(detail, version, &unknown).await;
+        for file in kept {
+            let Some((Some(local), found)) = matched.remove(Path::new(&file.path)) else { continue };
+            let read = [Some(local.quality), found.quality].into_iter().flatten().find(|q| q.quality.id != 0);
+            let Some(quality) = read else { continue };
+            let new = NewMediaFile {
+                quality: serde_json::to_value(quality.stored()).unwrap_or_default(),
+                quality_name: quality.quality.name.to_string(),
+                ..MediaFiles::as_new(file)
+            };
+            *file = self.core().files().update(file.id, new).await?;
+            tracing::info!(file = %file.path, quality = %file.quality_name, "the quality of a file is known now");
+            result.updated.push(file.relative_path.clone());
+        }
+        Ok(())
     }
 
     /// The root folders of the library, of every media type.
