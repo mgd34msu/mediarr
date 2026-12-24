@@ -454,7 +454,7 @@ impl Provider for Addic7ed {
             .fields(vec![
                 F::text("username", "Username"),
                 F::password("password", "Password"),
-                F::text("cookies", "Cookies, e.g., PHPSESSID=abc; wikisubtitlesuser=xyz; wikisubtitlespass=efg"),
+                F::password("cookies", "Cookies, e.g., PHPSESSID=abc; wikisubtitlesuser=xyz; wikisubtitlespass=efg"),
                 F::text("user_agent", "User-Agent, e.g., Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko)"),
                 F::switch("vip", "VIP", false),
             ])

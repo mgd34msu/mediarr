@@ -111,7 +111,7 @@ impl Provider for AvistazNetwork {
             .message("Subtitles are taken from the page of the release the file was grabbed as, so only grabs from this tracker are searched.")
             .kinds(BOTH)
             .fields(vec![
-                F::text("cookies", "Cookies, you must copy the whole value from your browser"),
+                F::password("cookies", "Cookies, you must copy the whole value from your browser"),
                 F::text("user_agent", "User-Agent, e.g., Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:95.0) Gecko/20100101 Firefox/95.0"),
             ])
             .required(&["cookies"])

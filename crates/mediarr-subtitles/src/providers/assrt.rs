@@ -234,7 +234,7 @@ impl Provider for Assrt {
             .describe("Chinese Subtitles Provider")
             .languages(&["zh", "zt", "en"])
             .kinds(BOTH)
-            .fields(vec![F::text("token", "Token")])
+            .fields(vec![F::password("token", "Token")])
             .required(&["token"])
     }
 

@@ -78,7 +78,7 @@ impl Provider for BetaSeries {
             .describe("French / English Provider for TV Shows Only")
             .languages(&["fr", "en"])
             .kinds(EPISODES)
-            .fields(vec![F::text("token", "API KEY")])
+            .fields(vec![F::password("token", "API KEY")])
             .required(&["token"])
     }
 

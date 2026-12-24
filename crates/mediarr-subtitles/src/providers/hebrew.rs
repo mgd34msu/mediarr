@@ -204,7 +204,7 @@ impl Provider for Ktuvit {
             .describe("Hebrew Subtitles Provider")
             .languages(&["he"])
             .kinds(BOTH)
-            .fields(vec![F::text("email", "Email"), F::text("hashed_password", "Hashed Password")])
+            .fields(vec![F::text("email", "Email"), F::password("hashed_password", "Hashed Password")])
             .read_posts(&[
                 "^/Services/MembershipService\\.svc/Login$",
                 "^/Services/ContentProvider\\.svc/SearchPage_search$",
