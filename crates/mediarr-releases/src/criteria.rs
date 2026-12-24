@@ -64,12 +64,14 @@ pub(crate) fn read_album(
     albums: &[&str],
 ) -> Option<ParsedAlbum> {
     let words = words(without_tags(title));
-    let artist_words = (1..=words.len().min(ARTIST_WORDS))
+    // How many words the artist takes, and the name they stand for.
+    let (artist_words, artist_name) = (1..=words.len().min(ARTIST_WORDS))
         .rev()
-        .find(|n| is_artist(&words[..*n].join(" ")))
+        .map(|n| (n, words[..n].join(" ")))
+        .find(|(_, name)| is_artist(name))
         .or_else(|| {
             let various = words.first()?.eq_ignore_ascii_case("va") && is_artist("Various Artists");
-            various.then_some(1)
+            various.then(|| (1, "Various Artists".to_string()))
         })?;
     let rest = compared(&words[artist_words..]);
     // Where an album's name can start: after the artist, or after a year that follows it.
@@ -93,7 +95,7 @@ pub(crate) fn read_album(
         .find_map(|word| year(word))
         .or_else(|| rest[..start].iter().find_map(|word| year(word)));
     Some(ParsedAlbum {
-        artist_name: words[..artist_words].join(" "),
+        artist_name,
         album_title: album.to_string(),
         release_date: release_year.map(|y| y.to_string()),
         release_year,
