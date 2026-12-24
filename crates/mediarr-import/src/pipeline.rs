@@ -2284,6 +2284,14 @@ impl Pipeline {
         };
         let number = |i: &Item| i.number.map(|n| n.to_string()).unwrap_or_default();
         let parent = |i: &Item| i.parent_id.and_then(|id| detail.items.iter().find(|p| p.id == id));
+        // Of many series only the day is known, which then counts from midnight, as upstream has it.
+        let air_moment = |i: &Item| {
+            let (moment, date) = (text(&i.data, "airDateUtc"), text(&i.data, "airDate"));
+            match date.get(..10) {
+                Some(day) if moment.is_empty() => format!("{day}T00:00:00Z"),
+                _ => moment,
+            }
+        };
         match kind {
             ReleaseKind::Movie => {
                 // It has no record yet.
@@ -2298,7 +2306,7 @@ impl Pipeline {
                 of_file("SeasonNumber", season);
                 of_file("EpisodeNumbers", joined(",", &number));
                 of_file("EpisodeAirDates", joined(",", &|i| text(&i.data, "airDate")));
-                of_file("EpisodeAirDatesUtc", joined(",", &|i| text(&i.data, "airDateUtc")));
+                of_file("EpisodeAirDatesUtc", joined(",", &air_moment));
                 of_file("EpisodeTitles", joined("|", &|i| i.name.clone()));
                 of_file("EpisodeOverviews", joined("|", &|i| text(&i.data, "overview")));
             }
