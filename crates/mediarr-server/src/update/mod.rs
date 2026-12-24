@@ -1240,16 +1240,10 @@ async fn swap(fs: &Fs, config: &Config, paths: &Paths, plan: &Plan) -> Result<Pe
     if fs.exists(&previous).await {
         fs.remove_file(&previous).await.map_err(|e| e.to_string())?;
     }
-    if let Err(error) = fs.rename(&target, &previous).await {
-        let _ = fs.remove_file(&fresh).await;
-        return Err(format!("the old program could not be set aside: {error}"));
-    }
-    if let Err(error) = fs.rename(&fresh, &target).await {
-        let _ = fs.rename(&previous, &target).await;
-        return Err(format!("the new program could not be put in place: {error}"));
-    }
-    let _ = fs.remove_dir_all(&paths.staged_dir()).await;
-    let _ = fs.remove_file(&paths.staged_file()).await;
+    // The record the old version is put back from is written before the programs are
+    // exchanged, not after: otherwise a stop or crash in the moment after the new program is
+    // in place but before the record was written would leave the new version running with no
+    // way back. If the exchange itself fails, the record is removed again.
     let pending = Pending {
         install_path: target,
         previous_path: previous,
@@ -1264,6 +1258,18 @@ async fn swap(fs: &Fs, config: &Config, paths: &Paths, plan: &Plan) -> Result<Pe
         started_at: Utc::now(),
     };
     write_json(fs, &paths.pending(), &pending).await?;
+    if let Err(error) = fs.rename(&pending.install_path, &pending.previous_path).await {
+        let _ = fs.remove_file(&fresh).await;
+        let _ = fs.remove_file(&paths.pending()).await;
+        return Err(format!("the old program could not be set aside: {error}"));
+    }
+    if let Err(error) = fs.rename(&fresh, &pending.install_path).await {
+        let _ = fs.rename(&pending.previous_path, &pending.install_path).await;
+        let _ = fs.remove_file(&paths.pending()).await;
+        return Err(format!("the new program could not be put in place: {error}"));
+    }
+    let _ = fs.remove_dir_all(&paths.staged_dir()).await;
+    let _ = fs.remove_file(&paths.staged_file()).await;
     Ok(pending)
 }
 
