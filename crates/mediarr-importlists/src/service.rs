@@ -621,7 +621,7 @@ impl ImportLists {
                     message: format!("Unable to connect to import list: {error}. Check the log surrounding this error for details."),
                     warning: false,
                 });
-                if let Some(id) = id {
+                if let Some(id) = id.filter(|_| !matches!(error, Error::SafeMode(_))) {
                     self.inner
                         .store
                         .record_failure(id, &error.to_string(), retry_of(&error), self.inner.started_at)

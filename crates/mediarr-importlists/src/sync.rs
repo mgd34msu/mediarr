@@ -59,6 +59,8 @@ pub struct SyncReport {
     pub read: u64,
     pub failed: u64,
     pub skipped: u64,
+    /// The lists that could not be read because safe mode is on.
+    pub refused: Vec<String>,
     pub added: u64,
     pub unmonitored: u64,
     /// Titles given the list sync tag.
@@ -77,6 +79,9 @@ impl SyncReport {
         for reason in &self.not_cleaned {
             said.push_str("; ");
             said.push_str(reason);
+        }
+        if !self.refused.is_empty() {
+            said.push_str(&format!("; not read because safe mode is on: {}", a_few(&self.refused)));
         }
         said
     }
@@ -444,6 +449,12 @@ impl ImportLists {
                         report.skipped += 1;
                         unread.insert(id);
                     }
+                }
+                // That says nothing about how the service is doing.
+                Err(error @ Error::SafeMode(_)) => {
+                    tracing::info!(list = %list.row.name, %error, "the import list was not read");
+                    report.refused.push(list.row.name.clone());
+                    unread.insert(list.row.id);
                 }
                 Err(error) => {
                     tracing::warn!(list = %list.row.name, %error, "the import list could not be read");
