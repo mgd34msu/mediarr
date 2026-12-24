@@ -1073,12 +1073,11 @@ impl Cardigann {
         if is_torrent(response) {
             return false;
         }
-        if response.redirected() && !response.request_url.as_str().eq(response.url.as_str()) {
-            return true;
-        }
         if response.is_error() {
             return true;
         }
+        // Where the definition says how a page of a logged in user looks, that decides, and
+        // not the way to the page: some sites redirect a search while the session is good.
         if let Some(test) = login.test.as_ref().and_then(|t| t.selector.as_deref()) {
             let html = response.content_type().is_none_or(|ct| ct.contains("text/html"));
             if html {
@@ -1088,7 +1087,9 @@ impl Cardigann {
                     .unwrap_or(true);
             }
         }
-        false
+        // Without such a page a redirect is taken for the way to the login page, unless the
+        // definition's searches expect to be redirected.
+        response.redirected() && !self.def.search.paths.iter().any(|p| p.follow_redirect)
     }
 
     fn check_for_error(
