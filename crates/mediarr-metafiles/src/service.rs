@@ -965,7 +965,9 @@ impl MetadataFiles {
     }
 
     /// Takes away the files of media files that were removed: a metadata file named after a
-    /// media file has no use without it. Returns the versions they were of.
+    /// media file has no use without it. One without a hash was found there and is somebody's
+    /// own: it stays on the disk and is only forgotten, so that a scan can tie it to the media
+    /// file it is of by then. Returns the versions they were of.
     async fn remove_orphans(&self) -> Result<BTreeSet<i64>> {
         use mediarr_core::entity::extra_file;
         let inner = &self.inner;
@@ -1002,7 +1004,8 @@ impl MetadataFiles {
                     continue;
                 }
                 let path = Path::new(&extra.path);
-                if inner.fs.exists(path).await
+                if extra.hash.is_some()
+                    && inner.fs.exists(path).await
                     && let Err(error) = inner.fs.remove_file(path).await
                 {
                     tracing::warn!(%error, path = %extra.path, "a metadata file of a removed media file could not be removed");
