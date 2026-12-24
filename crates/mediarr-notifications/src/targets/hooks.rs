@@ -54,6 +54,12 @@ async fn held(ctx: &Ctx, announcement: &Announcement) -> Option<TitleDetail> {
     (detail.title.foreign_id == title.foreign_id).then_some(detail)
 }
 
+/// What the library keeps of a title beyond what the announcement says; of one that was just
+/// removed, what it kept.
+fn data_of<'a>(title: &'a TitleInfo, detail: Option<&'a TitleDetail>) -> &'a Value {
+    detail.map_or(&title.data, |detail| &detail.title.data)
+}
+
 fn text_of(data: &Value, key: &str) -> String {
     data.get(key).and_then(Value::as_str).unwrap_or_default().to_string()
 }
@@ -98,7 +104,12 @@ fn albums_of(usage: &NotificationUse, detail: Option<&TitleDetail>, items: &[Ite
                 id: info.id,
                 title: info.name.clone(),
                 date: info.date.clone().unwrap_or_default(),
-                ..Album::default()
+                mbid: Some(text_of(&info.data, "mbId"))
+                    .filter(|id| !id.is_empty())
+                    .or_else(|| info.foreign_id.clone())
+                    .unwrap_or_default(),
+                release_mbid: String::new(),
+                data: info.data.clone(),
             },
             None => continue,
         };
@@ -329,13 +340,12 @@ fn environment(ctx: &Ctx, announcement: &Announcement, detail: Option<&TitleDeta
     let usages = ctx.usages(media_type_of(announcement));
     let usage = &usages[0];
     let mut env = variables(ctx, announcement, &usages);
-    if let Some(data) = detail.map(|d| &d.title.data).filter(|_| usage.by_album()) {
-        env.title_var("Type", &text_of(data, "artistType"));
+    if let Some(title) = announcement.title().filter(|_| usage.by_album()) {
+        env.title_var("Type", &text_of(data_of(title, detail), "artistType"));
     }
     match &announcement.body {
-        Body::Grab { items, release, .. } if usage.by_album() => {
+        Body::Grab { items, .. } if usage.by_album() => {
             env.albums(&albums_of(usage, detail, items), true);
-            env.put("Release_IndexerFlags", &release.indexer_flags.join(", "));
         }
         Body::ImportFailure { items, .. } if usage.by_album() => {
             env.albums(&albums_of(usage, detail, items), true);
@@ -827,20 +837,17 @@ fn title_object(title: &TitleInfo, usage: &NotificationUse, detail: Option<&Titl
     let folder = if usage.items.is_some() { "path" } else { "folderPath" };
     object.insert(folder.into(), title.path.clone().unwrap_or_default().into());
     insert_ids(&mut object, title);
-    let data = detail.map(|d| &d.title.data);
+    let data = data_of(title, detail);
     if usage.by_album() {
         object.insert("name".into(), title.name.clone().into());
         let mbid = title.links.get("musicbrainz").cloned().unwrap_or_default();
         object.insert("mbId".into(), mbid.into());
-        if let Some(data) = data {
-            object.insert("type".into(), text_of(data, "artistType").into());
-            object.insert("disambiguation".into(), text_of(data, "disambiguation").into());
-        }
-    } else if usage.items.is_some()
-        && let Some(data) = data
-    {
+        object.insert("type".into(), text_of(data, "artistType").into());
+        object.insert("disambiguation".into(), text_of(data, "disambiguation").into());
+    } else if usage.items.is_some() {
         object.insert("titleSlug".into(), text_of(data, "titleSlug").into());
         object.insert("type".into(), text_of(data, "seriesType").into());
+        object.insert("originalCountry".into(), text_of(data, "originalCountry").into());
     }
     object.insert("overview".into(), title.overview.clone().unwrap_or_default().into());
     object.insert("genres".into(), title.genres.clone().into());
