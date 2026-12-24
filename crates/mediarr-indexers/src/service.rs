@@ -2027,6 +2027,11 @@ impl Indexers {
         let outcome = test_indexer(built.as_ref(), &mut session).await;
         if saved.is_some() {
             self.keep_session(&row, &session, &outcome).await?;
+            // The site may have renewed the session for this test, and take the earlier one no
+            // more: the next request starts from what was just stored.
+            if let Ok(mut live) = self.live.lock() {
+                live.remove(&row.id);
+            }
         }
         Ok(outcome)
     }
