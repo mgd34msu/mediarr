@@ -323,6 +323,17 @@ fn discord_fields(
 }
 
 impl Discord {
+    /// Where messages go: the webhook, in the thread that is set.
+    fn address(&self) -> String {
+        let mut url = self.0.text("webHookUrl");
+        let thread = self.0.text("threadId");
+        if !thread.is_empty() {
+            url.push(if url.contains('?') { '&' } else { '?' });
+            url.push_str(&format!("thread_id={}", url_encoded(&thread)));
+        }
+        url
+    }
+
     async fn post(&self, ctx: &Ctx, embed: Value) -> Result<()> {
         let c = &self.0;
         let mut payload = json!({ "embeds": [embed] });
@@ -332,7 +343,7 @@ impl Discord {
         if !c.text("avatar").is_empty() {
             payload["avatar_url"] = c.text("avatar").into();
         }
-        let request = built(Request::post(c.str("webHookUrl")))?.json(&payload).map_err(Error::from)?;
+        let request = built(Request::post(&self.address()))?.json(&payload).map_err(Error::from)?;
         net::send(ctx, "Discord", request).await.map(drop)
     }
 
@@ -360,12 +371,7 @@ impl Target for Discord {
     async fn send(&self, ctx: &Ctx, announcement: &Announcement) -> Result<()> {
         if let mediarr_core::announce::Body::Request { notice } = &announcement.body {
             let payload = crate::request::discord_payload(ctx, &self.0, notice);
-            let mut url = self.0.text("webHookUrl");
-            if !self.0.text("threadId").is_empty() {
-                url.push(if url.contains('?') { '&' } else { '?' });
-                url.push_str(&format!("thread_id={}", self.0.text("threadId")));
-            }
-            let request = built(Request::post(&url))?.json(&payload).map_err(Error::from)?;
+            let request = built(Request::post(&self.address()))?.json(&payload).map_err(Error::from)?;
             return net::send(ctx, "Discord", request).await.map(drop);
         }
         let usage = ctx.usage_of(announcement);
