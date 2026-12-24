@@ -22,7 +22,7 @@ use mediarr_music::stats::ArtistStatistics;
 use mediarr_music::tags::FileTags;
 
 use super::library::{
-    Bulk, ImportFoldersQuery, LargeBody, StatisticsQuery, statistics_ids, titles_named, titles_to_change,
+    Bulk, ImportFoldersQuery, LargeBody, StatisticsQuery, statistics_of, titles_named, titles_to_change,
 };
 use super::{ApiError, ApiResult, Body, Path, Query, answers};
 
@@ -118,16 +118,7 @@ pub async fn all_statistics(
     Query(query): Query<StatisticsQuery>,
 ) -> ApiResult<Vec<ArtistStatistics>> {
     artists(&core)?;
-    let mut out = Vec::new();
-    for id in statistics_ids(&core, mediarr_music::MEDIA_TYPE, &query).await? {
-        match mediarr_music::stats::of(&core, id).await {
-            Ok(figures) => out.extend(figures),
-            // Removed since the ids were read.
-            Err(mediarr_core::Error::NotFound(_)) => {}
-            Err(error) => return Err(error.into()),
-        }
-    }
-    Ok(Json(out))
+    Ok(Json(statistics_of(&core, mediarr_music::MEDIA_TYPE, &query, mediarr_music::stats::of_title).await?))
 }
 
 #[derive(Debug, serde::Deserialize, utoipa::ToSchema)]

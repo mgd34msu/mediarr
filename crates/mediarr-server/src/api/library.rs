@@ -8,6 +8,7 @@ use axum::Json;
 use axum::extract::{DefaultBodyLimit, FromRequest, Request, State};
 use axum::http::StatusCode;
 use mediarr_core::Core;
+use mediarr_core::files::MediaFile;
 use mediarr_core::media::library::{
     ListQuery, NewItem, NewTitle, NewVersion, Page, Title, TitleDetail, Version, VersionChange,
 };
@@ -277,7 +278,7 @@ impl Default for StatisticsQuery {
 }
 
 /// The ids of the titles whose figures the query asks for, in order.
-pub(crate) async fn statistics_ids(
+async fn statistics_ids(
     core: &Core,
     media_type: &str,
     query: &StatisticsQuery,
@@ -289,6 +290,38 @@ pub(crate) async fn statistics_ids(
     let paging = Paging::new(query.page, query.page_size)?;
     let skipped = usize::try_from(paging.offset()).unwrap_or(usize::MAX);
     Ok(ids.into_iter().skip(skipped).take(paging.page_size() as usize).collect())
+}
+
+/// The figures of the titles the query asks for, of a few of them at a time: reading each on its
+/// own takes a dozen questions to the database for every one.
+pub(crate) async fn statistics_of<T: Send + 'static>(
+    core: &Core,
+    media_type: &str,
+    query: &StatisticsQuery,
+    figures: fn(&TitleDetail, &[MediaFile]) -> Vec<T>,
+) -> Result<Vec<T>, ApiError> {
+    const AT_ONCE: usize = 50;
+    let mut out = Vec::new();
+    for ids in statistics_ids(core, media_type, query).await?.chunks(AT_ONCE) {
+        // One that was removed since its id was read is not among the titles.
+        let titles = core.library().details(ids).await?;
+        let mut files = core.files().of_titles(ids).await?;
+        // Long series have thousands of episodes to go through.
+        let some = tokio::task::spawn_blocking(move || {
+            titles
+                .iter()
+                .flat_map(|title| {
+                    let mut files = files.remove(&title.title.id).unwrap_or_default();
+                    files.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+                    figures(title, &files)
+                })
+                .collect::<Vec<T>>()
+        });
+        out.extend(
+            some.await.map_err(|error| ApiError::internal(format!("the figures of titles: {error}")))?,
+        );
+    }
+    Ok(out)
 }
 
 /// How many titles each media type has.
