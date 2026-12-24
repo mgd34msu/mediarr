@@ -937,7 +937,9 @@ function Sync({ draft, edit }: { draft: SubtitleSettings; edit: Edit }) {
         )}
       </Group>
       <Group title={t("Quality checks")} help={t("A sync that does not pass these is not kept.")}>
-        <NumberField label={t("Lowest score")} step={0.01} value={sync.qualityMinScore} onChange={(v) => edit((d) => void (d.sync.qualityMinScore = v))} />
+        {/* alass and lapse tell no score. */}
+        {sync.engine === "builtin" ? <NumberField label={t("Lowest score")} help={t("From -1 to 1: how well the lines lie over the speech. 0 keeps every clear match.")} step={0.01} value={sync.qualityMinScore} onChange={(v) => edit((d) => void (d.sync.qualityMinScore = v))} /> : null}
+        {sync.engine === "ffsubsync" ? <NumberField label={t("Lowest score")} help={t("In ffsubsync's own scale, which has no upper end. Below 0, more of the subtitle is out of time than in time.")} value={sync.qualityMinScore} onChange={(v) => edit((d) => void (d.sync.qualityMinScore = v))} /> : null}
         <NumberField label={t("Largest offset kept (seconds)")} value={sync.qualityMaxOffsetSeconds} onChange={(v) => edit((d) => void (d.sync.qualityMaxOffsetSeconds = v))} />
         <NumberField label={t("Largest frame-rate change")} step={0.001} value={sync.qualityMaxFramerateDeviation} onChange={(v) => edit((d) => void (d.sync.qualityMaxFramerateDeviation = v))} />
       </Group>

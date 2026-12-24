@@ -4,6 +4,7 @@
 //! lapse (a program, or a lapse service) can do the work instead.
 
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use mediarr_fs::{Fs, Program};
@@ -185,6 +186,62 @@ fn ratios(fix_framerate: bool) -> Vec<f64> {
     out
 }
 
+/// What the quality settings have against an alignment. `score` is in the aligner's own scale;
+/// one that tells none is not judged by it.
+fn problems_of(settings: &SyncSettings, offset_ms: i64, ratio: f64, score: Option<f64>) -> Vec<String> {
+    let mut problems = Vec::new();
+    if let Some(score) = score.filter(|s| *s < settings.quality_min_score) {
+        problems.push(format!("the alignment scored {score:.2}, under {:.2}", settings.quality_min_score));
+    }
+    if offset_ms.abs() > i64::from(settings.quality_max_offset_seconds) * 1000 {
+        problems.push(format!(
+            "the shift of {:.2} s is more than {} s",
+            offset_ms as f64 / 1000.0,
+            settings.quality_max_offset_seconds
+        ));
+    }
+    if (ratio - 1.0).abs() > settings.quality_max_framerate_deviation {
+        problems.push(format!(
+            "the frame-rate ratio {ratio:.3} is off by more than {}",
+            settings.quality_max_framerate_deviation
+        ));
+    }
+    problems
+}
+
+/// The outcome of an alignment with what speaks against it; `message` is what the aligner says
+/// of a kept one.
+fn outcome(
+    offset_ms: i64,
+    ratio: f64,
+    score: f64,
+    problems: &[String],
+    message: Option<String>,
+    synced: SubDoc,
+) -> Outcome {
+    let accepted = problems.is_empty();
+    Outcome {
+        offset_ms,
+        ratio,
+        score,
+        accepted,
+        message: if accepted {
+            message.unwrap_or_else(|| {
+                format!(
+                    "synchronization ended with an offset of {} seconds and a framerate scale factor of {ratio:.2}",
+                    offset_ms as f64 / 1000.0
+                )
+            })
+        } else {
+            format!(
+                "synchronization was rejected, original subtitles left untouched: {}",
+                problems.join("; ")
+            )
+        },
+        doc: accepted.then_some(synced),
+    }
+}
+
 /// Aligns a subtitle to a reference activity signal.
 pub fn align(doc: &SubDoc, reference: &[f32], settings: &SyncSettings) -> Outcome {
     let lines = intervals(doc);
@@ -252,44 +309,10 @@ pub fn align(doc: &SubDoc, reference: &[f32], settings: &SyncSettings) -> Outcom
     if peak < MIN_PEAK || normalized < MIN_SCORE {
         problems.push("no shift fits clearly better than the others".to_string());
     }
-    if normalized < settings.quality_min_score {
-        problems
-            .push(format!("the alignment scored {normalized:.2}, under {:.2}", settings.quality_min_score));
-    }
-    if offset_ms.abs() > i64::from(settings.quality_max_offset_seconds) * 1000 {
-        problems.push(format!(
-            "the shift of {:.2} s is more than {} s",
-            offset_ms as f64 / 1000.0,
-            settings.quality_max_offset_seconds
-        ));
-    }
-    if (ratio - 1.0).abs() > settings.quality_max_framerate_deviation {
-        problems.push(format!(
-            "the frame-rate ratio {ratio:.3} is off by more than {}",
-            settings.quality_max_framerate_deviation
-        ));
-    }
-    let accepted = problems.is_empty();
+    problems.extend(problems_of(settings, offset_ms, ratio, Some(normalized)));
     let mut synced = doc.clone();
     synced.transform(|t| (t as f64 * ratio).round() as i64 + offset_ms);
-    Outcome {
-        offset_ms,
-        ratio,
-        score: normalized,
-        accepted,
-        message: if accepted {
-            format!(
-                "synchronization ended with an offset of {} seconds and a framerate scale factor of {ratio:.2}",
-                offset_ms as f64 / 1000.0
-            )
-        } else {
-            format!(
-                "synchronization was rejected, original subtitles left untouched: {}",
-                problems.join("; ")
-            )
-        },
-        doc: accepted.then_some(synced),
-    }
+    outcome(offset_ms, ratio, normalized, &problems, None, synced)
 }
 
 /// Everything a sync needs.
@@ -369,7 +392,12 @@ fn span(doc: &SubDoc) -> Option<(i64, i64)> {
 
 /// Reads what an external program wrote, and works out the shift and ratio it applied from
 /// the first and last lines.
-async fn read_result(job: &Job<'_>, out: &Path, message: Option<String>) -> Result<Outcome, String> {
+async fn read_result(
+    job: &Job<'_>,
+    out: &Path,
+    score: Option<f64>,
+    message: Option<String>,
+) -> Result<Outcome, String> {
     let bytes = job.fs.read(out).await.map_err(|e| format!("the synced subtitle was not written: {e}"))?;
     let _ = job.fs.remove_file(out).await;
     let (text, _) = crate::format::encoding::decode(&bytes, None);
@@ -387,27 +415,18 @@ async fn read_result(job: &Job<'_>, out: &Path, message: Option<String>) -> Resu
         (Some((first_a, _)), Some((first_b, _))) => (1.0, first_b - first_a),
         _ => (1.0, 0),
     };
-    let s = job.settings;
-    let accepted = offset_ms.abs() <= i64::from(s.quality_max_offset_seconds) * 1000
-        && (ratio - 1.0).abs() <= s.quality_max_framerate_deviation;
-    Ok(Outcome {
-        offset_ms,
-        ratio,
-        score: 1.0,
-        accepted,
-        message: match (accepted, message) {
-            (true, Some(m)) => m,
-            (true, None) => format!(
-                "synchronization ended with an offset of {} seconds and a framerate scale factor of {ratio:.2}",
-                offset_ms as f64 / 1000.0
-            ),
-            (false, _) => format!(
-                "synchronization was rejected, original subtitles left untouched: a shift of {:.2} s and a ratio of {ratio:.3}",
-                offset_ms as f64 / 1000.0
-            ),
-        },
-        doc: accepted.then_some(synced),
-    })
+    let problems = problems_of(job.settings, offset_ms, ratio, score);
+    Ok(outcome(offset_ms, ratio, score.unwrap_or(1.0), &problems, message, synced))
+}
+
+/// The score ffsubsync prints of the alignment it chose: the frames that fit less those that do
+/// not. It writes its result also when more is against it than for it, and does not say so in
+/// its exit code.
+fn ffsubsync_score(printed: &str) -> Option<f64> {
+    static SCORE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"\bscore: (-?\d+(?:\.\d+)?)").unwrap_or_else(|e| panic!("{e}"))
+    });
+    SCORE.captures(printed)?.get(1)?.as_str().parse().ok()
 }
 
 fn scratch_file(job: &Job<'_>, ext: &str) -> PathBuf {
@@ -460,7 +479,12 @@ async fn ffsubsync(job: &Job<'_>) -> Result<Outcome, String> {
     if !output.success() {
         return Err(format!("ffsubsync failed: {}", output.stderr_text().lines().last().unwrap_or_default()));
     }
-    read_result(job, &out, None).await
+    if job.settings.debug && !job.fs.exists(&out).await {
+        return Err("ffsubsync put the synced subtitle into its test archive beside the video; turn off \
+                    \"Keep the aligner's working files\" to have it used"
+            .into());
+    }
+    read_result(job, &out, ffsubsync_score(&output.stderr_text()), None).await
 }
 
 async fn alass(job: &Job<'_>) -> Result<Outcome, String> {
@@ -496,7 +520,7 @@ async fn alass(job: &Job<'_>) -> Result<Outcome, String> {
     if !output.success() {
         return Err(format!("alass failed: {}", output.stderr_text().lines().last().unwrap_or_default()));
     }
-    read_result(job, &out, None).await
+    read_result(job, &out, None, None).await
 }
 
 /// What an aligner printed, kept in the log when the sync settings ask for it.
@@ -623,14 +647,10 @@ async fn lapse(job: &Job<'_>) -> Result<Outcome, String> {
             let (text, _) = crate::format::encoding::decode(&bytes, None);
             let doc =
                 SubDoc::parse(&text, Some(job.doc.fps)).ok_or("the synced subtitle could not be read")?;
-            return Ok(Outcome {
-                offset_ms: done["offset_ms"].as_f64().unwrap_or(0.0) as i64,
-                ratio: done["ratio"].as_f64().unwrap_or(1.0),
-                score: 1.0,
-                accepted: true,
-                message: lapse_message(done).unwrap_or_else(|| "synchronized".into()),
-                doc: Some(doc),
-            });
+            let offset_ms = done["offset_ms"].as_f64().unwrap_or(0.0) as i64;
+            let ratio = done["ratio"].as_f64().unwrap_or(1.0);
+            let problems = problems_of(job.settings, offset_ms, ratio, None);
+            return Ok(outcome(offset_ms, ratio, 1.0, &problems, lapse_message(done), doc));
         }
         return Err("the connection to lapse closed before it sent a result".into());
     }
@@ -676,7 +696,7 @@ async fn lapse(job: &Job<'_>) -> Result<Outcome, String> {
         let _ = job.fs.remove_file(&out).await;
         return Ok(rejected(&result));
     }
-    read_result(job, &out, lapse_message(&result)).await
+    read_result(job, &out, None, lapse_message(&result)).await
 }
 
 fn rejected(result: &Value) -> Outcome {
