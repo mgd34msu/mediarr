@@ -135,6 +135,18 @@ pub(super) fn details_of(key: &str) -> Option<(&'static str, String)> {
     (asked.key() == key).then_some((kind, id))
 }
 
+/// The series a question for one of its seasons is about, when it is one.
+pub(super) fn season_of(key: &str) -> Option<(&'static str, String)> {
+    let url = Url::parse(key).ok()?;
+    let mut parts = url.path().strip_prefix("/3/tv/")?.split('/');
+    let id = parts.next()?.to_string();
+    if parts.next()? != "season" {
+        return None;
+    }
+    let number = parts.next()?.parse().ok()?;
+    (season_ask(&id, number).ok()?.key() == key).then_some((TV, id))
+}
+
 /// Whether a copy can hold an answer to the question at all: a title's details, seasons and
 /// identifiers elsewhere, and what the index answers. Lists, collections, people and the
 /// pages to browse are not copied.
@@ -244,7 +256,10 @@ pub(super) async fn keep(store: &Store, key: &str, body: &str) -> Result<()> {
     if let Some((kind, _)) = details_of(key) {
         watch_changes(store, kind).await?;
         store.put_doc(key, body).await?;
-        if let Some(item) = serde_json::from_str::<Value>(body).ok().and_then(|d| item_of(kind, &d)) {
+        if let Some(mut item) = serde_json::from_str::<Value>(body).ok().and_then(|d| item_of(kind, &d)) {
+            // The details are all there is of a movie. A series is whole with its seasons,
+            // which the update reads; one that is whole already stays so.
+            item.complete = kind == MOVIE;
             store.put_item(&item).await?;
         }
         return Ok(());

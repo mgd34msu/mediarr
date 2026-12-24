@@ -122,7 +122,8 @@ pub(super) async fn keep(store: &Store, key: &str, body: &str) -> Result<()> {
     }
     if key == show_ask(&id)?.key() {
         store.put_doc(key, body).await?;
-        if let Some(item) = serde_json::from_str::<Value>(body).ok().and_then(|s| item_of(&s, true)) {
+        // Its episodes are not in the copy with it; the update reads both.
+        if let Some(item) = serde_json::from_str::<Value>(body).ok().and_then(|s| item_of(&s, false)) {
             store.put_item(&item).await?;
         }
     } else if key == episodes_ask(&id)?.key() {

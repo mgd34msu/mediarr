@@ -435,6 +435,12 @@ impl Copies {
     /// Whether a question is about a title that the index of the copy lists and that has not
     /// been read in full yet. The source has such a title.
     async fn unread(&self, store: &Store, provider: &str, key: &str) -> Result<bool> {
+        // The seasons of a series that was looked up on its own are read with the next update.
+        if provider == "tmdb"
+            && let Some((kind, id)) = tmdb::season_of(key)
+        {
+            return Ok(store.item(kind, &id).await?.is_some_and(|(_, whole)| !whole));
+        }
         let title = match provider {
             "tmdb" => tmdb::details_of(key),
             "tvmaze" => tvmaze::show_of(key),
