@@ -40,6 +40,7 @@ import { SelectField, Switch, TextField } from "@/ui/form";
 import { Pagination } from "@/ui/Pagination";
 import { t } from "@/lib/i18n";
 import { ChoiceList, type Option } from "./ChoiceList";
+import { keepEnter } from "./inputs";
 
 const OUTCOME_TONE: Record<MaintenanceOutcome, Tone> = {
   wouldAct: "accent",
@@ -113,7 +114,7 @@ function TitleExclusions({ mediaTypes, ids, onChange }: { mediaTypes: Option[]; 
             </option>
           ))}
         </SelectField>
-        <TextField label={t("Find a title to exclude")} value={search} onChange={(event) => setSearch(event.target.value)} autoComplete="off" />
+        <TextField label={t("Find a title to exclude")} value={search} onChange={(event) => setSearch(event.target.value)} onKeyDown={keepEnter} autoComplete="off" />
       </div>
       {found.data && search.trim().length >= 2 ? (
         <ul className="flex flex-col gap-1">

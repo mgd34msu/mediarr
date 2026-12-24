@@ -6,6 +6,7 @@ import { apiGet, apiPost, apiPut } from "@/lib/api";
 import type { DecisionSettings, MediaReleaseKind, NamingColonReplacement, NamingConfig, NamingExamples, NamingMultiEpisodeStyle, NamingSummary, NamingToken, ReleaseMediaType } from "@/lib/api-types";
 import { settingsQuery } from "@/lib/queries";
 import { FileManagement } from "./FileManagement";
+import { keepEnter } from "./inputs";
 import { useAction } from "@/lib/useAction";
 import { Button } from "@/ui/Button";
 import { cn } from "@/ui/cn";
@@ -134,7 +135,7 @@ function TokenPicker({ tokens, open, onPick, onClose, format }: { tokens: Naming
   return (
     <Dialog open={open} title={t("Tokens for the {format}", { format: format.toLowerCase() })} onClose={onClose} footer={<Button onClick={onClose}>{t("Close")}</Button>}>
       <div className="flex flex-col gap-4">
-        <TextField label={t("Find a token")} value={filter} onChange={(event) => setFilter(event.target.value)} autoComplete="off" />
+        <TextField label={t("Find a token")} value={filter} onChange={(event) => setFilter(event.target.value)} onKeyDown={keepEnter} autoComplete="off" />
         {groups.length === 0 ? <p className="text-sm text-ink-muted">{t("No token matches.")}</p> : null}
         {groups.map(([group, list]) => (
           <section key={group} aria-label={group}>

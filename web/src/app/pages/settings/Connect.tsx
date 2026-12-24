@@ -11,7 +11,7 @@ import { Badge, EmptyState } from "@/ui/feedback";
 import { SelectField, Switch, TextAreaField, TextField } from "@/ui/form";
 import { NOTIFICATION_LABEL } from "@/lib/requests";
 import { t } from "@/lib/i18n";
-import { selectMask } from "./inputs";
+import { keepEnter, selectMask } from "./inputs";
 
 const REFRESH = ["notification", "health"];
 const card = "rounded-xl border border-line bg-surface";
@@ -94,7 +94,7 @@ function AppriseServices() {
     <details className="rounded-lg border border-line p-3">
       <summary className="cursor-pointer text-sm font-medium">{t("Services and their URL schemes ({count})", { count: services.data?.length ?? 0 })}</summary>
       <div className="mt-3 flex flex-col gap-3">
-        <TextField label={t("Find a service")} value={filter} onChange={(event) => setFilter(event.target.value)} autoComplete="off" />
+        <TextField label={t("Find a service")} value={filter} onChange={(event) => setFilter(event.target.value)} onKeyDown={keepEnter} autoComplete="off" />
         <ul className="flex max-h-96 flex-col gap-3 overflow-y-auto">
           {shown.map((service) => (
             <li key={`${service.id}-${service.name}`} className="text-sm">
@@ -313,7 +313,16 @@ function SignIn({ field, kind, current, id, apply }: { field: NotificationField;
           {pending.needsCode ? (
             <div className="flex items-end gap-2">
               <div className="flex-1">
-                <TextField label={t("Code")} value={pin} onChange={(event) => setPin(event.target.value)} autoComplete="off" />
+                <TextField
+                  label={t("Code")}
+                  value={pin}
+                  onChange={(event) => setPin(event.target.value)}
+                  onKeyDown={(event) => {
+                    keepEnter(event);
+                    if (event.key === "Enter" && pin.trim() !== "" && !busy) void finish();
+                  }}
+                  autoComplete="off"
+                />
               </div>
               <Button variant="primary" busy={busy} disabled={pin.trim() === ""} onClick={() => void finish()}>
                 {t("Finish")}

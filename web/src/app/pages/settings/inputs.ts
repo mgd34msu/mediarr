@@ -1,7 +1,12 @@
 // What the text boxes of the settings forms share.
 
-import type { SyntheticEvent } from "react";
+import type { KeyboardEvent, SyntheticEvent } from "react";
 import { SECRET_MASK } from "@/lib/indexers";
+
+/** Enter in a box that searches inside a form belongs to the search: it does not send the form around it. */
+export function keepEnter(event: KeyboardEvent<HTMLInputElement>): void {
+  if (event.key === "Enter") event.preventDefault();
+}
 
 /**
  * The mask of a saved secret stands for all of it, so it is only ever selected as a whole:
