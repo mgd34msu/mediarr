@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use mediarr_core::media_info::MediaInfo;
 use mediarr_releases::ReleaseKind;
-use mediarr_releases::custom_formats::{CustomFormat, FormatInput, matching};
+use mediarr_releases::custom_formats::{CustomFormat, FileFormats, KnownFile};
 use mediarr_releases::language::Language;
 use mediarr_releases::parser::{self, model::ParsedRelease};
 use mediarr_releases::quality::{self, DetectionSource, QualityModel, QualitySource};
@@ -355,7 +355,8 @@ impl LocalFile {
             });
     }
 
-    /// The custom formats the file matches and their score in the profile.
+    /// The custom formats the file matches and their score in the profile. Once the file is
+    /// recorded, [`FileFormats::of`] gives the same formats for it.
     pub fn score(
         &mut self,
         kind: ReleaseKind,
@@ -364,16 +365,21 @@ impl LocalFile {
         original_language: Option<Language>,
         year: Option<i32>,
     ) {
-        let mut parsed = self.best_info().clone();
-        parsed.quality = self.quality;
-        parsed.release_group = self.release_group.clone();
-        if let Some(movie) = parsed.movie.as_mut() {
-            movie.edition = self.edition.clone();
-        }
-        let input =
-            FormatInput::from_release(&parsed, self.size, 0, &self.languages, original_language, year)
-                .with_filename(self.file_name());
-        let found = matching(formats, &input, kind);
+        let path = self.path.to_string_lossy();
+        let known = KnownFile {
+            scene_name: self.scene_name.as_deref(),
+            original_path: None,
+            path: &path,
+            quality: self.quality.quality,
+            languages: &self.languages,
+            release_group: self.release_group.as_deref(),
+            edition: self.edition.as_deref(),
+            size: self.size,
+            indexer_flags: self.grab.as_ref().map_or(&[], |g| g.indexer_flags.as_slice()),
+            release_type: None,
+        };
+        let ready = FileFormats::new(kind, formats.iter().cloned());
+        let found = ready.matching(&known, original_language, year);
         self.custom_formats = found.iter().map(|f| f.id).collect();
         self.custom_format_names = found.iter().map(|f| f.name.clone()).collect();
         self.custom_format_score = profile.map(|p| p.format_score(&self.custom_formats)).unwrap_or(0);
