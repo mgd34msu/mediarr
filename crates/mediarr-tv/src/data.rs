@@ -12,6 +12,7 @@ use mediarr_db::sea_orm::sea_query::Expr;
 use mediarr_db::sea_orm::sea_query::extension::{postgres, sqlite};
 use mediarr_db::sea_orm::{ColumnTrait, DbBackend, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 use mediarr_metadata::model::{CreditKind, Episode, Freshness, ImageKind, Outcome, Season, Series};
+use mediarr_releases::language::Language;
 use mediarr_releases::naming::{NamingEpisode, NamingTitle, SeriesType as NamingSeriesType};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -169,7 +170,12 @@ pub fn certification_of(series: &Series) -> Option<String> {
 
 /// The language name the library keeps for an ISO 639 code.
 pub fn language_name(code: &str) -> Option<String> {
-    mediarr_import::local::language_of_code(code).map(|l| l.name().to_string())
+    let language = match code.to_ascii_lowercase().as_str() {
+        // TheTVDB's codes for Cantonese and for the Chinese of Taiwan.
+        "yue" | "zhtw" => Some(Language::CHINESE),
+        code => Language::by_code(code),
+    };
+    language.map(|l| l.name().to_string())
 }
 
 /// The language a series was made in, by its code. A language the library does not know counts as
