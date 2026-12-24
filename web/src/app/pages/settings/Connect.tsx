@@ -559,9 +559,14 @@ function NotificationForm({ kind, notification, tags, onClose }: { kind: Notific
 
   const supported = new Set<string>(kind.supports);
   const set = (key: TriggerKey, on: boolean) => setTriggers((now) => ({ ...now, [key]: on }));
+  // Shows what is wrong: what is wrong with an advanced setting is only seen with them shown.
+  const showErrors = () => {
+    setTried(true);
+    if (kind.fields.some((field) => field.advanced && errors[field.key])) setAdvanced(true);
+  };
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    setTried(true);
+    showErrors();
     if (valid) save.mutate(undefined);
   };
   const apply: Applied = (values) => {
@@ -589,9 +594,8 @@ function NotificationForm({ kind, notification, tags, onClose }: { kind: Notific
           <Button
             icon="play"
             busy={testing.isPending}
-            disabled={!valid}
             onClick={() => {
-              setTried(true);
+              showErrors();
               setTest(null);
               if (valid) testing.mutate(undefined);
             }}

@@ -249,9 +249,17 @@ function ClientForm({ kind, client, tags, onClose }: { kind: DownloadClientKind;
   });
   const hasCategories = kind.fields.some(isCategory);
 
+  // Shows what is wrong: what is wrong with an advanced setting, the client priority among
+  // them, is only seen with them shown.
+  const showErrors = () => {
+    setTried(true);
+    const hidden = kind.fields.filter((field) => field.advanced).map((field) => field.key);
+    // A setting of several media types has one error for each, under "key.mediaType".
+    if (priorityError || Object.keys(errors).some((key) => hidden.includes(key.split(".")[0] ?? key))) setAdvanced(true);
+  };
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    setTried(true);
+    showErrors();
     if (valid) save.mutate(undefined);
   };
   const shown = kind.fields.filter((field) => advanced || !field.advanced);
@@ -270,9 +278,8 @@ function ClientForm({ kind, client, tags, onClose }: { kind: DownloadClientKind;
           <Button
             icon="play"
             busy={testing.isPending}
-            disabled={!valid}
             onClick={() => {
-              setTried(true);
+              showErrors();
               setTest(null);
               if (valid) testing.mutate(undefined);
             }}

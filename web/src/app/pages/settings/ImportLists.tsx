@@ -353,9 +353,14 @@ function ListForm({ kind, list, schema, descriptors, tags, onClose }: { kind: Im
     onDone: (result) => setTest(result),
   });
 
+  // Shows what is wrong: what is wrong with an advanced setting is only seen with them shown.
+  const showErrors = () => {
+    setTried(true);
+    if (kind.fields.some((field) => field.advanced && errors[field.key])) setAdvanced(true);
+  };
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    setTried(true);
+    showErrors();
     if (valid) save.mutate(undefined);
   };
   const visible = kind.fields.filter((field) => !field.hidden && (advanced || !field.advanced));
@@ -376,11 +381,10 @@ function ListForm({ kind, list, schema, descriptors, tags, onClose }: { kind: Im
           <Button
             icon="play"
             busy={testing.isPending}
-            disabled={Object.keys(errors).length > 0}
             onClick={() => {
-              setTried(true);
+              showErrors();
               setTest(null);
-              testing.mutate(undefined);
+              if (Object.keys(errors).length === 0) testing.mutate(undefined);
             }}
           >
             {t("Test")}
