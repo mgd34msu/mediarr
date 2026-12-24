@@ -21,7 +21,7 @@ use mediarr_music::service::{
 use mediarr_music::stats::ArtistStatistics;
 use mediarr_music::tags::FileTags;
 
-use super::library::{Bulk, LargeBody, titles_named, titles_to_change};
+use super::library::{Bulk, LargeBody, StatisticsQuery, statistics_ids, titles_named, titles_to_change};
 use super::{ApiError, ApiResult, Body, Path, Query, answers};
 
 pub(crate) fn artists(core: &Core) -> Result<Arc<ArtistService>, ApiError> {
@@ -94,23 +94,36 @@ pub async fn statistics(State(core): State<Core>, Path(id): Path<i64>) -> ApiRes
     Ok(Json(mediarr_music::stats::of(&core, id).await?))
 }
 
-/// The figures of every artist of the library.
+/// The figures of every artist of the library, or of a page of them.
+///
+/// With `pageSize` the artists are taken in the order of their ids, that many to a page; a
+/// page past the last is empty.
 #[utoipa::path(
     get,
     path = "/artist/statistics",
     operation_id = "allArtistStatistics",
     tag = "Music",
+    params(StatisticsQuery),
     responses(
         (status = 200, description = "The figures, one per version of each artist", body = Vec<ArtistStatistics>),
+        answers::Invalid,
         answers::NotFound,
         answers::Internal
     )
 )]
-pub async fn all_statistics(State(core): State<Core>) -> ApiResult<Vec<ArtistStatistics>> {
+pub async fn all_statistics(
+    State(core): State<Core>,
+    Query(query): Query<StatisticsQuery>,
+) -> ApiResult<Vec<ArtistStatistics>> {
     artists(&core)?;
     let mut out = Vec::new();
-    for id in core.library().title_ids(mediarr_music::MEDIA_TYPE).await? {
-        out.extend(mediarr_music::stats::of(&core, id).await?);
+    for id in statistics_ids(&core, mediarr_music::MEDIA_TYPE, &query).await? {
+        match mediarr_music::stats::of(&core, id).await {
+            Ok(figures) => out.extend(figures),
+            // Removed since the ids were read.
+            Err(mediarr_core::Error::NotFound(_)) => {}
+            Err(error) => return Err(error.into()),
+        }
     }
     Ok(Json(out))
 }

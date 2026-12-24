@@ -9,6 +9,7 @@ use mediarr_core::Core;
 use mediarr_core::media::library::{
     ListQuery, NewItem, NewTitle, NewVersion, Page, Title, TitleDetail, Version, VersionChange,
 };
+use mediarr_core::paging::Paging;
 
 use super::{ApiError, ApiResult, Body, Path, Query, answers};
 
@@ -175,6 +176,41 @@ pub(crate) async fn titles_to_change(
             None => Err(ApiError::not_found(format!("title {id} was not found"))),
         })
         .collect()
+}
+
+/// Which titles the figures of a whole media type are asked for.
+#[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
+#[serde(default, rename_all = "camelCase")]
+#[into_params(parameter_in = Query)]
+pub struct StatisticsQuery {
+    /// From 1; counts only with `pageSize`.
+    #[serde(deserialize_with = "mediarr_core::paging::count")]
+    pub page: u64,
+    /// How many titles to a page, at most 1000. Left out, or 0, every title is answered at
+    /// once, which takes long in a large library.
+    #[serde(deserialize_with = "mediarr_core::paging::count")]
+    pub page_size: u64,
+}
+
+impl Default for StatisticsQuery {
+    fn default() -> Self {
+        Self { page: 1, page_size: 0 }
+    }
+}
+
+/// The ids of the titles whose figures the query asks for, in order.
+pub(crate) async fn statistics_ids(
+    core: &Core,
+    media_type: &str,
+    query: &StatisticsQuery,
+) -> Result<Vec<i64>, ApiError> {
+    let ids = core.library().title_ids(media_type).await?;
+    if query.page_size == 0 {
+        return Ok(ids);
+    }
+    let paging = Paging::new(query.page, query.page_size)?;
+    let skipped = usize::try_from(paging.offset()).unwrap_or(usize::MAX);
+    Ok(ids.into_iter().skip(skipped).take(paging.page_size() as usize).collect())
 }
 
 /// How many titles each media type has.
