@@ -50,6 +50,7 @@ pub struct Facts {
     pub name: String,
     pub year: Option<i32>,
     pub original_title: Option<String>,
+    /// The ISO 639 code of the original language, else its name.
     pub original_language: Option<String>,
     pub overview: Option<String>,
     pub runtime: Option<i64>,
@@ -243,7 +244,9 @@ impl Facts {
             name: title.name.clone(),
             year: title.year,
             original_title: text(data.get("originalTitle")),
-            original_language: text(data.get("originalLanguage")),
+            // The code, which is how translations are told apart; the name where there is none.
+            original_language: text(data.get("originalLanguageCode"))
+                .or_else(|| text(data.get("originalLanguage"))),
             overview: title
                 .overview
                 .clone()
