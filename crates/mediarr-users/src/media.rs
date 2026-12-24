@@ -111,7 +111,7 @@ fn summary_series(series: &Series, full: Title) -> Summary {
         backdrop: picture(&series.images, &[ImageKind::Fanart]),
         genres: series.genres.clone(),
         language: series.original_language.clone(),
-        keywords: Vec::new(),
+        keywords: series.keywords.clone(),
         parts,
         full,
     }

@@ -116,6 +116,14 @@ fn strings(value: Option<&Value>) -> Vec<String> {
     items.iter().filter_map(|item| text(Some(item)).or_else(|| text(item.get("name")))).collect()
 }
 
+/// The code of a language, with the region it is of when that is known: `pt-BR`.
+pub(crate) fn with_region(language: String, region: Option<String>) -> String {
+    match region {
+        Some(region) => format!("{language}-{region}"),
+        None => language,
+    }
+}
+
 fn day(value: Option<&Value>) -> Option<String> {
     let text = text(value)?;
     let date: String = text.chars().take(10).collect();
@@ -232,10 +240,7 @@ impl Facts {
                 .filter_map(|item| {
                     let language = text(item.get("language"))?;
                     Some(Translation {
-                        language: match text(item.get("region")) {
-                            Some(region) => format!("{language}-{region}"),
-                            None => language,
-                        },
+                        language: with_region(language, text(item.get("region"))),
                         title: text(item.get("title")),
                         overview: text(item.get("overview")),
                     })
@@ -294,14 +299,19 @@ impl Facts {
     }
 
     /// The translation into `language` (an ISO 639 code, with a region when it has one): the
-    /// one of exactly that language, else one of the same language in another region.
+    /// one of exactly that language, else that of the country the language is named after
+    /// (`pt` alone stands for the Portuguese of Portugal), else the first of the same language.
     pub fn translation(&self, language: &str) -> Option<&Translation> {
         let base = |code: &str| code.split(['-', '_']).next().unwrap_or_default().to_ascii_lowercase();
-        let wanted = language.replace('_', "-");
-        self.translations
-            .iter()
-            .find(|t| t.language.replace('_', "-").eq_ignore_ascii_case(&wanted))
-            .or_else(|| self.translations.iter().find(|t| base(&t.language) == base(&wanted)))
+        // TMDB has the Spanish of Latin America as that of Mexico.
+        let wanted = if language == "es-419" { "es-MX".into() } else { language.replace('_', "-") };
+        let language = base(&wanted);
+        let into = |code: &str| {
+            self.translations.iter().find(|t| t.language.replace('_', "-").eq_ignore_ascii_case(code))
+        };
+        into(&wanted)
+            .or_else(|| into(&format!("{language}-{language}")))
+            .or_else(|| self.translations.iter().find(|t| base(&t.language) == language))
     }
 }
 

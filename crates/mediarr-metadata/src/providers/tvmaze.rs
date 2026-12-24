@@ -112,7 +112,10 @@ fn episodes(listed: &Value) -> Vec<Episode> {
             title: text(entry, "name"),
             overview: text(entry, "summary").map(|s| without_tags(&s)),
             air_date: day(entry, "airdate"),
-            air_date_utc: text(entry, "airstamp")
+            // For an episode without a time of day, as streaming services have them, TVmaze makes
+            // one up in this field, mostly noon UTC. Only the day of those is known.
+            air_date_utc: text(entry, "airtime")
+                .and_then(|_| text(entry, "airstamp"))
                 .and_then(|stamp| chrono::DateTime::parse_from_rfc3339(&stamp).ok())
                 .map(|stamp| stamp.with_timezone(&chrono::Utc)),
             runtime: small(entry, "runtime"),

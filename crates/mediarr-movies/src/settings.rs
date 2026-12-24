@@ -24,7 +24,8 @@ pub const CERTIFICATION_COUNTRIES: &[(&str, &str)] = &[
 ];
 
 /// The languages movie titles and overviews can be shown in (upstream's `MovieInfoLanguage`
-/// choices that TMDB translates into), by ISO 639-1 code, with their names.
+/// choices that TMDB translates into), by ISO 639-1 code, with a region for variants, and
+/// their names.
 pub const INFO_LANGUAGES: &[(&str, &str)] = &[
     ("en", "English"),
     ("ar", "Arabic"),
@@ -35,6 +36,7 @@ pub const INFO_LANGUAGES: &[(&str, &str)] = &[
     ("de", "German"),
     ("el", "Greek"),
     ("es", "Spanish"),
+    ("es-419", "Spanish (Latino)"),
     ("et", "Estonian"),
     ("fa", "Persian"),
     ("fi", "Finnish"),
@@ -54,6 +56,7 @@ pub const INFO_LANGUAGES: &[(&str, &str)] = &[
     ("no", "Norwegian"),
     ("pl", "Polish"),
     ("pt", "Portuguese"),
+    ("pt-BR", "Portuguese (Brazil)"),
     ("ro", "Romanian"),
     ("ru", "Russian"),
     ("sk", "Slovak"),
@@ -74,9 +77,10 @@ pub const INFO_LANGUAGES: &[(&str, &str)] = &[
 pub struct MovieSettings {
     /// The country whose age rating is shown and used in names, as a lower-case ISO code.
     pub certification_country: String,
-    /// The language a movie's title and overview are shown in, as an ISO 639-1 code: TMDB's
-    /// translation into it when there is one, its English ones when not. Names of files and
-    /// folders keep the English title, as upstream's do.
+    /// The language a movie's title and overview are shown in, as an ISO 639-1 code, with a
+    /// region where that is a variant of its own (`pt-BR`): TMDB's translation into it when
+    /// there is one, its English ones when not. Names of files and folders keep the English
+    /// title, as upstream's do.
     pub info_language: String,
 }
 

@@ -63,11 +63,8 @@ export function PosterCard({ entry, className }: { entry: DiscoverEntry; classNa
   return (
     <EntryLink hit={entry} status={entry.status} className={cn("group block shrink-0 snap-start focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent", className)}>
       <div className="relative aspect-[2/3] overflow-hidden rounded-xl bg-surface-raised shadow-md ring-1 ring-line transition group-hover:ring-2 group-hover:ring-accent">
-        {poster ? (
-          <img src={poster} alt="" loading="lazy" className="size-full object-cover transition duration-300 group-hover:scale-105" />
-        ) : (
-          <div className="flex size-full items-center justify-center p-3 text-center text-sm text-ink-muted">{entry.title}</div>
-        )}
+        {poster ? <img src={poster} alt="" loading="lazy" className="peer size-full object-cover transition duration-300 group-hover:scale-105" /> : null}
+        <div className={cn("absolute inset-0 items-center justify-center p-3 text-center text-sm text-ink-muted", poster ? "hidden peer-data-missing:flex" : "flex")}>{entry.title}</div>
         <span className="absolute top-2 start-2 rounded-full bg-black/75 px-2 py-0.5 text-[0.7rem] font-medium tracking-wide text-white uppercase">{MEDIA_LABEL[entry.media] ?? entry.media}</span>
         <StatusMark status={entry.status} />
         <div className="absolute inset-x-0 bottom-0 bg-linear-to-t from-black/90 via-black/60 to-transparent p-2 pt-8 opacity-0 transition group-hover:opacity-100 group-focus-visible:opacity-100">

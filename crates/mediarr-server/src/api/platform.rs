@@ -267,7 +267,10 @@ pub async fn backdrop(State(core): State<Core>, Path(index): Path<usize>) -> Res
     let gateway = core
         .service::<mediarr_metadata::gateway::Gateway>()
         .ok_or_else(|| mediarr_core::Error::Internal("the metadata gateway is not running".into()))?;
-    let picture = gateway.image(url, Some(500)).await?;
+    let picture = match gateway.image_soon(url, Some(500)).await {
+        Ok(picture) => picture,
+        Err(error) => return Ok(super::metadata::without_picture(error)),
+    };
     let mut headers = HeaderMap::new();
     headers.insert(
         header::CONTENT_TYPE,

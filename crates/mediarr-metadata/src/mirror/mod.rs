@@ -602,9 +602,16 @@ impl Copies {
     }
 }
 
-/// An error that ends a fill: the source cannot be reached, or will not take the key.
+/// An error that ends a fill: the source cannot be reached, will not take the key, or wants to
+/// be left alone for longer than a fill waits. It would be the same for every other title.
 pub(crate) fn fatal(error: &Error) -> bool {
-    matches!(error, Error::KeyRejected { .. } | Error::NoKey { .. } | Error::Unreachable { .. })
+    matches!(
+        error,
+        Error::KeyRejected { .. }
+            | Error::NoKey { .. }
+            | Error::Unreachable { .. }
+            | Error::RateLimited { .. }
+    )
 }
 
 /// What [`pump`] did.
@@ -638,22 +645,28 @@ where
     let mut written = std::time::Instant::now();
     let mut done = 0;
     let mut failed = Vec::new();
-    while let Some((outcome, id)) = reads.next().await {
-        done += 1;
-        run.report(phase, done_before + done, total.max(done_before + done));
-        match outcome {
-            Ok(batch) => {
-                pending.docs.extend(batch.docs);
-                pending.items.extend(batch.items);
-                pending.gone.extend(batch.gone);
-            }
-            Err(error) if fatal(&error) => {
-                store.write(pending).await?;
-                return Err(error);
-            }
-            Err(error) => {
-                tracing::debug!(source = run.source, id, %error, "an item could not be read for the local copy");
-                failed.push(id);
+    loop {
+        // While the source wants to be left alone nothing comes for minutes. What was read is
+        // written and a stop is noticed all the same.
+        let next = tokio::time::timeout(std::time::Duration::from_secs(1), reads.next()).await;
+        if let Ok(next) = next {
+            let Some((outcome, id)) = next else { break };
+            done += 1;
+            run.report(phase, done_before + done, total.max(done_before + done));
+            match outcome {
+                Ok(batch) => {
+                    pending.docs.extend(batch.docs);
+                    pending.items.extend(batch.items);
+                    pending.gone.extend(batch.gone);
+                }
+                Err(error) if fatal(&error) => {
+                    store.write(pending).await?;
+                    return Err(error);
+                }
+                Err(error) => {
+                    tracing::debug!(source = run.source, id, %error, "an item could not be read for the local copy");
+                    failed.push(id);
+                }
             }
         }
         if pending.len() >= WRITE_EVERY || written.elapsed() >= std::time::Duration::from_secs(5) {

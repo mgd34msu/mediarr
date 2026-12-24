@@ -270,7 +270,7 @@ pub fn title_data(series: &Series) -> Value {
         "website": series.website,
         "images": images,
         "alternateTitles": series.alternate_titles.iter().map(|a| json!({ "title": a.title, "season": a.season, "language": a.language, "country": a.country })).collect::<Vec<_>>(),
-        "translations": series.translations.iter().filter(|t| t.title.is_some()).map(|t| json!({ "language": t.language, "title": t.title })).collect::<Vec<_>>(),
+        "translations": series.translations.iter().filter(|t| t.title.is_some()).map(|t| json!({ "language": t.language, "region": t.region, "title": t.title })).collect::<Vec<_>>(),
         "credits": credits,
         "sources": series.sources,
     })

@@ -10,7 +10,7 @@ use mediarr_core::media::library::{Title, TitleDetail};
 use mediarr_db::sea_orm::sea_query::Expr;
 use mediarr_db::sea_orm::sea_query::extension::{postgres, sqlite};
 use mediarr_db::sea_orm::{ColumnTrait, DbBackend, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
-use mediarr_metadata::model::{CreditKind, Freshness, ImageKind, Movie, Outcome};
+use mediarr_metadata::model::{CreditKind, Freshness, ImageKind, Movie, Outcome, Translation};
 use mediarr_releases::language::Language;
 use mediarr_releases::naming::{NamingTitle, NamingTranslation};
 use serde_json::{Value, json};
@@ -236,11 +236,26 @@ pub fn title_data(movie: &Movie, country: &str) -> Value {
         })),
         "providerTitle": movie.title,
         "alternateTitles": movie.alternate_titles.iter().map(|a| json!({ "title": a.title, "country": a.country, "language": a.language, "sourceType": "tmdb" })).collect::<Vec<_>>(),
-        "translations": movie.translations.iter().filter(|t| t.title.is_some()).map(|t| json!({ "language": t.language, "title": t.title })).collect::<Vec<_>>(),
+        "translations": movie.translations.iter().filter(|t| t.title.is_some()).map(|t| json!({ "language": t.language, "region": t.region, "title": t.title })).collect::<Vec<_>>(),
         "credits": credits,
         "recommendations": movie.recommendations.iter().filter_map(|r| r.get("tmdb").and_then(|v| v.parse::<i64>().ok())).collect::<Vec<_>>(),
         "sources": movie.sources,
     })
+}
+
+/// TMDB's translation of a film into a language, given by its code, with a region when a variant
+/// of it is meant (`pt-BR`): the one into that variant, else the first into the language.
+fn translation_into<'a>(movie: &'a Movie, language: &str) -> Option<&'a Translation> {
+    let (base, region) = match language.split_once('-') {
+        // TMDB has the Spanish of Latin America as that of Mexico.
+        Some((base, "419")) => (base, Some("MX")),
+        Some((base, region)) => (base, Some(region)),
+        None => (language, None),
+    };
+    let into = || movie.translations.iter().filter(|t| t.language.eq_ignore_ascii_case(base));
+    let of_region =
+        |t: &&Translation| t.region.as_deref().zip(region).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b));
+    into().find(of_region).or_else(|| into().next())
 }
 
 /// The title and overview of a film in the language its information is shown in (upstream's
@@ -249,7 +264,7 @@ pub fn shown_in(movie: &Movie, language: &str) -> (String, Option<String>) {
     if language.is_empty() || language == "en" {
         return (movie.title.clone(), movie.overview.clone());
     }
-    let translation = movie.translations.iter().find(|t| t.language.eq_ignore_ascii_case(language));
+    let translation = translation_into(movie, language);
     let title = translation
         .and_then(|t| t.title.clone())
         .filter(|t| !t.trim().is_empty())
@@ -410,6 +425,7 @@ pub fn naming_title(title: &Title) -> NamingTitle {
                     .filter_map(|t| {
                         Some(NamingTranslation {
                             language: t.get("language")?.as_str()?.to_string(),
+                            region: t.get("region").and_then(Value::as_str).map(str::to_string),
                             title: t.get("title")?.as_str()?.to_string(),
                         })
                     })

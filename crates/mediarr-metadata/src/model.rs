@@ -394,6 +394,9 @@ pub struct Series {
     pub networks: Vec<Company>,
     pub certifications: Vec<Certification>,
     pub genres: Vec<String>,
+    #[serde(default)]
+    #[schema(required = true)]
+    pub keywords: Vec<String>,
     pub ratings: Vec<Rating>,
     #[schema(required = true)]
     pub popularity: Option<f64>,

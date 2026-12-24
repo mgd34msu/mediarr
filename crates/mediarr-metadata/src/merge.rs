@@ -169,6 +169,7 @@ pub fn series(into: &mut Series, from: Series) {
     fill_list(&mut into.networks, from.networks);
     fill_list(&mut into.certifications, from.certifications);
     fill_list(&mut into.genres, from.genres);
+    fill_list(&mut into.keywords, from.keywords);
     ratings(&mut into.ratings, from.ratings);
     fill(&mut into.popularity, from.popularity);
     fill(&mut into.website, from.website);

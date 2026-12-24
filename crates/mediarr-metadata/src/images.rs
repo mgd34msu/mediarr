@@ -22,6 +22,11 @@
 //! host cannot be reached, the stored one is served. When the pictures need more room than
 //! the user allows, the originals of pictures that are shown as copies go first, then whole
 //! pictures, the least recently used first.
+//!
+//! A page asks for many pictures at once, and a browser opens only a few connections to one
+//! server: pictures that wait for their host hold up everything else the page needs. So a page
+//! uses [`Gateway::image_soon`], which waits a moment at most. The picture is fetched on by a
+//! task of its own and is there when the page asks again.
 
 use std::collections::HashMap;
 use std::io::Cursor;
@@ -37,6 +42,7 @@ use mediarr_db::sea_orm::{
     ActiveValue::Set, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect,
 };
 use mediarr_http::{Request, StatusCode, Url};
+use tokio::sync::watch;
 
 use crate::cache::Class;
 use crate::entity::image as image_row;
@@ -59,6 +65,18 @@ const LARGEST: usize = 32 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(60);
 /// The longest a picture host that asks for quiet is left alone.
 const LONGEST_REST: Duration = Duration::from_secs(3600);
+/// The longest a page waits for a picture.
+const PAGE_PATIENCE: Duration = Duration::from_secs(2);
+/// After how long a page asks again for a picture that is on its way.
+const ON_ITS_WAY: Duration = Duration::from_secs(3);
+/// How long a picture whose host did not answer is not asked for again for a page, and how long
+/// no page waits for hosts that were slow or did not answer.
+pub(crate) const SILENCE: Duration = Duration::from_secs(10);
+/// How many pictures have to fail, with no answer in between, before no page waits for their
+/// hosts. A provider spreads its pictures over many servers, so one that fails says little.
+const FAILURES_IN_A_ROW: usize = 3;
+/// The most pictures fetched for pages at once from hosts that no page waits for.
+const MOST_AT_ONCE: usize = 20;
 /// The file name extensions a resized copy can have.
 const COPIES: [&str; 2] = ["jpg", "png"];
 
@@ -69,8 +87,40 @@ pub(crate) struct Fetching {
     asked: Pending<Result<image_row::Model>>,
     /// Addresses whose host has no picture, and until when that is believed.
     absent: Mutex<HashMap<String, Instant>>,
+    /// Addresses whose host did not answer, and until when they are left alone.
+    failed: Mutex<HashMap<String, Instant>>,
     /// The pictures whose files somebody reads or changes, or waits to.
     turns: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
+    /// The pictures that tasks of their own fetch for pages, by address.
+    carried: Mutex<HashMap<String, Carried>>,
+    /// How the picture hosts of each provider have been answering.
+    hosts: Mutex<HashMap<&'static str, Host>>,
+}
+
+/// What became of a picture that a task fetches: nothing yet, stored, or why not.
+type Outcome = watch::Receiver<Option<Result<()>>>;
+
+#[derive(Debug)]
+struct Carried {
+    provider: &'static str,
+    outcome: Outcome,
+}
+
+/// How long to go easy on the picture hosts of a provider. Any answer of theirs ends it.
+#[derive(Debug, Default, Clone, Copy)]
+struct Host {
+    /// They take longer than a page waits, or do not answer: no page waits for them until then.
+    /// Their pictures are fetched all the same, a few at a time, or those of a host that is well
+    /// would never come when they are asked for after those of one that is not.
+    slow_until: Option<Instant>,
+    /// How many pictures failed since the last answer.
+    failures: usize,
+}
+
+impl Host {
+    fn is_slow(&self) -> bool {
+        self.slow_until.is_some_and(|until| until > Instant::now())
+    }
 }
 
 impl Fetching {
@@ -106,6 +156,40 @@ impl Fetching {
 
     fn forget_absences(&self) {
         self.absent.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
+    fn host(&self, provider: &'static str) -> Host {
+        self.hosts.lock().unwrap_or_else(|e| e.into_inner()).get(provider).copied().unwrap_or_default()
+    }
+
+    fn note_answer(&self, provider: &'static str) {
+        self.hosts.lock().unwrap_or_else(|e| e.into_inner()).remove(provider);
+    }
+
+    /// How long the picture at `url` is still left alone because its host did not answer.
+    fn rest_of(&self, url: &str) -> Option<Duration> {
+        let failed = self.failed.lock().unwrap_or_else(|e| e.into_inner());
+        failed.get(url).and_then(|until| until.checked_duration_since(Instant::now()))
+    }
+
+    fn note_failure(&self, provider: &'static str, url: &str) {
+        let now = Instant::now();
+        let until = now + SILENCE;
+        let mut failed = self.failed.lock().unwrap_or_else(|e| e.into_inner());
+        failed.retain(|_, until| *until > now);
+        failed.insert(url.to_string(), until);
+        drop(failed);
+        let mut hosts = self.hosts.lock().unwrap_or_else(|e| e.into_inner());
+        let host = hosts.entry(provider).or_default();
+        host.failures += 1;
+        if host.failures >= FAILURES_IN_A_ROW {
+            host.slow_until = Some(until);
+        }
+    }
+
+    fn note_slowness(&self, provider: &'static str) {
+        let mut hosts = self.hosts.lock().unwrap_or_else(|e| e.into_inner());
+        hosts.entry(provider).or_default().slow_until = Some(Instant::now() + SILENCE);
     }
 }
 
@@ -178,6 +262,10 @@ fn below(row: &image_row::Model, height: Option<u32>) -> Option<u32> {
     height.filter(|height| i64::from(*height) < i64::from(row.height))
 }
 
+fn not_yet(runtime: &Runtime, retry_after: Duration) -> Error {
+    Error::NotYet { provider: runtime.provider.info().name.to_string(), retry_after }
+}
+
 fn later(from: DateTime<Utc>, by: Duration) -> DateTime<Utc> {
     from + chrono::Duration::from_std(by).unwrap_or(chrono::Duration::MAX)
 }
@@ -236,8 +324,9 @@ impl Gateway {
         })
     }
 
-    /// The picture at `url`, at its own size or at one of [`HEIGHTS`].
-    pub async fn image(&self, url: &str, height: Option<u32>) -> Result<Picture> {
+    /// The address of a picture, and the provider it is fetched from. Refuses other addresses
+    /// and heights than pictures can be had at.
+    fn picture_at(&self, url: &str, height: Option<u32>) -> Result<(&Arc<Runtime>, Url)> {
         if let Some(height) = height
             && !HEIGHTS.contains(&height)
         {
@@ -247,7 +336,13 @@ impl Gateway {
         }
         let parsed =
             Url::parse(url).map_err(|_| Error::invalid("the address of the picture is not an address"))?;
-        let runtime = self.image_host(&parsed)?;
+        Ok((self.image_host(&parsed)?, parsed))
+    }
+
+    /// The picture at `url`, at its own size or at one of [`HEIGHTS`], for work that can wait
+    /// until its host has sent it.
+    pub async fn image(&self, url: &str, height: Option<u32>) -> Result<Picture> {
+        let (runtime, parsed) = self.picture_at(url, height)?;
         let key = parsed.to_string();
         let mut known = self.image_row(&key).await?;
         // What was fetched for somebody else may not hold what this size is made from, and it can
@@ -274,6 +369,76 @@ impl Gateway {
             }
         }
         Err(Error::Internal("the picture was stored and is not there".into()))
+    }
+
+    /// The picture at `url` for a page: the stored one, also when it is past its time, or what
+    /// its host sends within a moment. After that the error says when to ask again, and the
+    /// picture is fetched on meanwhile.
+    pub async fn image_soon(self: &Arc<Self>, url: &str, height: Option<u32>) -> Result<Picture> {
+        let (runtime, parsed) = self.picture_at(url, height)?;
+        let key = parsed.to_string();
+        let asked = tokio::time::Instant::now();
+        // What came for somebody who asked at the same time may not hold what this size is made
+        // from.
+        for _ in 0..3 {
+            if let Some(row) = self.image_row(&key).await? {
+                let stale = row.expires_at <= mediarr_db::now();
+                if let Some(picture) = self.stored_picture(&row, height, stale).await? {
+                    if stale && let Err(error) = self.carry(runtime, &key, height) {
+                        tracing::debug!(url = key, %error, "a stored picture is not asked for again now");
+                    }
+                    return Ok(picture);
+                }
+            }
+            if self.fetching.is_absent(&key) {
+                return Err(Error::not_found(format!("the picture at {}", runtime.provider.info().name)));
+            }
+            let mut outcome = self.carry(runtime, &key, height)?;
+            let slow = self.fetching.host(runtime.id()).is_slow();
+            let until = if slow { tokio::time::Instant::now() } else { asked + PAGE_PATIENCE };
+            match tokio::time::timeout_at(until, outcome.wait_for(Option::is_some)).await {
+                Ok(Ok(outcome)) => outcome.clone().unwrap_or(Ok(()))?,
+                Ok(Err(_)) => return Err(Error::Internal("the picture was given up".into())),
+                Err(_) => {
+                    if !slow {
+                        self.fetching.note_slowness(runtime.id());
+                    }
+                    return Err(not_yet(runtime, ON_ITS_WAY));
+                }
+            }
+        }
+        Err(not_yet(runtime, ON_ITS_WAY))
+    }
+
+    /// Has a task fetch the picture at the address `key`, unless one is at it already. The task
+    /// goes on when nobody waits for it any longer. Refuses for a while after the picture failed,
+    /// and when enough pictures are on their way from hosts that are slow.
+    fn carry(self: &Arc<Self>, runtime: &Runtime, key: &str, height: Option<u32>) -> Result<Outcome> {
+        let host = self.fetching.host(runtime.id());
+        let mut carried = self.fetching.carried.lock().unwrap_or_else(|e| e.into_inner());
+        // The task of a closed channel has ended.
+        carried.retain(|_, one| one.outcome.has_changed().is_ok());
+        if let Some(one) = carried.get(key) {
+            return Ok(one.outcome.clone());
+        }
+        if let Some(rest) = self.fetching.rest_of(key) {
+            return Err(not_yet(runtime, rest));
+        }
+        let from_here = carried.values().filter(|one| one.provider == runtime.id()).count();
+        if host.is_slow() && from_here >= MOST_AT_ONCE {
+            return Err(not_yet(runtime, ON_ITS_WAY));
+        }
+        let (done, outcome) = watch::channel(None);
+        carried.insert(key.to_string(), Carried { provider: runtime.id(), outcome: outcome.clone() });
+        let (gateway, url) = (self.clone(), key.to_string());
+        tokio::spawn(async move {
+            let came = gateway.image(&url, height).await.map(drop);
+            if let Err(error) = &came {
+                tracing::debug!(url, %error, "a picture for a page did not come");
+            }
+            done.send_replace(Some(came));
+        });
+        Ok(outcome)
     }
 
     async fn image_row(&self, key: &str) -> Result<Option<image_row::Model>> {
@@ -376,10 +541,14 @@ impl Gateway {
         for (header, value) in &headers {
             request = request.header(header, value).map_err(|error| unexpected(error.to_string()))?;
         }
-        let mut response = self.shared.http.execute(request).await.map_err(|error| Error::Unreachable {
-            provider: name.clone(),
-            detail: runtime.redact(&error.to_string()),
+        let mut response = self.shared.http.execute(request).await.map_err(|error| {
+            // A refusal of our own says nothing about the host.
+            if !error.is_refused() {
+                self.fetching.note_failure(runtime.id(), key);
+            }
+            Error::Unreachable { provider: name.clone(), detail: runtime.redact(&error.to_string()) }
         })?;
+        self.fetching.note_answer(runtime.id());
         let status = response.status();
         let header = |name: &str| {
             response.headers().get(name).and_then(|value| value.to_str().ok()).map(str::to_string)

@@ -30,6 +30,7 @@ impl From<Error> for ApiError {
             Error::NoKey { .. }
             | Error::KeyRejected { .. }
             | Error::RateLimited { .. }
+            | Error::NotYet { .. }
             | Error::Unreachable { .. }
             | Error::Unexpected { .. }
             | Error::Unavailable { .. } => {
@@ -565,8 +566,20 @@ pub struct ImageQuery {
 #[schema(value_type = String, format = Binary)]
 pub struct Picture(pub Vec<u8>);
 
+/// The answer for a picture that could not be had: with the time after which it is worth asking
+/// for again, when that is known.
+pub(super) fn without_picture(error: Error) -> Response {
+    let wait = error.retry_after();
+    let mut response = ApiError::from(error).into_response();
+    if let Some(wait) = wait {
+        response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(wait.as_secs().max(1)));
+    }
+    response
+}
+
 /// A picture of a provider, served from the data directory: fetched once and kept, so that
-/// the browser never has to contact a provider.
+/// the browser never has to contact a provider. One that does not come within two seconds is
+/// answered with 503 and `Retry-After`, and is fetched on meanwhile.
 #[utoipa::path(
     get,
     path = "/metadata/image",
@@ -582,15 +595,13 @@ pub struct Picture(pub Vec<u8>);
     )
 )]
 pub async fn image(State(core): State<Core>, Query(query): Query<ImageQuery>) -> Result<Response, ApiError> {
-    let picture = match gateway(&core)?.image(&query.url, query.height).await {
+    let picture = match gateway(&core)?.image_soon(&query.url, query.height).await {
         Ok(picture) => picture,
         Err(error) => {
-            let error = ApiError::from(error);
+            let mut answer = without_picture(error);
             // A page asks for the same pictures over and over; one that does not exist will
             // hardly do so within the hour.
-            let gone = error.status == StatusCode::NOT_FOUND;
-            let mut answer = error.into_response();
-            if gone {
+            if answer.status() == StatusCode::NOT_FOUND {
                 let kept = HeaderValue::from_static("private, max-age=3600");
                 answer.headers_mut().insert(header::CACHE_CONTROL, kept);
             }

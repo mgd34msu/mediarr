@@ -38,6 +38,7 @@ const MOVIE: &[Row] = &[
     ),
     ("movie", "{Movie Title}", "Movie's Title"),
     ("movie", "{Movie Title:DE}", "Titel des Films"),
+    ("movie", "{Movie Title:PT-BR}", "Título do Filme"),
     ("movie", "{Movie CleanTitle}", "Movies Title"),
     ("movie", "{Movie CleanTitle:DE}", "Titel des Films"),
     ("movie", "{Movie TitleThe}", "Movie's Title, The"),

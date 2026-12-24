@@ -19,6 +19,9 @@ pub enum Error {
     KeyRejected { provider: String },
     #[error("{provider} allows no further request for {} seconds", retry_after.as_secs().max(1))]
     RateLimited { provider: String, retry_after: Duration },
+    /// A picture is on its way, or left alone after it failed: it can be asked for again later.
+    #[error("the picture at {provider} is not here yet")]
+    NotYet { provider: String, retry_after: Duration },
     #[error("{provider} could not be reached: {detail}")]
     Unreachable { provider: String, detail: String },
     #[error("{provider} gave an answer that could not be used: {detail}")]
@@ -37,6 +40,15 @@ impl Error {
 
     pub fn not_found(what: impl Into<String>) -> Self {
         Self::NotFound(what.into())
+    }
+
+    /// When it is worth asking the same thing again, for a failure that passes by itself.
+    pub fn retry_after(&self) -> Option<Duration> {
+        match self {
+            Self::RateLimited { retry_after, .. } | Self::NotYet { retry_after, .. } => Some(*retry_after),
+            Self::Unreachable { .. } => Some(crate::images::SILENCE),
+            _ => None,
+        }
     }
 
     pub(crate) fn unexpected(provider: &str, detail: impl Into<String>) -> Self {

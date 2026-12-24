@@ -17,6 +17,7 @@ import type { Album, Credit, DiscoverPartStatus, DiscoverTitle, ExternalRatings,
 import { useAction } from "@/lib/useAction";
 import { usePageTitle } from "@/lib/usePageTitle";
 import { Button } from "@/ui/Button";
+import { cn } from "@/ui/cn";
 import { ConfirmDialog, Dialog } from "@/ui/Dialog";
 import { Badge, Banner } from "@/ui/feedback";
 import { SelectField } from "@/ui/form";
@@ -598,8 +599,8 @@ function TitleView({ title }: { title: DiscoverTitle }) {
               {title.blocklisted ? <Badge tone="danger">{t("On the request blocklist")}</Badge> : null}
               {title.openIssues > 0 ? <Badge tone="warn">{title.openIssues === 1 ? t("1 open issue") : t("{openIssues} open issues", { openIssues: title.openIssues })}</Badge> : null}
             </div>
-            {logo ? <img src={logo} alt="" className="mb-2 h-14 w-auto max-w-full object-contain object-left sm:h-20" /> : null}
-            <h1 className={logo ? "sr-only" : "text-3xl font-bold tracking-tight sm:text-5xl"}>{shown.name}</h1>
+            {logo ? <img src={logo} alt="" className="peer mb-2 h-14 w-auto max-w-full object-contain object-left data-missing:hidden sm:h-20" /> : null}
+            <h1 className={cn("text-3xl font-bold tracking-tight sm:text-5xl", logo && "sr-only peer-data-missing:not-sr-only")}>{shown.name}</h1>
             {shown.facts.length > 0 ? <p className="mt-2 text-ink-muted">{shown.facts.join(" · ")}</p> : null}
             {shown.genres.length > 0 ? <p className="mt-1 text-sm text-ink-muted">{shown.genres.join(", ")}</p> : null}
             <div className="mt-5 flex flex-wrap gap-2">

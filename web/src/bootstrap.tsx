@@ -4,6 +4,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { makeRouter } from "./app/router";
 import { ApiError } from "./lib/api";
+import { askAgainForPictures } from "./lib/pictures";
 import { ToastProvider } from "./ui/toast";
 
 /**
@@ -29,6 +30,8 @@ const queryClient: QueryClient = new QueryClient({
     },
   },
 });
+
+askAgainForPictures();
 
 const root = document.getElementById("root");
 if (!root) throw new Error("missing #root element");

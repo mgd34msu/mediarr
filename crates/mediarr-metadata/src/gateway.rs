@@ -237,6 +237,7 @@ fn outcome_of(error: &Error) -> Outcome {
         Error::RateLimited { .. } => Outcome::RateLimited,
         Error::Invalid(_) => Outcome::NoIdentifier,
         Error::Unreachable { .. }
+        | Error::NotYet { .. }
         | Error::Unexpected { .. }
         | Error::Unavailable { .. }
         | Error::Internal(_) => Outcome::Unreachable,
