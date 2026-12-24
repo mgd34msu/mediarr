@@ -13,7 +13,6 @@ import {
   myWatchlistQuery,
   pictureOf,
   requestable,
-  usersQuery,
 } from "@/lib/requests";
 import type { Album, Credit, DiscoverPartStatus, DiscoverTitle, ExternalRatings, MediaRequestPreview, Image, MediaAvailability, MediaRequestView, Season, UserDetail } from "@/lib/shapes";
 import { useAction } from "@/lib/useAction";
@@ -25,6 +24,7 @@ import { SelectField } from "@/ui/form";
 import { Icon } from "@/ui/Icon";
 import { ReportIssueDialog } from "../requests/Issues";
 import { type Placement, PlacementFields, RequestCard } from "../requests/RequestCard";
+import { useUserChoices } from "../requests/useUserChoices";
 import { PosterShelf, Shelf } from "./Cards";
 import { t } from "@/lib/i18n";
 
@@ -190,7 +190,7 @@ function RequestDialog({ title, shown, fourK, onClose }: { title: DiscoverTitle;
   );
   const [placement, setPlacement] = useState<Placement>({ rootFolderId: null, profileId: null, tags: [] });
   const [userId, setUserId] = useState<number | null>(null);
-  const users = useQuery({ ...usersQuery({ page: 1, search: "", sort: "name" }), enabled: manage });
+  const choices = useUserChoices(manage);
   const isSeries = title.mediaType === "series" || title.series !== null;
   const isArtist = title.artist !== null;
   const everySeason = seasons.every((season) => chosenSeasons.has(season.number));
@@ -317,9 +317,9 @@ function RequestDialog({ title, shown, fourK, onClose }: { title: DiscoverTitle;
           </fieldset>
         ) : null}
         {manage ? (
-          <SelectField label={t("Request for")} value={userId === null ? "" : String(userId)} onChange={(event) => setUserId(event.target.value === "" ? null : Number(event.target.value))}>
+          <SelectField label={t("Request for")} help={choices.note} value={userId === null ? "" : String(userId)} onChange={(event) => setUserId(event.target.value === "" ? null : Number(event.target.value))}>
             <option value="">{t("Myself")}</option>
-            {(users.data?.records ?? []).map((user) => (
+            {choices.users.map((user) => (
               <option key={user.id} value={user.id}>
                 {user.displayName}
               </option>
