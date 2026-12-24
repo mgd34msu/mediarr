@@ -11,6 +11,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::Utc;
+use futures_util::future::join_all;
 use mediarr_core::commands::{Priority, Trigger};
 use mediarr_core::{Core, Error, Result};
 use mediarr_db::sea_orm::ActiveValue::Set;
@@ -153,20 +154,24 @@ impl Migrator {
         if input.sources.len() > 30 {
             return Err(Error::invalid("a plan takes at most 30 installs"));
         }
-        let mut sources: Vec<Source> = Vec::new();
+        let mut given_sources: Vec<Source> = Vec::new();
         for given in input.sources {
             let source = self.source_of(given).await?;
-            let source = self.with_scheme(source).await?;
-            if sources.iter().any(|s| s.key == source.key) {
+            if given_sources.iter().any(|s| s.key == source.key) {
                 return Err(Error::invalid(format!(
                     "{} is in the plan twice; give the second install of {} an instance name, such as 4k",
                     source.key,
                     source.app.label()
                 )));
             }
-            sources.push(source);
+            given_sources.push(source);
         }
         let folder_mappings = crate::paths::check(input.folder_mappings).map_err(Error::invalid)?;
+        // Asked at the same time, so that several machines that do not answer cost one wait.
+        let sources = join_all(given_sources.into_iter().map(|source| self.with_scheme(source)))
+            .await
+            .into_iter()
+            .collect::<Result<Vec<_>>>()?;
         let n = self.counter.fetch_add(1, Ordering::Relaxed);
         let id = format!("{:x}{n:x}", Utc::now().timestamp_micros());
         let plan = Plan {
@@ -247,7 +252,7 @@ impl Migrator {
             trial.url = Some(format!("{scheme}://{given}"));
             let answered = match self.client(std::slice::from_ref(&trial)) {
                 Ok(Some(client)) => match source::http::Api::new(client, &trial) {
-                    Ok(api) => api.status().await.map(|_| ()),
+                    Ok(api) => api.status(source::http::PROBE_LIMIT).await.map(|_| ()),
                     Err(e) => Err(e),
                 },
                 Ok(None) => Err("no address".to_string()),
@@ -304,33 +309,7 @@ impl Migrator {
         let stored = self.stored(plan_id)?;
         let client = self.client(&stored.sources)?;
         let reads_prowlarr = stored.sources.iter().any(|s| s.app == SourceApp::Prowlarr);
-        let mut out = Vec::new();
-        for src in &stored.sources {
-            let result = match (&src.sqlite, &client) {
-                (Some(path), _) => test_sqlite(src, path).await,
-                (None, Some(client)) => match source::http::Api::new(client.clone(), src) {
-                    Ok(api) => match api.status().await {
-                        Ok((name, version)) => ConnectionTest {
-                            source: src.key.clone(),
-                            ok: true,
-                            app_name: name,
-                            version,
-                            message: "the install answered".into(),
-                            prowlarr: if reads_prowlarr || src.app.media_type().is_none() {
-                                Vec::new()
-                            } else {
-                                prowlarr_of(&api).await
-                            },
-                        },
-                        Err(e) => failed_test(src, e),
-                    },
-                    Err(e) => failed_test(src, e),
-                },
-                (None, None) => failed_test(src, "no address".into()),
-            };
-            out.push(result);
-        }
-        Ok(out)
+        Ok(join_all(stored.sources.iter().map(|src| test_one(src, client.as_ref(), reads_prowlarr))).await)
     }
 
     /// Queues a run of the plan as a command.
@@ -668,6 +647,34 @@ fn refused(report: &mut Report, why: &str, live: bool) {
         "the import was refused: this instance could not be put into safe mode ({why}); an import {}is only made into an instance in safe mode",
         if live { "from a live install " } else { "" }
     );
+}
+
+/// Asks one install of a plan what it is, or opens its database copy.
+async fn test_one(src: &Source, client: Option<&HttpClient>, reads_prowlarr: bool) -> ConnectionTest {
+    let api = match (&src.sqlite, client) {
+        (Some(path), _) => return test_sqlite(src, path).await,
+        (None, Some(client)) => source::http::Api::new(client.clone(), src),
+        (None, None) => Err("no address".into()),
+    };
+    let api = match api {
+        Ok(api) => api,
+        Err(e) => return failed_test(src, e),
+    };
+    match api.status(source::http::PROBE_LIMIT).await {
+        Ok((name, version)) => ConnectionTest {
+            source: src.key.clone(),
+            ok: true,
+            app_name: name,
+            version,
+            message: "the install answered".into(),
+            prowlarr: if reads_prowlarr || src.app.media_type().is_none() {
+                Vec::new()
+            } else {
+                prowlarr_of(&api).await
+            },
+        },
+        Err(e) => failed_test(src, e),
+    }
 }
 
 fn summary_of(row: &run::Model) -> RunSummary {

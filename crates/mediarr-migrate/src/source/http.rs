@@ -30,6 +30,14 @@ const SOON: Duration = Duration::from_secs(60);
 /// even say what it is is not asked for its other titles: the import would wait for each.
 const GIVE_UP_AFTER: usize = 5;
 
+/// How long one request for data may take.
+const READ_LIMIT: Duration = Duration::from_secs(300);
+/// How long an install has to say what it is while somebody waits for the answer: a machine
+/// that drops the request would else be waited for.
+pub const PROBE_LIMIT: Duration = Duration::from_secs(15);
+/// The same during a run, when an install may be busy and a wait costs less than leaving it out.
+const STATUS_LIMIT: Duration = Duration::from_secs(60);
+
 /// Reports how far reading has come.
 pub type Tell<'a> = &'a (dyn Fn(&str, &str, u64, u64) + Send + Sync);
 
@@ -90,7 +98,7 @@ impl Api {
         let mut waits = AGAIN_AFTER.iter();
         loop {
             let started = Instant::now();
-            let failure = match self.ask(path, query).await {
+            let failure = match self.ask(path, query, READ_LIMIT).await {
                 Ok(value) => {
                     self.failed.store(0, Relaxed);
                     return Ok(value);
@@ -109,7 +117,7 @@ impl Api {
         }
     }
 
-    async fn ask(&self, path: &str, query: &[(&str, String)]) -> Result<Value, Failure> {
+    async fn ask(&self, path: &str, query: &[(&str, String)], limit: Duration) -> Result<Value, Failure> {
         let header = match self.app {
             SourceApp::Bazarr => "X-API-KEY",
             _ => "X-Api-Key",
@@ -119,7 +127,7 @@ impl Api {
             .and_then(|r| r.header("Accept", "application/json"))
             .map_err(|e| Failure::lasting(e.to_string()))?
             .query(query)
-            .timeout(Duration::from_secs(300));
+            .timeout(limit);
         let response = self
             .client
             .execute(request)
@@ -217,14 +225,14 @@ impl Api {
         Ok(out)
     }
 
-    /// What the install says about itself: its name and version.
-    pub async fn status(&self) -> Result<(Option<String>, Option<String>), String> {
+    /// What the install says about itself: its name and version. It is given `limit` to say so.
+    pub async fn status(&self, limit: Duration) -> Result<(Option<String>, Option<String>), String> {
         let path = match self.app {
             SourceApp::Bazarr => "/system/status",
             SourceApp::Jellyseerr | SourceApp::Overseerr => "/status",
             _ => "/system/status",
         };
-        let answer = self.ask(path, &[]).await.map_err(|failure| failure.message)?;
+        let answer = self.ask(path, &[], limit).await.map_err(|failure| failure.message)?;
         let data = v::get(&answer, "data").cloned().unwrap_or(answer);
         let name =
             v::s(&data, "appName").or_else(|| v::s(&data, "instanceName")).or_else(|| match self.app {
@@ -277,7 +285,7 @@ async fn take_of_titles(
         tell(&key, "item", n as u64, total);
         if in_a_row == GIVE_UP_AFTER {
             in_a_row = 0;
-            gone = api.status().await.is_err();
+            gone = api.status(STATUS_LIMIT).await.is_err();
         }
         if gone {
             data.incomplete.insert(id, "the install did not answer any more".into());
@@ -315,7 +323,7 @@ pub async fn read(api: &Api, source: &Source, tell: Tell<'_>) -> SourceData {
         instance: source.instance.clone(),
         ..Default::default()
     };
-    match api.status().await {
+    match api.status(STATUS_LIMIT).await {
         Ok((_, version)) => data.version = version,
         Err(e) => {
             data.problem("connection", e);
