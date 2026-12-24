@@ -71,6 +71,7 @@ pub fn grab_release(candidate: &Candidate, source: DecisionSource) -> GrabReleas
         quality: Some(candidate.parsed.quality.quality.name.to_string()),
         languages: candidate.languages.iter().map(|l| l.name().to_string()).collect(),
         indexer_flags: release.indexer_flags.iter().map(|f| f.name().to_string()).collect(),
+        season_pack: false,
         source: release_source(source),
     }
 }
