@@ -648,14 +648,27 @@ fn seasons_of(record: &Value, status: &'static str) -> Vec<(i32, &'static str)> 
         .collect()
 }
 
-fn season_item(request_id: i64, number: i32, status: &str) -> request_item::ActiveModel {
+/// How many episodes each season of a library title has. A season that is asked for is
+/// available once the media servers have that many.
+async fn episodes_of(ctx: &Ctx, title_id: i64) -> Result<HashMap<i32, i32>> {
+    let items = ctx.core.library().get_title(title_id).await?.items;
+    let seasons: HashMap<i64, i32> =
+        items.iter().filter(|i| i.kind == "season").filter_map(|i| Some((i.id, i.number?))).collect();
+    let mut out = HashMap::new();
+    for season in items.iter().filter_map(|i| seasons.get(&i.parent_id?)) {
+        *out.entry(*season).or_insert(0) += 1;
+    }
+    Ok(out)
+}
+
+fn season_item(request_id: i64, number: i32, status: &str, expected: i32) -> request_item::ActiveModel {
     request_item::ActiveModel {
         request_id: Set(request_id),
         kind: Set("season".into()),
         number: Set(Some(number)),
         foreign_id: Set(None),
         name: Set(if number == 0 { "Specials".into() } else { format!("Season {number}") }),
-        expected: Set(0),
+        expected: Set(expected),
         status: Set(status.into()),
         ..Default::default()
     }
@@ -716,6 +729,10 @@ async fn update_request(
     if ctx.dry_run {
         return Ok(());
     }
+    let episodes = match row.title_id {
+        Some(title) if !added.is_empty() => episodes_of(ctx, title).await.unwrap_or_default(),
+        _ => HashMap::new(),
+    };
     let now = mediarr_db::now();
     let changed = request::ActiveModel {
         id: Set(target),
@@ -734,7 +751,8 @@ async fn update_request(
             async move {
                 changed.update(&*txn).await?;
                 for (number, status) in added {
-                    season_item(target, *number, status).insert(&*txn).await?;
+                    let expected = episodes.get(number).copied().unwrap_or(0);
+                    season_item(target, *number, status, expected).insert(&*txn).await?;
                 }
                 for (item, status) in moved {
                     let item = request_item::ActiveModel {
@@ -838,6 +856,11 @@ pub async fn requests(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         let four_k = v::flag(record, "is4k");
         let status = request_status(record);
         let seasons = seasons_of(record, status);
+        // A title that is not in the library leaves the numbers open.
+        let episodes = match library {
+            Some((title, _, _)) if !seasons.is_empty() => episodes_of(ctx, *title).await.unwrap_or_default(),
+            _ => HashMap::new(),
+        };
         let now = mediarr_db::now();
         let row = request::ActiveModel {
             media_type: Set(media_type.into()),
@@ -870,7 +893,7 @@ pub async fn requests(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             ..Default::default()
         };
         let key = Ctx::key(src, "request", &id);
-        let seasons = &seasons;
+        let (seasons, episodes) = (&seasons, &episodes);
         let saved = ctx
             .core
             .db()
@@ -879,7 +902,8 @@ pub async fn requests(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 async move {
                     let saved = row.insert(&*txn).await?;
                     for (number, status) in seasons {
-                        season_item(saved.id, *number, status).insert(&*txn).await?;
+                        let expected = episodes.get(number).copied().unwrap_or(0);
+                        season_item(saved.id, *number, status, expected).insert(&*txn).await?;
                     }
                     upsert(&txn, &key, saved.id).await?;
                     Ok::<_, Error>(saved.id)
