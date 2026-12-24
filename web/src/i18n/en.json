@@ -533,6 +533,7 @@
   "Copy or hard link": "Copy or hard link",
   "Copy {name}": "Copy {name}",
   "Count embedded subtitles": "Count embedded subtitles",
+  "Counted from the last play, or from the newest file when that is later. A title without files never matches, and none does while the watch history of a media server cannot be read.": "Counted from the last play, or from the newest file when that is later. A title without files never matches, and none does while the watch history of a media server cannot be read.",
   "Counting what is in the library": "Counting what is in the library",
   "Country": "Country",
   "Counts only while the application URL under General is empty. Set the address there and empty this box, which then goes away.": "Counts only while the application URL under General is empty. Set the address there and empty this box, which then goes away.",

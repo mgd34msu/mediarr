@@ -290,7 +290,16 @@ function RuleForm({ rule, kind, status, onClose }: { rule: MaintenanceRule | nul
                 <option value="all">{t("Watched by every user")}</option>
                 <option value="any">{t("Watched by any user")}</option>
               </SelectField>
-              <OptionalNumber label={t("Not watched for (days)")} value={cleanup.unwatchedDays} onChange={(value) => setCleanup({ unwatchedDays: value })} />
+              <OptionalNumber
+                label={t("Not watched for (days)")}
+                help={
+                  status.watchStatus
+                    ? t("Counted from the last play, or from the newest file when that is later. A title without files never matches, and none does while the watch history of a media server cannot be read.")
+                    : t("No media server syncs watch status, so this never matches.")
+                }
+                value={cleanup.unwatchedDays}
+                onChange={(value) => setCleanup({ unwatchedDays: value })}
+              />
               <OptionalNumber label={t("Larger than (GiB)")} value={cleanup.sizeAboveGib} onChange={(value) => setCleanup({ sizeAboveGib: value })} step="any" />
               <OptionalNumber label={t("Smaller than (GiB)")} value={cleanup.sizeBelowGib} onChange={(value) => setCleanup({ sizeBelowGib: value })} step="any" />
               <TextField
