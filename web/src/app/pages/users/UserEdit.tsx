@@ -78,7 +78,7 @@ function Editor({ user }: { user: UserDetail }) {
     refresh: ["user"],
     done: () => t("{displayName} was removed", { displayName: user.displayName }),
     failed: t("{displayName} was not removed.", { displayName: user.displayName }),
-    onDone: () => void navigate({ to: "/users", search: { page: 1, q: "", sort: "created" } }),
+    leave: () => void navigate({ to: "/users", search: { page: 1, q: "", sort: "created" } }),
   });
   const short = draft.password !== "" && draft.password.length < 8;
 

@@ -154,20 +154,18 @@ export const requestRulesQuery = () => queryOptions({ queryKey: ["mediaRequestRu
 
 export const requestBlocklistQuery = () => queryOptions({ queryKey: ["mediaRequestBlock"], queryFn: ({ signal }) => apiGet<MediaRequestBlock[]>("/request/blocklist", signal) });
 
-/** "deleted" is a request whose files are gone from the media servers and the library since. */
-type RequestStatus = MediaRequestStatus | "deleted";
-
-export const REQUEST_STATUS_LABEL: Record<RequestStatus, string> = {
+export const REQUEST_STATUS_LABEL: Record<MediaRequestStatus, string> = {
   pending: t("Pending"),
   approved: t("Approved"),
   declined: t("Declined"),
   failed: t("Failed"),
   partiallyAvailable: t("Partly available"),
   available: t("Available"),
+  // Its files are gone from the media servers and the library since.
   deleted: t("Deleted"),
 };
 
-export const REQUEST_STATUS_TONE: Record<RequestStatus, Tone> = {
+export const REQUEST_STATUS_TONE: Record<MediaRequestStatus, Tone> = {
   pending: "warn",
   approved: "accent",
   declined: "danger",
@@ -186,6 +184,7 @@ export const REQUEST_FILTERS: [string, string][] = [
   ["unavailable", t("Not available")],
   ["declined", t("Declined")],
   ["failed", t("Failed")],
+  ["deleted", t("Deleted")],
 ];
 
 // ---- issues ----

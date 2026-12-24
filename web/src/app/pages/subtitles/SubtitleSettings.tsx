@@ -35,24 +35,10 @@ import { Badge, Banner, EmptyState } from "@/ui/feedback";
 import { SelectField, Switch, TextField } from "@/ui/form";
 import { useToast } from "@/ui/toast";
 import { t, tn } from "@/lib/i18n";
+import { useUnsaved } from "../settings/unsaved";
+import { type SubtitleTab, SUBTITLE_TABS } from "./settingsTabs";
 
 const card = "rounded-xl border border-line bg-surface p-4";
-
-const TABS = [
-  { id: "general", label: t("General") },
-  { id: "languages", label: t("Languages & profiles") },
-  { id: "providers", label: t("Providers") },
-  { id: "scoring", label: t("Scoring") },
-  { id: "sync", label: t("Sync") },
-  { id: "translation", label: t("Translation") },
-  { id: "postprocessing", label: t("Post-processing") },
-] as const;
-
-type TabId = (typeof TABS)[number]["id"];
-
-export function subtitleTabFrom(value: unknown): TabId {
-  return TABS.some((tab) => tab.id === value) ? (value as TabId) : "general";
-}
 
 type Edit = (change: (draft: SubtitleSettings) => void) => void;
 
@@ -188,8 +174,9 @@ function TestOutcome({ result }: { result: SubtitleTestResult | null }) {
 type SecretKey = Exclude<keyof SubtitleSecretsChange, "geminiKeys" | "deathByCaptchaUsername">;
 
 function SecretField({ label, name, view, change, onChange }: { label: string; name: SecretKey; view: SubtitleSecretsView; change: SecretsDraft; onChange: (change: SecretsDraft) => void }) {
-  const set = view[name] as boolean;
+  const set = view[name];
   const value = change[name];
+  const cleared = value === "";
   return (
     <div className="flex items-end gap-2">
       <div className="flex-1">
@@ -197,12 +184,13 @@ function SecretField({ label, name, view, change, onChange }: { label: string; n
           label={label}
           type="password"
           autoComplete="new-password"
-          placeholder={set ? t("Saved; type to replace") : t("Not set")}
+          placeholder={!set ? t("Not set") : cleared ? t("Removed when you save") : t("Saved; type to replace")}
           value={value ?? ""}
-          onChange={(event) => onChange({ ...change, [name]: event.target.value })}
+          // An emptied box is one nothing was typed into: what is saved stays, unless Clear says otherwise.
+          onChange={(event) => onChange(event.target.value === "" ? without(change, name) : { ...change, [name]: event.target.value })}
         />
       </div>
-      {set ? (
+      {set && !cleared ? (
         <Button variant="quiet" onClick={() => onChange({ ...change, [name]: "" })}>
           {t("Clear")}
         </Button>
@@ -211,6 +199,12 @@ function SecretField({ label, name, view, change, onChange }: { label: string; n
   );
 }
 
+/** Keys and passwords typed in, less one. */
+function without(change: SecretsDraft, name: keyof SecretsDraft): SecretsDraft {
+  return Object.fromEntries(Object.entries(change).filter(([key]) => key !== name));
+}
+
+/** The keys and passwords, which are saved apart from the settings and never shown again. */
 function useSecrets() {
   const secrets = useQuery(subtitleSecretsQuery());
   const [change, setChange] = useState<SecretsDraft>({});
@@ -218,16 +212,20 @@ function useSecrets() {
     refresh: ["settings"],
     done: () => t("The keys were saved"),
     failed: t("The keys were not saved."),
-    onDone: () => setChange({}),
+    onDone: (_, sent) => setChange((now) => (now === sent ? {} : now)),
   });
-  return { secrets, change, setChange, save };
+  /** Whether one of these was typed in or is to be removed. */
+  const typed = (...names: (keyof SecretsDraft)[]) => names.some((name) => change[name] !== undefined);
+  return { secrets, change, setChange, save, typed };
 }
+
+type Keys = ReturnType<typeof useSecrets>;
 
 // ----- general ---------------------------------------------------------------------------------
 
-function General({ draft, edit }: { draft: SubtitleSettings; edit: Edit }) {
+function General({ draft, edit, keys }: { draft: SubtitleSettings; edit: Edit; keys: Keys }) {
   const mods = useQuery(subtitleModsQuery());
-  const { secrets, change, setChange, save } = useSecrets();
+  const { secrets, change, setChange, save, typed } = keys;
   const [webhookTest, setWebhookTest] = useState<SubtitleTestResult | null>(null);
   const testWebhook = useAction(() => apiPost<SubtitleTestResult>("/subtitle/settings/test-webhook", { settings: draft }), {
     refresh: [],
@@ -341,7 +339,7 @@ function General({ draft, edit }: { draft: SubtitleSettings; edit: Edit }) {
               <Button busy={testWebhook.isPending} onClick={() => testWebhook.mutate(undefined)}>
                 {t("Test")}
               </Button>
-              {Object.keys(change).length > 0 ? (
+              {typed("externalWebhookPassword") ? (
                 <Button variant="primary" busy={save.isPending} onClick={() => save.mutate(change)}>
                   {t("Save the password")}
                 </Button>
@@ -365,14 +363,16 @@ function General({ draft, edit }: { draft: SubtitleSettings; edit: Edit }) {
           <>
             <TextField
               label={t("DeathByCaptcha user name")}
-              placeholder={secrets.data.deathByCaptchaUsername || t("Not set")}
-              value={change.deathByCaptchaUsername ?? ""}
-              onChange={(event) => setChange({ ...change, deathByCaptchaUsername: event.target.value })}
+              placeholder={t("Not set")}
+              value={change.deathByCaptchaUsername ?? secrets.data.deathByCaptchaUsername}
+              onChange={(event) =>
+                setChange(event.target.value === secrets.data?.deathByCaptchaUsername ? without(change, "deathByCaptchaUsername") : { ...change, deathByCaptchaUsername: event.target.value })
+              }
             />
             <SecretField label={t("DeathByCaptcha password")} name="deathByCaptchaPassword" view={secrets.data} change={change} onChange={setChange} />
           </>
         ) : null}
-        {Object.keys(change).length > 0 ? (
+        {typed("antiCaptchaKey", "captchaaiKey", "deathByCaptchaUsername", "deathByCaptchaPassword") ? (
           <div>
             <Button variant="primary" busy={save.isPending} onClick={() => save.mutate(change)}>
               {t("Save the keys")}
@@ -680,7 +680,13 @@ function Languages({ draft, edit }: { draft: SubtitleSettings; edit: Edit }) {
       </Group>
       {editing ? <ProfileEditor profile={editing === "new" ? null : editing} onClose={() => setEditing(null)} /> : null}
       <ConfirmDialog open={removing !== null} title={t("Remove this profile?")} confirmLabel={t("Remove")} destructive busy={remove.isPending} onConfirm={() => removing && remove.mutate(removing)} onClose={() => setRemoving(null)}>
-        {t("Titles that have it are left without a profile and want no subtitles.")}
+        {(removing?.titles ?? 0) > 0
+          ? tn(
+              "{count} title uses this profile. It is left without one: no subtitles are wanted for it until you choose another profile.",
+              "{count} titles use this profile. They are left without one: no subtitles are wanted for them until you choose another profile.",
+              removing?.titles ?? 0,
+            )
+          : t("No title uses it.")}
       </ConfirmDialog>
     </>
   );
@@ -961,10 +967,9 @@ function Sync({ draft, edit }: { draft: SubtitleSettings; edit: Edit }) {
 
 // ----- translation ---------------------------------------------------------------------------
 
-function Translation({ draft, edit }: { draft: SubtitleSettings; edit: Edit }) {
-  const { secrets, change, setChange, save } = useSecrets();
+function Translation({ draft, edit, keys }: { draft: SubtitleSettings; edit: Edit; keys: Keys }) {
+  const { secrets, change, setChange, save, typed } = keys;
   const [result, setResult] = useState<SubtitleTestResult | null>(null);
-  const [keys, setKeys] = useState<string[]>([]);
   const test = useAction(() => apiPost<SubtitleTestResult>("/subtitle/settings/test-translation", { settings: draft }), {
     refresh: [],
     failed: t("The translator was not tried."),
@@ -987,8 +992,8 @@ function Translation({ draft, edit }: { draft: SubtitleSettings; edit: Edit }) {
             <NumberField label={t("Lines per request")} value={translation.geminiBatchSize} onChange={(v) => edit((d) => void (d.translation.geminiBatchSize = v))} />
             <Chips
               label={removingKeys ? t("API keys (the saved ones are removed when you save)") : t("API keys ({value} saved; the list given replaces them)", { value: secrets.data?.geminiKeys ?? 0 })}
-              values={keys}
-              onChange={setKeys}
+              values={change.geminiKeys ?? []}
+              onChange={(values) => setChange(values.length > 0 ? { ...change, geminiKeys: values } : without(change, "geminiKeys"))}
             />
             {secrets.data && secrets.data.geminiKeys > 0 && !removingKeys ? (
               <div>
@@ -1015,10 +1020,9 @@ function Translation({ draft, edit }: { draft: SubtitleSettings; edit: Edit }) {
             {secrets.data ? <SecretField label={t("Token")} name="lingarrToken" view={secrets.data} change={change} onChange={setChange} /> : null}
           </>
         ) : null}
-        {Object.keys(change).length > 0 || keys.length > 0 ? (
+        {typed("geminiKeys", "openaiApiKey", "lingarrToken") ? (
           <div>
-            {/* The list typed in is emptied once it is saved, so that no key stays on the screen. */}
-            <Button variant="primary" busy={save.isPending} onClick={() => save.mutate(keys.length > 0 ? { ...change, geminiKeys: keys } : change, { onSuccess: () => setKeys([]) })}>
+            <Button variant="primary" busy={save.isPending} onClick={() => save.mutate(change)}>
               {t("Save the keys")}
             </Button>
           </div>
@@ -1089,7 +1093,7 @@ function PostProcessing({ draft, edit }: { draft: SubtitleSettings; edit: Edit }
 
 // ----- the page ------------------------------------------------------------------------------
 
-function SettingsForm({ saved, tab }: { saved: SubtitleSettings; tab: TabId }) {
+function SettingsForm({ saved, tab }: { saved: SubtitleSettings; tab: SubtitleTab }) {
   const [draft, setDraft] = useState(saved);
   // Settings read again (saved here or elsewhere) replace the draft.
   const [base, setBase] = useState(saved);
@@ -1109,21 +1113,40 @@ function SettingsForm({ saved, tab }: { saved: SubtitleSettings; tab: TabId }) {
     done: () => t("The subtitle settings were saved"),
     failed: t("The settings were not saved."),
   });
+  // Kept here, so that what was typed is still there after a look at another tab.
+  const keys = useSecrets();
+  const keysTyped = Object.keys(keys.change).length > 0;
+  const unsaved = useUnsaved(changed || keysTyped);
   return (
     <>
-      {tab === "general" ? <General draft={draft} edit={edit} /> : null}
+      {unsaved}
+      {tab === "general" ? <General draft={draft} edit={edit} keys={keys} /> : null}
       {tab === "languages" ? <Languages draft={draft} edit={edit} /> : null}
       {tab === "providers" ? <Providers /> : null}
       {tab === "scoring" ? <Scoring draft={draft} edit={edit} /> : null}
       {tab === "sync" ? <Sync draft={draft} edit={edit} /> : null}
-      {tab === "translation" ? <Translation draft={draft} edit={edit} /> : null}
+      {tab === "translation" ? <Translation draft={draft} edit={edit} keys={keys} /> : null}
       {tab === "postprocessing" ? <PostProcessing draft={draft} edit={edit} /> : null}
       {tab !== "providers" ? (
         <div className="sticky bottom-0 flex justify-end gap-2 border-t border-line bg-canvas py-3">
-          <Button disabled={!changed} onClick={() => setDraft(saved)}>
+          <Button
+            disabled={!changed && !keysTyped}
+            onClick={() => {
+              setDraft(saved);
+              keys.setChange({});
+            }}
+          >
             {t("Undo changes")}
           </Button>
-          <Button variant="primary" disabled={!changed} busy={save.isPending} onClick={() => save.mutate(draft)}>
+          <Button
+            variant="primary"
+            disabled={!changed && !keysTyped}
+            busy={save.isPending || keys.save.isPending}
+            onClick={() => {
+              if (changed) save.mutate(draft);
+              if (keysTyped) keys.save.mutate(keys.change);
+            }}
+          >
             {t("Save")}
           </Button>
         </div>
@@ -1140,7 +1163,7 @@ export function SubtitleSettingsPage() {
   return (
     <>
       <nav aria-label={t("Subtitle settings")} className="mb-4 flex flex-wrap gap-1">
-        {TABS.map((t) => (
+        {SUBTITLE_TABS.map((t) => (
           <button
             key={t.id}
             type="button"

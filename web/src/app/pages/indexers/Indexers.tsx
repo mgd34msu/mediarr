@@ -21,7 +21,6 @@ import {
 } from "@/lib/indexers";
 import { tagListQuery } from "@/lib/queries";
 import { useAction } from "@/lib/useAction";
-import { useToast } from "@/ui/toast";
 import { Button, IconButton } from "@/ui/Button";
 import { type Column, DataList } from "@/ui/DataList";
 import { ConfirmDialog, Dialog } from "@/ui/Dialog";
@@ -230,7 +229,6 @@ export function IndexersPage() {
   const indexers = useQuery(indexersQuery());
   const profiles = useQuery(appProfilesQuery());
   const tags = useQuery(tagListQuery());
-  const toast = useToast();
   const [picking, setPicking] = useState(false);
   const [editing, setEditing] = useState<IndexerSchema | IndexerResource | null>(null);
   const [removing, setRemoving] = useState<IndexerResource | null>(null);
@@ -259,26 +257,24 @@ export function IndexersPage() {
     },
     {
       refresh: ["indexerStatus", "indexer"],
-      failed: t("The indexer could not be tested."),
-      onDone: (result, indexer) => {
-        setTesting(null);
-        toast.show(result.ok ? "ok" : "danger", `${indexer.name}: ${result.message}`);
+      done: (result, indexer) => {
+        const message = `${indexer.name}: ${result.message}`;
+        return result.ok ? message : { failure: message };
       },
+      failed: t("The indexer could not be tested."),
+      onDone: () => setTesting(null),
     },
   );
   const testAll = useAction(() => apiPost<TestOutcome[]>("/indexer/testall"), {
     refresh: ["indexerStatus", "indexer"],
     done: (results) => {
       const failed = results.filter((result) => !result.ok).length;
-      return failed === 0 ? t("All {count} enabled indexers work", { count: results.length.toLocaleString(locale()) }) : undefined;
+      return failed === 0 ? t("All {count} enabled indexers work", { count: results.length.toLocaleString(locale()) }) : { failure: t("{length} of {length2} indexers failed the test", { length: failed.toLocaleString(locale()), length2: results.length.toLocaleString(locale()) }) };
     },
     failed: t("The indexers could not be tested."),
     onDone: (results) => {
       const failed = results.filter((result) => !result.ok);
-      if (failed.length > 0) {
-        toast.show("danger", t("{length} of {length2} indexers failed the test", { length: failed.length.toLocaleString(locale()), length2: results.length.toLocaleString(locale()) }));
-        setFailures(failed);
-      }
+      if (failed.length > 0) setFailures(failed);
     },
   });
   const setEnabled = useAction((enable: boolean) => apiPut<IndexerResource[]>("/indexer/bulk", { ids: chosen, enable } satisfies BulkChange), {

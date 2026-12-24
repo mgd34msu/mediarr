@@ -583,9 +583,9 @@ function KindPicker({ kinds, onPick, onClose }: { kinds: ImportListKindResource[
 
 function ListRow({ list, onEdit, onRemove, onSync }: { list: ImportListResource; onEdit: () => void; onRemove: () => void; onSync: () => void }) {
   const failing = list.health.disabledTill !== null && new Date(list.health.disabledTill) > new Date();
-  // Why not every title on the list is known, from a server that tells it. What a disabled
-  // list holds counts for nothing: cleaning the library neither asks it nor waits for it.
-  const { incomplete }: ImportListResource["health"] & { incomplete?: string | null } = list.health;
+  // Why not every title on the list is known. What a disabled list holds counts for nothing:
+  // cleaning the library neither asks it nor waits for it.
+  const { incomplete } = list.health;
   return (
     <li className="flex items-start justify-between gap-3 px-4 py-3" data-testid="import-list">
       <div className="min-w-0 flex-1">

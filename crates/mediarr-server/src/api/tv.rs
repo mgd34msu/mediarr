@@ -474,6 +474,7 @@ pub async fn season_pass(
         (status = 200, description = "The folders", body = Vec<ImportCandidate>),
         answers::Invalid,
         answers::NotFound,
+        super::metadata::Unavailable,
         answers::Internal
     )
 )]

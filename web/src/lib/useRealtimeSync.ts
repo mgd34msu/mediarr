@@ -107,7 +107,13 @@ export function useRealtimeSync(): RealtimeSync {
         loadedFrom ??= version;
         setUpdatedTo(version === loadedFrom ? undefined : version);
       },
-      onState: setState,
+      onState: (next) => {
+        setState(next);
+        // A refused channel looks like a server that is away: the browser does not say why. So
+        // who is signed in is asked as well, which leads to the sign-in when the session has
+        // ended, and changes nothing while the server gives no answer.
+        if (next === "offline") void queryClient.invalidateQueries({ queryKey: ["authMe"] }, { cancelRefetch: false });
+      },
     });
     return () => {
       stop();

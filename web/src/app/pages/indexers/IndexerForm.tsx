@@ -157,6 +157,14 @@ export function IndexerForm({ source, onClose }: { source: IndexerSchema | Index
         <InfoBlocks fields={source.fields} />
         <TextField label={t("Name")} value={draft.name} required onChange={(event) => setDraft({ ...draft, name: event.target.value })} autoComplete="off" />
         <Switch label={t("Enabled")} help={t("Searches use the indexer only while it is enabled.")} checked={draft.enable} onChange={(enable) => setDraft({ ...draft, enable })} />
+        {source.supportsRedirect ? (
+          <Switch
+            label={t("Redirect")}
+            help={t("A program that fetches a release here is sent on to the indexer's own address, keys included, instead of being given the file.")}
+            checked={draft.redirect}
+            onChange={(redirect) => setDraft({ ...draft, redirect })}
+          />
+        ) : null}
         {shown.map((field) => (
           <div key={field.name} className="flex flex-col gap-2">
             {field.name === CAPTCHA_FIELD ? <CaptchaLoader source={source} draft={draft} /> : null}

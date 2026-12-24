@@ -324,7 +324,7 @@ function IssueDetail({ issue }: { issue: IssueView }) {
     refresh: ["issue", "discover"],
     done: () => t("The issue was removed"),
     failed: t("The issue was not removed."),
-    onDone: () => void navigate({ to: "/issues", search: { page: 1, filter: "open", sort: "added" } }),
+    leave: () => void navigate({ to: "/issues", search: { page: 1, filter: "open", sort: "added" } }),
   });
   const submit = (event: FormEvent) => {
     event.preventDefault();

@@ -8,10 +8,10 @@ import { t } from "@/lib/i18n";
 import { Loading } from "@/ui/feedback";
 import { AuthGate } from "./AuthGate";
 import { Dashboard } from "./pages/Dashboard";
-import { browseSearchFrom } from "./pages/discover/Browse";
+import { browseSearchFrom } from "./pages/discover/browseSearch";
 import { DiscoverPage } from "./pages/discover/Discover";
 import { NotFound } from "./pages/NotFound";
-import { subtitleTabFrom } from "./pages/subtitles/SubtitleSettings";
+import { subtitleTabFrom } from "./pages/subtitles/settingsTabs";
 import { ActivitySection, IndexersSection, SettingsSection, SystemSection, WantedSection } from "./sections";
 
 /** A page number from an address: whole and at least one, whatever was typed there. */

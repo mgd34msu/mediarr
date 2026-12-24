@@ -102,16 +102,6 @@ function partOf(parts: DiscoverPartStatus[], season?: number, album?: string): D
   return parts.find((part) => (season !== undefined ? part.number === season : part.foreignId === album));
 }
 
-/** Whether the request settings let specials be asked for; undefined when the answer does not say. */
-function allowsSpecials(title: DiscoverTitle): boolean | undefined {
-  return (title as DiscoverTitle & { allowSpecials?: boolean }).allowSpecials;
-}
-
-/** Whether seasons can be asked for one by one; they can when the answer does not say. */
-function allowsSeasonChoice(title: DiscoverTitle): boolean {
-  return (title as DiscoverTitle & { partialRequests?: boolean }).partialRequests !== false;
-}
-
 /** A version of a title in the library, and whether it is the one 4K requests go to. */
 interface LibraryVersion {
   name: string;
@@ -126,12 +116,9 @@ function libraryVersions(title: DiscoverTitle): LibraryVersion[] | undefined {
   return (title as DiscoverTitle & { libraryVersions?: LibraryVersion[] }).libraryVersions;
 }
 
-/**
- * Whether a server has the title in 4K and in no other form. An answer that does not tell of
- * other forms says only that there is one in 4K.
- */
+/** Whether a server has the title in 4K and in no other form. */
 function only4k(presence: DiscoverTitle["presence"][number]): boolean {
-  return presence.is4k && (presence as typeof presence & { hasStandard?: boolean }).hasStandard !== true;
+  return presence.is4k && !presence.hasStandard;
 }
 
 /**
@@ -139,9 +126,8 @@ function only4k(presence: DiscoverTitle["presence"][number]): boolean {
  * nobody asked for yet. Specials count only where the settings let them be asked for.
  */
 function canAskFor(title: DiscoverTitle, fourK = false): boolean {
-  const specials = allowsSpecials(title);
-  if (specials === true && title.parts.some((part) => part.number === 0 && (fourK ? part.availability4k : part.availability) === "unknown")) return true;
-  const parts = specials === false ? title.parts.filter((part) => part.number !== 0) : title.parts;
+  if (title.allowSpecials && title.parts.some((part) => part.number === 0 && (fourK ? part.availability4k : part.availability) === "unknown")) return true;
+  const parts = title.allowSpecials ? title.parts : title.parts.filter((part) => part.number !== 0);
   return requestable(title.status, fourK, parts);
 }
 
@@ -189,18 +175,17 @@ function RequestDialog({ title, shown, fourK, onClose }: { title: DiscoverTitle;
   const profile = useQuery({ queryKey: ["myProfile"], queryFn: ({ signal }) => apiGet<UserDetail>("/me/profile", signal), staleTime: 0 });
   const availabilityOf = (part: DiscoverPartStatus | undefined) => (part ? (fourK ? part.availability4k : part.availability) : "unknown");
   const open = (availability: MediaAvailability) => availability === "unknown";
-  // One season that may not be requested makes the server refuse the whole request. Specials are
-  // not offered when the settings refuse them, and only by hand when it is not known whether they do.
-  const specials = allowsSpecials(title);
-  const listed = shown.seasons.filter((season) => season.number !== 0 || specials !== false);
-  const seasons = listed.filter((season) => (season.number !== 0 || specials === true) && open(availabilityOf(partOf(title.parts, season.number))));
+  // One season that may not be requested makes the server refuse the whole request, so specials
+  // are not offered when the settings refuse them.
+  const listed = shown.seasons.filter((season) => season.number !== 0 || title.allowSpecials);
+  const seasons = listed.filter((season) => open(availabilityOf(partOf(title.parts, season.number))));
   const albums = shown.albums.filter((album) => {
     const id = album.ids.musicbrainz;
     return id !== undefined && open(availabilityOf(partOf(title.parts, undefined, id)));
   });
   const [picked, setChosenSeasons] = useState<Set<number>>(() => new Set(seasons.filter((season) => season.number > 0).map((season) => season.number)));
   // Without a choice of seasons the server takes every one that is left.
-  const choice = allowsSeasonChoice(title);
+  const choice = title.partialRequests;
   const chosenSeasons = choice ? picked : new Set(seasons.map((season) => season.number));
   const [chosenAlbums, setChosenAlbums] = useState<Set<string>>(
     () => new Set(albums.filter((album) => (album.kind ?? "album").toLowerCase() === "album" && album.secondaryTypes.length === 0).map((album) => album.ids.musicbrainz ?? "")),
@@ -233,7 +218,11 @@ function RequestDialog({ title, shown, fourK, onClose }: { title: DiscoverTitle;
       }),
     {
       refresh: ["mediaRequest", "discover"],
-      done: (request) => (request.status === "pending" ? t("{name} was requested", { name: shown.name }) : t("{name} was requested and approved", { name: shown.name })),
+      done: (request) => {
+        // Approved at once, but the library did not take it: the request is there and says why.
+        if (request.status === "failed") return { failure: [t("{name} was requested, but could not be added to the library.", { name: shown.name }), request.note].filter(Boolean).join(" ") };
+        return request.status === "pending" ? t("{name} was requested", { name: shown.name }) : t("{name} was requested and approved", { name: shown.name });
+      },
       failed: t("{name} was not requested.", { name: shown.name }),
       onDone: onClose,
     },

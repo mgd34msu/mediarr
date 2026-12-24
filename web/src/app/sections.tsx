@@ -106,10 +106,12 @@ function Section({
   );
 }
 
+/** What the server answers only administrators about, not everyone who manages settings. */
+const ADMIN_ONLY = ["/system/backups", "/system/updates"];
+
 export function SystemSection() {
   const can = useCan();
-  // The server answers only administrators about updates, not everyone who manages settings.
-  const tabs = can("ADMIN") ? SYSTEM : SYSTEM.filter((tab) => tab.to !== "/system/updates");
+  const tabs = can("ADMIN") ? SYSTEM : SYSTEM.filter((tab) => !ADMIN_ONLY.includes(tab.to));
   return <Section title={t("System")} icon="system" tabs={tabs} />;
 }
 export const IndexersSection = () => (

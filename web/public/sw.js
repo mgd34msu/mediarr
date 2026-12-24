@@ -1,6 +1,6 @@
 // The service worker of Mediarr: it shows the push messages of request and issue notices, and
 // opens the page a notice is about when it is clicked.
-/* global self */
+/* global self, URL */
 self.addEventListener("install", () => {
   self.skipWaiting();
 });
@@ -31,13 +31,19 @@ self.addEventListener("push", (event) => {
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const url = (event.notification.data && event.notification.data.url) || "./";
+  // The address can be one relative to Mediarr, such as "requests"; a window tells its whole one,
+  // with the filters of its page behind it.
+  const target = new URL((event.notification.data && event.notification.data.url) || "./", self.location.href);
+  const shows = (address) => {
+    const open = new URL(address);
+    return open.origin === target.origin && open.pathname === target.pathname && (target.search === "" || open.search === target.search);
+  };
   event.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((windows) => {
       for (const client of windows) {
-        if (client.url === url && "focus" in client) return client.focus();
+        if (shows(client.url) && "focus" in client) return client.focus();
       }
-      return self.clients.openWindow ? self.clients.openWindow(url) : undefined;
+      return self.clients.openWindow ? self.clients.openWindow(target.href) : undefined;
     }),
   );
 });

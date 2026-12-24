@@ -1,19 +1,22 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { TagPicker } from "@/app/TagPicker";
 import { ApiError, apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
-import type { Command, MediaTypeDescriptor, SettingField, Title } from "@/lib/api-types";
-import { rootFoldersQuery } from "@/lib/queries";
+import type { Command, MediaTypeDescriptor, Page, SettingField, Title } from "@/lib/api-types";
+import { rootFoldersQuery, titleQuery } from "@/lib/queries";
 import { useAction } from "@/lib/useAction";
 import { Button } from "@/ui/Button";
 import { Dialog } from "@/ui/Dialog";
 import { SelectField, Switch } from "@/ui/form";
-import { useToast } from "@/ui/toast";
 import { qualityProfilesQuery } from "../settings/profiles/common";
 import { metadataProfilesQuery } from "../settings/profiles/MetadataProfiles";
 import { t, tn } from "@/lib/i18n";
 
 const KEEP = "";
+
+/** Which versions a change is for: the default one of each title, every one, or those of a name ("name:4K"). */
+const DEFAULT_VERSION = "";
+const ALL_VERSIONS = "all";
 
 /** A setting of the editor, which leaves the value alone unless a new one is chosen. */
 function KeepOrSet({ field, value, onChange }: { field: SettingField; value: string; onChange: (value: string) => void }) {
@@ -48,6 +51,26 @@ function valueOf(field: SettingField, chosen: string): unknown {
 }
 
 /**
+ * The names the versions of the chosen titles have, each once; empty when none of the titles has
+ * several. They are in the pages of the library still at hand, and read for titles that are not.
+ */
+function useVersionNames(type: MediaTypeDescriptor, ids: number[]): string[] {
+  const queryClient = useQueryClient();
+  const [atHand] = useState(() => {
+    const out = new Map<number, string[]>();
+    for (const [, page] of queryClient.getQueriesData<Page<Title>>({ queryKey: ["title", "list", type.id] })) {
+      for (const title of page?.records ?? []) out.set(title.id, title.versions.map((version) => version.name));
+    }
+    return out;
+  });
+  const read = useQueries({ queries: ids.filter((id) => !atHand.has(id)).map((id) => titleQuery(id)) });
+  const lists = [...ids.map((id) => atHand.get(id) ?? []), ...read.map((title) => (title.data?.versions ?? []).map((version) => version.name))];
+  if (!lists.some((names) => names.length > 1)) return [];
+  // A name counts whatever its capitals.
+  return [...new Map(lists.flat().map((name) => [name.toLowerCase(), name])).values()].sort((a, b) => a.localeCompare(b));
+}
+
+/**
  * Changes several titles of a media type at once, or removes them (upstream's movie and series
  * editors): monitoring, profile, the settings of its versions and titles, root folder, tags.
  */
@@ -69,6 +92,8 @@ export function TitleEditor({ type, ids, onClose, onDone }: { type: MediaTypeDes
   const [removing, setRemoving] = useState(false);
   const [deleteFiles, setDeleteFiles] = useState(false);
   const [exclude, setExclude] = useState(false);
+  const versionNames = useVersionNames(type, ids);
+  const [version, setVersion] = useState(DEFAULT_VERSION);
   // What is chosen here that each version of a title has for itself.
   const changesVersions = [monitored, profile, root, ...type.versionFields.map((field) => chosen[field.key] ?? KEEP)].some((value) => value !== KEEP);
   const plural = type.titlePlural.toLowerCase();
@@ -94,7 +119,6 @@ export function TitleEditor({ type, ids, onClose, onDone }: { type: MediaTypeDes
     // One of the titles is gone, and as long as it is chosen none of them can be changed.
     if (error instanceof ApiError && error.status === 404) finish();
   };
-  const toast = useToast();
   const save = useAction(
     async () => {
       // Files may take hours to move, so the server may do that after its answer, in a command.
@@ -110,6 +134,7 @@ export function TitleEditor({ type, ids, onClose, onDone }: { type: MediaTypeDes
         ...Object.fromEntries(settings.filter((field) => (chosen[field.key] ?? KEEP) !== KEEP).map((field) => [field.key, valueOf(field, chosen[field.key] ?? KEEP)])),
         rootFolderId: root === KEEP ? null : Number(root),
         moveFiles,
+        ...(version === DEFAULT_VERSION ? {} : version === ALL_VERSIONS ? { allVersions: true } : { version: version.slice("name:".length) }),
         tags: applyTags === KEEP ? null : tags,
         applyTags: applyTags === KEEP ? null : applyTags,
       });
@@ -127,7 +152,7 @@ export function TitleEditor({ type, ids, onClose, onDone }: { type: MediaTypeDes
     {
       refresh: ["title", "mediaFile", "command"],
       done: ({ count, move }) => {
-        if (move?.status === "failed") return undefined;
+        if (move?.status === "failed") return { failure: [t("Not all files were moved to the new root folder; any other change was saved."), move.message].filter(Boolean).join(" ") };
         return move && isUnderWay(move)
           ? tn("{count} {titleLabel} was changed. Its files are being moved; System, Queue shows how far that is.", "{length} {plural} were changed. Their files are being moved; System, Queue shows how far that is.", count, {
               length: count,
@@ -139,7 +164,6 @@ export function TitleEditor({ type, ids, onClose, onDone }: { type: MediaTypeDes
       failed: one ? t("The {titleLabel} was not changed.", { titleLabel: singular }) : t("Not all of the {plural} were changed.", { plural }),
       onDone: ({ move }) => {
         if (move?.status !== "failed") finish();
-        else toast.show("danger", [t("Not all files were moved to the new root folder; any other change was saved."), move.message].filter(Boolean).join(" "));
       },
     },
   );
@@ -229,10 +253,29 @@ export function TitleEditor({ type, ids, onClose, onDone }: { type: MediaTypeDes
           ))}
         </SelectField>
         {root !== KEEP ? <Switch label={t("Move the files too")} checked={moveFiles} onChange={setMoveFiles} /> : null}
-        {changesVersions ? (
-          <p role="status" className="text-sm text-ink-muted">
-            {t("A title with several versions gets this change in every one of them.")}
-          </p>
+        {changesVersions && versionNames.length > 0 ? (
+          <SelectField
+            label={t("Version")}
+            help={
+              version === ALL_VERSIONS
+                ? t("Every version of a title gets the changes above.")
+                : version !== DEFAULT_VERSION
+                  ? t("A title without this version keeps the profile, the monitoring and the folder it has.")
+                  : monitored === "no"
+                    ? t("The other versions keep what they have, but none of them stays monitored.")
+                    : t("The other versions keep what they have.")
+            }
+            value={version}
+            onChange={(event) => setVersion(event.target.value)}
+          >
+            <option value={DEFAULT_VERSION}>{t("The default version of each")}</option>
+            {versionNames.map((name) => (
+              <option key={name} value={`name:${name}`}>
+                {name}
+              </option>
+            ))}
+            <option value={ALL_VERSIONS}>{t("All versions")}</option>
+          </SelectField>
         ) : null}
         <SelectField label={t("Tags")} value={applyTags} onChange={(event) => setApplyTags(event.target.value)}>
           <option value={KEEP}>{t("No change")}</option>

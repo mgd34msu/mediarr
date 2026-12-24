@@ -1,12 +1,13 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { useLocation, useNavigate, useSearch } from "@tanstack/react-router";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, type ReactNode, useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { apiPost } from "@/lib/api";
-import type { ImportFileResult, ImportMode, ManualImportCandidate, Title } from "@/lib/api-types";
+import type { ImportFileResult, ImportMode, ManualImportCandidate, MediaFile, Title } from "@/lib/api-types";
 import { formatBytes } from "@/lib/format";
-import { manualImportQuery } from "@/lib/library";
+import { manualImportQuery, titleFilesQuery } from "@/lib/library";
 import { libraryQuery, mediaTypesQuery, titleQuery } from "@/lib/queries";
+import type { Item } from "@/lib/shapes";
 import { useAction } from "@/lib/useAction";
 import { Button, IconButton } from "@/ui/Button";
 import { type Column, DataList } from "@/ui/DataList";
@@ -109,6 +110,13 @@ function folderOf(path: string): string {
   return path.slice(0, Math.max(path.lastIndexOf("/"), path.startsWith("/") ? -1 : path.lastIndexOf("\\"), 0));
 }
 
+/** The recording a track is of, which is the same on every release that has the song. */
+function recordingOf(item: Item | undefined): string | undefined {
+  const data = item?.data;
+  const id = data !== null && typeof data === "object" && "recordingId" in data ? data.recordingId : undefined;
+  return typeof id === "string" && id !== "" ? id : undefined;
+}
+
 /** An album as it lies in the folder of a file. */
 function albumIn(path: string, album: number): string {
   return `${album} ${folderOf(path)}`;
@@ -138,6 +146,8 @@ export function ManualImportPage() {
   // whether they are moved or left there is for the person to say.
   const mode = view.downloadId !== "" ? (pickedMode ?? "auto") : pickedMode === "auto" ? null : pickedMode;
   const [results, setResults] = useState<ImportFileResult[] | null>(null);
+  /** The files imported since the folder was read, by all the imports together. */
+  const [imported, setImported] = useState<ReadonlySet<string>>(() => new Set());
 
   const rows = fileRows(candidates.data ?? []);
   const choiceOf = (row: FileRow): Choice =>
@@ -173,7 +183,15 @@ export function ManualImportPage() {
     // The album a file is of, for a media type whose files are matched album by album.
     const album = type?.itemKinds.some((kind) => kind.exclusive) && titleId !== null && known[0] !== undefined ? topItem(itemsOf.get(titleId) ?? new Map(), known[0]) : undefined;
     const release = album && releases.get(albumIn(row.path, album.id));
-    const itemIds = album && release !== undefined ? [album.id, release] : known.length > 0 ? known : null;
+    // Tracks a person named hold, unless the album was said to be another release since.
+    const tracksNamed =
+      album !== undefined &&
+      pickedItems !== undefined &&
+      pickedItems.every((id) => {
+        const parent = itemsOf.get(titleId ?? 0)?.get(id)?.parentId ?? null;
+        return parent !== null && parent !== album.id && (release === undefined || parent === release);
+      });
+    const itemIds = album && release !== undefined && !tracksNamed ? [album.id, release] : known.length > 0 ? known : null;
     const pickedQuality = picked.quality !== undefined && picked.quality.mediaType === mediaType ? picked.quality : undefined;
     // Whether anything differs from what the server supposed when it listed the file. What it
     // said then, what the file holds and what is in its way, does not count any more.
@@ -198,7 +216,7 @@ export function ManualImportPage() {
       // The quality as chosen, or as read for the title's media type; null when neither is known.
       qualityId: pickedQuality?.id ?? (sameType ? reading.quality.quality : null),
       pickedQuality: pickedQuality === undefined ? null : { ...reading.quality, quality: pickedQuality.id },
-      qualityName: pickedQuality?.name ?? reading.qualityName,
+      qualityName: pickedQuality?.name ?? (sameType ? reading.qualityName : t("From the file name")),
       languages: picked.languages ?? reading.languages,
       releaseGroup: picked.releaseGroup ?? reading.releaseGroup,
       rejections: reading.rejections,
@@ -207,6 +225,11 @@ export function ManualImportPage() {
   };
   type Resolved = ReturnType<typeof resolve>;
   const files = rows.map(resolve);
+  // What the titles of the files that were set otherwise have already: nothing but this page
+  // says that one of it goes, because an import by hand asks nobody whether the new file is better.
+  const changedIds = [...new Set(files.flatMap((file) => (file.changed ? (file.titleId ?? []) : [])))];
+  const recorded = useQueries({ queries: changedIds.map((id) => titleFilesQuery(id)) });
+  const recordedOf = new Map(changedIds.map((id, index) => [id, recorded[index]]));
   const ticked = files.filter((file) => selected.has(file.path));
   const chosen = ticked.filter((file) => file.titleId !== null && file.versionId !== null);
   /**
@@ -271,6 +294,7 @@ export function ManualImportPage() {
       failed: t("The files were not imported."),
       onDone: (list) => {
         setResults(list);
+        setImported((old) => new Set([...old, ...list.flatMap((result) => (result.imported ? [result.path] : []))]));
         setSelected(new Set());
       },
     },
@@ -309,6 +333,45 @@ export function ManualImportPage() {
     }
     setSelected((all) => new Set([...all, ...changes.keys()]));
     setSetting(null);
+  };
+
+  /** What the library has already of what a file is now said to be, and loses to it. */
+  const givingWay = (file: Resolved): ReactNode => {
+    const { titleId, versionId, itemIds, type } = file;
+    if (titleId === null || versionId === null || !type) return null;
+    const there = recordedOf.get(titleId);
+    if (there?.error) return <span className="block text-sm text-warn">{t("What the library has of it already could not be read, so it is not known what this file would replace.")}</span>;
+    const folder = file.title?.data?.versions.find((version) => version.id === versionId)?.path ?? "";
+    // One that lies in the title's own folder is only recorded, and nothing on the disk goes.
+    if (!there?.data || (folder !== "" && (file.path.startsWith(`${folder}/`) || file.path.startsWith(`${folder}\\`)))) return null;
+    const others = there.data.filter((other) => other.versionId === versionId && other.path !== file.path);
+    const line = (other: MediaFile, text: string) => (
+      <span key={other.id} className="block text-sm text-warn">
+        {text}
+      </span>
+    );
+    const items = itemsOf.get(titleId) ?? new Map<number, never>();
+    const isFilm = type.itemKinds.length === 0;
+    const kind = type.itemKinds.at(-1)?.id;
+    if (!isFilm && !itemIds?.every((id) => items.get(id)?.kind === kind)) {
+      // Which part of the title it is comes out only when the file is matched.
+      const near = file.album === undefined ? others : others.filter((other) => other.itemIds.some((id) => topItem(items, id)?.id === file.album?.id));
+      return near.length === 0 ? null : (
+        <span className="block text-sm text-warn">{t("If the library has a file of the same already, this one takes its place, whatever the quality of either.")}</span>
+      );
+    }
+    const same = isFilm ? others : others.filter((other) => other.itemIds.some((id) => itemIds?.includes(id)));
+    // Each release of an album has tracks of its own; a song is the same recording on all of them.
+    const songs = new Set((itemIds ?? []).flatMap((id) => recordingOf(items.get(id)) ?? []));
+    const elsewhere = others.filter((other) => !same.includes(other) && other.itemIds.length > 0 && other.itemIds.every((id) => songs.has(recordingOf(items.get(id)) ?? "")));
+    return (
+      <>
+        {same.map((other) => line(other, t("Takes the place of {relativePath} ({qualityName})", { relativePath: other.relativePath, qualityName: other.qualityName })))}
+        {elsewhere.map((other) =>
+          line(other, t("Can take the place of {relativePath} ({qualityName}), the same song of another release", { relativePath: other.relativePath, qualityName: other.qualityName })),
+        )}
+      </>
+    );
   };
 
   // The column is there when a title among the files has several versions, or its versions could not be read.
@@ -382,8 +445,14 @@ export function ManualImportPage() {
         // Never narrower than this; with many columns the table scrolls sideways instead.
         <span className="block min-w-48">
           <span className="block wrap-anywhere">{file.relativePath}</span>
-          {file.changed ? (
-            <span className="block text-sm text-ink-muted">{t("Checked again when it is imported.")}</span>
+          {/* What the library has of it is now this very file, until it is chosen once more. */}
+          {imported.has(file.path) && !selected.has(file.path) ? (
+            <Badge tone="ok">{t("Imported")}</Badge>
+          ) : file.changed ? (
+            <>
+              {file.rejections.length > 0 ? <span className="block text-sm text-ink-muted">{t("What was said against it before does not count any more.")}</span> : null}
+              {givingWay(file)}
+            </>
           ) : (
             file.rejections.map((rejection) => (
               <span key={rejection.reason + rejection.message} className={`block text-sm ${rejection.kind === "permanent" ? "text-danger" : "text-warn"}`}>
@@ -414,6 +483,7 @@ export function ManualImportPage() {
   const submit = (event: FormEvent) => {
     event.preventDefault();
     setResults(null);
+    setImported(new Set());
     void navigate({ search: { folder: folder.trim(), downloadId: "" } });
   };
 
@@ -495,6 +565,9 @@ export function ManualImportPage() {
                           {message}
                         </span>
                       ))}
+                      {result.rejections.some((rejection) => rejection.reason === "unknownItems") && files.some((file) => file.path === result.path && file.album !== undefined) ? (
+                        <span className="block">{t("Which track it is can be chosen with the pencil at the end of its row.")}</span>
+                      ) : null}
                     </li>
                   ))}
                 </ul>

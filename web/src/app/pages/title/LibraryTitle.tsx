@@ -501,7 +501,7 @@ export function DeleteTitleDialog({ title, type, onClose, onDeleted }: { title: 
       refresh: REFRESH,
       done: () => t("{name} was removed from the library", { name: title.name }),
       failed: t("{name} was not removed.", { name: title.name }),
-      onDone: onDeleted,
+      leave: onDeleted,
     },
   );
   return (

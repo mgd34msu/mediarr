@@ -1,13 +1,11 @@
-import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { TagPicker } from "@/app/TagPicker";
 import { apiDelete, apiPost, apiPut } from "@/lib/api";
 import { useCan, useMe } from "@/lib/auth";
 import { formatDateTime, formatRelative } from "@/lib/format";
-import { rootFoldersQuery } from "@/lib/queries";
 import { localSrc, REQUEST_STATUS_LABEL, REQUEST_STATUS_TONE } from "@/lib/requests";
-import type { MediaRequestView, RootFolder } from "@/lib/shapes";
+import type { MediaRequestView } from "@/lib/shapes";
 import { useAction } from "@/lib/useAction";
 import { Button } from "@/ui/Button";
 import { ConfirmDialog, Dialog } from "@/ui/Dialog";
@@ -15,6 +13,7 @@ import { Badge } from "@/ui/feedback";
 import { SelectField, Switch, TextField } from "@/ui/form";
 import { Icon } from "@/ui/Icon";
 import { t } from "@/lib/i18n";
+import { FolderField } from "./FolderField";
 import { ProfileField } from "./ProfileField";
 import { WatchlistButton } from "../users/Watchlist";
 import { useUserChoices } from "./useUserChoices";
@@ -30,23 +29,15 @@ export interface Placement {
 
 /** The fields of a placement. */
 export function PlacementFields({ mediaType, value, onChange }: { mediaType: string; value: Placement; onChange: (value: Placement) => void }) {
-  const folders = useQuery(rootFoldersQuery());
-  const usable = (folders.data ?? []).filter((folder: RootFolder) => folder.mediaType === mediaType);
   return (
     <div className="flex flex-col gap-4">
-      <SelectField
+      <FolderField
         label={t("Root folder")}
         help={t("Left at the default, the request rules, the requester's defaults and the request settings choose.")}
-        value={value.rootFolderId === null ? "" : String(value.rootFolderId)}
-        onChange={(event) => onChange({ ...value, rootFolderId: event.target.value === "" ? null : Number(event.target.value) })}
-      >
-        <option value="">{t("Default")}</option>
-        {usable.map((folder) => (
-          <option key={folder.id} value={folder.id}>
-            {folder.name || folder.path}
-          </option>
-        ))}
-      </SelectField>
+        mediaType={mediaType}
+        value={value.rootFolderId}
+        onChange={(rootFolderId) => onChange({ ...value, rootFolderId })}
+      />
       <ProfileField label={t("Quality profile")} mediaType={mediaType} value={value.profileId} onChange={(profileId) => onChange({ ...value, profileId })} />
       <TagPicker value={value.tags} onChange={(tags) => onChange({ ...value, tags })} />
     </div>
@@ -118,16 +109,18 @@ function EditDialog({ request, open, onClose }: { request: MediaRequestView; ope
   const [userId, setUserId] = useState(request.requestedBy.id);
   const choices = useUserChoices(open && manage);
   const items = request.items;
+  // Of one that failed only where it goes can be changed, before it is tried again.
+  const failed = request.status === "failed";
   const seasons = items.filter((item) => item.kind === "season" && kept.has(item.id)).map((item) => item.number ?? 0);
   const albums = items.filter((item) => item.kind === "album" && kept.has(item.id)).map((item) => item.foreignId ?? "");
   const save = useAction(
     () =>
       apiPut<MediaRequestView>(`/request/${request.id}`, {
-        is4k: fourK,
-        ...(items.some((item) => item.kind === "season") ? { seasons } : {}),
-        ...(items.some((item) => item.kind === "album") ? { albums } : {}),
+        ...(failed ? {} : { is4k: fourK }),
+        ...(!failed && items.some((item) => item.kind === "season") ? { seasons } : {}),
+        ...(!failed && items.some((item) => item.kind === "album") ? { albums } : {}),
         ...(advanced ? { rootFolderId: placement.rootFolderId, profileId: placement.profileId, tags: placement.tags } : {}),
-        ...(manage && userId !== request.requestedBy.id ? { userId } : {}),
+        ...(!failed && manage && userId !== request.requestedBy.id ? { userId } : {}),
       }),
     { refresh: REFRESH, done: () => t("{title} was changed", { title: request.title }), failed: t("{title} was not changed.", { title: request.title }), onDone: onClose },
   );
@@ -146,8 +139,8 @@ function EditDialog({ request, open, onClose }: { request: MediaRequestView; ope
       }
     >
       <div className="flex flex-col gap-4">
-        <Switch label={t("4K")} help={t("The 4K version rather than the standard one.")} checked={fourK} onChange={setFourK} />
-        {items.length > 0 && !request.whole ? (
+        {failed ? <p className="text-sm text-ink-muted">{t("Of a failed request only where it goes can be changed. Use Try again afterwards.")}</p> : <Switch label={t("4K")} help={t("The 4K version rather than the standard one.")} checked={fourK} onChange={setFourK} />}
+        {items.length > 0 && !request.whole && !failed ? (
           <fieldset className="flex flex-col gap-1">
             <legend className="mb-1 text-sm font-medium">{items[0]?.kind === "album" ? t("Albums") : t("Seasons")}</legend>
             {items.map((item) => (
@@ -168,7 +161,7 @@ function EditDialog({ request, open, onClose }: { request: MediaRequestView; ope
             ))}
           </fieldset>
         ) : null}
-        {manage ? (
+        {manage && !failed ? (
           <SelectField label={t("Requested by")} help={choices.note} value={String(userId)} onChange={(event) => setUserId(Number(event.target.value))}>
             <option value={request.requestedBy.id}>{request.requestedBy.displayName}</option>
             {choices.users
@@ -279,7 +272,7 @@ export function RequestCard({ request, showTitle = true }: { request: MediaReque
               {t("Try again")}
             </Button>
           ) : null}
-          {pending && (manage || own) ? (
+          {(pending && (manage || own)) || (manage && request.status === "failed") ? (
             <Button icon="edit" onClick={() => setOpen("edit")}>
               {t("Change")}
             </Button>

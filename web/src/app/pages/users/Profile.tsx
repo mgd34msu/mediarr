@@ -268,7 +268,7 @@ export function ProfilePage() {
   }, {
     refresh: [],
     failed: t("You were not signed out."),
-    onDone: () => {
+    leave: () => {
       queryClient.clear();
       // With single sign-on as the method, the sign-in page goes on to the provider by itself,
       // which still knows the person and would sign them in again. `local` keeps it from that.

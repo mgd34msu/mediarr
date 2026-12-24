@@ -50,8 +50,9 @@ const CHANGED_AT_ONCE: usize = 200;
 /// Folders looked up side by side; the providers' rate limits hold them back further.
 const LOOKUPS_AT_ONCE: usize = 8;
 
-/// The films a folder's name fits, the likeliest first.
-async fn films_named(gateway: &Gateway, folder: &str) -> Vec<Hit> {
+/// The films a folder's name fits, the likeliest first. It fails when no provider could be asked,
+/// which says nothing about the folder.
+async fn films_named(gateway: &Gateway, folder: &str) -> Result<Vec<Hit>> {
     let parsed = mediarr_releases::parser::parse(mediarr_releases::ReleaseKind::Movie, folder);
     let (term, year) = match &parsed.movie {
         Some(movie) => (movie.primary_title().to_string(), movie.year),
@@ -61,17 +62,23 @@ async fn films_named(gateway: &Gateway, folder: &str) -> Vec<Hit> {
     let by_id = parsed.movie.as_ref().and_then(|m| {
         m.tmdb_id.map(|t| ("tmdb", t.to_string())).or_else(|| m.imdb_id.clone().map(|i| ("imdb", i)))
     });
-    let matches = match by_id {
-        Some((scheme, id)) => gateway.lookup(MEDIA_TYPE, scheme, &id).await.map(|(h, _)| h),
-        None => gateway
-            .search(MEDIA_TYPE, &Query { term, year, scope: Scope::Title, artist: None, limit: 10 })
-            .await
-            .map(|(h, _)| h),
+    let found = match by_id {
+        Some((scheme, id)) => gateway.lookup(MEDIA_TYPE, scheme, &id).await,
+        None => {
+            gateway
+                .search(MEDIA_TYPE, &Query { term, year, scope: Scope::Title, artist: None, limit: 10 })
+                .await
+        }
     };
-    matches.unwrap_or_else(|error| {
-        tracing::debug!(%folder, %error, "no film could be looked up for a folder");
-        Vec::new()
-    })
+    match found {
+        Ok((matches, _)) => Ok(matches),
+        // Nobody knows the id in the name, or the name has no word to search for.
+        Err(mediarr_metadata::Error::NotFound(_) | mediarr_metadata::Error::Invalid(_)) => Ok(Vec::new()),
+        Err(error) => {
+            tracing::debug!(%folder, %error, "no film could be looked up for a folder");
+            Err(error.into())
+        }
+    }
 }
 
 /// Upstream's `MonitorTypes` when adding a film.
@@ -1017,6 +1024,8 @@ impl MovieService {
 
     /// Asks the providers which films the names of folders fit, several folders at a time:
     /// one after another, a large collection would keep the person waiting for many minutes.
+    /// A folder no provider could be asked about has no matches. When none of the others has
+    /// any either, as when only one is looked up, it fails with the reason.
     pub async fn look_up_folders(&self, folders: Vec<UnmappedFolder>) -> Result<Vec<ImportCandidate>> {
         let gateway = self.gateway()?;
         let links = self.core.library().links_of(MEDIA_TYPE, "tmdb").await?;
@@ -1038,10 +1047,17 @@ impl MovieService {
                 None => break,
             }
         }
+        if !found.iter().any(|(.., matches)| matches!(matches, Ok(some) if !some.is_empty()))
+            && let Some(failed) = found.iter().position(|(.., matches)| matches.is_err())
+            && let (.., Err(error)) = found.swap_remove(failed)
+        {
+            return Err(error);
+        }
         found.sort_by_key(|(place, ..)| *place);
         Ok(found
             .into_iter()
             .map(|(_, folder, matches)| {
+                let matches = matches.unwrap_or_default();
                 let existing_title_id =
                     matches.first().and_then(|h| h.ids.get("tmdb")).and_then(|t| links.get(t)).copied();
                 ImportCandidate { name: folder.name, path: folder.path, matches, existing_title_id }

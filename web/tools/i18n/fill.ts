@@ -57,17 +57,50 @@ function punctuate(english: string, translated: string): string {
 
 // Words with several senses, where the upstream key with the same English means another one,
 // by the languages in which that shows: "Clear" as in clear weather, a music "Track" as a
-// trace or the act of tracking, a "Period" of time as the punctuation mark. "Open" is both the
-// state of an issue and what a link does, so no one translation of it is right in both places.
+// trace or the act of tracking, a "Period" of time as the punctuation mark. Some catalogues also
+// have the text of a neighbour there: the word for "Reason" at "Season", "Pending" at
+// "Trending", or the button "Add release profile" for editing one. "Open" is both the state of
+// an issue and what a link does, so no one translation of it is right in both places.
 const OTHER_SENSE: Record<string, readonly string[] | "all"> = {
+  "Add condition": ["el", "hi", "is", "th"],
   Clear: ["ar", "bg", "hi", "ja", "nb-NO", "th", "vi"],
-  "Edit release profile": ["ja"],
+  Collection: ["lv"],
+  Collections: ["lv"],
+  Connect: ["lv"],
+  Connections: ["lv"],
+  Crew: ["de", "el", "fi", "lt", "ru", "sr", "uk"],
+  "Custom format": ["lv"],
+  "custom format": ["lv"],
+  "Custom format JSON": ["lv"],
+  "Custom format score": ["hr", "id", "lv"],
+  "Custom formats": ["lv"],
+  "Data directory": ["pt-BR"],
+  "Delay profiles": ["id", "lv"],
+  Discover: ["hr", "nb-NO"],
+  Download: ["hr", "id"],
+  "Download clients": ["fr"],
+  Downloaded: ["hr", "id"],
+  Downloading: ["hr", "id"],
+  "Edit delay profile": ["hr", "id", "lv", "nb-NO", "zh-Hant"],
+  "Edit release profile": ["ar", "cs", "da", "el", "hi", "hr", "id", "is", "ja", "lv", "nb-NO", "pt", "ro", "th", "vi", "zh-Hant"],
+  "Import lists": ["el"],
+  "Metadata profile": ["nl"],
+  "Metadata profiles": ["nl"],
+  "Minimum custom format score": ["hr", "id", "lv"],
+  "Not monitored": ["id"],
   Open: "all",
   Period: ["de", "fi", "ko", "pt-BR"],
-  "Release hash": ["ja"],
-  "Release profiles": ["ja"],
+  Proxies: ["ar", "cs", "da", "he", "hi", "id", "is", "ja", "nl", "pt", "ro", "th", "vi", "zh-Hant"],
+  "Quality profile": ["lv"],
+  "Quality profiles": ["lv"],
+  Reason: ["hr", "nb-NO", "zh-Hant"],
+  "Release hash": ["cs", "da", "el", "hi", "is", "ja", "th", "vi"],
+  "Release profiles": ["ar", "hi", "id", "is", "ja", "lv", "ro", "th", "vi"],
+  Reload: ["nb-NO"],
+  Season: ["ar", "hi", "is", "ja", "th", "vi"],
   Track: ["ar", "bg", "ca", "de", "el", "fi", "fr", "he", "hi", "is", "ja", "ko", "pl", "pt", "ro", "sk", "th", "tr", "vi", "zh-Hans"],
   Tracks: ["ar", "ca", "de", "el", "es", "es-MX", "fr", "he", "hi", "is", "ja", "ko", "pl", "pt", "ro", "sk", "th", "tr", "vi", "zh-Hans"],
+  Trending: ["ar", "cs", "da", "el", "hi", "hu", "is", "ja", "pt", "th", "vi"],
 };
 
 // Services a translation must not bring in: one that names a service the English does not is

@@ -3,12 +3,13 @@ import { type SyntheticEvent, useState } from "react";
 import { apiDelete, apiGet, apiPost, urlBase } from "@/lib/api";
 import { TagPicker } from "@/app/TagPicker";
 import { SECRET_MASK } from "@/lib/indexers";
-import { mediaTypesQuery, rootFoldersQuery } from "@/lib/queries";
+import { mediaTypesQuery } from "@/lib/queries";
 import { NOTIFICATION_LABEL } from "@/lib/requests";
 import type { NotificationType, PushSubscriptionView, UserMediaDefaults, UserPreferences, UserQuotaLimit, UserQuotaStatus, WebPushInfo } from "@/lib/shapes";
 import { Button } from "@/ui/Button";
 import { SelectField, Switch, TextAreaField, TextField, type TextFieldProps } from "@/ui/form";
 import { languageOptions, t } from "@/lib/i18n";
+import { FolderField } from "../requests/FolderField";
 import { ProfileField } from "../requests/ProfileField";
 
 const TYPES = (Object.keys(NOTIFICATION_LABEL) as NotificationType[]).filter((type) => type !== "testNotification");
@@ -316,7 +317,6 @@ export function RequestPreferences({
   quotas: UserQuotaStatus[];
 }) {
   const mediaTypes = useQuery(mediaTypesQuery());
-  const folders = useQuery(rootFoldersQuery());
   return (
     <Card title={t("Requests")} about={t("Limits leave the request settings' limit in place when empty. Where requests go: empty is the request settings' choice.")}>
       {(mediaTypes.data ?? []).map((type) => {
@@ -328,7 +328,6 @@ export function RequestPreferences({
           onChange({ ...value, quotas: next === null ? others : { ...others, [type.id]: next } });
         };
         const setDefaults = (next: Partial<UserMediaDefaults>) => onChange({ ...value, defaults: { ...value.defaults, [type.id]: { ...defaults, ...next } } });
-        const usable = (folders.data ?? []).filter((folder) => folder.mediaType === type.id);
         return (
           <fieldset key={type.id} className="rounded-lg border border-line p-3">
             <legend className="px-1 text-sm font-semibold">{type.plural}</legend>
@@ -349,31 +348,9 @@ export function RequestPreferences({
                 }}
               />
               <NumberField label={t("In this many days")} disabled={!quota} value={quota?.days} onChange={(days) => quota && setQuota({ ...quota, days })} />
-              <SelectField
-                label={t("Root folder")}
-                value={defaults.rootFolderId === null ? "" : String(defaults.rootFolderId)}
-                onChange={(event) => setDefaults({ rootFolderId: numberOrNull(event.target.value) })}
-              >
-                <option value="">{t("Default")}</option>
-                {usable.map((folder) => (
-                  <option key={folder.id} value={folder.id}>
-                    {folder.name || folder.path}
-                  </option>
-                ))}
-              </SelectField>
+              <FolderField label={t("Root folder")} mediaType={type.id} value={defaults.rootFolderId} onChange={(rootFolderId) => setDefaults({ rootFolderId })} />
               <ProfileField label={t("Quality profile")} mediaType={type.id} value={defaults.profileId} onChange={(profileId) => setDefaults({ profileId })} />
-              <SelectField
-                label={t("4K root folder")}
-                value={defaults.fourKRootFolderId === null ? "" : String(defaults.fourKRootFolderId)}
-                onChange={(event) => setDefaults({ fourKRootFolderId: numberOrNull(event.target.value) })}
-              >
-                <option value="">{t("Default")}</option>
-                {usable.map((folder) => (
-                  <option key={folder.id} value={folder.id}>
-                    {folder.name || folder.path}
-                  </option>
-                ))}
-              </SelectField>
+              <FolderField label={t("4K root folder")} mediaType={type.id} value={defaults.fourKRootFolderId} onChange={(fourKRootFolderId) => setDefaults({ fourKRootFolderId })} />
               <ProfileField label={t("4K quality profile")} mediaType={type.id} value={defaults.fourKProfileId} onChange={(fourKProfileId) => setDefaults({ fourKProfileId })} />
             </div>
             <div className="mt-4">
