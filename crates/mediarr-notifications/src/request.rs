@@ -415,8 +415,15 @@ fn upper_status(status: &str) -> String {
 pub fn variable(ctx: &Ctx, notice: &RequestNotice, name: &str) -> String {
     let person = |user: Option<&NoticeUser>| user.cloned().unwrap_or_default();
     let reached = |user: &NoticeUser| notice.recipients.iter().find(|r| r.user.id == user.id && user.id != 0);
-    let discord =
-        |user: &NoticeUser| reached(user).and_then(|r| r.discord_ids.first().cloned()).unwrap_or_default();
+    // `_discordIds` stands for every id of the user, `_discordId` for the first.
+    let discord = |user: &NoticeUser| {
+        let ids = reached(user).map(|r| r.discord_ids.as_slice()).unwrap_or_default();
+        if name.ends_with("_discordIds") {
+            ids.join(",")
+        } else {
+            ids.first().cloned().unwrap_or_default()
+        }
+    };
     let telegram =
         |user: &NoticeUser| reached(user).and_then(|r| r.telegram_chat_id.clone()).unwrap_or_default();
     let notify = person(notice.recipients.iter().find(|r| r.role == RecipientRole::User).map(|r| &r.user));
