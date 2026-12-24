@@ -384,6 +384,11 @@ fn release_group_handler(handlers: &mut Handlers<'_>, file: &NamingFile) {
     });
 }
 
+/// The preferred terms of the release profiles that the release of the file has in its name.
+fn preferred_words_handler(handlers: &mut Handlers<'_>, file: &NamingFile) {
+    handlers.text("{Preferred Words}", file.preferred_words.join(" "));
+}
+
 /// The file's name before renaming, from its relative path or its path.
 fn original_file_name(file: &NamingFile, allowed: bool) -> String {
     if !allowed {
@@ -581,6 +586,7 @@ fn movie_file_name(
             handlers.text("{Original Title}", original_title(file, !multiple_tokens));
             handlers.text("{Original Filename}", original_file_name(file, !multiple_tokens));
             release_group_handler(&mut handlers, file);
+            preferred_words_handler(&mut handlers, file);
             if let Some(edition) = &edition {
                 handlers.value("{Edition Tags}", move |m| text::truncate(edition, m.format()));
             }
@@ -886,6 +892,7 @@ fn episode_file_name(
             handlers.text("{Original Title}", title_in(&original_title(file, fallback), None, room));
             handlers.text("{Original Filename}", title_in(&original_file_name(file, fallback), None, room));
             release_group_handler(&mut handlers, file);
+            preferred_words_handler(&mut handlers, file);
             handlers.text("{Release Hash}", opt(&file.release_hash).to_string());
             add_quality_tokens(&mut handlers, kind, file, anime);
             add_media_info_tokens(&mut handlers, kind, file);
@@ -1037,6 +1044,7 @@ fn track_file_name(
             handlers.text("{Original Title}", title_in(original, None, room));
             handlers.text("{Original Filename}", title_in(&original_file, None, room));
             release_group_handler(&mut handlers, file);
+            preferred_words_handler(&mut handlers, file);
             add_quality_tokens(&mut handlers, kind, file, false);
             add_media_info_tokens(&mut handlers, kind, file);
             add_custom_format_tokens(&mut handlers, kind, file);

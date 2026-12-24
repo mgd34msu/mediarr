@@ -21,12 +21,12 @@ use mediarr_downloads::import::{ImportJob, ImportOutcome, ImportedFile, Importer
 use mediarr_fs::{Fs, Program};
 use mediarr_releases::ReleaseKind;
 use mediarr_releases::custom_formats::{CustomFormat, FileFormats, original_language_of};
-use mediarr_releases::decision::DecisionSettings;
+use mediarr_releases::decision::{DecisionSettings, terms};
 use mediarr_releases::language::Language;
 use mediarr_releases::naming::build::MAX_FILE_NAME_LENGTH;
 use mediarr_releases::naming::text::file_stem;
 use mediarr_releases::naming::{NamingCustomFormat, NamingFile, NamingMediaInfo, build_file_name};
-use mediarr_releases::profiles::QualityProfile;
+use mediarr_releases::profiles::{QualityProfile, ReleaseProfile};
 use mediarr_releases::quality::{QualityModel, StoredQuality};
 use mediarr_releases::service::Releases;
 use serde::{Deserialize, Serialize};
@@ -1033,6 +1033,7 @@ impl Pipeline {
                     include_when_renaming: f.include_custom_format_when_renaming,
                 })
                 .collect(),
+            preferred_words: self.preferred_words(detail, version, local).await?,
         };
         let build = |file: NamingFile| {
             let subject = handler.naming_subject(detail, items, file);
@@ -1054,6 +1055,36 @@ impl Pipeline {
             return build(file).map(within);
         }
         Ok(within(name))
+    }
+
+    /// The preferred terms in the name of the release a file came from, of the release profiles
+    /// for the title that ask for them in names.
+    async fn preferred_words(
+        &self,
+        detail: &TitleDetail,
+        version: &Version,
+        local: &LocalFile,
+    ) -> Result<Vec<String>> {
+        let tagged = |tag: &i64| detail.title.tags.contains(tag) || version.tags.contains(tag);
+        let profiles: Vec<ReleaseProfile> = self
+            .releases
+            .release_profiles(&detail.title.media_type)
+            .await?
+            .into_iter()
+            .filter(|p| p.include_preferred_when_renaming && !p.preferred.is_empty())
+            .filter(|p| p.tags.is_empty() || p.tags.iter().any(tagged))
+            .collect();
+        if profiles.is_empty() {
+            return Ok(Vec::new());
+        }
+        let name = match &local.scene_name {
+            Some(name) => name.clone(),
+            None => match self.name_before_import(version, local).await {
+                Some(name) => name,
+                None => file_stem(&local.file_name()),
+            },
+        };
+        Ok(terms::preferred_words(&profiles, &name))
     }
 
     /// The name of a file without its extension before it came into the library, where that is

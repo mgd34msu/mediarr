@@ -79,6 +79,7 @@ const MOVIE: &[Row] = &[
     ("customFormats", "{Custom Format:FormatName}", "AMZN"),
     ("original", "{Original Title}", "Movie.Title.HDTV.x264-EVOLVE"),
     ("original", "{Original Filename}", "movie title hdtv.x264-Evolve"),
+    ("other", "{Preferred Words}", "iNTERNAL"),
     ("other", "{Movie Title:30}", "Movie's Title cut to 30 charac..."),
     ("other", "{ellipsis}", "..."),
 ];
@@ -175,6 +176,7 @@ const EPISODE: &[Row] = &[
     ("other", "{Custom Formats}", "iNTERNAL"),
     ("other", "{Custom Formats:-iNTERNAL}", "AMZN"),
     ("other", "{Custom Format:FormatName}", "AMZN"),
+    ("other", "{Preferred Words}", "iNTERNAL"),
     ("other", "{Series Title:30}", "The Series Title's! cut to 3..."),
     ("other", "{ellipsis}", "..."),
     ("otherAnime", "{Release Hash}", "ABCDEFGH"),
@@ -235,6 +237,7 @@ const MUSIC: &[Row] = &[
     ("other", "{Release Group}", "Rls Grp"),
     ("other", "{Custom Formats}", "iNTERNAL"),
     ("other", "{Custom Format:FormatName}", "AMZN"),
+    ("other", "{Preferred Words}", "iNTERNAL"),
     ("other", "{Album Title:30}", "Album Title cut to 30 charac..."),
     ("other", "{ellipsis}", "..."),
     ("original", "{Original Title}", "Artist.Name.Album.Name.2018.FLAC-EVOLVE"),
