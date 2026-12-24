@@ -644,6 +644,39 @@ async fn save_unfinished(
     Ok(resource)
 }
 
+/// Why the import would not store an indexer. `current` is the one it would change, with an id
+/// below zero when only this dry run would have stored it.
+async fn refusal(
+    service: &Indexers,
+    schema: &IndexerSchema,
+    mut input: IndexerInput,
+    current: Option<&Present>,
+    missing: &[String],
+) -> Option<String> {
+    let stored = current.map(|p| p.id).filter(|id| *id > 0);
+    if let Some(planned) = current.filter(|p| p.id < 0) {
+        // Not those nobody has set, which are not sent either.
+        let usual = |(name, value): &(String, Value)| {
+            schema.fields.iter().any(|f| f.name == *name && f.value == *value)
+        };
+        let mut all: Map<String, Value> =
+            planned.fields.clone().into_iter().filter(|field| !usual(field)).collect();
+        all.extend(input.fields.into_iter().map(|f| (f.name, f.value)));
+        input.fields = all.into_iter().map(|(name, value)| FieldValue { name, value }).collect();
+    }
+    let why = service.check(&input, stored).await.err()?;
+    // What the source kept back is stored empty, and what a dry run has of a secret is its mask:
+    // neither is a reason, so both are tried with something in their place.
+    let mut unknown = missing.to_vec();
+    unknown.extend(input.fields.iter().filter(|f| v::is_masked(&f.value)).map(|f| f.name.clone()));
+    if unknown.is_empty() {
+        return Some(why.to_string());
+    }
+    input.fields.retain(|f| !unknown.contains(&f.name));
+    input.fields.extend(unknown.into_iter().map(|name| FieldValue { name, value: Value::from(v::STAND_IN) }));
+    service.check(&input, stored).await.err().map(|e| e.to_string())
+}
+
 pub async fn indexers_of(ctx: &mut Ctx, src: &SourceData, prowlarr: &ProwlarrSeen) -> Result<()> {
     let records = src.list("indexer");
     ctx.tally.found(&src.key, "indexer", records.len());
@@ -876,7 +909,16 @@ pub async fn indexers_of(ctx: &mut Ctx, src: &SourceData, prowlarr: &ProwlarrSee
             }
             None => input.name = free_name(|wanted| taken(wanted, None), &name, &src.key),
         }
+        let current = target.and_then(|t| existing.iter().find(|p| p.id == t)).cloned();
+        let mut settings = current.as_ref().map(|p| p.fields.clone()).unwrap_or_default();
+        settings.extend(input.fields.iter().map(|f| (f.name.clone(), f.value.clone())));
+        let missing = v::unfilled(schema.fields.iter().map(|f| f.name.as_str()), &fields_masked, &settings);
         if ctx.dry_run {
+            if let Some(why) = refusal(&service, schema, input.clone(), current.as_ref(), &missing).await {
+                ctx.tally.take_back(mark);
+                ctx.tally.failed(&src.key, "indexer", &name, why);
+                continue;
+            }
             let stand_in = match target {
                 Some(t) => {
                     ctx.tally.merged(&src.key, "indexer");
@@ -889,16 +931,11 @@ pub async fn indexers_of(ctx: &mut Ctx, src: &SourceData, prowlarr: &ProwlarrSee
             };
             given.insert(stand_in);
             ctx.remember(src, "indexer", &id, stand_in).await?;
-            let current = existing.iter().find(|p| p.id == stand_in);
-            let present = Present::would_be(schema, current, stand_in, input, joined_uses);
+            let present = Present::would_be(schema, current.as_ref(), stand_in, input, joined_uses);
             existing.retain(|p| p.id != stand_in);
             existing.push(present);
             continue;
         }
-        let current = target.and_then(|t| existing.iter().find(|p| p.id == t)).cloned();
-        let mut settings = current.as_ref().map(|p| p.fields.clone()).unwrap_or_default();
-        settings.extend(input.fields.iter().map(|f| (f.name.clone(), f.value.clone())));
-        let missing = v::unfilled(schema.fields.iter().map(|f| f.name.as_str()), &fields_masked, &settings);
         let mut unfinished = false;
         let mut outcome = match target {
             Some(t) => service.update(t, input.clone()).await,
