@@ -63,6 +63,8 @@ const REFUSED_KEY_REST: chrono::TimeDelta = chrono::TimeDelta::hours(1);
 /// The pace of pictures. Their hosts are not the addresses the providers publish their limits
 /// for, and a page of a library asks for many at once.
 const PICTURE_LIMIT: Limit = Limit::new(20, Duration::from_secs(1), "chosen here");
+/// The longest a copy waits before it tries a request again, whatever the source asks.
+const LONGEST_COPY_WAIT: Duration = Duration::from_secs(15 * 60);
 /// The event resource that tells of a change in a provider's state.
 pub const PROVIDER_EVENT: &str = "metadataProvider";
 
@@ -1119,8 +1121,14 @@ impl Session {
                 if failures >= 6 {
                     return Err(self.unexpected(format!("it answered {status}")));
                 }
-                let wait = retry_after.unwrap_or(UNSAID_RETRY * failures);
-                self.runtime.limiter.hold(wait);
+                let wait = retry_after.unwrap_or(UNSAID_RETRY * failures).min(LONGEST_COPY_WAIT);
+                // Only a provider that asks for quiet is left alone by everybody: a server
+                // error can be about this one title while the next is answered at once.
+                if status == StatusCode::TOO_MANY_REQUESTS
+                    || (status == StatusCode::SERVICE_UNAVAILABLE && retry_after.is_some())
+                {
+                    self.runtime.limiter.hold(wait);
+                }
                 tokio::time::sleep(wait).await;
                 continue;
             }
