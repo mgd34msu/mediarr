@@ -100,7 +100,8 @@ export function Dialog({ open, title, onClose, children, footer }: DialogProps) 
             </h2>
             <IconButton icon="close" label={t("Close")} onClick={onClose} />
           </header>
-          <div data-dialog-body="" className="overflow-y-auto px-5 py-4">
+          {/* Positioned, so that what is hidden from sight in it, such as the box of a switch, scrolls with it and does not make the dialog itself longer. */}
+          <div data-dialog-body="" className="relative overflow-y-auto px-5 py-4">
             {children}
           </div>
           {footer ? (
