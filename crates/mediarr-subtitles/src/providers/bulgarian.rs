@@ -92,6 +92,13 @@ fn fix_naming(title: &str, episode: bool) -> String {
         .unwrap_or_else(|| title.to_string())
 }
 
+/// A title as Subs.sab.bz and Subsunacs are asked for it: cleaned up, but with its
+/// apostrophes, which their titles have.
+fn search_title(title: &str) -> String {
+    // A character that cleaning leaves alone holds the apostrophe's place.
+    sanitize(&title.replace(['\'', '’'], "\u{1}")).replace('\u{1}', "'")
+}
+
 fn ascii(text: &str) -> String {
     use unicode_normalization::UnicodeNormalization;
     text.nfkd().filter(|c| c.is_ascii()).collect::<String>().trim().to_string()
@@ -289,7 +296,7 @@ impl Provider for SubsSabBz {
     }
 
     async fn search(&self, cx: &Cx, video: &Video, languages: &[SubLang]) -> PResult<Vec<Found>> {
-        let mut title = ascii(&sanitize(&fix_naming(&video.title, video.is_episode())));
+        let mut title = ascii(&search_title(&fix_naming(&video.title, video.is_episode())));
         if title.is_empty() {
             title =
                 video.alternative_titles.iter().map(|t| ascii(t)).find(|t| !t.is_empty()).unwrap_or_default();
@@ -375,7 +382,7 @@ impl Provider for SubsUnacs {
         let mut out = Vec::new();
         for code in ["bg", "en"] {
             let Some(lang) = asked(languages, code) else { continue };
-            let title = sanitize(&fix_naming(&video.title, video.is_episode()));
+            let title = search_title(&fix_naming(&video.title, video.is_episode()));
             let m = if video.is_episode() {
                 format!("{title} {:02} {:02}", video.season.unwrap_or(0), video.episode.unwrap_or(0))
             } else {
