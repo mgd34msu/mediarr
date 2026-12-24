@@ -3,6 +3,7 @@ import { useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { TagPicker } from "@/app/TagPicker";
 import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
+import { useCan } from "@/lib/auth";
 import { mediaTypesQuery, rootFoldersQuery, settingsQuery, withQuery } from "@/lib/queries";
 import { requestRulesQuery, SLIDER_LABEL, slidersQuery } from "@/lib/requests";
 import type {
@@ -883,23 +884,33 @@ function TautulliFields({ stored }: { stored: TautulliSettings }) {
   );
 }
 
+/** How people sign in, and what new users may do. */
+function SigningIn() {
+  const auth = useQuery(settingsQuery<AuthSettings>("auth"));
+  return (
+    <Section title={t("Signing in")}>
+      <QueryView query={auth} loading={t("Loading the sign-in settings")} failure={t("The sign-in settings could not be loaded.")}>
+        {(stored) => (
+          <>
+            <AuthForm key={JSON.stringify(stored)} stored={stored} />
+            {stored.method === "oidc" || stored.oidcLogin ? <OidcSecret /> : null}
+          </>
+        )}
+      </QueryView>
+    </Section>
+  );
+}
+
 /** Settings › Users: signing in, what new users may do, requests, rules and Discover. */
 export function UsersSettingsPage() {
   usePageTitle(t("Users"), t("Settings"));
-  const auth = useQuery(settingsQuery<AuthSettings>("auth"));
+  // The server keeps the sign-in settings to administrators; whoever manages only the other
+  // settings is not shown a part that they can neither read nor save.
+  const admin = useCan()("ADMIN");
   const requests = useQuery(settingsQuery<MediaRequestSettings>("requests"));
   return (
     <div className="flex flex-col gap-10">
-      <Section title={t("Signing in")}>
-        <QueryView query={auth} loading={t("Loading the sign-in settings")} failure={t("The sign-in settings could not be loaded.")}>
-          {(stored) => (
-            <>
-              <AuthForm key={JSON.stringify(stored)} stored={stored} />
-              {stored.method === "oidc" || stored.oidcLogin ? <OidcSecret /> : null}
-            </>
-          )}
-        </QueryView>
-      </Section>
+      {admin ? <SigningIn /> : null}
       <Section title={t("Requests")}>
         <QueryView query={requests} loading={t("Loading the request settings")} failure={t("The request settings could not be loaded.")}>
           {(stored) => <RequestForm key={JSON.stringify(stored)} stored={stored} />}
