@@ -8,9 +8,12 @@
 //!   opened from and travels with every backup of it;
 //! - the instance lock. One process at a time works on a database: a SQLite file is locked
 //!   through a lock file beside it, a PostgreSQL schema through an advisory lock that the
-//!   server holds for as long as the locking session lives.
+//!   server holds for as long as the locking session lives. That session ends when the server
+//!   restarts or the connection drops, so it is looked at every few seconds and the lock is
+//!   taken again. A process that finds another one holding it stops using the database.
 
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use mediarr_fs::{FileLock, Fs};
@@ -19,8 +22,14 @@ use sea_orm::sqlx::postgres::PgConnection;
 use sea_orm::{ConnectOptions, ConnectionTrait, Database, DatabaseConnection, DbBackend, DbErr, Statement};
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::schema::{big_integer, integer};
+use tokio::sync::{oneshot, watch};
 
 use crate::{Backend, Db, DbConfig, Error};
+
+/// How often the session that holds the advisory lock is looked at, and how long it is given
+/// to answer.
+const CHECK_EVERY: Duration = Duration::from_secs(5);
+const ANSWER_WITHIN: Duration = Duration::from_secs(10);
 
 /// The table that holds the safe-mode mark: one row when the data is marked, none when it is
 /// not.
@@ -122,8 +131,13 @@ pub async fn safe_mode_marked(config: &DbConfig, fs: &Fs) -> Result<bool, Error>
     let conn = Database::connect(options).await?;
     let marked = async {
         if crate::connect_log().is_some() {
-            let opened =
-                Db { conn: conn.clone(), backend: config.backend(), config: config.clone(), fs: fs.clone() };
+            let opened = Db {
+                conn: conn.clone(),
+                backend: config.backend(),
+                config: config.clone(),
+                fs: fs.clone(),
+                takeover: None,
+            };
             let (engine, version) = opened.server().await?;
             crate::record_connection(fs, engine, &version).await?;
         }
@@ -187,16 +201,154 @@ pub struct InstanceLock {
 
 enum Held {
     File(FileLock),
-    // Never read again: the session it is must stay open, and closes when this is dropped.
-    Session(Box<PgConnection>),
+    /// The session that holds the advisory lock is kept by the task that looks after it,
+    /// which closes it when `release` is sent or dropped.
+    Session { release: oneshot::Sender<()>, keeper: tokio::task::JoinHandle<()> },
 }
 
 impl std::fmt::Debug for InstanceLock {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match &self.held {
             Held::File(lock) => write!(f, "InstanceLock({})", lock.path().display()),
-            Held::Session(_) => f.write_str("InstanceLock(advisory lock)"),
+            Held::Session { .. } => f.write_str("InstanceLock(advisory lock)"),
         }
+    }
+}
+
+/// For every PostgreSQL database this process holds the lock of: whether another process has
+/// taken it over. The sender goes when the lock is let go.
+static WATCHED: Mutex<Vec<(DbConfig, watch::Receiver<bool>)>> = Mutex::new(Vec::new());
+
+/// Says when another process has taken over the database `config` names; `None` when this
+/// process does not hold a lock that could be lost that way.
+pub(crate) fn takeover_of(config: &DbConfig) -> Option<watch::Receiver<bool>> {
+    let watched = WATCHED.lock().unwrap_or_else(|e| e.into_inner());
+    watched.iter().rev().find(|(held, _)| held == config).map(|(_, taken)| taken.clone())
+}
+
+/// The session that holds the advisory lock of one schema.
+struct Session {
+    connection: PgConnection,
+    /// Its process on the server and when that began, which tell it apart from every other.
+    server_process: Option<(i32, String)>,
+}
+
+impl Session {
+    async fn of(mut connection: PgConnection) -> Self {
+        let server_process = sea_orm::sqlx::query_as::<_, (i32, String)>(
+            "SELECT pid, backend_start::text FROM pg_stat_activity WHERE pid = pg_backend_pid()",
+        )
+        .fetch_one(&mut connection)
+        .await
+        .ok();
+        Self { connection, server_process }
+    }
+
+    async fn answers(&mut self) -> bool {
+        let asked = sea_orm::sqlx::query_scalar::<_, i32>("SELECT 1").fetch_one(&mut self.connection);
+        matches!(tokio::time::timeout(ANSWER_WITHIN, asked).await, Ok(Ok(_)))
+    }
+}
+
+/// What became of the attempt to take a lost lock again.
+enum Again {
+    Held(Box<Session>),
+    /// Another process has it.
+    Taken,
+    NotYet(String),
+}
+
+async fn try_lock(connection: &mut PgConnection, key: i64) -> Result<bool, sea_orm::sqlx::Error> {
+    sea_orm::sqlx::query_scalar("SELECT pg_try_advisory_lock($1)").bind(key).fetch_one(connection).await
+}
+
+/// Takes the lock of `key` on a new session. `lost` is the session that had it.
+async fn take_again(url: &str, key: i64, lost: Option<&(i32, String)>) -> Again {
+    let asked = async {
+        let mut connection = PgConnection::connect(url).await?;
+        if try_lock(&mut connection, key).await? {
+            return Ok(Again::Held(Box::new(Session::of(connection).await)));
+        }
+        // After a cut in the network the server may not have noticed yet that the old
+        // session is gone. That one is this process's own, and is ended.
+        let holder = sea_orm::sqlx::query_as::<_, (i32, String)>(
+            "SELECT a.pid, a.backend_start::text FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
+             WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 1 \
+             AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+             AND ((l.classid::bigint << 32) | l.objid::bigint) = $1",
+        )
+        .bind(key)
+        .fetch_optional(&mut connection)
+        .await?;
+        let found = match holder {
+            Some(holder) if Some(&holder) == lost => {
+                sea_orm::sqlx::query("SELECT pg_terminate_backend($1)")
+                    .bind(holder.0)
+                    .execute(&mut connection)
+                    .await?;
+                Again::NotYet("the server still held the old session".to_string())
+            }
+            Some(_) => Again::Taken,
+            None => Again::NotYet("the lock was let go just now".to_string()),
+        };
+        let _ = connection.close().await;
+        Ok::<_, sea_orm::sqlx::Error>(found)
+    };
+    match tokio::time::timeout(ANSWER_WITHIN, asked).await {
+        Ok(Ok(found)) => found,
+        Ok(Err(error)) => Again::NotYet(error.to_string()),
+        Err(_) => Again::NotYet("the server did not answer".to_string()),
+    }
+}
+
+/// Holds the advisory lock until `release` says to let it go, taking it again whenever its
+/// session is lost. Sends on `taken` when another process has it.
+async fn keep_lock(
+    mut session: Session,
+    url: String,
+    schema: String,
+    mut release: oneshot::Receiver<()>,
+    taken: watch::Sender<bool>,
+) {
+    let key = advisory_key(&schema);
+    loop {
+        tokio::select! {
+            _ = &mut release => break,
+            () = tokio::time::sleep(CHECK_EVERY) => {}
+        }
+        if session.answers().await {
+            continue;
+        }
+        tracing::warn!(%schema, "the database session that keeps a second Mediarr out is gone; taking the lock again");
+        let again = loop {
+            match take_again(&url, key, session.server_process.as_ref()).await {
+                Again::NotYet(why) => tracing::debug!(%why, "the database lock is not taken yet"),
+                other => break other,
+            }
+            tokio::select! {
+                _ = &mut release => return,
+                () = tokio::time::sleep(CHECK_EVERY) => {}
+            }
+        };
+        match again {
+            Again::Held(held) => {
+                session = *held;
+                tracing::info!(%schema, "the database lock is held again");
+            }
+            _ => {
+                tracing::error!(
+                    %schema,
+                    "another Mediarr process works on this database now. This one stops using it, so that the two do not change one library: stop one of them and start the other again"
+                );
+                let _ = taken.send(true);
+                // Stays until the application lets go, so that the news stays readable.
+                let _ = release.await;
+                return;
+            }
+        }
+    }
+    if let Err(e) = session.connection.close().await {
+        tracing::warn!(error = %e, "the session holding the instance lock did not close cleanly");
     }
 }
 
@@ -250,20 +402,34 @@ pub async fn lock_instance(config: &DbConfig, fs: &Fs) -> Result<InstanceLock, E
                     .map_err(run)?
                     .unwrap_or_else(|| "public".to_string()),
             };
-            let taken: bool = sea_orm::sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
-                .bind(advisory_key(&schema))
-                .fetch_one(&mut session)
-                .await
-                .map_err(run)?;
-            if !taken {
+            if !try_lock(&mut session, advisory_key(&schema)).await.map_err(run)? {
                 let _ = session.close().await;
                 return Err(Error::InUse(format!(
                     "the PostgreSQL schema {schema} of {} is in use by another Mediarr process",
                     config.describe()
                 )));
             }
-            Ok(InstanceLock { held: Held::Session(Box::new(session)) })
+            let session = Session::of(session).await;
+            let (release, released) = oneshot::channel();
+            let (taken, watched) = watch::channel(false);
+            WATCHED.lock().unwrap_or_else(|e| e.into_inner()).push((config.clone(), watched));
+            let keeper = tokio::spawn(keep_lock(session, url.clone(), schema, released, taken));
+            Ok(InstanceLock { held: Held::Session { release, keeper } })
         }
+    }
+}
+
+impl Db {
+    /// Returns when another process has taken over this database: the session that held the
+    /// lock was lost and the other one got in first. From then on the connections of this
+    /// `Db` are closed. Never returns for SQLite, or when this process holds no lock.
+    pub async fn taken_over(&self) {
+        if let Some(mut taken) = self.takeover.clone()
+            && taken.wait_for(|taken| *taken).await.is_ok()
+        {
+            return;
+        }
+        std::future::pending().await
     }
 }
 
@@ -273,8 +439,9 @@ impl InstanceLock {
     pub async fn release(self) {
         match self.held {
             Held::File(lock) => drop(lock),
-            Held::Session(session) => {
-                if let Err(e) = session.close().await {
+            Held::Session { release, keeper } => {
+                let _ = release.send(());
+                if let Err(e) = keeper.await {
                     tracing::warn!(error = %e, "the session holding the instance lock did not close cleanly");
                 }
             }

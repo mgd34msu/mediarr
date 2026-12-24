@@ -325,6 +325,8 @@ pub struct Db {
     /// The gate the database was opened through. Connections opened later on its behalf are
     /// recorded through the same one.
     fs: Fs,
+    /// Says when another process takes the database over (see [`Db::taken_over`]).
+    takeover: Option<tokio::sync::watch::Receiver<bool>>,
 }
 
 impl Db {
@@ -389,7 +391,21 @@ impl Db {
             .connect_timeout(Duration::from_secs(15))
             .acquire_timeout(Duration::from_secs(30));
         let conn = Database::connect(options).await?;
-        let db = Self { conn, backend: config.backend(), config: config.clone(), fs: fs.clone() };
+        // Another process that takes the database over must find nothing still written to it
+        // from here, so the pool is closed: nothing can be read either, and so nothing that
+        // would change files is begun.
+        let takeover = instance::takeover_of(config);
+        if let Some(mut taken) = takeover.clone() {
+            let pool = conn.clone();
+            tokio::spawn(async move {
+                if taken.wait_for(|taken| *taken).await.is_ok()
+                    && let Err(error) = pool.close_by_ref().await
+                {
+                    tracing::warn!(%error, "the database connections did not close cleanly");
+                }
+            });
+        }
+        let db = Self { conn, backend: config.backend(), config: config.clone(), fs: fs.clone(), takeover };
         if connect_log().is_some() {
             let (engine, version) = db.server().await?;
             if engine != db.backend {
