@@ -1301,16 +1301,35 @@ async fn rollback(fs: &Fs, config: &Config, pending: Pending, reason: String) {
         match &pending.database {
             Some(copy) => {
                 let put_back = async {
+                    // The saved database is restored by copying it to a temporary name beside
+                    // the live file and then renaming it into place. A rename within one
+                    // directory is atomic, so a copy that fails partway (a full disk, which is
+                    // just what a failed new version can cause) leaves the live database whole
+                    // rather than cut short. The saved copy stays until this succeeds, so the
+                    // data is never without a home.
+                    let main_tmp = with_suffix(&copy.live, ".restoring");
+                    let wal_tmp = with_suffix(&copy.live, "-wal.restoring");
+                    for stale in [&main_tmp, &wal_tmp] {
+                        if fs.exists(stale).await {
+                            fs.remove_file(stale).await?;
+                        }
+                    }
+                    fs.copy(&copy.copy, &main_tmp).await?;
+                    if copy.wal {
+                        fs.copy(&with_suffix(&copy.copy, "-wal"), &wal_tmp).await?;
+                    }
+                    // The write-ahead log and shared-memory file go with the main file: the
+                    // live ones must be gone before the restored main file takes their place.
                     for suffix in ["-wal", "-shm"] {
                         let file = with_suffix(&copy.live, suffix);
                         if fs.exists(&file).await {
                             fs.remove_file(&file).await?;
                         }
                     }
-                    fs.copy(&copy.copy, &copy.live).await?;
                     if copy.wal {
-                        fs.copy(&with_suffix(&copy.copy, "-wal"), &with_suffix(&copy.live, "-wal")).await?;
+                        fs.rename(&wal_tmp, &with_suffix(&copy.live, "-wal")).await?;
                     }
+                    fs.rename(&main_tmp, &copy.live).await?;
                     Ok::<(), mediarr_fs::FsError>(())
                 };
                 match put_back.await {
