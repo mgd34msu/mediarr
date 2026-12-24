@@ -2,17 +2,77 @@
 //! and `DELETE /media/:id`): marking a title available, processing, pending or deleted, and
 //! clearing what is known of it.
 
+use std::collections::BTreeMap;
+
 use mediarr_db::sea_orm::ActiveValue::Set;
-use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
+use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder};
 
 use crate::entity::{media_status, request, request_item};
 use crate::error::{Error, Result};
 use crate::media::default_source;
-use crate::model::{MediaAvailability, MediaStatusInput, MediaStatusMark, MediaTitleRef};
+use crate::model::{MediaAvailability, MediaRequestStatus, MediaStatusInput, MediaStatusMark, MediaTitleRef};
 use crate::placement::{Named, library_titles};
 use crate::service::{Identity, Users};
 
+/// Whether a request is over: its title was marked deleted after the request last moved.
+/// One that still waits for a decision is not.
+pub(crate) fn over(row: &request::Model, set: &[media_status::Model]) -> bool {
+    row.status != MediaRequestStatus::Pending.as_str()
+        && set.iter().any(|mark| {
+            mark.status == MediaAvailability::Deleted.as_str()
+                && mark.is_4k == row.is_4k
+                && row.updated_at <= mark.created_at
+        })
+}
+
+/// The status set by hand that stands for one form of a title, the latest of those given.
+/// "Deleted" gives way to what came after it: a request that counts, or a file added since.
+pub(crate) fn standing(
+    set: &[media_status::Model],
+    four_k: bool,
+    requests: &[request::Model],
+    newest_file: Option<chrono::DateTime<chrono::Utc>>,
+) -> Option<MediaAvailability> {
+    let mark = set.iter().filter(|mark| mark.is_4k == four_k).max_by_key(|mark| mark.created_at)?;
+    let status = MediaAvailability::parse(&mark.status)?;
+    let outdated = status == MediaAvailability::Deleted
+        && (newest_file.is_some_and(|added| added > mark.created_at)
+            || requests.iter().any(|row| {
+                row.is_4k == four_k
+                    && !over(row, set)
+                    && !matches!(
+                        MediaRequestStatus::parse(&row.status),
+                        MediaRequestStatus::Declined | MediaRequestStatus::Failed
+                    )
+            }));
+    (!outdated).then_some(status)
+}
+
 impl Users {
+    /// The statuses set by hand for a title under any of its ids.
+    pub(crate) async fn hand_set(
+        &self,
+        media_type: &str,
+        ids: &BTreeMap<String, String>,
+    ) -> Result<Vec<media_status::Model>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut any = Condition::any();
+        for (scheme, id) in ids {
+            any = any.add(
+                Condition::all()
+                    .add(media_status::Column::Source.eq(scheme.clone()))
+                    .add(media_status::Column::ForeignId.eq(id.clone())),
+            );
+        }
+        Ok(media_status::Entity::find()
+            .filter(media_status::Column::MediaType.eq(media_type))
+            .filter(any)
+            .all(self.conn())
+            .await?)
+    }
+
     /// The titles whose status was set by hand, newest first; `status` keeps one status.
     pub async fn status_marks(&self, status: Option<MediaAvailability>) -> Result<Vec<MediaStatusMark>> {
         let mut query = media_status::Entity::find().order_by_desc(media_status::Column::CreatedAt);

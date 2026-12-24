@@ -8,15 +8,14 @@ use mediarr_core::commands::{Priority, Trigger};
 use mediarr_core::entity::{item, media_file, title_version, version_item};
 use mediarr_core::media::library::{Item, ItemChange, NewVersion};
 use mediarr_db::sea_orm::ActiveValue::Set;
-use mediarr_db::sea_orm::{
-    ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect,
-};
+use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 use mediarr_mediaservers::model::{MediaServerLibraryKind, MediaServerPresence};
 use mediarr_mediaservers::service::TitleIds;
 use mediarr_metadata::Kind;
 
 use crate::entity::{request, request_item};
 use crate::error::{Error, Result};
+use crate::marks::over;
 use crate::media::{Summary, new_title, preferred_schemes};
 use crate::model::{MediaAvailability, MediaRequestStatus, NotificationType};
 use crate::service::Users;
@@ -396,6 +395,10 @@ impl Users {
         }
         let kind = self.kind_of(&row.media_type)?;
         let ids: BTreeMap<String, String> = serde_json::from_value(row.ids.clone()).unwrap_or_default();
+        // A server may still list what was deleted; that does not fulfil the request anew.
+        if over(&row, &self.hand_set(&row.media_type, &ids).await?) {
+            return Ok(());
+        }
         let presence = self.presence_of(kind, &ids).await?;
         let form = self.form(&row.media_type, row.is_4k);
         let items = request_item::Entity::find()
@@ -487,6 +490,10 @@ impl Users {
             .all(self.conn())
             .await?;
         for row in rows {
+            let ids: BTreeMap<String, String> = serde_json::from_value(row.ids.clone()).unwrap_or_default();
+            if over(&row, &self.hand_set(&row.media_type, &ids).await?) {
+                continue;
+            }
             if servers_set_up {
                 self.refresh_request(row.id).await?;
                 continue;
@@ -640,7 +647,8 @@ pub(crate) struct Held {
     pub version: String,
     /// Monitored, itself and something in it.
     pub followed: bool,
-    pub files: bool,
+    /// When its latest file was added; none without files.
+    pub newest_file: Option<chrono::DateTime<chrono::Utc>>,
     pub parts: Vec<HeldPart>,
 }
 
@@ -648,7 +656,7 @@ impl Held {
     /// What this version has of the whole title. A series is all there when every episode
     /// has a file, an artist when every album that is followed or was begun is complete.
     pub(crate) fn availability(&self, kind: Kind, specials: bool) -> MediaAvailability {
-        if !self.files {
+        if self.newest_file.is_none() {
             return if self.followed { MediaAvailability::Processing } else { MediaAvailability::Unknown };
         }
         let all = |counted: &mut dyn Iterator<Item = &HeldPart>| {
@@ -675,17 +683,21 @@ pub(crate) async fn held(users: &Users, kind: Kind, title_ids: &[i64]) -> Result
             .all(users.conn())
             .await?;
         let mut filed: HashMap<i64, HashSet<i64>> = HashMap::new();
-        let files: Vec<(i64, serde_json::Value)> = media_file::Entity::find()
+        let mut newest: HashMap<i64, chrono::DateTime<chrono::Utc>> = HashMap::new();
+        let files: Vec<(i64, serde_json::Value, chrono::DateTime<chrono::Utc>)> = media_file::Entity::find()
             .filter(media_file::Column::TitleId.is_in(some.iter().copied()))
             .select_only()
             .column(media_file::Column::VersionId)
             .column(media_file::Column::ItemIds)
+            .column(media_file::Column::AddedAt)
             .into_tuple()
             .all(users.conn())
             .await?;
-        for (version, items) in files {
+        for (version, items, added) in files {
             let items: Vec<i64> = serde_json::from_value(items).unwrap_or_default();
             filed.entry(version).or_default().extend(items);
+            let latest = newest.entry(version).or_insert(added);
+            *latest = added.max(*latest);
         }
         // A film has no parts.
         let mut items = Vec::new();
@@ -751,7 +763,7 @@ pub(crate) async fn held(users: &Users, kind: Kind, title_ids: &[i64]) -> Result
             out.entry(version.title_id).or_default().push(Held {
                 followed: version.monitored
                     && (kind == Kind::Movie || parts.is_empty() || parts.iter().any(|p| p.followed)),
-                files: files.is_some(),
+                newest_file: newest.get(&version.id).copied(),
                 version: version.name,
                 parts,
             });

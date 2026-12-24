@@ -15,11 +15,13 @@ use mediarr_metadata::Kind;
 
 use crate::entity::{blocklist, request, request_item, rule, user};
 use crate::error::{Error, Result};
+use crate::marks::over;
 use crate::media::{Summary, default_source};
 use crate::model::{
-    MediaRequestApproval, MediaRequestBlock, MediaRequestBlockInput, MediaRequestChange, MediaRequestCounts,
-    MediaRequestDecline, MediaRequestInput, MediaRequestItemView, MediaRequestPage, MediaRequestQuery,
-    MediaRequestRule, MediaRequestRuleInput, MediaRequestStatus, MediaRequestView, NotificationType,
+    MediaAvailability, MediaRequestApproval, MediaRequestBlock, MediaRequestBlockInput, MediaRequestChange,
+    MediaRequestCounts, MediaRequestDecline, MediaRequestInput, MediaRequestItemView, MediaRequestPage,
+    MediaRequestQuery, MediaRequestRule, MediaRequestRuleInput, MediaRequestStatus, MediaRequestView,
+    NotificationType,
 };
 use crate::permissions::{self as p};
 use crate::service::{Identity, Users};
@@ -406,7 +408,8 @@ impl Users {
     }
 
     /// Drops what other requests of the same version already ask for; fails when nothing is
-    /// left.
+    /// left. A request made before the title was marked deleted counts for nothing, except to
+    /// a watchlist (`by_itself`), which would fetch again what was just deleted.
     async fn not_requested_yet(
         &self,
         media_type: &str,
@@ -414,7 +417,9 @@ impl Users {
         version: &str,
         mut target: Target,
         except: Option<i64>,
+        by_itself: bool,
     ) -> Result<Target> {
+        let set = if by_itself { Vec::new() } else { self.hand_set(media_type, &summary.ids).await? };
         let rows = request::Entity::find()
             .filter(request::Column::MediaType.eq(media_type))
             .filter(request::Column::Status.is_not_in(["declined", "failed"]))
@@ -425,6 +430,7 @@ impl Users {
             .filter(|row| Some(row.id) != except)
             .filter(|row| row.version_name.eq_ignore_ascii_case(version))
             .filter(|row| summary.ids.get(&row.source) == Some(&row.foreign_id))
+            .filter(|row| !over(row, &set))
             .collect();
         if same.is_empty() {
             return Ok(target);
@@ -650,8 +656,16 @@ impl Users {
         if summary.kind != Kind::Movie && target.parts.is_empty() {
             return Err(Error::invalid(format!("{} has nothing that can be requested yet", summary.title)));
         }
-        let target = self.not_requested_yet(media_type, &summary, &version, target, None).await?;
+        let target =
+            self.not_requested_yet(media_type, &summary, &version, target, None, ask.auto_requested).await?;
+        // What was marked deleted can be asked for, although a server may still list it.
+        let deleted =
+            !ask.auto_requested
+                && self.hand_set(media_type, &ids).await?.iter().any(|mark| {
+                    mark.is_4k == ask.four_k && mark.status == MediaAvailability::Deleted.as_str()
+                });
         if summary.kind == Kind::Movie
+            && !deleted
             && self.availability_now(media_type, &ids, ask.four_k).await? == MediaRequestStatus::Available
         {
             return Err(Error::conflict(format!("{} is already available", summary.title)));
@@ -920,8 +934,9 @@ impl Users {
                 }
             });
             let wanted = self.target(&summary, &seasons, &albums)?;
-            target =
-                Some(self.not_requested_yet(&row.media_type, &summary, &version, wanted, Some(id)).await?);
+            target = Some(
+                self.not_requested_yet(&row.media_type, &summary, &version, wanted, Some(id), false).await?,
+            );
         }
         let mut active: request::ActiveModel = row.clone().into();
         active.is_4k = Set(four_k);

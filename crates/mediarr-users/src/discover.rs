@@ -16,8 +16,9 @@ use mediarr_metadata::discover::{
 };
 use mediarr_metadata::gateway::Title;
 
-use crate::entity::{blocklist, request, request_item, slider};
+use crate::entity::{blocklist, media_status, request, request_item, slider};
 use crate::error::{Error, Result};
+use crate::marks::{over, standing};
 use crate::media::default_source;
 use crate::model::{
     DiscoverCollection, DiscoverEntry, DiscoverMediaStatus, DiscoverPartStatus, DiscoverRecent,
@@ -115,9 +116,26 @@ impl Users {
             .filter(request::Column::ForeignId.is_in(ids.to_vec()))
             .all(self.conn())
             .await?;
+        let set = media_status::Entity::find()
+            .filter(media_status::Column::MediaType.eq(media_type.clone()))
+            .filter(media_status::Column::Source.eq(scheme))
+            .filter(media_status::Column::ForeignId.is_in(ids.to_vec()))
+            .all(self.conn())
+            .await?;
+        let mut set_for: HashMap<String, Vec<media_status::Model>> = HashMap::new();
+        for row in set {
+            set_for.entry(row.foreign_id.clone()).or_default().push(row);
+        }
+        let mut asked: HashMap<String, Vec<request::Model>> = HashMap::new();
         for row in requests {
+            asked.entry(row.foreign_id.clone()).or_default().push(row);
+        }
+        for row in asked.values().flatten() {
+            if set_for.get(&row.foreign_id).is_some_and(|set| over(row, set)) {
+                continue;
+            }
             let marks = out.entry(row.foreign_id.clone()).or_default();
-            let availability = from_row(kind, &row);
+            let availability = from_row(kind, row);
             if row.is_4k {
                 raise(&mut marks.four_k, availability)
             } else {
@@ -135,14 +153,19 @@ impl Users {
         title_ids.sort_unstable();
         title_ids.dedup();
         let library = held(self, kind, &title_ids).await?;
+        let mut newest: HashMap<(String, bool), chrono::DateTime<chrono::Utc>> = HashMap::new();
         for (id, named) in named {
-            let marks = out.entry(id).or_default();
+            let marks = out.entry(id.clone()).or_default();
             let titles = named.all();
             marks.title_id = titles.first().copied();
             for version in titles.iter().filter_map(|title| library.get(title)).flatten() {
                 let have = version.availability(kind, settings.allow_specials);
                 for form in forms.iter().filter(|f| in_form(&version.version, &four_k_name, **f)) {
                     raise(if form.four_k { &mut marks.four_k } else { &mut marks.standard }, have);
+                    if let Some(added) = version.newest_file {
+                        let latest = newest.entry((id.clone(), form.four_k)).or_insert(added);
+                        *latest = added.max(*latest);
+                    }
                 }
             }
         }
@@ -184,19 +207,17 @@ impl Users {
             .all(self.conn())
             .await?;
         // A status set by hand stands over what was found.
-        let set = crate::entity::media_status::Entity::find()
-            .filter(crate::entity::media_status::Column::MediaType.eq(media_type.clone()))
-            .filter(crate::entity::media_status::Column::Source.eq(scheme))
-            .filter(crate::entity::media_status::Column::ForeignId.is_in(ids.to_vec()))
-            .all(self.conn())
-            .await?;
-        for row in set {
-            let Some(status) = MediaAvailability::parse(&row.status) else { continue };
-            let marks = out.entry(row.foreign_id).or_default();
-            if row.is_4k {
-                marks.four_k = status;
-            } else {
-                marks.standard = status;
+        for (id, set) in set_for {
+            let requests = asked.get(&id).map(Vec::as_slice).unwrap_or_default();
+            for four_k in [false, true] {
+                let added = newest.get(&(id.clone(), four_k)).copied();
+                let Some(status) = standing(&set, four_k, requests, added) else { continue };
+                let marks = out.entry(id.clone()).or_default();
+                if four_k {
+                    marks.four_k = status;
+                } else {
+                    marks.standard = status;
+                }
             }
         }
         for row in blocked {
@@ -241,7 +262,7 @@ impl Users {
                 entry.poster = row.poster.clone();
             }
         }
-        for row in crate::entity::media_status::Entity::find().all(self.conn()).await? {
+        for row in media_status::Entity::find().all(self.conn()).await? {
             if !wanted(&row.media_type) {
                 continue;
             }
@@ -473,11 +494,13 @@ impl Users {
                 .await?
         };
         let presence = self.presence_of(kind, &ids).await?;
+        let set = self.hand_set(media_type, &ids).await?;
+        let counting = || all_rows.iter().filter(|row| !over(row, &set));
         let blocklisted = self.blocked(media_type, &ids).await?;
         let title_id = library_title_by_ids(self, media_type, kind, &ids).await?;
         let mut standard = MediaAvailability::Unknown;
         let mut four_k = MediaAvailability::Unknown;
-        for row in &all_rows {
+        for row in counting() {
             let availability = from_row(kind, row);
             if row.is_4k { raise(&mut four_k, availability) } else { raise(&mut standard, availability) }
         }
@@ -499,7 +522,7 @@ impl Users {
         // Parts: what the servers have of each season or album, what is requested of it, and
         // what the library has of it or follows without a request.
         let items = request_item::Entity::find()
-            .filter(request_item::Column::RequestId.is_in(all_rows.iter().map(|r| r.id).collect::<Vec<_>>()))
+            .filter(request_item::Column::RequestId.is_in(counting().map(|r| r.id).collect::<Vec<_>>()))
             .all(self.conn())
             .await?;
         let four_k_of: HashMap<i64, bool> = all_rows.iter().map(|r| (r.id, r.is_4k)).collect();
@@ -535,11 +558,8 @@ impl Users {
                 for form in
                     forms.iter().filter(|f| in_form(&version.version, &defaults.four_k_version_name, **f))
                 {
-                    let slot = if form.four_k {
-                        &mut status.availability_4k
-                    } else {
-                        &mut status.availability
-                    };
+                    let slot =
+                        if form.four_k { &mut status.availability_4k } else { &mut status.availability };
                     raise(slot, have);
                 }
             }
@@ -576,6 +596,25 @@ impl Users {
                 continue;
             };
             if form.four_k { raise(&mut four_k, have) } else { raise(&mut standard, have) }
+        }
+        // A status set by hand stands over what was found, for the seasons and albums too:
+        // a title marked deleted is offered again as a whole.
+        for form in forms {
+            let newest_file = library
+                .iter()
+                .filter(|v| in_form(&v.version, &defaults.four_k_version_name, form))
+                .filter_map(|v| v.newest_file)
+                .max();
+            let Some(status) = standing(&set, form.four_k, &all_rows, newest_file) else { continue };
+            *(if form.four_k { &mut four_k } else { &mut standard }) = status;
+            for part in &mut parts {
+                let slot = if form.four_k { &mut part.availability_4k } else { &mut part.availability };
+                match status {
+                    MediaAvailability::PartiallyAvailable => {}
+                    MediaAvailability::Deleted => *slot = MediaAvailability::Unknown,
+                    other => *slot = other,
+                }
+            }
         }
         if blocklisted {
             standard = MediaAvailability::Blocklisted;
