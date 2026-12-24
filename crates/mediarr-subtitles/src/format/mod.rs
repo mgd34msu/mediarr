@@ -141,13 +141,29 @@ macro_rules! digit {
 
 static SRT_TIME: LazyLock<Regex> = LazyLock::new(|| {
     let time = concat!(
-        "(", digit!(), "{1,3}):(", digit!(), "{1,2}):(", digit!(), "{1,2})[,.:](", digit!(), "{1,3})"
+        "(",
+        digit!(),
+        "{1,3}):(",
+        digit!(),
+        "{1,2}):(",
+        digit!(),
+        "{1,2})[,.:](",
+        digit!(),
+        "{1,3})"
     );
     Regex::new(&format!(r"{time}\s*-->\s*{time}")).unwrap_or_else(|e| panic!("{e}"))
 });
 static VTT_TIME: LazyLock<Regex> = LazyLock::new(|| {
     let time = concat!(
-        "(?:(", digit!(), "{1,3}):)?(", digit!(), "{1,2}):(", digit!(), "{1,2})[.,](", digit!(), "{1,3})"
+        "(?:(",
+        digit!(),
+        "{1,3}):)?(",
+        digit!(),
+        "{1,2}):(",
+        digit!(),
+        "{1,2})[.,](",
+        digit!(),
+        "{1,3})"
     );
     Regex::new(&format!(r"{time}\s*-->\s*{time}")).unwrap_or_else(|e| panic!("{e}"))
 });
@@ -172,9 +188,8 @@ static FONT_COLOR: LazyLock<Regex> = LazyLock::new(|| {
 static DRAWING_TAG: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\\p([0-9]+)").unwrap_or_else(|e| panic!("{e}")));
 /// Where a subtitle stands on the screen.
-static POSITION_TAG: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\\(?:an?[0-9]{1,2}|pos\([^)]*\))").unwrap_or_else(|e| panic!("{e}"))
-});
+static POSITION_TAG: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\\(?:an?[0-9]{1,2}|pos\([^)]*\))").unwrap_or_else(|e| panic!("{e}")));
 
 /// `text` without the shapes an ASS event draws: what stands between a `\p1` block and the
 /// next `\p0` is a list of coordinates, not words.
@@ -389,10 +404,9 @@ fn ass_to_html(text: &str, kept: Kept) -> String {
 /// Whether a written cue has anything to read: markup alone shows nothing.
 fn has_words(cue: &str) -> bool {
     let without_html = HTML_TAG.replace_all(cue, "");
-    let without_tags =
-        ASS_BLOCK.replace_all(&without_html, |c: &regex::Captures<'_>| {
-            if c[0].contains('\\') { String::new() } else { c[0].to_string() }
-        });
+    let without_tags = ASS_BLOCK.replace_all(&without_html, |c: &regex::Captures<'_>| {
+        if c[0].contains('\\') { String::new() } else { c[0].to_string() }
+    });
     !without_tags.trim().is_empty()
 }
 
@@ -451,9 +465,9 @@ impl SubDoc {
         for line in text.lines() {
             if let Some(c) = SRT_TIME.captures(line) {
                 flush(&mut current, &mut lines, &mut self.events);
-                current = ms(&c[1], &c[2], &c[3], &c[4]).zip(ms(&c[5], &c[6], &c[7], &c[8])).map(
-                    |(start, end)| Event { start, end, style: "Default".into(), ..Event::default() },
-                );
+                current = ms(&c[1], &c[2], &c[3], &c[4])
+                    .zip(ms(&c[5], &c[6], &c[7], &c[8]))
+                    .map(|(start, end)| Event { start, end, style: "Default".into(), ..Event::default() });
             } else if current.is_some() {
                 lines.push(line);
             }

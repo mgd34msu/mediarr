@@ -328,7 +328,8 @@ fn matched_chars(a: &[char], b: &[char]) -> usize {
 fn says_forced(name: &str) -> bool {
     let base = name.rsplit(['/', '\\']).next().unwrap_or(name).to_lowercase();
     let stem = base.rsplit_once('.').map(|(s, _)| s).unwrap_or(&base);
-    words(stem).rev().find(|w| w.len() > 3 && *w != "default" && Language::parse(w).is_none()) == Some("forced")
+    words(stem).rev().find(|w| w.len() > 3 && *w != "default" && Language::parse(w).is_none())
+        == Some("forced")
 }
 
 fn words(text: &str) -> impl DoubleEndedIterator<Item = &str> {
@@ -359,8 +360,10 @@ fn stated_season(name: &str) -> Option<i32> {
 
 /// A file named by its number alone (`05`, `E05`, `Ep 05`) or ending in ` - 05`.
 static BARE_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:^| - )(?:e|ep|episode)?[ ._-]?([0-9]{1,4})(?:v[0-9])?(?:[ ._-](?:[a-z]{2,3}|sdh|forced))*$")
-        .unwrap_or_else(|e| panic!("{e}"))
+    Regex::new(
+        r"(?i)(?:^| - )(?:e|ep|episode)?[ ._-]?([0-9]{1,4})(?:v[0-9])?(?:[ ._-](?:[a-z]{2,3}|sdh|forced))*$",
+    )
+    .unwrap_or_else(|e| panic!("{e}"))
 });
 /// An episode mark without a season's (`Show.E05`).
 static EPISODE_ONLY: LazyLock<Regex> = LazyLock::new(|| {
@@ -409,14 +412,14 @@ pub fn pick<'a>(members: &'a [Member], video: &Video, forced: bool) -> Option<&'
         .filter(|m| forced || !says_forced(&m.name))
         .filter(|m| !m.name.to_lowercase().ends_with(".txt") || members.len() == 1)
         .collect();
-    let marked: Vec<&Member> =
-        all.iter().copied().filter(|m| forced && says_forced(&m.name)).collect();
+    let marked: Vec<&Member> = all.iter().copied().filter(|m| forced && says_forced(&m.name)).collect();
     let usable = if marked.is_empty() { &all } else { &marked };
     if all.len() <= 1 || video.is_movie() {
         return usable.first().copied();
     }
     let numbers: Vec<(Option<i32>, Vec<i32>)> = usable.iter().map(|m| numbering(&m.name)).collect();
-    let unstated = || numbers.iter().filter(|(season, _)| season.is_none()).flat_map(|(_, e)| e.iter().copied());
+    let unstated =
+        || numbers.iter().filter(|(season, _)| season.is_none()).flat_map(|(_, e)| e.iter().copied());
     // Numbers without a season count from the start of the season, or, as anime packs often
     // do, from the start of the series: then they pass the season's end or begin after the
     // episode's own number.
