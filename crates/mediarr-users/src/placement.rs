@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use mediarr_core::Action;
 use mediarr_core::commands::{Priority, Trigger};
-use mediarr_core::media::library::NewVersion;
+use mediarr_core::media::library::{Item, NewVersion};
 use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter};
 use mediarr_mediaservers::model::{MediaServerLibraryKind, MediaServerPresence};
@@ -272,15 +272,19 @@ impl Users {
             }
             let detail = library.get_title(title_id).await?;
             let top: Vec<_> = detail.items.iter().filter(|item| item.parent_id.is_none()).collect();
-            let asked: Vec<i64> = if row.whole {
-                top.iter().map(|item| item.id).collect()
-            } else {
-                top.iter()
-                    .filter(|have| items.iter().any(|item| same_part(item, have)))
-                    .map(|item| item.id)
-                    .collect()
-            };
-            if fresh_version && !row.whole {
+            // Asking for all of a series does not take in its specials: those are part of a
+            // request only when it names them, which the settings can refuse.
+            let specials = |have: &Item| have.kind == "season" && have.number == Some(0);
+            let asked: Vec<i64> = top
+                .iter()
+                .filter(|have| {
+                    (row.whole && !specials(have)) || items.iter().any(|item| same_part(item, have))
+                })
+                .map(|item| item.id)
+                .collect();
+            // A version made just now starts with everything monitored. One that was there
+            // before keeps what its owner chose.
+            if fresh_version {
                 let others: Vec<i64> =
                     top.iter().map(|item| item.id).filter(|id| !asked.contains(id)).collect();
                 if !others.is_empty() {
@@ -414,7 +418,7 @@ impl Users {
     }
 }
 
-fn same_part(item: &request_item::Model, have: &mediarr_core::media::library::Item) -> bool {
+fn same_part(item: &request_item::Model, have: &Item) -> bool {
     match item.kind.as_str() {
         "season" => have.kind == "season" && have.number == item.number,
         _ => {
