@@ -4074,7 +4074,7 @@ pub async fn fetch_file(
     if request.timeout.is_none() {
         request.timeout = Some(session.timeout);
     }
-    let mut response = session.http.send(&request).await?;
+    let mut response = built.send_download(session, &request).await?;
     let torrent = built.info().protocol == Protocol::Torrent;
     // A torrent is the file asked for, whatever its label says: no login is missing.
     let is_file = |r: &HttpResponse| torrent && r.is_success() && r.body.first() == Some(&b'd');
@@ -4084,8 +4084,9 @@ pub async fn fetch_file(
             session.cookies = c;
         }
         let mut again = built.download_request(session, &url).await?;
+        again.rate_limit = again.rate_limit.max(built.rate_limit());
         again.timeout = again.timeout.or(Some(session.timeout));
-        response = session.http.send(&again).await?;
+        response = built.send_download(session, &again).await?;
     }
     if let Some(cookies) = built.renewed_session(&response) {
         session.cookies = Some(cookies);

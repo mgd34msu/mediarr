@@ -191,6 +191,16 @@ pub trait Indexer: Send + Sync + 'static {
         Ok(req)
     }
 
+    /// Sends the request for a release's file. An indexer that has to see the answer to know what
+    /// to ask next does that here.
+    async fn send_download(
+        &self,
+        session: &Session,
+        request: &HttpRequest,
+    ) -> Result<HttpResponse, IndexerError> {
+        Ok(session.http.send(request).await?)
+    }
+
     /// Checks a downloaded file.
     fn validate_download(&self, _data: &[u8]) -> Result<(), IndexerError> {
         Ok(())
