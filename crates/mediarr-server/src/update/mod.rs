@@ -1017,12 +1017,34 @@ impl Updater {
         }
     }
 
+    /// Whether the general proxy is a SOCKS proxy the build steps would be sent through. `bun`
+    /// speaks only to an HTTP proxy, so `bun install` cannot fetch its packages through this one.
+    fn build_blocked_by_socks_proxy(&self) -> bool {
+        use mediarr_http::ProxyKind;
+        let proxy: mediarr_core::proxy::ProxySettings = self.core.settings().get();
+        proxy.enabled
+            && !proxy.hostname.trim().is_empty()
+            && proxy.port != 0
+            && matches!(proxy.kind, ProxyKind::Socks4 | ProxyKind::Socks5)
+    }
+
     async fn build(
         &self,
         ctx: &CommandContext,
         settings: &UpdateSettings,
         root: &Path,
     ) -> Result<PathBuf, String> {
+        // The web interface is built with bun, which cannot reach its package registry through a
+        // SOCKS proxy, only an HTTP one. Stop here, before any step runs, rather than leave a
+        // half-finished build behind once bun fails. A release archive carries a built program,
+        // so it needs no bun and installs through a SOCKS proxy without trouble.
+        if self.build_blocked_by_socks_proxy() {
+            return Err("the web interface is built with bun, which cannot fetch its packages \
+                        through a SOCKS proxy; set an HTTP proxy for the update, update from a \
+                        release archive instead (it is built already and needs no bun), or turn \
+                        the proxy off while updating"
+                .into());
+        }
         let bun = self.program("bun", &settings.bun).await?;
         let cargo = self.program("cargo", &settings.cargo).await?;
         let web = root.join("web");
