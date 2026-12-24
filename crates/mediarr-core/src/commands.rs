@@ -958,9 +958,9 @@ impl CommandQueue {
         let running = self.inner.running.lock().unwrap_or_else(|e| e.into_inner());
         let asked = self.inner.title_busy.get();
         !titles.is_empty()
-            && titles.iter().all(|id| {
-                running.values().any(|r| r.titles == [*id]) || asked.is_some_and(|busy| busy(*id))
-            })
+            && titles
+                .iter()
+                .all(|id| running.values().any(|r| r.titles == [*id]) || asked.is_some_and(|busy| busy(*id)))
     }
 
     fn running_now(&self) -> Vec<Occupied> {

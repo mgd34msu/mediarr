@@ -208,7 +208,8 @@ pub async fn stage_within(
         Transferred::Moved
     };
     let date = if taken { modified(fs, from).await } else { None };
-    let staged = Staged { from: from.to_path_buf(), to: to.to_path_buf(), at, how, original_left, link, date };
+    let staged =
+        Staged { from: from.to_path_buf(), to: to.to_path_buf(), at, how, original_left, link, date };
     if staged.replaces_its_original(fs).await {
         staged.take_back(fs).await;
         return Err(format!("{} is the file of the library itself, under another path", from.display()));
