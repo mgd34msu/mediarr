@@ -34,20 +34,37 @@ function Hero() {
   const trending = useQuery(discoverListQuery({ list: "trending" }));
   const entries = (trending.data?.results ?? []).filter((entry) => entry.media !== "person" && pictureOf(entry.images, undefined, "fanart")).slice(0, 6);
   const [shown, setShown] = useState(0);
+  // The title being read or about to be pressed stays: under a mouse pointer, or with the
+  // keyboard in the banner.
+  const [pointed, setPointed] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const held = pointed || focused;
   useEffect(() => {
-    if (entries.length < 2) return;
+    if (held || entries.length < 2 || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     const timer = window.setInterval(() => setShown((index) => (index + 1) % entries.length), HERO_MS);
     return () => window.clearInterval(timer);
-  }, [entries.length]);
+  }, [held, entries.length]);
   const entry: DiscoverEntry | undefined = entries[shown % Math.max(entries.length, 1)];
   if (!entry) {
+    // Without a list, or without a picture in it, there is no banner and nothing to wait for.
+    if (!trending.isPending) return null;
     return <div className="-mx-4 -mt-6 mb-8 h-64 animate-pulse bg-surface-raised sm:-mx-6 sm:h-96" aria-hidden="true" />;
   }
   const backdrop = pictureOf(entry.images, undefined, "fanart");
   const logo = pictureOf(entry.images, 70, "logo");
   const status = entry.status.availability !== "unknown" ? AVAILABILITY_LABEL[entry.status.availability] : null;
   return (
-    <section aria-label={t("Trending now")} className="relative -mx-4 -mt-6 mb-8 overflow-hidden sm:-mx-6">
+    <section
+      aria-label={t("Trending now")}
+      className="relative -mx-4 -mt-6 mb-8 overflow-hidden sm:-mx-6"
+      // A finger leaves no pointer resting over the banner, so only a mouse holds it.
+      onPointerEnter={(event) => setPointed(event.pointerType === "mouse")}
+      onPointerLeave={() => setPointed(false)}
+      onFocus={(event) => setFocused(event.target.matches(":focus-visible"))}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
+      }}
+    >
       <div className="relative h-[22rem] sm:h-[30rem]">
         {backdrop ? <img key={backdrop} src={backdrop} alt="" className="absolute inset-0 size-full object-cover" /> : null}
         <div className="absolute inset-0 bg-linear-to-t from-canvas via-canvas/60 to-transparent" />
@@ -118,7 +135,7 @@ function GenreRow({ title, media }: { title: string; media: "movie" | "series" }
           to={
             <Link
               to="/discover/list"
-              search={{ media, list: "genre", id: genre.id, title: `${genre.name} ${media === "movie" ? "films" : "series"}` }}
+              search={{ media, list: "genre", id: genre.id, title: media === "movie" ? t("{genre} films", { genre: genre.name }) : t("{genre} series", { genre: genre.name }) }}
               className="absolute inset-0"
               aria-label={genre.name}
             />

@@ -30,7 +30,7 @@ function Entry({
   const id = `permission-${info.value}`;
   return (
     <li>
-      <div className="flex gap-3 py-2" style={{ paddingLeft: `${depth * 1.75}rem` }}>
+      <div className="flex gap-3 py-2" style={{ paddingInlineStart: `${depth * 1.75}rem` }}>
         <input
           id={id}
           type="checkbox"

@@ -14,10 +14,11 @@ import { cn } from "@/ui/cn";
 import { ConfirmDialog, Dialog } from "@/ui/Dialog";
 import { Badge, EmptyState } from "@/ui/feedback";
 import { SelectField, Switch } from "@/ui/form";
-import { Icon } from "@/ui/Icon";
 import { PageHeader } from "@/ui/PageHeader";
 import { Pagination } from "@/ui/Pagination";
 import { t, tn } from "@/lib/i18n";
+import { useLastPage } from "../useLastPage";
+import { Avatar } from "../users/Users";
 
 const KINDS: IssueKind[] = ["video", "audio", "subtitles", "other"];
 
@@ -176,6 +177,7 @@ export function IssuesPage() {
   const issues = useQuery(issuesQuery(search));
   const counts = useQuery(issueCountsQuery());
   const go = (change: Partial<IssuesSearch>) => void navigate({ search: (previous) => ({ ...previous, page: 1, ...change }) });
+  useLastPage(issues, PAGE, (page) => void navigate({ search: (previous) => ({ ...previous, page }), replace: true }));
   return (
     <>
       <PageHeader title={t("Issues")} icon="flag" />
@@ -230,16 +232,9 @@ function Comment({ issue, comment, first }: { issue: IssueView; comment: IssueCo
     onDone: () => setEditing(false),
   });
   const remove = useAction(() => apiDelete(`/issue/comment/${comment.id}`), { refresh: ["issue"], failed: t("The comment was not removed."), onDone: () => setDeleting(false) });
-  const avatar = localSrc(comment.user.avatar);
   return (
     <li className="flex gap-3">
-      {avatar ? (
-        <img src={avatar} alt="" className="size-9 shrink-0 rounded-full object-cover" />
-      ) : (
-        <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-surface-raised">
-          <Icon name="user" className="size-5 text-ink-muted" />
-        </span>
-      )}
+      <Avatar src={comment.user.avatar} />
       <div className="min-w-0 flex-1 rounded-xl border border-line bg-surface p-3">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <span className="text-sm font-medium">{comment.user.displayName}</span>
@@ -301,7 +296,8 @@ export function IssuePage() {
   usePageTitle(issue.data ? t("Issue: {title}", { title: issue.data.title }) : t("Issue"), t("Issues"));
   return (
     <QueryView query={issue} loading={t("Loading the issue")} failure={t("The issue could not be loaded.")}>
-      {(data) => <IssueDetail issue={data} />}
+      {/* A reply half written belongs to its own issue. */}
+      {(data) => <IssueDetail key={data.id} issue={data} />}
     </QueryView>
   );
 }

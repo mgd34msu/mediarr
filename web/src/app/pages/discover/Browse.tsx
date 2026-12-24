@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { apiDelete, apiGet, apiPost } from "@/lib/api";
 import { useCan } from "@/lib/auth";
@@ -12,7 +12,7 @@ import { Button } from "@/ui/Button";
 import { Banner, EmptyState, ErrorState, Loading } from "@/ui/feedback";
 import { PageHeader } from "@/ui/PageHeader";
 import { PosterGrid } from "./Cards";
-import { t } from "@/lib/i18n";
+import { t, tn } from "@/lib/i18n";
 import { TabList } from "@/ui/Tabs";
 
 const MEDIA: readonly string[] = ["movie", "series", "person", "collection", "artist"];
@@ -50,6 +50,27 @@ function query(params: DiscoverListParams, page: number): string {
   return `/discover/list?${values.toString()}`;
 }
 
+/** The entries of the pages, each once, and how many pages at the end brought nothing new. */
+function gather(pages: DiscoverResults[]): { entries: DiscoverEntry[]; barren: number } {
+  const seen = new Set<string>();
+  const entries: DiscoverEntry[] = [];
+  let barren = 0;
+  for (const page of pages) {
+    const before = entries.length;
+    for (const entry of page.results) {
+      const key = `${entry.media}:${entry.source}:${Object.values(entry.ids).join(",")}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      entries.push(entry);
+    }
+    barren = entries.length > before ? 0 : barren + 1;
+  }
+  return { entries, barren };
+}
+
+/** How many pages without anything new are read in a row before the reader has to ask for more. */
+const EMPTY_PAGES = 5;
+
 /** Results page after page, with a button for the next. */
 function InfiniteResults({ params }: { params: DiscoverListParams }) {
   const pages = useInfiniteQuery({
@@ -59,25 +80,29 @@ function InfiniteResults({ params }: { params: DiscoverListParams }) {
     getNextPageParam: (last) => (last.page < last.totalPages ? last.page + 1 : undefined),
     staleTime: 5 * 60_000,
   });
+  // The settings can hide everything on a page. The next is then read by itself, up to a point.
+  const { entries, barren } = gather(pages.data?.pages ?? []);
+  const goOn = pages.hasNextPage && !pages.isFetching && !pages.isError && barren % EMPTY_PAGES !== 0;
+  const { fetchNextPage } = pages;
+  useEffect(() => {
+    if (goOn) void fetchNextPage();
+  }, [goOn, fetchNextPage]);
   if (!pages.data) {
     if (pages.error) return <ErrorState title={t("This list could not be loaded.")} error={pages.error} onRetry={() => void pages.refetch()} />;
     return <Loading label={t("Loading the list")} />;
   }
-  const seen = new Set<string>();
-  const entries: DiscoverEntry[] = [];
-  for (const page of pages.data.pages) {
-    for (const entry of page.results) {
-      const key = `${entry.media}:${entry.source}:${Object.values(entry.ids).join(",")}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      entries.push(entry);
-    }
-  }
-  if (entries.length === 0) return <EmptyState icon="search" title={t("Nothing here")} />;
+  if (entries.length === 0 && (goOn || pages.isFetchingNextPage)) return <Loading label={t("Loading the list")} />;
+  if (entries.length === 0 && !pages.hasNextPage) return <EmptyState icon="search" title={t("Nothing here")} />;
   return (
     <div className="flex flex-col gap-6">
       {pages.data.pages.some((page) => page.stale) ? <Banner tone="warn" title={t("Some of this is from the cache: the provider could not be reached.")} /> : null}
-      <PosterGrid entries={entries} />
+      {entries.length > 0 ? (
+        <PosterGrid entries={entries} />
+      ) : pages.error ? null : (
+        <EmptyState icon="search" title={t("Nothing to show so far")}>
+          {t("Everything on the pages read is hidden by the request settings. There are more pages.")}
+        </EmptyState>
+      )}
       {pages.error ? <ErrorState title={t("The next page could not be loaded.")} error={pages.error} onRetry={() => void pages.fetchNextPage()} /> : null}
       {pages.hasNextPage ? (
         <div className="flex justify-center">
@@ -104,7 +129,8 @@ const LIST_TITLE: Record<string, string> = {
 export function DiscoverListPage() {
   const search = useSearch({ from: "/discover/list" });
   const { title, ...params } = search;
-  const heading = title ?? `${LIST_TITLE[params.list] ?? "Discover"}${params.media === "movie" ? " films" : params.media === "series" ? " series" : ""}`;
+  const list = LIST_TITLE[params.list] ?? t("Discover");
+  const heading = title ?? (params.media === "movie" ? t("{list} films", { list }) : params.media === "series" ? t("{list} series", { list }) : list);
   usePageTitle(heading, t("Discover"));
   return (
     <>
@@ -119,6 +145,12 @@ export function DiscoverSearchPage() {
   const { q } = useSearch({ from: "/discover/search" });
   const navigate = useNavigate();
   const [textValue, setTextValue] = useState(q);
+  // Going back or forward changes the words searched for, and the field follows them.
+  const [searched, setSearched] = useState(q);
+  if (searched !== q) {
+    setSearched(q);
+    setTextValue(q);
+  }
   const [tab, setTab] = useState<"titles" | "music">("titles");
   usePageTitle(q ? `“${q}”` : t("Search"), t("Discover"));
   const music = useQuery(discoverMusicQuery(tab === "music" ? q : ""));
@@ -173,12 +205,22 @@ export function DiscoverSearchPage() {
   );
 }
 
+/** The titles of credits, the best known first, each once however many parts or jobs it lists. */
+function titlesOf(credits: PersonCredit[]): DiscoverEntry[] {
+  const found = new Map<string, DiscoverEntry>();
+  for (const { title } of [...credits].sort((a, b) => (b.title.popularity ?? 0) - (a.title.popularity ?? 0))) {
+    // A film and a series may carry the same number, so the kind belongs to the key.
+    const key = `${title.media}:${title.source}:${Object.values(title.ids).join(",")}`;
+    // The marks of what is in the library or asked for, where the answer carries them.
+    const status = (title as PersonCredit["title"] & { status?: DiscoverEntry["status"] }).status;
+    found.set(key, { ...title, status: status ?? { availability: "unknown", availability4k: "unknown", titleId: null, mediaType: null } });
+  }
+  return [...found.values()];
+}
+
 function Credits({ title, credits }: { title: string; credits: PersonCredit[] }) {
-  if (credits.length === 0) return null;
-  const entries: DiscoverEntry[] = credits.map((credit) => ({
-    ...credit.title,
-    status: { availability: "unknown", availability4k: "unknown", titleId: null, mediaType: null },
-  }));
+  const entries = titlesOf(credits);
+  if (entries.length === 0) return null;
   return (
     <section className="mt-10">
       <h2 className="mb-4 text-lg font-semibold">{title}</h2>
@@ -201,15 +243,6 @@ export function PersonPage() {
           detail.birthday ? (detail.placeOfBirth ? t("Born {date} in {place}", { date: detail.birthday, place: detail.placeOfBirth }) : t("Born {date}", { date: detail.birthday })) : null,
           detail.deathday ? t("Died {date}", { date: detail.deathday }) : null,
         ].filter(Boolean);
-        const byPopularity = (a: PersonCredit, b: PersonCredit) => (b.title.popularity ?? 0) - (a.title.popularity ?? 0);
-        const cast = [...detail.cast].sort(byPopularity);
-        const seen = new Set<string>();
-        const crew = [...detail.crew].sort(byPopularity).filter((credit) => {
-          const key = Object.values(credit.title.ids).join(",");
-          if (seen.has(key)) return false;
-          seen.add(key);
-          return true;
-        });
         return (
           <article>
             <header className="flex flex-col gap-6 sm:flex-row">
@@ -220,8 +253,8 @@ export function PersonPage() {
                 {detail.biography ? <p className="mt-4 max-w-3xl text-sm whitespace-pre-line">{detail.biography}</p> : null}
               </div>
             </header>
-            <Credits title={t("Appearances")} credits={cast} />
-            <Credits title={t("Crew")} credits={crew} />
+            <Credits title={t("Appearances")} credits={detail.cast} />
+            <Credits title={t("Crew")} credits={detail.crew} />
           </article>
         );
       }}
@@ -270,7 +303,7 @@ export function CollectionPage() {
               <div className="absolute inset-0 bg-linear-to-t from-canvas via-canvas/80 to-canvas/30" />
               <div className="relative px-4 pt-32 pb-6 sm:px-6">
                 <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">{detail.name}</h1>
-                <p className="mt-1 text-ink-muted">{t("{length} films", { length: detail.parts.length })}</p>
+                <p className="mt-1 text-ink-muted">{tn("One film", "{count} films", detail.parts.length)}</p>
                 {detail.overview ? <p className="mt-3 max-w-3xl text-sm">{detail.overview}</p> : null}
                 {can("MANAGE_BLOCKLIST") ? <CollectionBlocklist id={id} /> : null}
               </div>

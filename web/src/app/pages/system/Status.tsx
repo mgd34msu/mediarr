@@ -177,7 +177,7 @@ export function StatusPage() {
               <Row label={t("Runs as")}>
                 {t("{mode}, process {id}", {
                   mode: RUNTIME[info.runtimeMode] ?? info.runtimeMode,
-                  id: info.processId,
+                  id: String(info.processId),
                 })}
               </Row>
               {info.applicationUrl ? (

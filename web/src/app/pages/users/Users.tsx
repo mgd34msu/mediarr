@@ -20,11 +20,14 @@ import { Pagination } from "@/ui/Pagination";
 import { SearchBox } from "@/ui/SearchBox";
 import { PermissionEditor } from "./Permissions";
 import { t, tn } from "@/lib/i18n";
+import { useLastPage } from "../useLastPage";
 
 export function Avatar({ src, className = "size-9" }: { src: string | null | undefined; className?: string }) {
   const address = localSrc(src);
-  return address ? (
-    <img src={address} alt="" className={`${className} shrink-0 rounded-full object-cover`} />
+  // A picture that cannot be had leaves the same sign as no picture at all.
+  const [failed, setFailed] = useState<string>();
+  return address && address !== failed ? (
+    <img src={address} alt="" className={`${className} shrink-0 rounded-full object-cover`} onError={() => setFailed(address)} />
   ) : (
     <span className={`${className} flex shrink-0 items-center justify-center rounded-full bg-surface-raised`}>
       <Icon name="user" className="size-5 text-ink-muted" />
@@ -173,6 +176,7 @@ function ImportDialog({ onClose }: { onClose: () => void }) {
 }
 
 function BulkDialog({ ids, onClose }: { ids: number[]; onClose: () => void }) {
+  const me = useMe();
   const [permissions, setPermissions] = useState(0);
   const save = useAction(() => apiPut("/user/bulk", { ids, permissions }), {
     refresh: ["user"],
@@ -195,7 +199,7 @@ function BulkDialog({ ids, onClose }: { ids: number[]; onClose: () => void }) {
       }
     >
       <p className="mb-3 text-sm text-ink-muted">{t("These replace what each of them may do now.")}</p>
-      <PermissionEditor value={permissions} onChange={setPermissions} />
+      <PermissionEditor value={permissions} onChange={setPermissions} grantable={me.user.isOwner ? null : me.user.permissions} />
     </Dialog>
   );
 }
@@ -213,6 +217,7 @@ export function UsersPage() {
   const search = useSearch({ from: "/users" });
   const navigate = useNavigate({ from: "/users" });
   const users = useQuery(usersQuery({ page: search.page, search: search.q, sort: search.sort }));
+  useLastPage(users, PAGE, (page) => void navigate({ search: (previous) => ({ ...previous, page }), replace: true }));
   const [dialog, setDialog] = useState<"create" | "import" | "bulk" | null>(null);
   const [selected, setSelected] = useState<Set<string | number>>(new Set());
 
@@ -243,7 +248,7 @@ export function UsersPage() {
       ),
     },
     { id: "requests", header: t("Requests"), align: "end", cell: (user) => user.requestCount },
-    { id: "seen", header: t("Last signed in"), wideOnly: true, cell: (user) => (user.lastLoginAt ? formatRelative(user.lastLoginAt) : "Never") },
+    { id: "seen", header: t("Last signed in"), wideOnly: true, cell: (user) => (user.lastLoginAt ? formatRelative(user.lastLoginAt) : t("Never")) },
   ];
 
   return (

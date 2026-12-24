@@ -6,7 +6,7 @@ import { apiDelete, apiPost, apiPut } from "@/lib/api";
 import { useCan, useMe } from "@/lib/auth";
 import { formatDateTime, formatRelative } from "@/lib/format";
 import { rootFoldersQuery } from "@/lib/queries";
-import { localSrc, REQUEST_STATUS_LABEL, REQUEST_STATUS_TONE, usersQuery } from "@/lib/requests";
+import { localSrc, REQUEST_STATUS_LABEL, REQUEST_STATUS_TONE } from "@/lib/requests";
 import type { MediaRequestView, RootFolder } from "@/lib/shapes";
 import { useAction } from "@/lib/useAction";
 import { Button } from "@/ui/Button";
@@ -15,6 +15,8 @@ import { Badge } from "@/ui/feedback";
 import { SelectField, Switch, TextField } from "@/ui/form";
 import { Icon } from "@/ui/Icon";
 import { t } from "@/lib/i18n";
+import { ProfileField } from "./ProfileField";
+import { useUserChoices } from "./useUserChoices";
 
 const REFRESH = ["mediaRequest", "discover"];
 
@@ -25,7 +27,7 @@ export interface Placement {
   tags: number[];
 }
 
-/** The fields of a placement. The profile is given by its id, as the release settings number them. */
+/** The fields of a placement. */
 export function PlacementFields({ mediaType, value, onChange }: { mediaType: string; value: Placement; onChange: (value: Placement) => void }) {
   const folders = useQuery(rootFoldersQuery());
   const usable = (folders.data ?? []).filter((folder: RootFolder) => folder.mediaType === mediaType);
@@ -44,17 +46,7 @@ export function PlacementFields({ mediaType, value, onChange }: { mediaType: str
           </option>
         ))}
       </SelectField>
-      <TextField
-        label={t("Quality profile id")}
-        help={t("Left empty, the default profile is used.")}
-        inputMode="numeric"
-        value={value.profileId === null ? "" : String(value.profileId)}
-        onChange={(event) => {
-          const textValue = event.target.value.trim();
-          const number = Number(textValue);
-          onChange({ ...value, profileId: textValue === "" || !Number.isSafeInteger(number) ? null : number });
-        }}
-      />
+      <ProfileField label={t("Quality profile")} mediaType={mediaType} value={value.profileId} onChange={(profileId) => onChange({ ...value, profileId })} />
       <TagPicker value={value.tags} onChange={(tags) => onChange({ ...value, tags })} />
     </div>
   );
@@ -123,7 +115,7 @@ function EditDialog({ request, open, onClose }: { request: MediaRequestView; ope
   const [kept, setKept] = useState<Set<number>>(() => new Set(request.items.map((item) => item.id)));
   const [placement, setPlacement] = useState<Placement>({ rootFolderId: request.rootFolderId, profileId: request.profileId, tags: request.tags });
   const [userId, setUserId] = useState(request.requestedBy.id);
-  const users = useQuery({ ...usersQuery({ page: 1, search: "", sort: "name" }), enabled: open && manage });
+  const choices = useUserChoices(open && manage);
   const items = request.items;
   const seasons = items.filter((item) => item.kind === "season" && kept.has(item.id)).map((item) => item.number ?? 0);
   const albums = items.filter((item) => item.kind === "album" && kept.has(item.id)).map((item) => item.foreignId ?? "");
@@ -176,9 +168,9 @@ function EditDialog({ request, open, onClose }: { request: MediaRequestView; ope
           </fieldset>
         ) : null}
         {manage ? (
-          <SelectField label={t("Requested by")} value={String(userId)} onChange={(event) => setUserId(Number(event.target.value))}>
+          <SelectField label={t("Requested by")} help={choices.note} value={String(userId)} onChange={(event) => setUserId(Number(event.target.value))}>
             <option value={request.requestedBy.id}>{request.requestedBy.displayName}</option>
-            {(users.data?.records ?? [])
+            {choices.users
               .filter((user) => user.id !== request.requestedBy.id)
               .map((user) => (
                 <option key={user.id} value={user.id}>
@@ -285,7 +277,7 @@ export function RequestCard({ request, showTitle = true }: { request: MediaReque
               {t("Try again")}
             </Button>
           ) : null}
-          {(manage || (own && pending)) && request.status !== "available" ? (
+          {pending && (manage || own) ? (
             <Button icon="edit" onClick={() => setOpen("edit")}>
               {t("Change")}
             </Button>

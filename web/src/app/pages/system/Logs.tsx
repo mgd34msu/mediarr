@@ -1,6 +1,6 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
-import { useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { apiDelete, urlBase } from "@/lib/api";
 import { formatBytes, formatDateTime, formatRelative } from "@/lib/format";
@@ -15,6 +15,9 @@ import { SearchBox } from "@/ui/SearchBox";
 import { locale, t } from "@/lib/i18n";
 import { VirtualList } from "@/ui/VirtualList";
 import { serverList, usePagedRows } from "@/lib/paged";
+
+/** How often the newest records are read again while they are in view. */
+const REREAD_MS = 10_000;
 
 const LEVELS: LogLevel[] = ["trace", "debug", "info", "warn", "error"];
 const LEVEL_NAME: Record<LogLevel, string> = { trace: t("Trace"), debug: t("Debug"), info: t("Info"), warn: t("Warning"), error: t("Error") };
@@ -91,6 +94,24 @@ export function LogsPage() {
   const navigate = useNavigate({ from: "/system/logs" });
   const [clearing, setClearing] = useState(false);
   const records = usePagedRows(serverList<LogRecord>(["log", "records"], "/log", { minLevel: view.level, search: view.q }));
+  const queryClient = useQueryClient();
+  // The server does not announce records as they are written. They are read again while the
+  // top of the list is shown; further down, new ones would move what is being read.
+  const firstShown = useRef(0);
+  const { setRange } = records;
+  const onRange = useCallback(
+    (range: [number, number]) => {
+      firstShown.current = range[0];
+      setRange(range);
+    },
+    [setRange],
+  );
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (firstShown.current === 0 && !document.hidden) void queryClient.invalidateQueries({ queryKey: ["log", "records"] });
+    }, REREAD_MS);
+    return () => window.clearInterval(timer);
+  }, [queryClient]);
   const clear = useAction(() => apiDelete<{ removed: number }>("/log"), {
     refresh: ["log"],
     done: (result) => (result.removed === 1 ? t("1 record was removed") : t("{removed} records were removed", { removed: result.removed.toLocaleString(locale()) })),
@@ -116,9 +137,14 @@ export function LogsPage() {
             </option>
           ))}
         </SelectField>
-        <Button icon="trash" onClick={() => setClearing(true)}>
-          {t("Clear")}
-        </Button>
+        <div className="flex gap-2">
+          <Button icon="refresh" onClick={() => void queryClient.invalidateQueries({ queryKey: ["log"] })}>
+            {t("Refresh")}
+          </Button>
+          <Button icon="trash" onClick={() => setClearing(true)}>
+            {t("Clear")}
+          </Button>
+        </div>
       </div>
       <p id={searchNote} className="mb-4 text-sm text-ink-muted" data-testid="log-search-covers">
         {t("The search looks at the message of a record and at the name of its logger, not at the other things a record carries.")}
@@ -135,7 +161,7 @@ export function LogsPage() {
               label={t("Log records")}
               count={records.total ?? 0}
               rowAt={records.rowAt}
-              onRange={records.setRange}
+              onRange={onRange}
               rowKey={(record) => record.id}
               estimate={76}
               resetKey={`${view.level}|${view.q}`}

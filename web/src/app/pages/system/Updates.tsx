@@ -13,7 +13,7 @@ import type {
 } from "@/lib/api-types";
 import { formatBytes, formatDateTime } from "@/lib/format";
 import { t } from "@/lib/i18n";
-import { settingsQuery } from "@/lib/queries";
+import { commandsQuery, settingsQuery } from "@/lib/queries";
 import { useAction } from "@/lib/useAction";
 import { Button } from "@/ui/Button";
 import { ConfirmDialog } from "@/ui/Dialog";
@@ -182,15 +182,17 @@ function SourceForm({ saved }: { saved: UpdateSettings }) {
 function Prepare({
   settings,
   preparing,
+  queued,
 }: {
   settings: UpdateSettings;
   preparing: boolean;
+  queued: boolean;
 }) {
   const picker = useRef<HTMLInputElement>(null);
   const [path, setPath] = useState("");
   const [sha256, setSha256] = useState("");
   const options = {
-    refresh: STATUS,
+    refresh: [...STATUS, "command"],
     done: () => t("The update is being prepared"),
     failed: t("The update could not be prepared."),
   };
@@ -204,10 +206,15 @@ function Prepare({
     if (sha256.trim()) query.set("sha256", sha256.trim());
     return apiUpload<Command>(`/system/update/archive?${query}`, file);
   }, options);
-  const busy = preparing || prepare.isPending || upload.isPending;
+  const busy = preparing || queued || prepare.isPending || upload.isPending;
   return (
     <section className={`${card} flex flex-col gap-3`}>
       <h3 className="text-base font-semibold">{t("Get an update")}</h3>
+      {queued && !preparing ? (
+        <p className="text-sm" role="status">
+          {t("The preparation starts once the tasks before it have finished.")}
+        </p>
+      ) : null}
       <div className="flex flex-wrap gap-2">
         <Button
           variant="primary"
@@ -285,8 +292,19 @@ function Prepare({
   );
 }
 
-/** What the preparation prints, as it prints it. */
-function BuildLog({ preparing }: { preparing: boolean }) {
+/**
+ * What the preparation prints, as it prints it. It is read again and again while `following`,
+ * and once more for every new `run`.
+ */
+function BuildLog({
+  preparing,
+  following,
+  run,
+}: {
+  preparing: boolean;
+  following: boolean;
+  run: string;
+}) {
   const [lines, setLines] = useState<string[]>([]);
   const state = useRef({ run: -1, next: 0 });
   const end = useRef<HTMLPreElement>(null);
@@ -317,14 +335,14 @@ function BuildLog({ preparing }: { preparing: boolean }) {
       } catch {
         // The next poll tries again.
       }
-      if (!stopped && preparing) timer = setTimeout(poll, 1500);
+      if (!stopped && following) timer = setTimeout(poll, 1500);
     };
     void poll();
     return () => {
       stopped = true;
       if (timer) clearTimeout(timer);
     };
-  }, [preparing, queryClient]);
+  }, [preparing, following, run, queryClient]);
   useEffect(() => {
     if (preparing) end.current?.scrollTo({ top: end.current.scrollHeight });
   }, [lines, preparing]);
@@ -524,11 +542,23 @@ function LastOutcome({ status }: { status: UpdateStatus }) {
 
 /** Updating in place: the source, preparing, and installing. */
 function Updater() {
+  const queryClient = useQueryClient();
+  // Nothing announces that a preparation starts, and one can wait for other tasks: the state is
+  // read for as long as its command waits or runs. A short one is over before it is ever seen
+  // running, so state and log are read once more whenever its command has changed.
+  const commands = useQuery(commandsQuery());
+  // The one that waits or runs, else the last that ended: the list comes in that order.
+  const command = commands.data?.find((one) => one.name === "PrepareUpdate");
+  const pending = command?.status === "queued" || command?.status === "started";
+  const run = command ? `${command.id} ${command.status}` : "";
   const status = useQuery({
     queryKey: STATUS,
     queryFn: ({ signal }) => apiGet<UpdateStatus>("/system/update", signal),
-    refetchInterval: (query) => (query.state.data?.preparing ? 3000 : false),
+    refetchInterval: (query) => (pending || query.state.data?.preparing ? 3000 : false),
   });
+  useEffect(() => {
+    void queryClient.invalidateQueries({ queryKey: STATUS });
+  }, [run, queryClient]);
   const settings = useQuery(settingsQuery<UpdateSettings>("updates"));
   return (
     <QueryView
@@ -577,8 +607,16 @@ function Updater() {
               {(saved) => (
                 <>
                   <Staged status={data} />
-                  <Prepare settings={saved} preparing={data.preparing} />
-                  <BuildLog preparing={data.preparing} />
+                  <Prepare
+                    settings={saved}
+                    preparing={data.preparing}
+                    queued={command?.status === "queued"}
+                  />
+                  <BuildLog
+                    preparing={data.preparing}
+                    following={data.preparing || pending}
+                    run={run}
+                  />
                   <SourceForm saved={saved} />
                 </>
               )}

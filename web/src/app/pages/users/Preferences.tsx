@@ -1,13 +1,15 @@
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { type SyntheticEvent, useState } from "react";
 import { apiDelete, apiGet, apiPost, urlBase } from "@/lib/api";
 import { TagPicker } from "@/app/TagPicker";
+import { SECRET_MASK } from "@/lib/indexers";
 import { mediaTypesQuery, rootFoldersQuery } from "@/lib/queries";
 import { NOTIFICATION_LABEL } from "@/lib/requests";
 import type { NotificationType, PushSubscriptionView, UserMediaDefaults, UserPreferences, UserQuotaLimit, UserQuotaStatus, WebPushInfo } from "@/lib/shapes";
 import { Button } from "@/ui/Button";
-import { SelectField, Switch, TextAreaField, TextField } from "@/ui/form";
+import { SelectField, Switch, TextAreaField, TextField, type TextFieldProps } from "@/ui/form";
 import { languageOptions, t } from "@/lib/i18n";
+import { ProfileField } from "../requests/ProfileField";
 
 const TYPES = (Object.keys(NOTIFICATION_LABEL) as NotificationType[]).filter((type) => type !== "testNotification");
 
@@ -18,6 +20,77 @@ function numberOrNull(text: string): number | null {
   if (trimmed === "") return null;
   const number = Number(trimmed);
   return Number.isSafeInteger(number) ? number : null;
+}
+
+/**
+ * A whole number that is always set, typed freely: the box can be emptied and filled anew. What
+ * is in it takes effect as soon as it is a number, and leaving the box shows the value again.
+ */
+function NumberField({ value, onChange, ...rest }: Omit<TextFieldProps, "value" | "onChange"> & { value: number | undefined; onChange: (value: number) => void }) {
+  const [typed, setTyped] = useState<string | null>(null);
+  return (
+    <TextField
+      {...rest}
+      inputMode="numeric"
+      value={typed ?? (value === undefined ? "" : String(value))}
+      onChange={(event) => {
+        setTyped(event.target.value);
+        const number = numberOrNull(event.target.value);
+        if (number !== null && number >= 0) onChange(number);
+      }}
+      onBlur={() => setTyped(null)}
+    />
+  );
+}
+
+function selectMask(event: SyntheticEvent<HTMLInputElement>): void {
+  const box = event.currentTarget;
+  if (box.value === SECRET_MASK && (box.selectionStart !== 0 || box.selectionEnd !== box.value.length)) box.select();
+}
+
+/**
+ * A token, which once saved is shown as a mask. The mask stands for all of it, so it is only ever
+ * selected as a whole: what is typed takes its place, and a box only passed through keeps it.
+ */
+function TokenField({ value, onChange, ...rest }: Omit<TextFieldProps, "value" | "onChange"> & { value: string | null; onChange: (value: string | null) => void }) {
+  return (
+    <TextField
+      {...rest}
+      type="password"
+      autoComplete="new-password"
+      value={value ?? ""}
+      onFocus={selectMask}
+      onSelect={selectMask}
+      onChange={(event) => onChange(event.target.value || null)}
+    />
+  );
+}
+
+const commaSeparated = (text: string): string[] =>
+  text
+    .split(",")
+    .map((one) => one.trim())
+    .filter(Boolean);
+
+/**
+ * A list typed as text with commas between. What is typed stays as typed, so that a comma or a
+ * space is not taken away before the next entry follows it.
+ */
+function ListField({ value, onChange, ...rest }: Omit<TextFieldProps, "value" | "onChange"> & { value: string[]; onChange: (value: string[]) => void }) {
+  const [typed, setTyped] = useState("");
+  const joined = value.join(", ");
+  // Another list than the text stands for, such as after Discard: show that list.
+  const current = commaSeparated(typed).join(", ") === joined ? typed : joined;
+  return (
+    <TextField
+      {...rest}
+      value={current}
+      onChange={(event) => {
+        setTyped(event.target.value);
+        onChange(commaSeparated(event.target.value));
+      }}
+    />
+  );
 }
 
 function Card({ title, about, children }: { title: string; about?: string; children: React.ReactNode }) {
@@ -51,7 +124,7 @@ export function DisplayPreferences({ value, onChange }: { value: UserPreferences
         <TextField label={t("Region")} help={t("ISO 3166-1, as US. Empty: the server's.")} value={value.discoverRegion} onChange={(event) => onChange({ ...value, discoverRegion: event.target.value.trim().toUpperCase() })} />
         <TextField
           label={t("Original language")}
-          help={t("Only titles first made in this language. Empty: all.")}
+          help={t("Only titles first made in it: ISO 639-1 codes separated by |. Empty: the server's.")}
           value={value.originalLanguage}
           onChange={(event) => onChange({ ...value, originalLanguage: event.target.value.trim() })}
         />
@@ -211,18 +284,13 @@ export function NotificationPreferences({ value, onChange, own = false }: { valu
       <div className="grid gap-4 sm:grid-cols-2">
         <TextField label={t("Email for notifications")} type="email" value={notifications.email ?? ""} onChange={(event) => set({ email: event.target.value || null })} />
         <TextField label={t("Discord user id")} value={notifications.discordId ?? ""} onChange={(event) => set({ discordId: event.target.value || null })} />
-        <TextField
-          label={t("More Discord user ids")}
-          help={t("Separate with commas.")}
-          value={(notifications.discordIds ?? []).join(", ")}
-          onChange={(event) => set({ discordIds: event.target.value.split(",").map((id) => id.trim()).filter(Boolean) })}
-        />
+        <ListField label={t("More Discord user ids")} help={t("Separate with commas.")} value={notifications.discordIds ?? []} onChange={(discordIds) => set({ discordIds })} />
         <TextField label={t("Telegram chat id")} value={notifications.telegramChatId ?? ""} onChange={(event) => set({ telegramChatId: event.target.value || null })} />
         <TextField label={t("Telegram topic id")} value={notifications.telegramThreadId ?? ""} onChange={(event) => set({ telegramThreadId: event.target.value || null })} />
         <TextField label={t("Pushover user key")} value={notifications.pushoverUserKey ?? ""} onChange={(event) => set({ pushoverUserKey: event.target.value || null })} />
-        <TextField label={t("Pushover application token")} value={notifications.pushoverApplicationToken ?? ""} onChange={(event) => set({ pushoverApplicationToken: event.target.value || null })} />
+        <TokenField label={t("Pushover application token")} value={notifications.pushoverApplicationToken} onChange={(pushoverApplicationToken) => set({ pushoverApplicationToken })} />
         <TextField label={t("Pushover sound")} value={notifications.pushoverSound ?? ""} onChange={(event) => set({ pushoverSound: event.target.value || null })} />
-        <TextField label={t("Pushbullet access token")} type="password" value={notifications.pushbulletAccessToken ?? ""} onChange={(event) => set({ pushbulletAccessToken: event.target.value || null })} autoComplete="off" />
+        <TokenField label={t("Pushbullet access token")} value={notifications.pushbulletAccessToken} onChange={(pushbulletAccessToken) => set({ pushbulletAccessToken })} />
       </div>
       <TextAreaField
         label={t("PGP public key")}
@@ -280,13 +348,7 @@ export function RequestPreferences({
                   setQuota(limit === null ? null : { limit, days: quota?.days ?? 7 });
                 }}
               />
-              <TextField
-                label={t("In this many days")}
-                inputMode="numeric"
-                disabled={!quota}
-                value={quota ? String(quota.days) : ""}
-                onChange={(event) => quota && setQuota({ ...quota, days: numberOrNull(event.target.value) ?? 1 })}
-              />
+              <NumberField label={t("In this many days")} disabled={!quota} value={quota?.days} onChange={(days) => quota && setQuota({ ...quota, days })} />
               <SelectField
                 label={t("Root folder")}
                 value={defaults.rootFolderId === null ? "" : String(defaults.rootFolderId)}
@@ -299,7 +361,7 @@ export function RequestPreferences({
                   </option>
                 ))}
               </SelectField>
-              <TextField label={t("Quality profile id")} inputMode="numeric" value={defaults.profileId === null ? "" : String(defaults.profileId)} onChange={(event) => setDefaults({ profileId: numberOrNull(event.target.value) })} />
+              <ProfileField label={t("Quality profile")} mediaType={type.id} value={defaults.profileId} onChange={(profileId) => setDefaults({ profileId })} />
               <SelectField
                 label={t("4K root folder")}
                 value={defaults.fourKRootFolderId === null ? "" : String(defaults.fourKRootFolderId)}
@@ -312,12 +374,7 @@ export function RequestPreferences({
                   </option>
                 ))}
               </SelectField>
-              <TextField
-                label={t("4K quality profile id")}
-                inputMode="numeric"
-                value={defaults.fourKProfileId === null ? "" : String(defaults.fourKProfileId)}
-                onChange={(event) => setDefaults({ fourKProfileId: numberOrNull(event.target.value) })}
-              />
+              <ProfileField label={t("4K quality profile")} mediaType={type.id} value={defaults.fourKProfileId} onChange={(fourKProfileId) => setDefaults({ fourKProfileId })} />
             </div>
             <div className="mt-4">
               <TagPicker value={defaults.tags} onChange={(tags) => setDefaults({ tags })} />

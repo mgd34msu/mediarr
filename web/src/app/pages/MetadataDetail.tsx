@@ -7,18 +7,20 @@ import { formatDateTime, formatRuntime } from "@/lib/format";
 import { duration, imageSrc, metadataAlbumQuery, metadataMediaTypesQuery, metadataTitleQuery, pickImage, primaryId, staleNote } from "@/lib/metadata";
 import { usePageTitle } from "@/lib/usePageTitle";
 import { Badge, Banner, EmptyState } from "@/ui/feedback";
-import { Button } from "@/ui/Button";
+import { Button, buttonClass } from "@/ui/Button";
 import { Icon } from "@/ui/Icon";
+import { AddAlbumDialog } from "./AddAlbum";
 import { AddToLibraryDialog } from "./AddToLibrary";
 import { AreaUnknown, useArea } from "./Library";
 import { Artwork } from "./MetadataSearch";
 import { NotFound } from "./NotFound";
-import { locale, t, tn } from "@/lib/i18n";
+import { useInLibrary } from "./useInLibrary";
+import { t, tn } from "@/lib/i18n";
 
 const card = "rounded-xl border border-line bg-surface";
 
 function ratingText(rating: Rating): string {
-  const votes = rating.votes ? ` (${rating.votes.toLocaleString(locale())} votes)` : "";
+  const votes = rating.votes ? ` (${tn("One vote", "{count} votes", rating.votes)})` : "";
   return `${rating.source} ${rating.value.toFixed(1)}${votes}`;
 }
 
@@ -210,7 +212,7 @@ function EpisodeRow({ episode }: { episode: Episode }) {
           ) : null}
         </p>
         <p className="text-sm text-ink-muted">
-          {[episode.airDate, episode.runtime ? `${episode.runtime} min` : null, episode.absoluteNumber ? `absolute ${episode.absoluteNumber}` : null].filter(Boolean).join(" · ")}
+          {[episode.airDate, episode.runtime ? formatRuntime(episode.runtime) : null, episode.absoluteNumber ? t("absolute {number}", { number: String(episode.absoluteNumber) }) : null].filter(Boolean).join(" · ")}
         </p>
         {episode.overview ? <p className="mt-1 line-clamp-3 text-sm">{episode.overview}</p> : null}
       </div>
@@ -313,7 +315,7 @@ function AlbumCard({ album, type }: { album: Album; type: MediaTypeDescriptor })
 function ArtistDetail({ artist, type, freshness }: { artist: Artist; type: MediaTypeDescriptor; freshness: Freshness }) {
   const groups = new Map<string, Album[]>();
   for (const album of [...artist.albums].sort((a, b) => (b.releaseDate ?? "").localeCompare(a.releaseDate ?? ""))) {
-    const key = album.secondaryTypes.length > 0 ? (album.secondaryTypes[0] ?? "Other") : (album.kind ?? "Other");
+    const key = album.secondaryTypes[0] ?? album.kind ?? t("Other");
     groups.set(key, [...(groups.get(key) ?? []), album]);
   }
   const active = [artist.begin, artist.ended ? artist.end : null].filter(Boolean).join("–");
@@ -362,7 +364,7 @@ function ReleaseTracks({ release }: { release: Release }) {
       {release.media.map((medium) => (
         <div key={medium.position}>
           {release.media.length > 1 || medium.title ? (
-            <h4 className="mb-1 text-sm font-medium text-ink-muted">{[medium.format ?? "Disc", medium.position, medium.title].filter(Boolean).join(" ")}</h4>
+            <h4 className="mb-1 text-sm font-medium text-ink-muted">{[medium.format ?? t("Disc"), medium.position, medium.title].filter(Boolean).join(" ")}</h4>
           ) : null}
           <ol className="divide-y divide-line">
             {medium.tracks.map((track) => (
@@ -418,7 +420,7 @@ function AlbumDetail({ album, type, freshness }: { album: Album; type: MediaType
         {release ? (
           <>
             <p className="mb-3 text-sm text-ink-muted">
-              {[release.labels.map((label) => [label.name, label.catalogNumber].filter(Boolean).join(" ")).join(", "), release.barcode ? `barcode ${release.barcode}` : null, `${release.trackCount} tracks`, release.durationMs ? duration(release.durationMs) : null]
+              {[release.labels.map((label) => [label.name, label.catalogNumber].filter(Boolean).join(" ")).join(", "), release.barcode ? t("barcode {barcode}", { barcode: release.barcode }) : null, tn("One track", "{count} tracks", release.trackCount), release.durationMs ? duration(release.durationMs) : null]
                 .filter(Boolean)
                 .join(" · ")}
             </p>
@@ -453,12 +455,20 @@ function BackLink({ type }: { type: MediaTypeDescriptor }) {
 
 /** A title as the metadata providers know it, before it is in the library. */
 export function MetadataTitlePage() {
-  const { area, source, id } = useParams({ from: "/$area/metadata/$source/$id" });
+  const params = useParams({ from: "/$area/metadata/$source/$id" });
+  // Another title is another page: an open Add dialog or season does not go along.
+  return <MetadataTitle key={`${params.area}:${params.source}:${params.id}`} {...params} />;
+}
+
+function MetadataTitle({ area, source, id }: { area: string; source: string; id: string }) {
   const { type, known, types, metadataKnown, sources } = useMetadataType(area);
   const answer = useQuery({ ...metadataTitleQuery(type?.id ?? "", source, id), enabled: sources !== undefined });
   const data = answer.data;
   const [adding, setAdding] = useState(false);
   usePageTitle(known && !type ? t("Not found") : (data?.movie?.title ?? data?.series?.title ?? data?.artist?.name ?? type?.titleLabel));
+  const library = useInLibrary(type?.id, data?.movie?.title ?? data?.series?.title ?? data?.artist?.name ?? "");
+  const found = data?.movie ?? data?.series ?? data?.artist;
+  const owned = found ? library.find(found.ids) : undefined;
 
   if (known && !type) return <NotFound />;
   if (!type) return <AreaUnknown types={types} />;
@@ -468,13 +478,18 @@ export function MetadataTitlePage() {
     <>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <BackLink type={type} />
-        {data ? (
+        {owned !== undefined ? (
+          <Link to="/$area/$titleId" params={{ area: type.area, titleId: String(owned) }} className={buttonClass("primary")}>
+            <Icon name="library" className="size-5" />
+            {t("In the library")}
+          </Link>
+        ) : data && !library.pending ? (
           <Button variant="primary" icon="plus" onClick={() => setAdding(true)}>
             {t("Add to the library")}
           </Button>
         ) : null}
       </div>
-      {adding && data ? (
+      {adding && data && owned === undefined ? (
         <AddToLibraryDialog type={type} source={source} id={id} name={data.movie?.title ?? data.series?.title ?? data.artist?.name ?? type.titleLabel} onClose={() => setAdding(false)} />
       ) : null}
       <QueryView query={answer} loading={t("Asking the providers about this {titleLabel}", { titleLabel: type.titleLabel.toLowerCase() })} failure={t("The {titleLabel} could not be loaded.", { titleLabel: type.titleLabel.toLowerCase() })}>
@@ -496,10 +511,18 @@ export function MetadataTitlePage() {
 
 /** An album as the metadata providers know it. */
 export function MetadataAlbumPage() {
-  const { area, source, id } = useParams({ from: "/$area/album/$source/$id" });
+  const params = useParams({ from: "/$area/album/$source/$id" });
+  return <MetadataAlbum key={`${params.area}:${params.source}:${params.id}`} {...params} />;
+}
+
+function MetadataAlbum({ area, source, id }: { area: string; source: string; id: string }) {
   const { type, known, types, metadataKnown, sources } = useMetadataType(area);
   const answer = useQuery({ ...metadataAlbumQuery(type?.id ?? "", source, id), enabled: sources !== undefined });
-  usePageTitle(known && !type ? t("Not found") : (answer.data?.album.title ?? t("Album")));
+  const album = answer.data?.album;
+  // The library knows albums by their MusicBrainz id.
+  const mbid = album?.ids.musicbrainz;
+  const [adding, setAdding] = useState(false);
+  usePageTitle(known && !type ? t("Not found") : (album?.title ?? t("Album")));
 
   if (known && !type) return <NotFound />;
   if (!type) return <AreaUnknown types={types} />;
@@ -507,7 +530,15 @@ export function MetadataAlbumPage() {
 
   return (
     <>
-      <BackLink type={type} />
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <BackLink type={type} />
+        {mbid !== undefined ? (
+          <Button variant="primary" icon="plus" onClick={() => setAdding(true)}>
+            {t("Add to the library")}
+          </Button>
+        ) : null}
+      </div>
+      {adding && album && mbid !== undefined ? <AddAlbumDialog type={type} id={mbid} name={album.title} onClose={() => setAdding(false)} /> : null}
       <QueryView query={answer} loading={t("Asking the providers about this album")} failure={t("The album could not be loaded.")}>
         {(value) => <AlbumDetail album={value.album} type={type} freshness={value.freshness} />}
       </QueryView>

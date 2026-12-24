@@ -9,6 +9,7 @@ import { Icon } from "@/ui/Icon";
 import { PageHeader } from "@/ui/PageHeader";
 import { SearchBox } from "@/ui/SearchBox";
 import { AreaUnknown, useArea } from "./Library";
+import { useInLibrary } from "./useInLibrary";
 import { NotFound } from "./NotFound";
 import { t, tn } from "@/lib/i18n";
 import { moduleOf } from "@/app/media/registry";
@@ -28,8 +29,11 @@ export function Artwork({ src, alt, icon, className }: { src: string | undefined
   );
 }
 
-/** One answer of the providers, as a picture with its name, leading to all they know of it. */
-export function HitCard({ hit, type, album, className = "flex flex-col" }: { hit: Hit; type: MediaTypeDescriptor; album: boolean; className?: string }) {
+/**
+ * One answer of the providers, as a picture with its name, leading to all they know of it, or
+ * to the title in the library when it is there already.
+ */
+export function HitCard({ hit, type, album, titleId, className = "flex flex-col" }: { hit: Hit; type: MediaTypeDescriptor; album: boolean; titleId?: number | undefined; className?: string }) {
   const target = primaryId(hit.source, hit.ids);
   const poster = pickImage(hit.images, "poster", "cover", "thumb", "fanart");
   const square = moduleOf(type).artwork === "square";
@@ -41,9 +45,23 @@ export function HitCard({ hit, type, album, className = "flex flex-col" }: { hit
         <p className="line-clamp-2 font-medium">{hit.title}</p>
         {hit.disambiguation ? <p className="truncate text-sm text-ink-muted">{hit.disambiguation}</p> : null}
         {line ? <p className="truncate text-sm text-ink-muted">{line}</p> : null}
+        {titleId !== undefined ? (
+          <p className="mt-1">
+            <Badge tone="ok">{t("In the library")}</Badge>
+          </p>
+        ) : null}
       </div>
     </>
   );
+  if (titleId !== undefined) {
+    return (
+      <li className={className}>
+        <Link to="/$area/$titleId" params={{ area: type.area, titleId: String(titleId) }} className="group rounded-lg focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-accent">
+          {body}
+        </Link>
+      </li>
+    );
+  }
   if (!target) return <li className={className}>{body}</li>;
   return (
     <li className={className}>
@@ -70,6 +88,8 @@ export function HitCard({ hit, type, album, className = "flex flex-col" }: { hit
 
 function Results({ type, sources, term, scope }: { type: MediaTypeDescriptor; sources: MediaSources; term: string; scope: "title" | "item" }) {
   const results = useQuery({ ...metadataSearchQuery(sources.id, { term, scope }), enabled: term !== "" });
+  // The library holds artists, not albums, so only a search for titles is looked up there.
+  const library = useInLibrary(scope === "title" ? type.id : undefined, term);
   if (term === "") {
     return (
       <EmptyState icon="search" title={t("Find {titlePlural}", { titlePlural: type.titlePlural.toLowerCase() })}>
@@ -103,7 +123,7 @@ function Results({ type, sources, term, scope }: { type: MediaTypeDescriptor; so
                 </p>
                 <ul className="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
                   {hits.results.map((hit, index) => (
-                    <HitCard key={`${hit.source}-${Object.values(hit.ids).join("-")}-${index}`} hit={hit} type={type} album={scope === "item"} />
+                    <HitCard key={`${hit.source}-${Object.values(hit.ids).join("-")}-${index}`} hit={hit} type={type} album={scope === "item"} titleId={library.find(hit.ids)} />
                   ))}
                 </ul>
               </>

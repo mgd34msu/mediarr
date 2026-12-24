@@ -51,7 +51,7 @@ function Facts({ title, rows }: { title: string; rows: [string, ReactNode][] }) 
 const none = <span className="text-ink-muted">{t("none")}</span>;
 const text = (value: string | null | undefined) => (value === null || value === undefined || value === "" ? none : value);
 const num = (value: number | null | undefined) => (value === null || value === undefined ? none : String(value));
-const yes = (value: boolean) => (value ? "Yes" : "No");
+const yes = (value: boolean) => (value ? t("Yes") : t("No"));
 const list = (values: (string | number)[]) => (values.length === 0 ? none : values.join(", "));
 
 function Pills({ values }: { values: string[] }) {
@@ -89,8 +89,8 @@ function EpisodeFacts({ episode }: { episode: ParsedEpisode }) {
     episode.isMultiSeason && t("Several seasons"),
     episode.isSeasonExtra && t("Season extra"),
     episode.isSplitEpisode && t("Split episode"),
-    episode.isMiniSeries && "Mini-series",
-    episode.special && "Special",
+    episode.isMiniSeries && t("Mini-series"),
+    episode.special && t("Special"),
   ].filter((value): value is string => typeof value === "string");
   return (
     <Facts
@@ -172,7 +172,7 @@ function Result({ result }: { result: ParseResult }) {
             [t("Version"), String(revision.version)],
             [t("Real"), String(revision.real)],
             [t("Repack"), yes(revision.isRepack)],
-            [t("Read from"), `source ${quality.sourceDetection}, resolution ${quality.resolutionDetection}`],
+            [t("Read from"), t("source {source}, resolution {resolution}", { source: quality.sourceDetection, resolution: quality.resolutionDetection })],
           ]}
         />
         <Facts
@@ -212,7 +212,11 @@ function ParseForm({ mediaType, onMediaType, types }: { mediaType: string; onMed
   const submit = (event: FormEvent) => {
     event.preventDefault();
     const trimmed = title.trim();
-    if (trimmed !== "") setAsked({ mediaType, title: trimmed, profileId });
+    if (trimmed === "") return;
+    // The same question again is asked anew: the profile or the custom formats it is scored
+    // with may have changed since.
+    if (asked && asked.mediaType === mediaType && asked.title === trimmed && asked.profileId === profileId) void result.refetch();
+    else setAsked({ mediaType, title: trimmed, profileId });
   };
 
   return (

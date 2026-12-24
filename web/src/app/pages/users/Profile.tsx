@@ -2,8 +2,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { QueryView } from "@/app/QueryView";
-import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
-import { useMe } from "@/lib/auth";
+import { apiDelete, apiGet, apiPost, apiPut, urlBase } from "@/lib/api";
+import { authStatusQuery, useMe } from "@/lib/auth";
 import { formatDateTime, formatRelative } from "@/lib/format";
 import { apiKeysQuery, myWatchlistQuery, sessionsQuery, USER_TYPE_LABEL } from "@/lib/requests";
 import type { UserApiKeyCreated, UserDetail, UserPreferences } from "@/lib/shapes";
@@ -16,6 +16,7 @@ import { TextField } from "@/ui/form";
 import { PageHeader } from "@/ui/PageHeader";
 import { DisplayPreferences, NotificationPreferences, QuotaSummary } from "./Preferences";
 import { Avatar } from "./Users";
+import { forgetBrowserPush } from "./forgetBrowserPush";
 import { LinkedAccounts, WatchData } from "./Linked";
 import { t } from "@/lib/i18n";
 
@@ -71,7 +72,8 @@ function PasswordCard({ hasPassword }: { hasPassword: boolean }) {
   const [password, setPassword] = useState("");
   const [again, setAgain] = useState("");
   const change = useAction(() => apiPut("/me/password", { current: hasPassword ? current : null, password }), {
-    refresh: ["authSession", "myProfile"],
+    // Who is signed in says whether there is a password, which the next change must give.
+    refresh: ["authSession", "authMe", "myProfile"],
     done: () => t("Your password was changed. Your other sessions were ended."),
     failed: t("Your password was not changed."),
     onDone: () => {
@@ -89,7 +91,7 @@ function PasswordCard({ hasPassword }: { hasPassword: boolean }) {
         className="mt-4 grid gap-4 sm:grid-cols-3"
         onSubmit={(event) => {
           event.preventDefault();
-          if (!short && !mismatch && password !== "") change.mutate(undefined);
+          if (!short && password !== "" && again === password) change.mutate(undefined);
         }}
         noValidate
       >
@@ -113,7 +115,7 @@ function PasswordCard({ hasPassword }: { hasPassword: boolean }) {
           onChange={(event) => setAgain(event.target.value)}
         />
         <div className="sm:col-span-3 flex justify-end">
-          <Button type="submit" busy={change.isPending} disabled={password === "" || short || mismatch || (hasPassword && current === "")}>
+          <Button type="submit" busy={change.isPending} disabled={password === "" || short || again !== password || (hasPassword && current === "")}>
             {hasPassword ? t("Change") : t("Set")}
           </Button>
         </div>
@@ -136,7 +138,7 @@ function SessionsCard() {
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-sm font-medium">{session.userAgent ?? t("Unknown browser")}</p>
                   <p className="text-xs text-ink-muted">
-                    {[session.method, session.address, `last seen ${formatRelative(session.lastSeenAt)}`, `until ${formatDateTime(session.expiresAt)}`].filter(Boolean).join(" · ")}
+                    {[session.method, session.address, t("last seen {when}", { when: formatRelative(session.lastSeenAt) }), t("until {date}", { date: formatDateTime(session.expiresAt) })].filter(Boolean).join(" · ")}
                   </p>
                 </div>
                 {session.current ? (
@@ -272,12 +274,19 @@ export function ProfilePage() {
   usePageTitle(t("Your account"));
   const me = useMe();
   const queryClient = useQueryClient();
+  const status = useQuery(authStatusQuery());
   const profile = useQuery({ queryKey: ["myProfile"], queryFn: ({ signal }) => apiGet<UserDetail>("/me/profile", signal) });
-  const signOut = useAction(() => apiPost("/auth/logout"), {
+  const signOut = useAction(async () => {
+    await forgetBrowserPush();
+    return apiPost("/auth/logout");
+  }, {
     refresh: [],
     failed: t("You were not signed out."),
     onDone: () => {
       queryClient.clear();
+      // With single sign-on as the method, the sign-in page goes on to the provider by itself,
+      // which still knows the person and would sign them in again. `local` keeps it from that.
+      if (status.data?.oidcLogin && status.data.method === "oidc") window.history.replaceState(null, "", `${urlBase()}/?local`);
       window.location.reload();
     },
   });
@@ -298,7 +307,8 @@ export function ProfilePage() {
         </QueryView>
         {profile.data ? <LinkedAccounts user={profile.data} own /> : null}
         {profile.data ? <WatchData user={profile.data} own /> : null}
-        {me.user.userType === "local" || me.user.hasPassword ? <PasswordCard hasPassword={me.user.hasPassword} /> : null}
+        {/* Also for someone who signs in elsewhere: without a password of their own they cannot unlink that account. The owner may always sign in with one. */}
+        {me.user.userType === "local" || me.user.hasPassword || me.user.isOwner || status.data?.localLogin ? <PasswordCard hasPassword={me.user.hasPassword} /> : null}
         <SessionsCard />
         <ApiKeysCard />
         <WatchlistCard />

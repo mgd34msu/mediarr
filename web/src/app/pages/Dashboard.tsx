@@ -159,7 +159,8 @@ function MigrateCard() {
       className={`${card} mb-6 flex flex-wrap items-center gap-4 p-4`}
     >
       <Icon name="restore" className="size-6 shrink-0 text-accent" />
-      <div className="min-w-0 flex-1">
+      {/* Narrower than this, the text takes the line and the button goes below it. */}
+      <div className="min-w-0 flex-1 basis-60">
         <h2 id="home-migrate" className="font-semibold">
           {t("Bring over your existing apps")}
         </h2>

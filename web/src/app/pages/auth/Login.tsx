@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, apiGet, apiPost, urlBase } from "@/lib/api";
+import { localSrc } from "@/lib/requests";
 import type { AuthMe, AuthPlexPin, AuthQuickConnect, AuthQuickConnectState, AuthStatus } from "@/lib/shapes";
 import { usePageTitle } from "@/lib/usePageTitle";
 import { ThemeButton } from "@/app/Shell";
@@ -20,6 +21,9 @@ const METHOD_LABEL: Record<Method, string> = { local: t("Mediarr account"), plex
 const PLEX_POLL_MS = 1500;
 /** How long a Plex PIN lasts at plex.tv. */
 const PLEX_PIN_MS = 15 * 60_000;
+
+/** What the server answers when the name and the password do not match. */
+const WRONG_PASSWORD = "the user name or password is wrong";
 
 /** How long each backdrop of the sign-in page is shown. */
 const BACKDROP_MS = 8000;
@@ -42,7 +46,7 @@ function Backdrops() {
       {(pictures.data ?? []).map((url, at) => (
         <img
           key={url}
-          src={url}
+          src={localSrc(url)}
           alt=""
           className={cn("absolute inset-0 size-full object-cover transition-opacity duration-1000", at === index ? "opacity-40" : "opacity-0")}
         />
@@ -77,10 +81,20 @@ function Frame({ title, appTitle, children }: { title: string; appTitle?: string
 /** After signing in, what is shown is read again as this user. */
 function useSignedIn() {
   const queryClient = useQueryClient();
-  return (me: AuthMe) => {
-    queryClient.setQueryData(["authMe"], me);
-    void queryClient.invalidateQueries();
-  };
+  // The same function for as long as the page lasts: the waits for Plex and Quick Connect
+  // start anew when it changes, and an answer under way would be lost.
+  return useCallback(
+    (me: AuthMe) => {
+      queryClient.setQueryData(["authMe"], me);
+      void queryClient.invalidateQueries();
+    },
+    [queryClient],
+  );
+}
+
+/** Whether a request got no answer, rather than a refusal. */
+function unanswered(cause: unknown): boolean {
+  return cause instanceof ApiError && cause.code === "network";
 }
 
 /** The first start: the owner's account is made here. Until it is, nothing else answers. */
@@ -94,10 +108,11 @@ function Setup() {
   const [error, setError] = useState<string | null>(null);
   const mismatch = again !== "" && again !== password;
   const short = password !== "" && password.length < 8;
+  const ready = username.trim() !== "" && password !== "" && !short && again === password;
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (mismatch || short || username.trim() === "") return;
+    if (!ready) return;
     setBusy(true);
     setError(null);
     try {
@@ -134,7 +149,7 @@ function Setup() {
           required
         />
         {error ? <Banner tone="danger" title={t("The owner was not made.")}>{error}</Banner> : null}
-        <Button variant="primary" type="submit" busy={busy} disabled={username.trim() === "" || password === "" || mismatch || short}>
+        <Button variant="primary" type="submit" busy={busy} disabled={!ready}>
           {t("Make the owner and sign in")}
         </Button>
       </form>
@@ -158,7 +173,9 @@ function PasswordForm({ method, status, onForgot }: { method: "local" | "jellyfi
     try {
       signedIn(await apiPost<AuthMe>(`/auth/login/${method}`, { username: username.trim(), password, remember }));
     } catch (cause) {
-      setError(cause instanceof ApiError && cause.status === 401 ? t("The user name or the password is not right.") : cause instanceof Error ? cause.message : String(cause));
+      // The server refuses with the same code an account that is disabled or unknown here and a
+      // way of signing in that is off. Those reasons are its own words.
+      setError(cause instanceof ApiError && cause.message === WRONG_PASSWORD ? t("The user name or the password is not right.") : cause instanceof Error ? cause.message : String(cause));
     } finally {
       setBusy(false);
     }
@@ -220,9 +237,13 @@ function QuickConnectForm() {
         }
       } catch (cause) {
         if (stopped) return;
-        setStarted(null);
-        setError(cause instanceof Error ? cause.message : String(cause));
-        return;
+        // With no answer at all, as on a phone that has just come back to the page, the
+        // question is put again.
+        if (!unanswered(cause)) {
+          setStarted(null);
+          setError(cause instanceof Error ? cause.message : String(cause));
+          return;
+        }
       }
       timer = window.setTimeout(() => void ask(), QUICK_CONNECT_POLL_MS);
     };
@@ -312,9 +333,10 @@ function ResetForm({ token, appTitle }: { token: string; appTitle: string }) {
   const [error, setError] = useState<string | null>(null);
   const mismatch = again !== "" && again !== password;
   const short = password !== "" && password.length < 8;
+  const ready = password !== "" && !short && again === password;
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (mismatch || short) return;
+    if (!ready) return;
     setBusy(true);
     setError(null);
     try {
@@ -341,7 +363,7 @@ function ResetForm({ token, appTitle }: { token: string; appTitle: string }) {
           <TextField label={t("Password")} type="password" autoComplete="new-password" value={password} error={short ? t("At least 8 characters.") : undefined} onChange={(event) => setPassword(event.target.value)} required />
           <TextField label={t("Password again")} type="password" autoComplete="new-password" value={again} error={mismatch ? t("The two passwords are not the same.") : undefined} onChange={(event) => setAgain(event.target.value)} required />
           {error ? <Banner tone="danger" title={t("The password was not set.")}>{error}</Banner> : null}
-          <Button variant="primary" type="submit" busy={busy} disabled={password === "" || mismatch || short}>
+          <Button variant="primary" type="submit" busy={busy} disabled={!ready}>
             {t("Set the password")}
           </Button>
         </form>
@@ -378,7 +400,7 @@ function PlexForm() {
       if (stopped) return;
       if (Date.now() - started.current > PLEX_PIN_MS) {
         setPin(null);
-        setError("The Plex sign-in took too long. Start it again.");
+        setError(t("The Plex sign-in took too long. Start it again."));
         return;
       }
       try {
@@ -391,10 +413,12 @@ function PlexForm() {
         }
       } catch (cause) {
         if (stopped) return;
-        popup.current?.close();
-        setPin(null);
-        setError(cause instanceof Error ? cause.message : String(cause));
-        return;
+        if (!unanswered(cause)) {
+          popup.current?.close();
+          setPin(null);
+          setError(cause instanceof Error ? cause.message : String(cause));
+          return;
+        }
       }
       timer = window.setTimeout(() => void ask(), PLEX_POLL_MS);
     };
@@ -491,8 +515,9 @@ export function LoginPage({ status }: { status: AuthStatus }) {
   const params = new URLSearchParams(window.location.search);
   const ssoError = params.get("ssoError");
   // With single sign-on as the method, the page goes on to the provider by itself, unless it
-  // just came back from there with a problem or the visitor asked for the other ways.
-  const straightToSso = status.oidcLogin && status.method === "oidc" && !status.setupRequired && ssoError === null && !params.has("local");
+  // just came back from there with a problem, the visitor asked for the other ways, or the
+  // address is a link to set a new password.
+  const straightToSso = status.oidcLogin && status.method === "oidc" && !status.setupRequired && ssoError === null && !params.has("local") && token === null;
   useEffect(() => {
     if (straightToSso) window.location.replace(ssoStart());
   }, [straightToSso]);

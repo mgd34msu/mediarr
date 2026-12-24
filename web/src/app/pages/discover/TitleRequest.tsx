@@ -13,9 +13,8 @@ import {
   myWatchlistQuery,
   pictureOf,
   requestable,
-  usersQuery,
 } from "@/lib/requests";
-import type { Album, Credit, DiscoverPartStatus, DiscoverTitle, ExternalRatings, MediaRequestPreview, Image, MediaAvailability, MediaRequestView, Season } from "@/lib/shapes";
+import type { Album, Credit, DiscoverPartStatus, DiscoverTitle, ExternalRatings, MediaRequestPreview, Image, MediaAvailability, MediaRequestView, Season, UserDetail } from "@/lib/shapes";
 import { useAction } from "@/lib/useAction";
 import { usePageTitle } from "@/lib/usePageTitle";
 import { Button } from "@/ui/Button";
@@ -25,8 +24,10 @@ import { SelectField } from "@/ui/form";
 import { Icon } from "@/ui/Icon";
 import { ReportIssueDialog } from "../requests/Issues";
 import { type Placement, PlacementFields, RequestCard } from "../requests/RequestCard";
+import { useUserChoices } from "../requests/useUserChoices";
 import { PosterShelf, Shelf } from "./Cards";
-import { t } from "@/lib/i18n";
+import { t, tn } from "@/lib/i18n";
+import { formatRuntime } from "@/lib/format";
 
 interface Shown {
   name: string;
@@ -51,7 +52,7 @@ function shownOf(title: DiscoverTitle): Shown {
       overview: movie.overview,
       tagline: movie.tagline,
       images: movie.images,
-      facts: [movie.year ? String(movie.year) : "", movie.runtime ? `${movie.runtime} min` : "", movie.certifications[0]?.rating ?? "", movie.status ?? ""].filter(Boolean),
+      facts: [movie.year ? String(movie.year) : "", movie.runtime ? formatRuntime(movie.runtime) : "", movie.certifications[0]?.rating ?? "", movie.status ?? ""].filter(Boolean),
       genres: movie.genres,
       credits: movie.credits,
       seasons: [],
@@ -70,7 +71,7 @@ function shownOf(title: DiscoverTitle): Shown {
       facts: [
         series.year ? String(series.year) : "",
         series.networks[0]?.name ?? "",
-        `${series.seasons.filter((season) => season.number > 0).length} seasons`,
+        tn("One season", "{count} seasons", series.seasons.filter((season) => season.number > 0).length),
         series.status ?? "",
       ].filter(Boolean),
       genres: series.genres,
@@ -99,6 +100,47 @@ function shownOf(title: DiscoverTitle): Shown {
 
 function partOf(parts: DiscoverPartStatus[], season?: number, album?: string): DiscoverPartStatus | undefined {
   return parts.find((part) => (season !== undefined ? part.number === season : part.foreignId === album));
+}
+
+/** Whether the request settings let specials be asked for; undefined when the answer does not say. */
+function allowsSpecials(title: DiscoverTitle): boolean | undefined {
+  return (title as DiscoverTitle & { allowSpecials?: boolean }).allowSpecials;
+}
+
+/** Whether seasons can be asked for one by one; they can when the answer does not say. */
+function allowsSeasonChoice(title: DiscoverTitle): boolean {
+  return (title as DiscoverTitle & { partialRequests?: boolean }).partialRequests !== false;
+}
+
+/** A version of a title in the library, and whether it is the one 4K requests go to. */
+interface LibraryVersion {
+  name: string;
+  is4k: boolean;
+}
+
+/**
+ * The versions the library has of a title. The answer names them when the server can delete the
+ * files of some of them alone; undefined means that deleting takes the whole title.
+ */
+function libraryVersions(title: DiscoverTitle): LibraryVersion[] | undefined {
+  return (title as DiscoverTitle & { libraryVersions?: LibraryVersion[] }).libraryVersions;
+}
+
+/**
+ * Whether a server has the title in 4K and in no other form. An answer that does not tell of
+ * other forms says only that there is one in 4K.
+ */
+function only4k(presence: DiscoverTitle["presence"][number]): boolean {
+  return presence.is4k && (presence as typeof presence & { hasStandard?: boolean }).hasStandard !== true;
+}
+
+/**
+ * Whether anything of a title can still be asked for: the title itself, or a season or album
+ * nobody asked for yet. The status of a whole series says nothing about its other seasons.
+ */
+function canAskFor(title: DiscoverTitle, fourK = false): boolean {
+  const specials = allowsSpecials(title) === true;
+  return requestable(title.status, fourK) || title.parts.some((part) => (part.number !== 0 || specials) && (fourK ? part.availability4k : part.availability) === "unknown");
 }
 
 function AvailabilityBadge({ availability, label }: { availability: MediaAvailability; label?: string }) {
@@ -140,23 +182,40 @@ function RequestDialog({ title, shown, fourK, onClose }: { title: DiscoverTitle;
   const can = useCan();
   const advanced = can("REQUEST_ADVANCED", "MANAGE_REQUESTS");
   const manage = can("MANAGE_REQUESTS");
+  const me = useMe();
+  // Read anew each time the dialog opens: what is used of a limit changes with every request.
+  const profile = useQuery({ queryKey: ["myProfile"], queryFn: ({ signal }) => apiGet<UserDetail>("/me/profile", signal), staleTime: 0 });
   const availabilityOf = (part: DiscoverPartStatus | undefined) => (part ? (fourK ? part.availability4k : part.availability) : "unknown");
   const open = (availability: MediaAvailability) => availability === "unknown";
-  const seasons = shown.seasons.filter((season) => open(availabilityOf(partOf(title.parts, season.number))));
+  // One season that may not be requested makes the server refuse the whole request. Specials are
+  // not offered when the settings refuse them, and only by hand when it is not known whether they do.
+  const specials = allowsSpecials(title);
+  const listed = shown.seasons.filter((season) => season.number !== 0 || specials !== false);
+  const seasons = listed.filter((season) => (season.number !== 0 || specials === true) && open(availabilityOf(partOf(title.parts, season.number))));
   const albums = shown.albums.filter((album) => {
     const id = album.ids.musicbrainz;
     return id !== undefined && open(availabilityOf(partOf(title.parts, undefined, id)));
   });
-  const [chosenSeasons, setChosenSeasons] = useState<Set<number>>(() => new Set(seasons.filter((season) => season.number > 0).map((season) => season.number)));
+  const [picked, setChosenSeasons] = useState<Set<number>>(() => new Set(seasons.filter((season) => season.number > 0).map((season) => season.number)));
+  // Without a choice of seasons the server takes every one that is left.
+  const choice = allowsSeasonChoice(title);
+  const chosenSeasons = choice ? picked : new Set(seasons.map((season) => season.number));
   const [chosenAlbums, setChosenAlbums] = useState<Set<string>>(
     () => new Set(albums.filter((album) => (album.kind ?? "album").toLowerCase() === "album" && album.secondaryTypes.length === 0).map((album) => album.ids.musicbrainz ?? "")),
   );
   const [placement, setPlacement] = useState<Placement>({ rootFolderId: null, profileId: null, tags: [] });
   const [userId, setUserId] = useState<number | null>(null);
-  const users = useQuery({ ...usersQuery({ page: 1, search: "", sort: "name" }), enabled: manage });
+  const choices = useUserChoices(manage);
   const isSeries = title.mediaType === "series" || title.series !== null;
   const isArtist = title.artist !== null;
+  const everySeason = seasons.every((season) => chosenSeasons.has(season.number));
   const nothing = (isSeries && chosenSeasons.size === 0) || (isArtist && chosenAlbums.size === 0);
+  // The server holds a request to the requester's limit only when it is for oneself: a request
+  // manager asking for someone else is not held to it.
+  const quota = userId === null || userId === me.user.id ? profile.data?.quotas.find((one) => one.mediaType === title.mediaType && one.limit > 0) : undefined;
+  const adding = isSeries ? chosenSeasons.size : isArtist ? chosenAlbums.size : 1;
+  const left = quota ? Math.max(0, quota.limit - quota.used) : 0;
+  const overQuota = quota !== undefined && Math.max(adding, 1) > left;
 
   const send = useAction(
     () =>
@@ -165,7 +224,7 @@ function RequestDialog({ title, shown, fourK, onClose }: { title: DiscoverTitle;
         source: title.source,
         foreignId: title.foreignId,
         is4k: fourK,
-        seasons: isSeries ? [...chosenSeasons].sort((a, b) => a - b) : [],
+        seasons: isSeries && choice ? [...chosenSeasons].sort((a, b) => a - b) : [],
         albums: isArtist ? [...chosenAlbums] : [],
         ...(userId !== null ? { userId } : {}),
         ...(advanced ? { rootFolderId: placement.rootFolderId, profileId: placement.profileId, tags: placement.tags.length > 0 ? placement.tags : null } : {}),
@@ -188,34 +247,35 @@ function RequestDialog({ title, shown, fourK, onClose }: { title: DiscoverTitle;
   return (
     <Dialog
       open
-      title={t("Request {name}{value}", { name: shown.name, value: fourK ? " in 4K" : "" })}
+      title={fourK ? t("Request {name} in 4K", { name: shown.name }) : t("Request {name}", { name: shown.name })}
       onClose={onClose}
       footer={
         <>
           <Button onClick={onClose}>{t("Cancel")}</Button>
-          <Button variant="primary" icon="inbox" busy={send.isPending} disabled={nothing} onClick={() => send.mutate(undefined)}>
+          <Button variant="primary" icon="inbox" busy={send.isPending} disabled={nothing || overQuota} onClick={() => send.mutate(undefined)}>
             {t("Request")}
           </Button>
         </>
       }
     >
       <div className="flex flex-col gap-5">
-        <p className="text-sm text-ink-muted">{t("Into the version “")}{fourK ? title.fourKVersionName : title.versionName}”.</p>
+        <p className="text-sm text-ink-muted">{t("Into the version “{version}”.", { version: fourK ? title.fourKVersionName : title.versionName })}</p>
         {isSeries ? (
           <fieldset>
             <div className="mb-2 flex items-center justify-between gap-2">
               <legend className="text-sm font-medium">{t("Seasons")}</legend>
-              <Button
-                variant="quiet"
-                onClick={() =>
-                  setChosenSeasons(chosenSeasons.size === seasons.length ? new Set() : new Set(seasons.map((season) => season.number)))
-                }
-              >
-                {chosenSeasons.size === seasons.length ? t("None") : t("All")}
-              </Button>
+              {choice && seasons.length > 0 ? (
+                <Button
+                  variant="quiet"
+                  onClick={() => setChosenSeasons(everySeason ? new Set() : new Set([...chosenSeasons, ...seasons.map((season) => season.number)]))}
+                >
+                  {everySeason ? t("None") : t("All")}
+                </Button>
+              ) : null}
             </div>
+            {choice ? null : <p className="mb-2 text-sm text-ink-muted">{t("The whole series is requested: seasons cannot be chosen one by one.")}</p>}
             <ul className="divide-y divide-line rounded-lg border border-line">
-              {shown.seasons.map((season) => {
+              {listed.map((season) => {
                 const part = partOf(title.parts, season.number);
                 const availability = availabilityOf(part);
                 const free = open(availability);
@@ -225,13 +285,13 @@ function RequestDialog({ title, shown, fourK, onClose }: { title: DiscoverTitle;
                       <input
                         type="checkbox"
                         className="size-5 accent-(--color-accent)"
-                        disabled={!free}
+                        disabled={!free || !choice}
                         checked={free && chosenSeasons.has(season.number)}
                         onChange={(event) => setChosenSeasons(toggle(chosenSeasons, season.number, event.target.checked))}
                       />
                       <span className="flex-1">
                         {season.number === 0 ? t("Specials") : (season.title ?? t("Season {number}", { number: season.number }))}
-                        {season.episodeCount ? <span className="text-ink-muted">{" "}{t("· {episodeCount} episodes", { episodeCount: season.episodeCount })}</span> : null}
+                        {season.episodeCount ? <span className="text-ink-muted">{" "}{tn("· one episode", "· {count} episodes", season.episodeCount)}</span> : null}
                       </span>
                       <AvailabilityBadge availability={availability} />
                     </label>
@@ -272,14 +332,27 @@ function RequestDialog({ title, shown, fourK, onClose }: { title: DiscoverTitle;
           </fieldset>
         ) : null}
         {manage ? (
-          <SelectField label={t("Request for")} value={userId === null ? "" : String(userId)} onChange={(event) => setUserId(event.target.value === "" ? null : Number(event.target.value))}>
+          <SelectField label={t("Request for")} help={choices.note} value={userId === null ? "" : String(userId)} onChange={(event) => setUserId(event.target.value === "" ? null : Number(event.target.value))}>
             <option value="">{t("Myself")}</option>
-            {(users.data?.records ?? []).map((user) => (
+            {choices.users.map((user) => (
               <option key={user.id} value={user.id}>
                 {user.displayName}
               </option>
             ))}
           </SelectField>
+        ) : null}
+        {quota ? (
+          <div className="text-sm">
+            <p className="text-ink-muted">
+              {t("{used} of {limit} in {days} days used.", { used: quota.used, limit: quota.limit, days: quota.days })}
+              {isSeries ? " " + t("Each season counts as one.") : isArtist ? " " + t("Each album counts as one.") : ""}
+            </p>
+            {overQuota ? (
+              <p className="mt-1 text-danger" role="alert">
+                {left === 0 ? t("The limit is reached: nothing more can be requested for now.") : t("Too many are chosen: {adding} chosen, {left} left.", { adding, left })}
+              </p>
+            ) : null}
+          </div>
         ) : null}
         {advanced ? (
           <details className="rounded-lg border border-line p-3">
@@ -399,6 +472,11 @@ function ManageTitle({ title, name, inLibrary }: { title: DiscoverTitle; name: s
   const [status, setStatus] = useState<MediaAvailability>("available");
   const [fourK, setFourK] = useState(false);
   const [confirm, setConfirm] = useState<"clear" | "files" | null>(null);
+  // What deleting the files takes and leaves: every version, unless the server tells them apart.
+  const held = libraryVersions(title);
+  const namesOf = (is4k: boolean) => (held ?? []).filter((one) => one.is4k === is4k).map((one) => one.name).join(", ");
+  const going = namesOf(fourK);
+  const staying = namesOf(!fourK);
   const target = { mediaType: title.mediaType, source: title.source, foreignId: title.foreignId };
   const query = new URLSearchParams({ ...target, is4k: String(fourK) }).toString();
   const mark = useAction((to: MediaAvailability) => apiPost("/media/status", { ...target, status: to, is4k: fourK }), {
@@ -411,9 +489,9 @@ function ManageTitle({ title, name, inLibrary }: { title: DiscoverTitle; name: s
     done: () => t("What was known of {name} was cleared", { name }),
     failed: t("It was not cleared."),
   });
-  const files = useAction(() => apiDelete(`/media/file?${query}`), {
+  const files = useAction((of: { is4k: boolean; versions: string | null }) => apiDelete(`/media/file?${new URLSearchParams({ ...target, is4k: String(of.is4k) }).toString()}`), {
     refresh: ["discover", "mediaStatusMark"],
-    done: () => t("The files of {name} were deleted", { name }),
+    done: (_, of) => (of.versions !== null ? t("The files of {name} ({versions}) were deleted", { name, versions: of.versions }) : t("The files of {name} were deleted", { name })),
     failed: t("The files were not deleted."),
   });
   return (
@@ -427,7 +505,7 @@ function ManageTitle({ title, name, inLibrary }: { title: DiscoverTitle; name: s
             </option>
           ))}
         </SelectField>
-        {title.fourKVersionName !== null ? (
+        {title.fourKVersionName !== null || held?.some((one) => one.is4k) ? (
           <label className="flex min-h-11 items-center gap-3">
             <input type="checkbox" className="size-5 accent-(--color-accent)" checked={fourK} onChange={(event) => setFourK(event.target.checked)} />
             {t("The 4K version")}
@@ -445,27 +523,29 @@ function ManageTitle({ title, name, inLibrary }: { title: DiscoverTitle; name: s
           {t("Clear requests and marks")}
         </Button>
         {inLibrary ? (
-          <Button variant="danger" icon="trash" busy={files.isPending} onClick={() => setConfirm("files")}>
+          <Button variant="danger" icon="trash" busy={files.isPending} disabled={held !== undefined && going === ""} onClick={() => setConfirm("files")}>
             {t("Delete the files")}
           </Button>
         ) : null}
       </div>
       <ConfirmDialog
         open={confirm !== null}
-        title={confirm === "files" ? t("Delete the files?") : t("Clear requests and marks?")}
+        title={confirm !== "files" ? t("Clear requests and marks?") : staying !== "" ? t("Delete the files?") : t("Delete the files of every version?")}
         confirmLabel={confirm === "files" ? t("Delete") : t("Clear")}
         destructive
         onConfirm={() => {
-          if (confirm === "files") files.mutate(undefined);
+          if (confirm === "files") files.mutate({ is4k: held !== undefined && fourK, versions: staying !== "" ? going : null });
           else clear.mutate(undefined);
           setConfirm(null);
         }}
         onClose={() => setConfirm(null)}
       >
         <p>
-          {confirm === "files"
-            ? t("The files of {name} are deleted from the library and it is no longer tracked.", { name })
-            : t("Every request for {name} and every status set by hand are removed. The library and the blocklist stay.", { name })}
+          {confirm !== "files"
+            ? t("Every request for {name} and every status set by hand are removed. The library and the blocklist stay.", { name })
+            : staying !== ""
+              ? t("This part of {name} is deleted from the library with its files and no longer tracked: {versions}. This stays: {others}.", { name, versions: going, others: staying })
+              : t("The files of {name} are deleted from the library in every version, and it is no longer tracked.", { name })}
         </p>
       </ConfirmDialog>
     </section>
@@ -530,15 +610,15 @@ function TitleView({ title }: { title: DiscoverTitle }) {
                 >
                   <Icon name="play" className="size-5" />
                   {t("Play on {serverName}", { serverName: presence.serverName })}
-                  {presence.is4k ? " " + t("(4K)") : ""}
+                  {only4k(presence) ? " " + t("(4K)") : ""}
                 </a>
               ))}
-              {mayRequest && !title.blocklisted && requestable(title.status) ? (
+              {mayRequest && !title.blocklisted && canAskFor(title) ? (
                 <Button variant="primary" icon="inbox" onClick={() => setDialog("request")}>
-                  {title.status.availability === "partiallyAvailable" ? t("Request more") : t("Request")}
+                  {title.status.availability === "unknown" || title.status.availability === "deleted" ? t("Request") : t("Request more")}
                 </Button>
               ) : null}
-              {mayRequest4k && !title.blocklisted && requestable(title.status, true) ? (
+              {mayRequest4k && !title.blocklisted && canAskFor(title, true) ? (
                 <Button icon="inbox" onClick={() => setDialog("request4k")}>
                   {t("Request in 4K")}
                 </Button>
@@ -607,7 +687,7 @@ function TitleView({ title }: { title: DiscoverTitle }) {
                 {title.presence.map((presence) => (
                   <li key={`${presence.serverId}:${presence.externalId}`}>
                     {presence.serverName}
-                    {presence.is4k ? " " + t("(4K)") : ""}
+                    {only4k(presence) ? " " + t("(4K)") : ""}
                     <span className="text-ink-muted">{presence.playCount > 0 ? " " + t("· played {playCount}×", { playCount: presence.playCount }) : ""}</span>
                   </li>
                 ))}
@@ -629,7 +709,7 @@ function TitleView({ title }: { title: DiscoverTitle }) {
                 <li key={season.number} className="flex min-h-12 flex-wrap items-center gap-3 px-4 py-2">
                   <span className="flex-1 font-medium">{season.number === 0 ? t("Specials") : (season.title ?? t("Season {number}", { number: season.number }))}</span>
                   <span className="text-sm text-ink-muted">
-                    {[season.airDate?.slice(0, 4), season.episodeCount ? `${season.episodeCount} episodes` : null].filter(Boolean).join(" · ")}
+                    {[season.airDate?.slice(0, 4), season.episodeCount ? tn("One episode", "{count} episodes", season.episodeCount) : null].filter(Boolean).join(" · ")}
                   </span>
                   {part ? <AvailabilityBadge availability={part.availability} /> : null}
                   {part && title.fourKVersionName ? <AvailabilityBadge availability={part.availability4k} label={t("4K")} /> : null}
@@ -689,9 +769,11 @@ export function TitleRequestPage() {
   const { mediaType, id } = useParams({ from: "/discover/title/$mediaType/$id" });
   const { source } = useSearch({ from: "/discover/title/$mediaType/$id" });
   const title = useQuery(discoverTitleQuery(mediaType, id, source || undefined));
+  // Another title is another view: the router keeps the component, and with it the open dialog
+  // and what was chosen there.
   return (
     <QueryView query={title} loading={t("Loading the title")} failure={t("The title could not be loaded.")}>
-      {(data) => <TitleView title={data} />}
+      {(data) => <TitleView key={`${mediaType}:${source}:${id}`} title={data} />}
     </QueryView>
   );
 }
