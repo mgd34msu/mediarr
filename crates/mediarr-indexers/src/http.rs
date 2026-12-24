@@ -448,11 +448,14 @@ impl Route {
     }
 }
 
-/// What the clients of all indexers share.
-#[derive(Debug, Default)]
+/// What the clients of one indexer share.
+#[derive(Debug, Clone, Default)]
 struct Shared {
-    pace: Pace,
-    clearances: Mutex<HashMap<String, Clearances>>,
+    /// The one thing the clients of all indexers share: two indexers of a site take turns.
+    pace: Arc<Pace>,
+    /// What FlareSolverr's browser got, and in safe mode every cookie: they belong to one
+    /// indexer's account like the cookies its client keeps.
+    clearances: Arc<Mutex<HashMap<String, Clearances>>>,
 }
 
 /// Sends indexer requests.
@@ -461,14 +464,22 @@ pub struct IndexerHttp {
     route: Route,
     /// The route without a proxy of the indexer's own; FlareSolverr is asked on it.
     plain: Route,
-    shared: Arc<Shared>,
+    shared: Shared,
     via: Option<FlareSolverr>,
 }
 
 impl IndexerHttp {
     pub fn new(client: HttpClient) -> Self {
         let route = Route::new(client);
-        Self { plain: route.clone(), route, shared: Arc::default(), via: None }
+        Self { plain: route.clone(), route, shared: Shared::default(), via: None }
+    }
+
+    /// A client for one indexer: it sends with `client`, which has a cookie store of its own,
+    /// and takes its turns at a site together with all the others.
+    pub fn for_account(&self, client: HttpClient) -> Self {
+        let route = Route::new(client);
+        let shared = Shared { pace: self.shared.pace.clone(), ..Shared::default() };
+        Self { plain: route.clone(), route, shared, via: None }
     }
 
     /// The same client, asking FlareSolverr to get past a site's challenge.

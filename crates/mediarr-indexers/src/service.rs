@@ -38,7 +38,7 @@ use crate::store::{
     BackOff, app_profile, indexer as indexer_row, indexer_feed, indexer_history, indexer_proxy,
     indexer_status,
 };
-use mediarr_http::{OutboundProxy, ProxyKind};
+use mediarr_http::{OutboundProxy, ProxyKind, Url};
 
 /// The kind of resource indexers are, for tags and events.
 pub const RESOURCE: &str = "indexer";
@@ -957,6 +957,36 @@ impl Catalog {
 /// A built indexer with the row it was built from.
 type LiveIndexer = (indexer_row::Model, Arc<dyn Indexer>);
 
+/// The client one indexer asks its site with, and so its session there: a cookie store of its
+/// own, kept while it stays signed in to the same site as the same user.
+#[derive(Clone)]
+struct Account {
+    /// [`Indexers::account_of`] the settings the session was made with.
+    signed_in_as: Json,
+    http: IndexerHttp,
+    /// The same client, sending through the indexer's HTTP or SOCKS proxy.
+    proxied: Arc<Mutex<Option<(OutboundProxy, IndexerHttp)>>>,
+}
+
+impl Account {
+    fn through(&self, proxy: &OutboundProxy) -> Result<IndexerHttp> {
+        let mut slot = self.proxied.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((used, http)) = slot.as_ref()
+            && used == proxy
+        {
+            return Ok(http.clone());
+        }
+        let own = self.http.client();
+        let client = own
+            .via_proxy(proxy)
+            .and_then(|client| client.with_cookies(own.cookies()))
+            .map_err(|e| Error::invalid(e.to_string()))?;
+        let http = self.http.with_client(client);
+        *slot = Some((proxy.clone(), http.clone()));
+        Ok(http)
+    }
+}
+
 #[derive(Clone)]
 pub struct Indexers {
     db: Db,
@@ -969,8 +999,8 @@ pub struct Indexers {
     /// Built indexers, kept for what they learn while running (capabilities, login pages).
     live: Arc<Mutex<HashMap<i64, LiveIndexer>>>,
     secret: Arc<Mutex<Option<String>>>,
-    /// Indexer clients that send through an HTTP or SOCKS proxy, by proxy.
-    proxied: Arc<Mutex<Vec<(OutboundProxy, IndexerHttp)>>>,
+    /// The clients of the saved indexers, by indexer id.
+    accounts: Arc<Mutex<HashMap<i64, Account>>>,
     /// What each media type declared about its use of the indexers, by media type id.
     uses: Arc<RwLock<Vec<(String, IndexerUse)>>>,
 }
@@ -1040,7 +1070,7 @@ impl Indexers {
             started: Utc::now(),
             live: Arc::new(Mutex::new(HashMap::new())),
             secret: Arc::new(Mutex::new(None)),
-            proxied: Arc::new(Mutex::new(Vec::new())),
+            accounts: Arc::new(Mutex::new(HashMap::new())),
             uses: Arc::new(RwLock::new(Vec::new())),
         }
     }
@@ -1252,38 +1282,102 @@ impl Indexers {
         Ok((solver, outbound))
     }
 
-    /// The indexer client sending through a proxy, built once per proxy setting.
-    fn via(&self, proxy: &OutboundProxy) -> Result<IndexerHttp> {
-        if let Ok(cache) = self.proxied.lock()
-            && let Some((_, http)) = cache.iter().find(|(p, _)| p == proxy)
+    /// What of an indexer's settings says which site it signs in to, and as whom: the address
+    /// and what a person typed in (names, passwords, keys). The choices and switches beside
+    /// them only say how the site is searched. A change to any of this ends the session.
+    fn account_of(&self, implementation: &str, definition: Option<&str>, settings: &Json) -> Json {
+        let schema = match implementation {
+            "Cardigann" => {
+                definition.and_then(|id| self.catalog.read().ok()?.get(id)).map(|def| cardigann_fields(&def))
+            }
+            "Newznab" | "Torznab" => Some(newznab_fields(protocol_of(implementation), "", "")),
+            other => native::find(other).map(native_fields),
+        }
+        .unwrap_or_default();
+        let typed = |name: &str| {
+            name == "baseUrl"
+                || name != "vipExpiration"
+                    && schema
+                        .iter()
+                        .any(|f| f.name == name && matches!(f.kind.as_str(), "textbox" | "password"))
+        };
+        let own: BTreeMap<&String, &Json> = settings
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(name, value)| typed(name) && !value.is_null() && value.as_str() != Some(""))
+            .collect();
+        json!([implementation, definition, own])
+    }
+
+    /// An account nobody has signed in to yet.
+    fn new_account(&self, row: &indexer_row::Model) -> Result<Account> {
+        let client = self.http.client().with_own_cookies().map_err(|e| Error::invalid(e.to_string()))?;
+        Ok(Account {
+            signed_in_as: self.account_of(&row.implementation, row.definition.as_deref(), &row.settings),
+            http: self.http.for_account(client),
+            proxied: Arc::default(),
+        })
+    }
+
+    /// The account of a saved indexer. A new one starts with the cookies stored for it.
+    fn account(&self, row: &indexer_row::Model, cookies: Option<&str>) -> Result<Account> {
+        let wanted = self.account_of(&row.implementation, row.definition.as_deref(), &row.settings);
+        if let Some(kept) = self.accounts.lock().unwrap_or_else(|e| e.into_inner()).get(&row.id)
+            && kept.signed_in_as == wanted
         {
-            return Ok(http.clone());
+            return Ok(kept.clone());
         }
-        let client = self.http.client().via_proxy(proxy).map_err(|e| Error::invalid(e.to_string()))?;
-        let http = self.http.with_client(client);
-        if let Ok(mut cache) = self.proxied.lock() {
-            cache.retain(|(p, _)| p.host != proxy.host || p.port != proxy.port || p.kind != proxy.kind);
-            cache.push((proxy.clone(), http.clone()));
+        let made = self.new_account(row)?;
+        if let Some(cookies) = cookies
+            && let Some(site) = self.site_of(row)
+        {
+            made.http.client().cookies().put(&site, cookies);
         }
-        Ok(http)
+        let mut accounts = self.accounts.lock().unwrap_or_else(|e| e.into_inner());
+        let slot = accounts.entry(row.id).or_insert_with(|| made.clone());
+        if slot.signed_in_as != wanted {
+            *slot = made;
+        }
+        Ok(slot.clone())
+    }
+
+    /// The site an indexer is set to ask.
+    fn site_of(&self, row: &indexer_row::Model) -> Option<Url> {
+        let chosen = field_text(&fields_from_json(&row.settings), "baseUrl").filter(|u| !u.trim().is_empty());
+        let site = chosen.or_else(|| {
+            let links = match row.implementation.as_str() {
+                "Cardigann" => self.catalog().get(row.definition.as_deref()?)?.links.clone(),
+                other => (native::find(other)?.info)().links,
+            };
+            links.first().cloned()
+        })?;
+        Url::parse(&site).ok()
     }
 
     async fn session(&self, row: &indexer_row::Model) -> Result<Session> {
         let status = indexer_status::Entity::find_by_id(row.id).one(self.db.conn()).await?;
         let now = Utc::now();
         let cookies = status.and_then(|s| s.cookies.filter(|_| s.cookies_expire.is_none_or(|e| e > now)));
-        let (solver, own) = self.proxies_for(row.id).await?;
+        let account = self.account(row, cookies.as_deref())?;
+        self.session_as(row.id, &account, cookies).await
+    }
+
+    /// The session of the indexer `id` (0 for one not saved) with an account's client, through
+    /// the proxies that apply to the indexer.
+    async fn session_as(&self, id: i64, account: &Account, cookies: Option<String>) -> Result<Session> {
+        let (solver, own) = self.proxies_for(id).await?;
         let proxy = own.or_else(|| self.settings.get::<mediarr_core::proxy::ProxySettings>().outbound());
         let mut http = match &proxy {
-            Some(proxy) => self.via(proxy)?,
-            None => self.http.clone(),
+            Some(proxy) => account.through(proxy)?,
+            None => account.http.clone(),
         };
         if let Some(solver) = solver {
             http = http.with_flaresolverr(FlareSolverr { proxy, ..solver });
         }
         Ok(Session {
             http,
-            now,
+            now: Utc::now(),
             cookies,
             timeout: Duration::from_secs(u64::from(self.settings().search_timeout_secs)),
         })
@@ -1493,7 +1587,7 @@ impl Indexers {
             "Cardigann" => {
                 if let Some(def) = input.definition.as_deref().and_then(|d| self.catalog().get(d)) {
                     if let Some(url) = field_text(fields, "baseUrl").filter(|u| !u.trim().is_empty()) {
-                        match url::Url::parse(&url) {
+                        match Url::parse(&url) {
                             Ok(u)
                                 if matches!(u.scheme(), "http" | "https")
                                     && u.host_str().is_some()
@@ -1517,7 +1611,7 @@ impl Indexers {
                     if let Some(url) = field_text(fields, "baseUrl").filter(|u| !u.trim().is_empty())
                         && !info.links.is_empty()
                     {
-                        match url::Url::parse(&url) {
+                        match Url::parse(&url) {
                             Ok(u) if matches!(u.scheme(), "http" | "https") && u.host_str().is_some() => {}
                             _ => out.push(problem("baseUrl", "must be an http or https address")),
                         }
@@ -1616,6 +1710,8 @@ impl Indexers {
             self.tags.get(*t).await?;
         }
         let keep_caps = same_service(&existing.settings, &settings);
+        let signed_in =
+            self.account_of(&existing.implementation, existing.definition.as_deref(), &existing.settings);
         let mut active: indexer_row::ActiveModel = existing.clone().into();
         active.name = Set(name.clone());
         active.settings = Set(settings);
@@ -1629,7 +1725,12 @@ impl Indexers {
         if !keep_caps {
             active.capabilities = Set(None);
         }
-        active.update(self.db.conn()).await.map_err(|e| conflict(e, &name))?;
+        let saved = active.update(self.db.conn()).await.map_err(|e| conflict(e, &name))?;
+        // Another site or another user: the old session must not be used for them.
+        if self.account_of(&saved.implementation, saved.definition.as_deref(), &saved.settings) != signed_in {
+            self.accounts.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+            self.store_cookies(id, None).await?;
+        }
         self.tags.set_for(RESOURCE, id, &input.tags).await?;
         let resource = self.get(id).await?;
         self.events.publish(RESOURCE, Action::Updated, Some(id), &resource);
@@ -1644,6 +1745,7 @@ impl Indexers {
         if let Ok(mut live) = self.live.lock() {
             live.remove(&id);
         }
+        self.accounts.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
         self.events.deleted(RESOURCE, id);
         Ok(())
     }
@@ -1728,7 +1830,7 @@ impl Indexers {
             id: existing.as_ref().map_or(0, |e| e.id),
             name: input.name.clone(),
             implementation: input.implementation.clone(),
-            definition: input.definition.clone(),
+            definition: self.stored_definition(&input),
             settings,
             enable: input.enable,
             redirect: input.redirect,
@@ -1738,17 +1840,25 @@ impl Indexers {
             capabilities: None,
         };
         let built = self.build(&row)?;
-        let mut session = if row.id == 0 {
-            self.blank_session()
-        } else {
-            match self.session(&row).await {
-                Ok(session) => session,
-                Err(e) => return Ok(test_result(Err(e.to_string()))),
-            }
+        // The saved indexer's session stands for these settings only while they sign in to the
+        // same site as the same user. Anything else is tried without one.
+        let signs_in = self.account_of(&row.implementation, row.definition.as_deref(), &row.settings);
+        let saved = existing
+            .filter(|e| self.account_of(&e.implementation, e.definition.as_deref(), &e.settings) == signs_in);
+        let session = match &saved {
+            Some(_) => self.session(&row).await,
+            None => match self.new_account(&row) {
+                Ok(account) => self.session_as(row.id, &account, None).await,
+                Err(e) => Err(e),
+            },
+        };
+        let mut session = match session {
+            Ok(session) => session,
+            Err(e) => return Ok(test_result(Err(e.to_string()))),
         };
         let outcome = test_indexer(built.as_ref(), &mut session).await;
-        if row.id > 0 {
-            self.keep_session(row.id, &session, &outcome).await?;
+        if saved.is_some() {
+            self.keep_session(&row, &session, &outcome).await?;
         }
         Ok(outcome)
     }
@@ -1798,10 +1908,21 @@ impl Indexers {
                     }
                 }
                 let built = Cardigann::new(def, cardigann_settings(&fields_from_json(&stored)));
-                let session = match &existing {
-                    Some(row) => self.session(row).await?,
-                    None => self.blank_session(),
+                // A captcha is asked for in order to sign in anew, so no session is brought to it.
+                let row = indexer_row::Model {
+                    id: existing.as_ref().map_or(0, |e| e.id),
+                    name: input.name.clone(),
+                    implementation: input.implementation.clone(),
+                    definition: self.stored_definition(&input),
+                    settings: stored,
+                    enable: input.enable,
+                    redirect: input.redirect,
+                    priority: input.priority,
+                    app_profile_id: 0,
+                    added_at: Utc::now(),
+                    capabilities: None,
                 };
+                let session = self.session_as(row.id, &self.new_account(&row)?, None).await?;
                 match built.captcha(&session).await {
                     Ok(Some((content_type, image))) => {
                         use base64::Engine as _;
@@ -1828,20 +1949,30 @@ impl Indexers {
         Ok(out)
     }
 
-    fn blank_session(&self) -> Session {
-        Session {
-            http: self.http.clone(),
-            now: Utc::now(),
-            cookies: None,
-            timeout: Duration::from_secs(u64::from(self.settings().search_timeout_secs)),
+    async fn keep_session(
+        &self,
+        row: &indexer_row::Model,
+        session: &Session,
+        outcome: &TestResult,
+    ) -> Result<()> {
+        if outcome.ok {
+            self.record_success(row.id).await?;
         }
+        self.keep_cookies(row, session.cookies.clone()).await
     }
 
-    async fn keep_session(&self, id: i64, session: &Session, outcome: &TestResult) -> Result<()> {
-        if outcome.ok {
-            self.record_success(id).await?;
+    /// Stores the cookies a request of an indexer ended with, unless it was deleted or given
+    /// another site or user in the meantime.
+    async fn keep_cookies(&self, row: &indexer_row::Model, cookies: Option<String>) -> Result<()> {
+        let Some(now) = indexer_row::Entity::find_by_id(row.id).one(self.db.conn()).await? else {
+            return Ok(());
+        };
+        let of =
+            |r: &indexer_row::Model| self.account_of(&r.implementation, r.definition.as_deref(), &r.settings);
+        if of(&now) != of(row) {
+            return Ok(());
         }
-        self.store_cookies(id, session.cookies.clone()).await
+        self.store_cookies(row.id, cookies).await
     }
 
     /// Tests a saved indexer.
@@ -1861,7 +1992,7 @@ impl Indexers {
             Err(e) if self.refused_by_safe_mode(e) => {}
             Err(e) => self.record_failure(id, &e.to_string(), chrono::Duration::zero(), true).await?,
         }
-        self.store_cookies(id, session.cookies.clone()).await?;
+        self.keep_cookies(&row, session.cookies.clone()).await?;
         if let Some(caps) = known_caps(built.as_ref()) {
             self.store_caps(&row, &caps).await?;
         }
@@ -2265,9 +2396,9 @@ impl Indexers {
         elapsed_ms: i64,
     ) -> Result<()> {
         if let Some(cookies) = &fetched.session.cookies {
-            self.store_cookies(row.id, cookies.clone()).await?;
+            self.keep_cookies(row, cookies.clone()).await?;
         } else if session.cookies.is_some() {
-            self.store_cookies(row.id, session.cookies.clone()).await?;
+            self.keep_cookies(row, session.cookies.clone()).await?;
         }
         if let Some(caps) = known_caps(built) {
             self.store_caps(row, &caps).await?;
@@ -2472,7 +2603,7 @@ impl Indexers {
         match outcome {
             Ok(d) => {
                 self.record_success(row.id).await?;
-                self.store_cookies(row.id, session.cookies.clone()).await?;
+                self.keep_cookies(&row, session.cookies.clone()).await?;
                 Ok(d)
             }
             Err(e) => {
@@ -2791,7 +2922,7 @@ impl Indexers {
         let fields = fields_from_json(&settings);
         if input.implementation == "FlareSolverr" {
             let host = field_text(&fields, "host").unwrap_or_default();
-            match url::Url::parse(host.trim()) {
+            match Url::parse(host.trim()) {
                 Ok(u) if matches!(u.scheme(), "http" | "https") && u.host_str().is_some() => {}
                 _ => {
                     return Err(Error::invalid(
