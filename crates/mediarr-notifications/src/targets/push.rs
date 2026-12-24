@@ -1335,7 +1335,7 @@ impl Telegram {
     fn title(&self, ctx: &Ctx, note: &Note) -> String {
         let c = &self.0;
         let base = if c.flag("includeAppNameInTitle") { note.branded.clone() } else { note.title.clone() };
-        if c.flag("includeInstanceNameInTitle") { format!("{base} - {}", ctx.app.name) } else { base }
+        if c.flag("includeInstanceNameInTitle") { format!("{base} - {}", ctx.app_title()) } else { base }
     }
 }
 

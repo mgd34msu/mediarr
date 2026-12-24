@@ -172,8 +172,8 @@ impl Env {
             file: usage.items.map(|i| i.file).unwrap_or(usage.env_title).into(),
         };
         env.put("EventType", event);
-        env.put("InstanceName", &ctx.app.name);
-        env.put("ApplicationUrl", &ctx.app.application_url);
+        env.put("InstanceName", &ctx.app_title());
+        env.put("ApplicationUrl", &ctx.app_url());
         env
     }
 
@@ -1153,8 +1153,8 @@ pub fn payload(ctx: &Ctx, announcement: &Announcement, detail: Option<&TitleDeta
     }
     let mut full = Map::new();
     full.insert("eventType".into(), out.remove("eventType").unwrap_or(Value::Null));
-    full.insert("instanceName".into(), ctx.app.name.clone().into());
-    full.insert("applicationUrl".into(), ctx.app.application_url.clone().into());
+    full.insert("instanceName".into(), ctx.app_title().into());
+    full.insert("applicationUrl".into(), ctx.app_url().into());
     full.extend(out);
     Value::Object(full)
 }
@@ -1164,8 +1164,8 @@ pub fn payload(ctx: &Ctx, announcement: &Announcement, detail: Option<&TitleDeta
 fn test_payload(ctx: &Ctx, usages: &[NotificationUse]) -> Value {
     let mut out = Map::new();
     out.insert("eventType".into(), "Test".into());
-    out.insert("instanceName".into(), ctx.app.name.clone().into());
-    out.insert("applicationUrl".into(), ctx.app.application_url.clone().into());
+    out.insert("instanceName".into(), ctx.app_title().into());
+    out.insert("applicationUrl".into(), ctx.app_url().into());
     for usage in usages {
         let folder = if usage.items.is_some() { "path" } else { "folderPath" };
         let mut title = json!({

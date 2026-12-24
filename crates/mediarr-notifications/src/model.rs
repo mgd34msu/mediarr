@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use mediarr_core::announce::{Announcement, AnnouncementKind};
+use mediarr_core::host::HostSettings;
+use mediarr_core::ui::UiSettings;
 use mediarr_fs::Fs;
 use mediarr_http::HttpClient;
 use serde_json::{Map, Value};
@@ -38,19 +40,33 @@ pub struct Ctx {
 }
 
 impl Ctx {
-    /// The application's name in messages: the title it was given, else `Mediarr`.
+    /// The application's name in messages: the instance name, else `Mediarr`.
     pub fn app_title(&self) -> String {
-        let ui = self.settings.get::<mediarr_core::ui::UiSettings>();
+        let host = self.settings.get::<HostSettings>();
+        let ui = self.settings.get::<UiSettings>();
+        // The name under Interface counts while the one under Host is the default.
         let title = ui.application_title.trim();
-        if title.is_empty() { self.app.name.clone() } else { title.to_string() }
+        if host.instance_name() == self.app.name && !title.is_empty() {
+            title.to_string()
+        } else {
+            host.instance_name().to_string()
+        }
     }
 
-    /// The address people reach the application at: the one it was given, else the address it
-    /// listens on.
-    pub fn app_url(&self) -> String {
-        let ui = self.settings.get::<mediarr_core::ui::UiSettings>();
+    /// The address people were said to reach the application at, when one was set.
+    pub fn public_url(&self) -> Option<String> {
+        if let Some(url) = self.settings.get::<HostSettings>().application_url() {
+            return Some(url.to_string());
+        }
+        let ui = self.settings.get::<UiSettings>();
         let url = ui.application_url.trim().trim_end_matches('/');
-        if url.is_empty() { self.app.application_url.clone() } else { url.to_string() }
+        (!url.is_empty()).then(|| url.to_string())
+    }
+
+    /// The address links are made from: the one that was set, else the address the
+    /// application listens on.
+    pub fn app_url(&self) -> String {
+        self.public_url().unwrap_or_else(|| self.app.application_url.clone())
     }
 
     /// The use of the media type an announcement is about; for those that are about none
