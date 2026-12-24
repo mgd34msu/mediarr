@@ -1,4 +1,5 @@
 ---
+# Changed for Mediarr on 2026-12-24: calls itself a browser, as Jackett does for every site.
 id: ebookbay
 name: EBookBay
 description: "EBook Bay (EBB) is a Public Torrent Tracker for E-BOOKS"
@@ -101,7 +102,7 @@ search:
     s: "{{ .Keywords }}"
 
   headers:
-    User-Agent: ["Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36 Edg/115.0.1901.203"]
+    User-Agent: ["Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36"]
 
   rows:
     selector: "div#content > div.poststuff:has(~ div.entry a.download), div#content > div.poststuff ~ div.entry:has(a.download)"

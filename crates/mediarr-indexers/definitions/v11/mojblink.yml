@@ -1,4 +1,5 @@
 ---
+# Changed for Mediarr on 2026-12-24: calls itself a browser, as Jackett does for every site.
 id: mojblink
 name: MOJBLiNK
 description: "MOJBLiNK is a SLOVENIAN Private Torrent Tracker for MOVIES / TV / GENERAL"
@@ -151,7 +152,7 @@ search:
     redir: no
 
   headers:
-    User-Agent: ["Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36 Edg/115.0.1901.203"]
+    User-Agent: ["Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36"]
 
   rows:
     selector: div.bgPreview

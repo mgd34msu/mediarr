@@ -1,4 +1,5 @@
 ---
+# Changed for Mediarr on 2026-12-24: calls itself a browser, as Jackett does for every site.
 id: xxxclub
 name: XXXClub
 description: "XXXClub is a Public torrent site for 3X"
@@ -41,7 +42,7 @@ search:
     - path: "torrents/{{ if .Keywords }}search/all/{{ .Keywords }}{{ else }}browse/all/{{ end }}"
 
   headers:
-    User-Agent: ["Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36 Edg/115.0.1901.203"]
+    User-Agent: ["Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36"]
 
   rows:
     selector: div.browsetableinside > ul > li:not(:first-child)

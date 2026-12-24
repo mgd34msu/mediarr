@@ -146,10 +146,6 @@ login:
     path: index.php
     selector: a[href="logout.php"]
 
-download:
-  headers:
-    Referer: ["{{ .Config.sitelink }}torrents.php"]
-
 search:
   paths:
     - path: torrents.php
@@ -165,6 +161,9 @@ search:
     gold: "{{ if .Config.freeleech }}3{{ else }}0{{ end }}"
     order: "{{ .Config.sort }}"
     by: "{{ .Config.type }}"
+
+  headers:
+    Referer: ["{{ .Config.sitelink }}torrents.php"]
 
   rows:
     selector: div.tp-it

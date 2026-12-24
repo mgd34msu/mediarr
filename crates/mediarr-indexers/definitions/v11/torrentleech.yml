@@ -1,4 +1,5 @@
 ---
+# Changed for Mediarr on 2026-12-24: series are searched by name, because the answer to an IMDb id is the whole series, whatever season and episode are asked for.
 id: torrentleech
 name: TorrentLeech
 description: "TorrentLeech (TL) is a Private Torrent Tracker for 0DAY / GENERAL. not here _ not scene"

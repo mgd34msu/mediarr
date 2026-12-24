@@ -1,4 +1,5 @@
 ---
+# Changed for Mediarr on 2026-12-24: calls itself a browser, as Jackett does for every site.
 id: kickasstorrents-ws
 replaces:
   - kickasstorrent-kathow
@@ -8,15 +9,12 @@ language: en-US
 type: public
 encoding: UTF-8
 links:
-  - https://kickass.ws/
+  - https://kickasst.net/
   - https://kickasstorrents.bz/
   - https://kkickass.com/
   - https://kkat.net/
-  - https://kick4ss.com/
-  - https://kickasst.net/
   - https://kickasstorrents.id/
   - https://thekat.cc/
-  - https://kattracker.com/
 legacylinks:
   - https://kickass.gg/
   - https://katcr.io/
@@ -29,7 +27,12 @@ legacylinks:
   - https://kickasstorrents.unblockninja.com/ # currently kickasstorrents-to proxy
   - https://kickass-kat.com/
   - https://kickass.sh/
+  - https://kattracker.com/
   - https://kickasshydra.dev/
+  - https://kickasskat.org/
+  - https://thekat.app/
+  - https://kickass.ws/
+  - https://kick4ss.com/
 
 caps:
   categorymappings:
@@ -73,7 +76,7 @@ search:
     - path: "{{ if .Keywords }}usearch/{{ .Keywords }}/{{ else }}new/{{ end }}?field={{ .Config.sort }}&sorder={{ .Config.type }}"
 
   headers:
-    User-Agent: ["Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36 Edg/115.0.1901.203"]
+    User-Agent: ["Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36"]
 
   rows:
     selector: table.data tr[id]:has(a[data-download])

@@ -1,34 +1,78 @@
 Bundled Cardigann indexer definitions
 =====================================
 
-Source:   https://github.com/Prowlarr/Indexers (the `definitions` folder)
+Source:   https://github.com/Jackett/Jackett (the folder src/Jackett.Common/Definitions)
 Branch:   master
-Commit:   087e4e662a2bcf71e8d4e45c7bb35434b7f78a19 (2026-12-13)
-Contents: definitions/v11/*.yml and definitions/v12/*.yml with each folder's schema.json, and
-          the VERSIONS file, copied unchanged. A definition in v12 takes the place of the one
-          with the same id in v11, as Prowlarr does (it asks for version 12 and falls back).
+Commit:   d9eda4ae90754698a304380c87bc71cd30adbf18 (2026-12-24)
+Contents: 577 definitions: v11/*.yml, and v12/*.yml for the one that uses keys of version 12 of
+          the format. A definition in v12 takes the place of one with the same name in v11.
+
+The definitions are the work of the Jackett project and its contributors. The files are data that
+Mediarr reads at run time; they are not compiled into Mediarr's code, only embedded as text.
 
 Licence
 -------
-The files are data that Mediarr reads at run time; they are not compiled into Mediarr's code,
-only embedded as text.
+Jackett's repository carries the text of the GNU General Public License, version 2, as its licence
+(https://github.com/Jackett/Jackett/blob/master/LICENSE). Neither its README nor the definitions
+name a version. Section 9 of that text lets a recipient choose any published version where none is
+named; Mediarr goes by that and passes the definitions on under version 3 or any later version,
+like the rest of itself. The text of version 3 is in the file LICENSE of Mediarr's repository.
 
-The Prowlarr/Indexers repository carries no licence file at this commit, and its README states
-none. Jackett (https://github.com/Jackett/Jackett), from which most definitions are synced, is
-distributed under the GNU General Public License; it ships the text of version 2, and its README
-names no version. Compared with src/Jackett.Common/Definitions at Jackett commit d9eda4a, of the
-586 definition files here:
+Unchanged files
+---------------
+560 of the 577 files have the text that Jackett has at the commit above, line endings aside:
 
-- 486 are the same text, line endings aside;
-- 92 are also in Jackett, with a different text;
-- 8 are only in Prowlarr/Indexers: alingpt, alingpt-api, astratorrent, brasiltracker,
-  deep-water-api, rudub, torrentproject2 and tr4ker.
+- 487 came to Mediarr by way of https://github.com/Prowlarr/Indexers, commit
+  087e4e662a2bcf71e8d4e45c7bb35434b7f78a19 (2026-12-13), which has the same text;
+- 73 were taken from Jackett on 2026-12-24: 52bt, aither-api, animebybelka, animeworld-api,
+  anthelion-api, bitded, bitporn, blueroms, btdirectory, capybarabr, cinematik, crnaberza,
+  crnaberza2fa, datascene-api, deildu, desitorrents-api, ex-torrenty, extratorrent-st,
+  f1carreras-api, gaytorrentru, generationfree-api, goldengate, hawke-uno, hd-unit3d-api,
+  hdolimpo-api, hdspace, hdtorrentsit, infire, insanetracker, itatorrents, jme-reunit3d-api,
+  lastdigitalunderground, lat-team-api, lesaloon, libranet, linuxtracker, locadora, lst,
+  magnetcat, metaltracker, monikadesign-api, ncore, nordicbytes, oldgreektracker,
+  oldtoonsworld, onlyencodes-api, opencd, peergarden, polishtorrent, portugas-api,
+  racing4everyone-api, reelflix-api, sagmire, sapibr, shareisland-api, sportscult,
+  theleachzone-api, theoldschool-api, tjupt, tmghub, torrentdownloads, torrenteros-api,
+  torrentmasters, torrentsome, torrenttip, turkseed-api, uploadcx, utopia, xtremebytes,
+  xwtclassics, xwtclassics2fa, xwtorrents, xwtorrents2fa.
 
-No licence is stated for those eight files, or for what Prowlarr/Indexers changed in the others.
+Changed files
+-------------
+17 files were taken from Jackett on 2026-12-24 and changed on the same day by the Mediarr project
+for the way its engine works. Each says so in its second line. The changes:
+
+- bluebird: a date without its year is read with the space that stands between its month and
+  its time.
+- ebookbay, kickasstorrents-ws, mojblink, rgfootball, rustorka, xxxclub: calls itself a
+  browser, as Jackett does for every site.
+- gay-torrents: calls itself a browser, as Jackett does for every site, and names the site as
+  the page it comes from, as Jackett does for a download.
+- hdsky: a download names the site's list of torrents as the page it comes from, as Jackett
+  names one for every download.
+- hdtorrents: the message about a two-factor code does not point to a definition that is not
+  here.
+- houseofdevil, newretro, thenewfun, torrenttrader: the text about OnlyUpload names Mediarr's
+  search page.
+- rutor: a search that has both an IMDb id and a name asks for the id alone, and names are
+  searched at the address the comments give.
+- showrss: keeps the id showrss-yml, under which it is set up. Jackett calls it showrss.
+- torrentleech: series are searched by name, because the answer to an IMDb id is the whole
+  series, whatever season and episode are asked for.
+
+Definitions that are not here
+-----------------------------
+Eight definitions exist only in https://github.com/Prowlarr/Indexers: alingpt, alingpt-api,
+astratorrent, brasiltracker, deep-water-api, rudub, torrentproject2 and tr4ker. That repository
+states no licence, so nobody but their authors may pass them on, and Mediarr does not bundle
+them. For the same reason nothing is taken from the files that repository changed.
+
+An indexer that uses one of the eight stays in the list and says why it does not work. A file
+of that name, such as tr4ker.yml, in the folder `Definitions/Custom` of the data directory
+brings it back.
 
 Updates
 -------
-Mediarr never downloads definitions. Prowlarr fetches them from indexers.prowlarr.com, a
-Servarr-operated host that Mediarr must never contact. New definitions arrive with a new
-Mediarr build, or as custom definitions placed by the user in the `Definitions/Custom` folder of
-the data directory.
+Mediarr never downloads definitions, and never contacts the servers that Prowlarr fetches them from.
+New definitions arrive with a new Mediarr build, or as custom definitions placed by the user in the
+`Definitions/Custom` folder of the data directory.

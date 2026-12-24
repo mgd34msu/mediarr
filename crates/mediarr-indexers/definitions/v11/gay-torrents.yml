@@ -1,4 +1,5 @@
 ---
+# Changed for Mediarr on 2026-12-24: calls itself a browser, as Jackett does for every site, and names the site as the page it comes from, as Jackett does for a download.
 id: gay-torrents
 name: Gay-Torrents.net
 description: "Gay-Torrents.net is a Private Torrent Tracker for GAY 3X"
@@ -126,7 +127,7 @@ search:
       args: ["\\+with\\b\\s?", " "] # 'with' is treated as a stop word and breaks the search when AND searched
 
   headers:
-    User-Agent: ["Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36 Edg/115.0.1901.203"] # Prowlarr-specific, do not remove.
+    User-Agent: ["Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36"]
     Referer: ["{{ .Config.sitelink }}"]
 
   rows:

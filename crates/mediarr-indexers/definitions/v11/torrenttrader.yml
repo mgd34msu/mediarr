@@ -1,4 +1,5 @@
 ---
+# Changed for Mediarr on 2026-12-24: the text about OnlyUpload names Mediarr's search page.
 id: torrenttrader
 name: Torrent Trader
 description: "Torrent Trader is a GERMAN Private Torrent Tracker for MOVIES / TV / GENERAL"
@@ -69,7 +70,7 @@ settings:
   - name: info_free
     type: info
     label: About OnlyUpload at Torrent Trader
-    default: "<ul><li>OnlyUpload are torrents where download is not counted but upload is. Good for building your Ratio up. (On the Prowlarr dashboard search results these are tagged as Freeleech).</li></ul>"
+    default: "<ul><li>OnlyUpload are torrents where download is not counted but upload is. Good for building your Ratio up. (On Mediarr's search page these are tagged as Freeleech).</li></ul>"
   - name: sort
     type: select
     label: Sort requested from site

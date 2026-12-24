@@ -53,6 +53,30 @@ pub const BLOCKLIST: &[&str] = &[
     "tellytorrent",
 ];
 
+/// Definitions that only Prowlarr's repository has. It states no licence for them, so they cannot
+/// come with Mediarr; an indexer that uses one works once its definition is a custom one.
+pub const NOT_BUNDLED: &[&str] = &[
+    "alingpt",
+    "alingpt-api",
+    "astratorrent",
+    "brasiltracker",
+    "deep-water-api",
+    "rudub",
+    "torrentproject2",
+    "tr4ker",
+];
+
+/// Why an indexer has no definition, and what gives it one where that is known.
+pub fn missing_definition(id: &str) -> String {
+    if NOT_BUNDLED.contains(&id) {
+        format!(
+            "the definition {id:?} is not bundled for licence reasons; the file {id}.yml in the folder Definitions/Custom of the data directory brings it back"
+        )
+    } else {
+        format!("the definition {id:?} is not available")
+    }
+}
+
 /// Whether an answer is a torrent file. Only a page says by its words or its address whether the
 /// session is logged in; judged like a page, every downloaded file would look like a lost session.
 pub(crate) fn is_torrent(response: &HttpResponse) -> bool {
