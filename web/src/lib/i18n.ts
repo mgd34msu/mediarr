@@ -116,18 +116,19 @@ export function resolveLocale(mine: string | undefined, installation: string | u
   return catalogueFor(mine ?? "") ?? catalogueFor(installation ?? "") ?? browserLocale();
 }
 
+// The language whose catalogue could not be had when the page was started.
+let unreadable: string | undefined;
+
 async function load(tag: string): Promise<void> {
   if (tag !== "en") {
-    const loader = catalogues[`../i18n/${tag}.json`];
-    if (loader) {
-      try {
-        messages = await loader();
-      } catch {
-        // A catalogue that could not be fetched leaves the interface in English.
-        messages = english;
-        tag = "en";
-      }
-    } else {
+    try {
+      const loader = catalogues[`../i18n/${tag}.json`];
+      if (!loader) throw new Error("no such catalogue");
+      messages = await loader();
+    } catch {
+      // A catalogue that could not be fetched leaves the interface in English.
+      messages = english;
+      unreadable = tag;
       tag = "en";
     }
   }
@@ -144,11 +145,12 @@ export function startI18n(): Promise<void> {
 
 /**
  * Puts `tag` into effect. Every screen is built in one language, so another one is a fresh
- * start of the page; nothing happens when it is already the one in use.
+ * start of the page; nothing happens when it is already the one in use, or the one this page
+ * just failed to fetch: starting again for it would go round without end.
  */
 export function switchLocale(tag: string): void {
   const next = catalogueFor(tag) ?? "en";
-  if (next === active) return;
+  if (next === active || next === unreadable) return;
   try {
     window.localStorage.setItem(KEY, next);
   } catch {
