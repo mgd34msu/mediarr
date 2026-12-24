@@ -4,10 +4,12 @@
 use chrono::Utc;
 use mediarr_core::Action;
 use mediarr_core::paging::Paging;
+use mediarr_db::sea_orm;
 use mediarr_db::sea_orm::ActiveValue::Set;
-use mediarr_db::sea_orm::sea_query::{Expr, Func};
+use mediarr_db::sea_orm::sea_query::{Expr, Func, LikeExpr, NullOrdering};
 use mediarr_db::sea_orm::{
-    ActiveModelTrait, ColumnTrait, Condition, EntityTrait, ExprTrait, PaginatorTrait, QueryFilter, QueryOrder,
+    ActiveModelTrait, ColumnTrait, Condition, EntityTrait, ExprTrait, FromQueryResult, Order, PaginatorTrait,
+    QueryFilter, QueryOrder, QuerySelect,
 };
 use mediarr_mediaservers::model::MediaServerKind;
 
@@ -52,35 +54,78 @@ impl Users {
         let mut select = user::Entity::find();
         let search = query.search.trim().to_lowercase();
         if !search.is_empty() {
-            let pattern = format!("%{}%", search.replace(['%', '_'], ""));
+            // Escape the backslash first, then the LIKE wildcards, and name the escape character,
+            // so that a name containing `_`, `%` or `\` is searched for literally and matches the
+            // same way on SQLite and PostgreSQL. Dropping those characters instead would find
+            // nobody (an underscore) or match too much.
+            let escaped = search.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+            let pattern = format!("%{escaped}%");
+            let like = || LikeExpr::new(pattern.clone()).escape('\\');
             select = select.filter(
                 Condition::any()
-                    .add(user::Column::UsernameKey.like(pattern.clone()))
-                    .add(user::Column::EmailKey.like(pattern.clone()))
-                    .add(Expr::expr(Func::lower(Expr::col(user::Column::DisplayName))).like(pattern.clone()))
-                    .add(Expr::expr(Func::lower(Expr::col(user::Column::PlexUsername))).like(pattern.clone()))
-                    .add(Expr::expr(Func::lower(Expr::col(user::Column::MediaServerUsername))).like(pattern)),
+                    .add(user::Column::UsernameKey.like(like()))
+                    .add(user::Column::EmailKey.like(like()))
+                    .add(Expr::expr(Func::lower(Expr::col(user::Column::DisplayName))).like(like()))
+                    .add(Expr::expr(Func::lower(Expr::col(user::Column::PlexUsername))).like(like()))
+                    .add(Expr::expr(Func::lower(Expr::col(user::Column::MediaServerUsername))).like(like())),
             );
         }
         let total = select.clone().count(self.conn()).await?;
-        let rows = match query.sort.as_str() {
-            "updated" => select.order_by_desc(user::Column::UpdatedAt),
-            "name" => select.order_by_asc(user::Column::UsernameKey),
-            "lastLogin" => select.order_by_desc(user::Column::LastLoginAt),
-            _ => select.order_by_asc(user::Column::Id),
-        }
-        .all(self.conn())
-        .await?;
-        let mut views = Vec::with_capacity(rows.len());
-        for row in &rows {
-            views.push(self.view_of(row).await?);
-        }
-        if query.sort == "requests" {
+        // Sorting by request count needs every user's count, so that one sort loads all matching
+        // rows, orders them, and takes the page in memory. Every other sort orders and pages in
+        // the database. Either way the request counts come from a single grouped query over the
+        // rows in hand, never one count query per user.
+        let (rows, page_in_memory) = if query.sort == "requests" {
+            (select.order_by_asc(user::Column::Id).all(self.conn()).await?, true)
+        } else {
+            // A second key on the id keeps the order stable from page to page and the same on
+            // both engines. `lastLogin` places users who never signed in last on both engines;
+            // without a null ordering PostgreSQL sorts a missing time highest and SQLite lowest,
+            // so the two disagree about who the option means to show first.
+            let select = match query.sort.as_str() {
+                "updated" => select.order_by_desc(user::Column::UpdatedAt).order_by_asc(user::Column::Id),
+                "name" => select.order_by_asc(user::Column::UsernameKey),
+                "lastLogin" => select
+                    .order_by_with_nulls(user::Column::LastLoginAt, Order::Desc, NullOrdering::Last)
+                    .order_by_asc(user::Column::Id),
+                _ => select.order_by_asc(user::Column::Id),
+            };
+            let rows = select.offset(paging.offset()).limit(paging.page_size()).all(self.conn()).await?;
+            (rows, false)
+        };
+        let counts = self.request_counts_for(&rows.iter().map(|row| row.id).collect::<Vec<_>>()).await?;
+        let mut views: Vec<_> =
+            rows.iter().map(|row| Self::view_with(row, counts.get(&row.id).copied().unwrap_or(0))).collect();
+        let records = if page_in_memory {
             views.sort_by(|a, b| b.request_count.cmp(&a.request_count).then(a.id.cmp(&b.id)));
-        }
-        let records: Vec<_> =
-            views.into_iter().skip(paging.offset() as usize).take(paging.page_size() as usize).collect();
+            views.into_iter().skip(paging.offset() as usize).take(paging.page_size() as usize).collect()
+        } else {
+            views
+        };
         Ok(UserPage { page: paging.page(), page_size: paging.page_size(), total, records })
+    }
+
+    /// How many requests each of these users has made, in one grouped query; a user with no
+    /// request is absent from the map. Used to fill the list without a separate count per user.
+    async fn request_counts_for(&self, ids: &[i64]) -> Result<std::collections::HashMap<i64, u64>> {
+        if ids.is_empty() {
+            return Ok(std::collections::HashMap::new());
+        }
+        #[derive(FromQueryResult)]
+        struct Row {
+            requested_by: i64,
+            count: i64,
+        }
+        let rows = request::Entity::find()
+            .select_only()
+            .column(request::Column::RequestedBy)
+            .column_as(request::Column::Id.count(), "count")
+            .filter(request::Column::RequestedBy.is_in(ids.iter().copied()))
+            .group_by(request::Column::RequestedBy)
+            .into_model::<Row>()
+            .all(self.conn())
+            .await?;
+        Ok(rows.into_iter().map(|row| (row.requested_by, u64::try_from(row.count).unwrap_or(0))).collect())
     }
 
     pub async fn user_detail(&self, id: i64) -> Result<UserDetail> {
