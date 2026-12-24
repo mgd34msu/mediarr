@@ -190,6 +190,26 @@ fn counted_seasons(title: &Title, parsed: &ParsedEpisode) -> Vec<Season> {
     seasons
 }
 
+/// The last episode of a part of a season: the anime-lists have the next part start after it.
+fn part_end(title: &Title, part: Season) -> Option<i32> {
+    scene::anime_mappings(title)
+        .iter()
+        .filter(|m| !part.by_scene && m.tvdb_season == Some(part.number))
+        .map(|m| m.episode_offset)
+        .filter(|offset| *offset > part.offset)
+        .min()
+}
+
+/// Whether a film among the specials has this name with a word before it, as "Gekijouban Kimetsu no
+/// Yaiba: Mugen Ressha Hen", which releases of the film leave out.
+fn is_film_too(title: &Title, name: &str) -> bool {
+    let name = clean(name);
+    scene::anime_mappings(title)
+        .iter()
+        .filter(|m| m.tvdb_season == Some(0))
+        .any(|m| m.name.as_deref().is_some_and(|film| clean(film).ends_with(&name)))
+}
+
 /// Whether a release names the series: by its TVDB id, by any of its names, or by one of them
 /// and the year of the series, as "Show 2009" for the "Show" of that year.
 pub fn is_of_series(title: &Title, parsed: &ParsedEpisode, release_tvdb: i64) -> bool {
@@ -241,9 +261,11 @@ pub fn episodes_of(
     // A whole season.
     if parsed.full_season {
         for season in &counted {
+            let end = part_end(title, *season).filter(|_| parsed.is_season_title).unwrap_or(i32::MAX);
+            let held = |number: i32| number > season.offset && number <= end;
             let found: Vec<i64> = episodes
                 .iter()
-                .filter(|e| season.holds(e) && search_number(e, season.by_scene) > season.offset)
+                .filter(|e| season.holds(e) && held(search_number(e, season.by_scene)))
                 .map(|e| e.item.id)
                 .collect();
             if !found.is_empty() {
@@ -739,6 +761,15 @@ impl SearchPlanner for SeriesPlanner {
         let Some(episode) = parsed.episode.as_ref() else {
             return Some(Err("Unable to parse release".into()));
         };
+        // Without any number, only a name listed for one season tells what is in the release. The
+        // specials have no title in common, and a name of the whole series or of its first season
+        // leaves open how much of the series it is.
+        if episode.is_season_title
+            && (counted_seasons(&detail.title, episode).first().is_none_or(|season| season.number < 1)
+                || is_film_too(&detail.title, &episode.series_title))
+        {
+            return Some(Err("Unable to parse release".into()));
+        }
         if !is_of_series(&detail.title, episode, release.tvdb_id) {
             return Some(Err(format!("Unknown Series: {}", episode.series_title)));
         }
