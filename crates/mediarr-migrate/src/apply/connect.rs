@@ -265,6 +265,44 @@ async fn save_unfinished_notification(
     Ok(view)
 }
 
+/// Says that a notification, which heard of the titles of its own install alone, now hears of
+/// those of every other one too: Mediarr has no choice of media for them.
+pub fn report_wider_notifications(ctx: &mut Ctx, all: &[&SourceData]) {
+    let media: BTreeSet<&str> = all.iter().filter_map(|s| s.app?.media_type()).collect();
+    if media.len() < 2 {
+        return;
+    }
+    for src in all {
+        let own = match src.app {
+            Some(SourceApp::Radarr) => "movies",
+            Some(SourceApp::Sonarr) => "series",
+            Some(SourceApp::Lidarr) => "music",
+            _ => continue,
+        };
+        // One that is limited to tags still hears of the titles with these alone.
+        let wider: Vec<String> = src
+            .list("notification")
+            .iter()
+            .filter(|n| v::ids(n, "tags").is_empty())
+            .filter(|n| {
+                v::source_id(n)
+                    .is_some_and(|id| ctx.dry_run || ctx.mapped(src, "notification", &id).is_some())
+            })
+            .map(v::name_of)
+            .collect();
+        if !wider.is_empty() {
+            ctx.tally.unmapped(
+                &src.key,
+                format!("notifications: {}", wider.join(", ")),
+                "media",
+                Some(format!("only {own}")),
+                "Mediarr's notifications hear of movies, series and music alike, so what goes to several \
+                 channels or scripts now goes to each of them; keep one of them, or give them tags",
+            );
+        }
+    }
+}
+
 pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     let Some(app) = src.app else { return Ok(()) };
     let records = src.list("notification");

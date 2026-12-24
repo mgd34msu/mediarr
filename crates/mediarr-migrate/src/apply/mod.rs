@@ -202,6 +202,7 @@ pub async fn apply(
     for src in all.iter().filter(|s| is(s, ARR) || is(s, &[SourceApp::Prowlarr])) {
         step!(ctx, src, "notification", connect::notifications_of(ctx, src));
     }
+    connect::report_wider_notifications(ctx, &all);
     for src in all.iter().filter(|s| is(s, ARR)) {
         step!(ctx, src, "importList", connect::import_lists(ctx, src));
         step!(ctx, src, "importListExclusion", connect::exclusions(ctx, src));
