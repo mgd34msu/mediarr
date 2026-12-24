@@ -71,7 +71,8 @@ function PasswordCard({ hasPassword }: { hasPassword: boolean }) {
   const [password, setPassword] = useState("");
   const [again, setAgain] = useState("");
   const change = useAction(() => apiPut("/me/password", { current: hasPassword ? current : null, password }), {
-    refresh: ["authSession", "myProfile"],
+    // Who is signed in says whether there is a password, which the next change must give.
+    refresh: ["authSession", "authMe", "myProfile"],
     done: () => t("Your password was changed. Your other sessions were ended."),
     failed: t("Your password was not changed."),
     onDone: () => {
@@ -302,7 +303,8 @@ export function ProfilePage() {
         </QueryView>
         {profile.data ? <LinkedAccounts user={profile.data} own /> : null}
         {profile.data ? <WatchData user={profile.data} own /> : null}
-        {me.user.userType === "local" || me.user.hasPassword ? <PasswordCard hasPassword={me.user.hasPassword} /> : null}
+        {/* Also for someone who signs in elsewhere: without a password of their own they cannot unlink that account. The owner may always sign in with one. */}
+        {me.user.userType === "local" || me.user.hasPassword || me.user.isOwner || status.data?.localLogin ? <PasswordCard hasPassword={me.user.hasPassword} /> : null}
         <SessionsCard />
         <ApiKeysCard />
         <WatchlistCard />
