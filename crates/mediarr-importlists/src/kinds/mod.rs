@@ -29,6 +29,7 @@ pub mod musicbrainz;
 pub mod plex;
 pub mod radarr;
 pub mod rss;
+pub mod signin;
 pub mod simkl;
 pub mod spotify;
 pub mod stevenlu;
@@ -60,6 +61,10 @@ pub struct Context {
     /// When the list was last read in full.
     pub last_sync: Option<DateTime<Utc>>,
     pub safe_mode: bool,
+    /// The saved list this is for; none for a list that is still a form.
+    pub saved: Option<signin::SavedList>,
+    /// Held while a sign-in is renewed.
+    pub renewing: Arc<tokio::sync::Mutex<()>>,
     /// Where the answers of sign-ins that come back to Mediarr's address wait.
     pub callbacks: Callbacks,
 }
@@ -293,8 +298,6 @@ pub fn parse_json(url: &str, body: &str) -> Result<Value> {
 #[derive(Debug, Clone, Default)]
 pub struct Fetched {
     pub items: Vec<ListItem>,
-    /// Settings that changed while reading (a token that was renewed), to be stored.
-    pub settings: Option<Value>,
     /// Nothing changed at the service since the last time: the titles stored for the list
     /// are still right.
     pub unchanged: bool,

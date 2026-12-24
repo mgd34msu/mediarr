@@ -7,9 +7,9 @@
 //! directly with Trakt. The tokens it gives are kept in the list's settings and renewed from
 //! the refresh token before they run out, as upstream does.
 
-use chrono::{DateTime, Duration as Span, Utc};
 use serde_json::{Map, Value, json};
 
+use super::signin::{self, Renewal, tokens_of};
 use super::util::{int, string};
 use super::{ActionOutcome, Context, Fetched, Implementation, Source, hours};
 use crate::error::{Error, Result};
@@ -18,6 +18,8 @@ use crate::model::{ListItem, ListKind, ListType};
 
 const API: &str = "https://api.trakt.tv";
 const INFO: &str = "https://trakt.tv";
+/// How long an access token is good when Trakt does not say: a day, in seconds.
+const LIFETIME: i64 = 24 * 3600;
 
 fn common(auth_required_help: &str) -> Vec<Field> {
     vec![
@@ -248,24 +250,18 @@ fn limit_of(s: &Value) -> i64 {
     crate::fields::number(s, "limit").clamp(1, 1000)
 }
 
-impl Trakt {
-    /// Settings with a new access token when the one held is about to run out. `None` when
-    /// it is fine or there is nothing to renew it with.
-    async fn renewed(cx: &Context, s: &Value) -> Result<Option<Value>> {
-        let (access, refresh) = (text(s, "accessToken"), text(s, "refreshToken"));
-        if access.is_empty() || refresh.is_empty() {
-            return Ok(None);
-        }
-        let expires = DateTime::parse_from_rfc3339(text(s, "expires")).map(|d| d.with_timezone(&Utc)).ok();
-        if expires.is_some_and(|e| e > Utc::now() + Span::minutes(5)) {
-            return Ok(None);
-        }
+/// The sign-in at Trakt.
+struct SignIn;
+
+#[async_trait::async_trait]
+impl Renewal for SignIn {
+    async fn renew(&self, cx: &Context, s: &Value) -> Result<Option<Map<String, Value>>> {
         let (client_id, secret) = (text(s, "clientId"), text(s, "clientSecret"));
         if secret.is_empty() {
             return Ok(None);
         }
         let body = json!({
-            "refresh_token": refresh,
+            "refresh_token": text(s, "refreshToken"),
             "client_id": client_id,
             "client_secret": secret,
             "redirect_uri": "urn:ietf:wg:oauth:2.0:oob",
@@ -277,17 +273,11 @@ impl Trakt {
             tracing::warn!(list = %cx.name, %status, "Trakt did not renew the access token");
             return Ok(None);
         }
-        let mut out = s.clone();
-        let map = out.as_object_mut().ok_or_else(|| Error::Internal("settings are not an object".into()))?;
-        map.insert("accessToken".into(), string(&answer["access_token"]).into());
-        if !string(&answer["refresh_token"]).is_empty() {
-            map.insert("refreshToken".into(), string(&answer["refresh_token"]).into());
-        }
-        let seconds = int(&answer["expires_in"]).unwrap_or(7_776_000);
-        map.insert("expires".into(), (Utc::now() + Span::seconds(seconds)).to_rfc3339().into());
-        Ok(Some(out))
+        Ok(tokens_of(&answer, LIFETIME))
     }
+}
 
+impl Trakt {
     fn path(&self, s: &Value, kind: ListKind) -> String {
         let limit = limit_of(s);
         let segment = kind.segment();
@@ -449,8 +439,7 @@ impl Source for Trakt {
     }
 
     async fn fetch(&self, cx: &Context, s: &Value) -> Result<Fetched> {
-        let renewed = Self::renewed(cx, s).await?;
-        let s = renewed.as_ref().unwrap_or(s);
+        let (s, _) = &signin::current(cx, s, SignIn).await?;
         let access = text(s, "accessToken");
         let bearer = if access.is_empty() { String::new() } else { format!("Bearer {access}") };
         let url = format!("{API}/{}", self.path(s, cx.kind));
@@ -464,7 +453,6 @@ impl Source for Trakt {
             && answer.as_array().is_some_and(|entries| i64::try_from(entries.len()) == Ok(limit));
         Ok(Fetched {
             items: parse(&answer, cx.kind),
-            settings: renewed,
             incomplete: full.then(|| format!("only {limit} of its titles are read, the limit set for it")),
             ..Fetched::default()
         })
@@ -522,14 +510,8 @@ impl Source for Trakt {
                             .await
                             .map(|v| string(&v["user"]["ids"]["slug"]))
                             .unwrap_or_default();
-                        let seconds = int(&answer["expires_in"]).unwrap_or(7_776_000);
-                        let mut settings = Map::new();
-                        settings.insert("accessToken".into(), access.into());
-                        settings.insert("refreshToken".into(), string(&answer["refresh_token"]).into());
-                        settings.insert(
-                            "expires".into(),
-                            (Utc::now() + Span::seconds(seconds)).to_rfc3339().into(),
-                        );
+                        let mut settings = tokens_of(&answer, LIFETIME)
+                            .ok_or_else(|| Error::fetch("Trakt gave no access token"))?;
                         settings.insert("authUser".into(), user.into());
                         Ok(ActionOutcome::signed_in(settings))
                     }

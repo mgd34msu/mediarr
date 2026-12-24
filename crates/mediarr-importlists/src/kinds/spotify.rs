@@ -11,10 +11,10 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use chrono::{DateTime, Duration as Span, Utc};
 use serde_json::{Map, Value, json};
 
-use super::util::{self, int, string};
+use super::signin::{self, Renewal, tokens_of};
+use super::util::{self, string};
 use super::{ActionOutcome, Context, Fetched, Implementation, MAX_ITEMS, Source, hours};
 use crate::error::{Error, Result};
 use crate::fields::{Field, text, texts};
@@ -125,43 +125,30 @@ fn basic(s: &Value) -> String {
     format!("Basic {}", BASE64.encode(format!("{}:{}", text(s, "clientId"), text(s, "clientSecret"))))
 }
 
-/// The settings a token answer gives, into `map`.
-fn store_tokens(map: &mut Map<String, Value>, answer: &Value) {
-    map.insert("accessToken".into(), string(&answer["access_token"]).into());
-    if !string(&answer["refresh_token"]).is_empty() {
-        map.insert("refreshToken".into(), string(&answer["refresh_token"]).into());
-    }
-    let seconds = int(&answer["expires_in"]).unwrap_or(3600);
-    map.insert("expires".into(), (Utc::now() + Span::seconds(seconds)).to_rfc3339().into());
-}
+/// How long an access token is good when Spotify does not say, in seconds.
+const LIFETIME: i64 = 3600;
 
-/// Settings with a new access token when the one held is about to run out.
-async fn renewed(cx: &Context, s: &Value) -> Result<Option<Value>> {
-    let refresh = text(s, "refreshToken");
-    if refresh.is_empty() {
-        return Err(Error::invalid("sign in to Spotify first"));
+/// The sign-in at Spotify.
+struct SignIn;
+
+#[async_trait::async_trait]
+impl Renewal for SignIn {
+    async fn renew(&self, cx: &Context, s: &Value) -> Result<Option<Map<String, Value>>> {
+        let auth = basic(s);
+        let (status, answer) = cx
+            .post_form(
+                &format!("{ACCOUNTS}/api/token"),
+                &[("authorization", auth.as_str()), ("accept", "application/json")],
+                &[("grant_type", "refresh_token"), ("refresh_token", text(s, "refreshToken"))],
+            )
+            .await?;
+        if !status.is_success() {
+            return Err(Error::fetch(format!(
+                "Spotify did not renew the sign-in ({status}); sign in to Spotify again"
+            )));
+        }
+        Ok(tokens_of(&answer, LIFETIME))
     }
-    let expires = DateTime::parse_from_rfc3339(text(s, "expires")).map(|d| d.with_timezone(&Utc)).ok();
-    if !text(s, "accessToken").is_empty() && expires.is_some_and(|e| e > Utc::now() + Span::minutes(5)) {
-        return Ok(None);
-    }
-    let auth = basic(s);
-    let (status, answer) = cx
-        .post_form(
-            &format!("{ACCOUNTS}/api/token"),
-            &[("authorization", auth.as_str()), ("accept", "application/json")],
-            &[("grant_type", "refresh_token"), ("refresh_token", refresh)],
-        )
-        .await?;
-    if !status.is_success() {
-        return Err(Error::fetch(format!(
-            "Spotify did not renew the sign-in ({status}); sign in to Spotify again"
-        )));
-    }
-    let mut out = s.clone();
-    let map = out.as_object_mut().ok_or_else(|| Error::Internal("settings are not an object".into()))?;
-    store_tokens(map, &answer);
-    Ok(Some(out))
 }
 
 /// The pages of a Spotify list: `items` at `list` (dotted), the next page at `next`. With
@@ -242,14 +229,16 @@ impl Source for Spotify {
     }
 
     async fn fetch(&self, cx: &Context, s: &Value) -> Result<Fetched> {
-        let renewed = renewed(cx, s).await?;
-        let current = renewed.as_ref().unwrap_or(s);
-        let token = text(current, "accessToken").to_string();
+        if text(s, "refreshToken").is_empty() {
+            return Err(Error::fetch("sign in to Spotify first"));
+        }
+        let (s, _) = &signin::current(cx, s, SignIn).await?;
+        let token = text(s, "accessToken").to_string();
         let mut items: Vec<ListItem> = Vec::new();
         let mut more = false;
         match self.0 {
             Variant::Playlist => {
-                for id in texts(current, "playlistIds") {
+                for id in texts(s, "playlistIds") {
                     if !id.chars().all(|c| c.is_ascii_alphanumeric()) {
                         continue;
                     }
@@ -309,7 +298,7 @@ impl Source for Spotify {
                 item.others.insert("musicbrainz".into(), mbid.clone());
             }
         }
-        Ok(Fetched { settings: renewed, ..Fetched::paged(items, more) })
+        Ok(Fetched::paged(items, more))
     }
 
     async fn action(&self, cx: &Context, name: &str, s: &Value, query: &Value) -> Result<ActionOutcome> {
@@ -373,17 +362,16 @@ impl Source for Spotify {
                         "Spotify did not finish the sign-in ({status}); check the client id, secret and redirect URI"
                     )));
                 }
-                let mut settings = Map::new();
-                store_tokens(&mut settings, &answer);
+                let settings = tokens_of(&answer, LIFETIME)
+                    .ok_or_else(|| Error::fetch("Spotify gave no access token"))?;
                 Ok(ActionOutcome::signed_in(settings))
             }
             "getPlaylists" => {
                 if text(s, "refreshToken").is_empty() {
                     return Ok(ActionOutcome::data(json!({ "options": [] })));
                 }
-                let renewed = renewed(cx, s).await?;
-                let current = renewed.as_ref().unwrap_or(s);
-                let token = text(current, "accessToken").to_string();
+                let (s, unsaved) = &signin::current(cx, s, SignIn).await?;
+                let token = text(s, "accessToken").to_string();
                 let (lists, _) = pages(cx, &token, format!("{API}/me/playlists?limit=50"), "").await?;
                 let mut options: Vec<(String, String)> = lists
                     .iter()
@@ -394,9 +382,7 @@ impl Source for Spotify {
                 let mut outcome = ActionOutcome::data(json!({
                     "options": options.into_iter().map(|(v, n)| json!({ "value": v, "name": n })).collect::<Vec<_>>()
                 }));
-                if let Some(Value::Object(map)) = renewed {
-                    outcome.settings = map;
-                }
+                outcome.settings = unsaved.clone();
                 Ok(outcome)
             }
             other => Err(Error::invalid(format!("this kind of list has no action named {other}"))),

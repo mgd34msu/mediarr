@@ -14,7 +14,7 @@ use mediarr_db::Db;
 use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::sea_query::OnConflict;
 use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::entity::{item, list, status};
 use crate::error::{Error, Result};
@@ -233,6 +233,9 @@ pub fn check_settings(
     Ok(settings)
 }
 
+/// The settings that hold a list's sign-in and change when it is renewed.
+const SIGN_IN: [&str; 3] = ["accessToken", "refreshToken", "expires"];
+
 #[derive(Debug, Clone)]
 pub struct Store {
     db: Db,
@@ -320,12 +323,14 @@ impl Store {
             .await
     }
 
-    pub async fn update(&self, id: i64, input: &ListInput, checked: Checked) -> Result<()> {
+    /// `before` is the settings as they were when the change was made: a sign-in that was
+    /// renewed since then, and that the change leaves alone, stays as it is now.
+    pub async fn update(&self, id: i64, input: &ListInput, checked: Checked, before: &Value) -> Result<()> {
         let now = mediarr_db::now();
         let input = input.clone();
         self.db
             .write(|txn| {
-                let (checked, input) = (checked.clone(), input.clone());
+                let (mut checked, input, before) = (checked.clone(), input.clone(), before.clone());
                 async move {
                     let row = list::Entity::find_by_id(id)
                         .one(&*txn)
@@ -353,6 +358,14 @@ impl Store {
                             checked.name
                         )));
                     }
+                    if checked.settings["refreshToken"] == before["refreshToken"]
+                        && row.settings["refreshToken"] != before["refreshToken"]
+                        && let Some(map) = checked.settings.as_object_mut()
+                    {
+                        for key in SIGN_IN {
+                            map.insert(key.into(), row.settings[key].clone());
+                        }
+                    }
                     let mut active: list::ActiveModel = row.into();
                     active.name = Set(checked.name);
                     active.name_key = Set(name_key);
@@ -373,13 +386,39 @@ impl Store {
             .await
     }
 
-    /// Stores settings a reading changed (a renewed token), leaving all else as it is.
-    pub async fn put_settings(&self, id: i64, settings: Value) -> Result<()> {
-        let Some(row) = list::Entity::find_by_id(id).one(self.db.conn()).await? else { return Ok(()) };
-        let mut active: list::ActiveModel = row.into();
-        active.settings = Set(settings);
-        active.update(self.db.conn()).await?;
-        Ok(())
+    /// The settings of the list's sign-in as they are now.
+    pub async fn tokens(&self, id: i64) -> Result<Option<Map<String, Value>>> {
+        let row = list::Entity::find_by_id(id).one(self.db.conn()).await?;
+        Ok(row.map(|row| {
+            SIGN_IN
+                .iter()
+                .filter_map(|key| Some((key.to_string(), row.settings.get(*key)?.clone())))
+                .collect()
+        }))
+    }
+
+    /// Stores what the renewal of the list's sign-in gave, leaving all else as it is. `spent`
+    /// is the renewal token it was made with: when the list holds another one by now, it was
+    /// signed in anew and keeps that. Says whether the tokens were stored.
+    pub async fn put_tokens(&self, id: i64, spent: &str, tokens: &Map<String, Value>) -> Result<bool> {
+        self.db
+            .write(|txn| {
+                let (spent, tokens) = (spent.to_string(), tokens.clone());
+                async move {
+                    let Some(row) = list::Entity::find_by_id(id).one(&*txn).await? else { return Ok(false) };
+                    let mut settings = row.settings.clone();
+                    let Some(map) = settings.as_object_mut() else { return Ok(false) };
+                    if map.get("refreshToken").and_then(Value::as_str) != Some(spent.as_str()) {
+                        return Ok(false);
+                    }
+                    map.extend(tokens);
+                    let mut active: list::ActiveModel = row.into();
+                    active.settings = Set(settings);
+                    active.update(&*txn).await?;
+                    Ok::<_, Error>(true)
+                }
+            })
+            .await
     }
 
     pub async fn delete(&self, id: i64) -> Result<()> {

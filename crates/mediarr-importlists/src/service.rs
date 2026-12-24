@@ -160,6 +160,8 @@ pub(crate) struct Inner {
     pub(crate) store: Store,
     pub(crate) exclusions: Exclusions,
     pub(crate) started_at: DateTime<Utc>,
+    /// Held while a list's sign-in is renewed.
+    pub(crate) renewing: Arc<tokio::sync::Mutex<()>>,
     /// Held while the lists are being read.
     pub(crate) syncing: tokio::sync::Mutex<()>,
     /// Sign-ins that come back to Mediarr's address.
@@ -250,6 +252,7 @@ impl ImportLists {
                 gateway: parts.gateway,
                 media: parts.media,
                 started_at: mediarr_db::now(),
+                renewing: Arc::default(),
                 syncing: tokio::sync::Mutex::default(),
                 callbacks: crate::kinds::Callbacks::default(),
             }),
@@ -419,7 +422,7 @@ impl ImportLists {
         self.inner.events.allow_change()?;
         let stored = self.inner.store.get(id).await?;
         let (_, checked) = self.prepare(&input, Some(&stored.row.settings)).await?;
-        self.inner.store.update(id, &input, checked).await?;
+        self.inner.store.update(id, &input, checked, &stored.row.settings).await?;
         let view = self.list(id).await?;
         self.inner.events.publish(RESOURCE, Action::Updated, Some(id), &view);
         Ok(view)
@@ -482,7 +485,14 @@ impl ImportLists {
 
     // ----- tests and actions ---------------------------------------------------------------
 
-    pub(crate) fn context(&self, name: &str, media_type: &str, last_sync: Option<DateTime<Utc>>) -> Context {
+    /// What a list is read with. `saved` is the list as it is stored, when it is.
+    pub(crate) fn context(
+        &self,
+        name: &str,
+        media_type: &str,
+        saved: Option<&Stored>,
+        last_sync: Option<DateTime<Utc>>,
+    ) -> Context {
         Context {
             http: self.inner.http.clone(),
             gateway: self.inner.gateway.clone(),
@@ -497,6 +507,12 @@ impl ImportLists {
                 .unwrap_or(ListKind::Movie),
             last_sync,
             safe_mode: self.safe_mode(),
+            saved: saved.map(|list| kinds::signin::SavedList {
+                store: self.inner.store.clone(),
+                id: list.row.id,
+                refresh_token: fields::text(&list.row.settings, "refreshToken").to_string(),
+            }),
+            renewing: self.inner.renewing.clone(),
             callbacks: self.inner.callbacks.clone(),
         }
     }
@@ -536,7 +552,7 @@ impl ImportLists {
             }
             Err(other) => return Err(other),
         };
-        let cx = self.context(&input.name, &input.media_type, None);
+        let cx = self.context(&input.name, &input.media_type, stored.as_ref(), None);
         let mut failures = Vec::new();
         let mut count = 0;
         match (kind.source)().fetch(&cx, &settings).await {
@@ -636,6 +652,7 @@ impl ImportLists {
         let cx = self.context(
             stored.as_ref().map(|s| s.row.name.as_str()).unwrap_or("new list"),
             media_type,
+            stored.as_ref(),
             None,
         );
         let outcome = (kind.source)().action(&cx, name, &settings, query).await?;

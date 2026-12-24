@@ -319,12 +319,9 @@ impl ImportLists {
             if let Some(ctx) = ctx {
                 ctx.progress(format!("Reading {}", list.row.name)).await;
             }
-            let cx = self.context(&list.row.name, &list.row.media_type, list.last_sync());
+            let cx = self.context(&list.row.name, &list.row.media_type, Some(list), list.last_sync());
             match (kind.source)().fetch(&cx, &list.row.settings).await {
                 Ok(fetched) => {
-                    if let Some(settings) = fetched.settings {
-                        self.store().put_settings(list.row.id, settings).await?;
-                    }
                     // Titles that could not be identified the last time get another chance,
                     // also when the service says that nothing changed.
                     let stored = self.items_of(list.row.id).await?;
