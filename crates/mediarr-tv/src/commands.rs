@@ -626,7 +626,8 @@ impl CommandHandler for WantedSearch {
         let user = ctx.trigger == Trigger::Manual;
         let titles = series_ids(&body);
         pipeline(&self.core)?
-            .search_wanted_of(
+            .search_wanted_in(
+                ctx,
                 MEDIA_TYPE,
                 self.cutoff,
                 user,

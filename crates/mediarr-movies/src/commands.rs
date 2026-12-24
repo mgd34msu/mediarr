@@ -494,7 +494,7 @@ impl CommandHandler for WantedSearch {
     async fn run(&self, ctx: &CommandContext, _body: Value) -> Outcome {
         let user = ctx.trigger == mediarr_core::commands::Trigger::Manual;
         pipeline(&self.core)?
-            .search_wanted(MEDIA_TYPE, self.cutoff, user)
+            .search_wanted_in(ctx, MEDIA_TYPE, self.cutoff, user, None)
             .await
             .map(Some)
             .map_err(|e| e.to_string())
