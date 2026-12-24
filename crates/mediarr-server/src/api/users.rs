@@ -180,8 +180,14 @@ pub async fn bulk(
     params(("id", description = "Id of the user")),
     responses((status = 200, description = "How many sessions ended", body = u64), answers::OtherSite, Unauthorized, Forbidden, answers::Internal)
 )]
-pub async fn revoke_sessions(State(core): State<Core>, Path(id): Path<i64>) -> ApiResult<u64> {
-    Ok(Json(users(&core)?.revoke_sessions(id, None).await?))
+pub async fn revoke_sessions(
+    State(core): State<Core>,
+    Caller(me): Caller,
+    Path(id): Path<i64>,
+) -> ApiResult<u64> {
+    let users = users(&core)?;
+    users.ensure_can_manage(&me, id).await?;
+    Ok(Json(users.revoke_sessions(id, None).await?))
 }
 
 /// The accounts of a media server, with the users they already are.

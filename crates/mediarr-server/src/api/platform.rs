@@ -355,7 +355,9 @@ pub async fn link_user(
 ) -> ApiResult<UserDetail> {
     let id = whose(&me, Some(id))?;
     let kind = server_kind(&kind)?;
-    Ok(Json(users(&core)?.link_media_server(id, kind, input, &client.info).await?))
+    let users = users(&core)?;
+    users.ensure_can_take_over(&me, id).await?;
+    Ok(Json(users.link_media_server(id, kind, input, &client.info).await?))
 }
 
 /// Unlinks one's Jellyfin or Emby account.
@@ -405,6 +407,7 @@ pub async fn unlink_user(
     Path((id, kind)): Path<(i64, String)>,
 ) -> ApiResult<UserDetail> {
     let id = whose(&me, Some(id))?;
+    users(&core)?.ensure_can_manage(&me, id).await?;
     unlink(&core, id, &kind).await
 }
 

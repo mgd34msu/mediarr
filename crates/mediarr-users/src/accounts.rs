@@ -123,6 +123,39 @@ impl Users {
         Ok(())
     }
 
+    /// Whether `by` may set `target`'s password. Signing in with that password grants the
+    /// target's permissions, so a manager who is not an administrator may do it only to a user
+    /// whose permissions do not exceed their own; otherwise it would hand them a permission
+    /// `grantable` forbids them to hold or give.
+    fn may_set_password(by: &Identity, target: &user::Model) -> Result<()> {
+        if by.id() != target.id && !by.has(permissions::ADMIN) && target.permissions & !by.permissions() != 0
+        {
+            return Err(Error::forbidden(
+                "you can only set the password of a user whose permissions you hold",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Fails unless `by` may act on the user with `id` the way managing them demands: nobody
+    /// but the owner touches the owner, and only administrators touch administrators. Guards
+    /// unlinking an account and ending sessions, which a bare `MANAGE_USERS` holder could
+    /// otherwise do to anyone, the owner included.
+    pub async fn ensure_can_manage(&self, by: &Identity, id: i64) -> Result<()> {
+        let row = self.user_row(id).await?;
+        Self::may_manage(by, &row)
+    }
+
+    /// Fails unless `by` may give the user with `id` a way to sign in by linking an account.
+    /// Signing in with a linked account yields that user's permissions, so the same rule as a
+    /// password set applies: a manager who is not an administrator may do it only to a user
+    /// whose permissions do not exceed their own.
+    pub async fn ensure_can_take_over(&self, by: &Identity, id: i64) -> Result<()> {
+        let row = self.user_row(id).await?;
+        Self::may_manage(by, &row)?;
+        Self::may_set_password(by, &row)
+    }
+
     pub async fn create_user(&self, input: UserCreate, by: &Identity) -> Result<UserDetail> {
         self.core().events().allow_change()?;
         check_username(input.username.trim())?;
@@ -210,6 +243,7 @@ impl Users {
             forget |= disabled;
         }
         if let Some(password) = change.password.as_deref().filter(|p| !p.is_empty()) {
+            Self::may_set_password(by, &row)?;
             crypto::check_password(password)?;
             active.password_hash = Set(Some(crypto::hash_password(password)?));
             forget = true;
