@@ -20,7 +20,8 @@ fn subhash(hash: &str) -> Option<String> {
     let mut out = String::new();
     for i in 0..5 {
         let t = add[i] + usize::from_str_radix(hash.get(idx[i]..idx[i] + 1)?, 16).ok()?;
-        let v = u64::from_str_radix(hash.get(t..t + 2)?, 16).ok()?;
+        // From the hash's last place on there is only one digit to take.
+        let v = u64::from_str_radix(hash.get(t..hash.len().min(t + 2))?, 16).ok()?;
         out.push(format!("{:x}", v * mul[i]).chars().last()?);
     }
     Some(out)
