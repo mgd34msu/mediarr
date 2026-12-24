@@ -196,6 +196,9 @@ that it will be useful, but without any warranty; see [LICENSE](LICENSE) for the
 Release archives and the container image carry the licence texts of the third-party code and
 data in them, in `THIRD-PARTY-LICENSES.txt`.
 
+The indexer definitions in `crates/mediarr-indexers/definitions` are third-party files with their
+own terms; see the `NOTICE` file in that folder.
+
 Some material comes from projects that state GPL version 3 without "or later", and stays under
 version 3: the translations in `web/src/i18n` that are taken from Radarr, Lidarr or Prowlarr and
 not from Sonarr too, and the OCR correction lists in `crates/mediarr-subtitles/data/ocr.json`,
