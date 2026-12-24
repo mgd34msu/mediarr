@@ -8,11 +8,9 @@ use chrono::{DateTime, NaiveDate, Utc};
 use mediarr_core::Result;
 use mediarr_core::entity::{item, media_file, title, version_item};
 use mediarr_core::media::library::{Item, Title};
-use mediarr_db::sea_orm::sea_query::extension::postgres::PgExpr;
-use mediarr_db::sea_orm::sea_query::extension::sqlite::SqliteExpr;
 use mediarr_db::sea_orm::sea_query::{Expr, ExprTrait, NullOrdering, Query};
 use mediarr_db::sea_orm::{ColumnTrait, Condition, EntityTrait, Order, QueryFilter, QueryOrder, QuerySelect};
-use mediarr_db::{Backend, Db};
+use mediarr_db::{Db, json_text};
 use serde_json::Value;
 
 /// How many ids one query asks about.
@@ -158,14 +156,12 @@ pub(crate) async fn items(db: &Db, item_ids: &[i64]) -> Result<HashMap<i64, Item
 /// Whether the text a data column holds under `key` is at least `from` and below `to`. Dates
 /// are written year first, so their text sorts as they do.
 fn text_between(db: &Db, column: Expr, key: &str, from: &str, to: &str) -> Condition {
-    let text = match db.backend() {
-        Backend::Postgres => PgExpr::cast_json_field(column, key),
-        Backend::Sqlite => SqliteExpr::cast_json_field(column, key),
-    };
+    let text = json_text(db.backend(), column, key);
     Condition::all().add(text.clone().gte(from)).add(text.lt(to))
 }
 
-/// The titles of a media type with one of the dates `keys` of their own data in the range.
+/// The titles of a media type with one of the dates `keys` of their own data in the range. One
+/// with several of them in it is named several times.
 pub(crate) async fn titles_dated(
     db: &Db,
     media_type: &str,
@@ -173,20 +169,20 @@ pub(crate) async fn titles_dated(
     from: &str,
     to: &str,
 ) -> Result<Vec<i64>> {
-    if keys.is_empty() {
-        return Ok(Vec::new());
+    let mut out = Vec::new();
+    // One question for each date: SQLite uses no index for a question after any of several.
+    for key in keys {
+        let found: Vec<i64> = title::Entity::find()
+            .select_only()
+            .column(title::Column::Id)
+            .filter(title::Column::MediaType.eq(media_type))
+            .filter(text_between(db, Expr::col(title::Column::Data), key, from, to))
+            .into_tuple()
+            .all(db.conn())
+            .await?;
+        out.extend(found);
     }
-    let dated = keys.iter().fold(Condition::any(), |any, key| {
-        any.add(text_between(db, Expr::col(title::Column::Data), key, from, to))
-    });
-    Ok(title::Entity::find()
-        .select_only()
-        .column(title::Column::Id)
-        .filter(title::Column::MediaType.eq(media_type))
-        .filter(dated)
-        .into_tuple()
-        .all(db.conn())
-        .await?)
+    Ok(out)
 }
 
 /// The items of one kind of a media type with the date `key` in the range: the id of each and
