@@ -105,7 +105,7 @@ pub struct AutoTagSpecification {
     /// The condition is met when what it describes is not the case.
     #[serde(default)]
     pub negate: bool,
-    /// The condition must be met; of those that need not be, one must.
+    /// The condition must be met. Without this, one met condition of the same kind is enough.
     #[serde(default)]
     pub required: bool,
     /// What it compares with, as `implementation`'s kind of value says.
@@ -265,18 +265,22 @@ fn holds(spec: &AutoTagSpecification, title: &Title, root_paths: &[(i64, String)
     }
 }
 
-/// Whether a rule's conditions are met by a title (upstream's `AutoTaggingService`): every
-/// required one, and one of the others when there are others.
+/// Whether a rule's conditions are met by a title (upstream's `AutoTaggingService`): of each
+/// kind of condition the rule has, one at least is met, and so is every required one.
 pub fn matches(rule: &AutoTag, title: &Title, root_paths: &[(i64, String)]) -> bool {
-    if rule.specifications.is_empty() {
-        return false;
+    // The kinds the rule asks about, and whether any condition of each is met.
+    let mut kinds: Vec<(AutoTagCondition, bool)> = Vec::new();
+    for spec in &rule.specifications {
+        let met = holds(spec, title, root_paths) != spec.negate;
+        if spec.required && !met {
+            return false;
+        }
+        match kinds.iter_mut().find(|(kind, _)| *kind == spec.implementation) {
+            Some((_, any)) => *any |= met,
+            None => kinds.push((spec.implementation, met)),
+        }
     }
-    let met = |s: &AutoTagSpecification| holds(s, title, root_paths) != s.negate;
-    if rule.specifications.iter().filter(|s| s.required).any(|s| !met(s)) {
-        return false;
-    }
-    let optional: Vec<&AutoTagSpecification> = rule.specifications.iter().filter(|s| !s.required).collect();
-    optional.is_empty() || optional.into_iter().any(met)
+    !kinds.is_empty() && kinds.iter().all(|(_, any)| *any)
 }
 
 fn view(row: auto_tag::Model) -> AutoTag {
