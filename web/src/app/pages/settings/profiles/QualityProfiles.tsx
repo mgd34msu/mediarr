@@ -211,7 +211,7 @@ function QualityItems({ catalog, draft, setDraft }: { catalog: ReleaseCatalog; d
                     <span className={cn("truncate text-sm", !item.allowed && "text-ink-muted")}>{name}</span>
                   )}
                 </label>
-                {cutoffIdOf(item) === draft.cutoff ? <Badge tone="accent">{t("Cutoff")}</Badge> : null}
+                {cutoffIdOf(item) === cutoffOf(draft) ? <Badge tone="accent">{t("Cutoff")}</Badge> : null}
                 <div className="flex shrink-0 gap-1">
                   {isGroup(item) ? <IconButton icon="close" label={t("Break up the group {name}", { name })} onClick={() => ungroup(index)} /> : null}
                   <IconButton icon="chevronDown" className="rotate-180" label={t("Move {name} up", { name })} disabled={index === 0} onClick={() => move(index, -1)} />
