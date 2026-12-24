@@ -522,6 +522,11 @@ impl From<mediarr_core::Error> for ApiError {
             Error::Conflict(_) => {
                 Self { status: StatusCode::CONFLICT, code: "conflict", message: error.to_string() }
             }
+            Error::Unavailable(_) => Self {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                code: "unavailable",
+                message: error.to_string(),
+            },
             Error::Fs(e) if e.is_safe_mode() => Self {
                 status: StatusCode::FORBIDDEN,
                 code: "safe_mode",
