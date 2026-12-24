@@ -237,6 +237,10 @@ pub struct Release {
     /// Flags the indexer set: freeleech, internal, scene and the like.
     #[serde(default)]
     pub indexer_flags: Vec<String>,
+    /// It holds a whole season, so the season pack seed time of its indexer is the one that
+    /// counts. False when that is not known, as for releases stored without it.
+    #[serde(default)]
+    pub season_pack: bool,
     #[serde(default)]
     pub source: ReleaseSource,
 }
