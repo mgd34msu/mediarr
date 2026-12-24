@@ -442,7 +442,8 @@ pub struct Cx {
     pub key: &'static str,
     /// The application's client; each host gets a client of its own made from it.
     pub http: HttpClient,
-    pub clients: std::sync::Mutex<HashMap<String, HttpClient>>,
+    /// Each host's client, with whether safe mode was on when it was made.
+    pub clients: std::sync::Mutex<HashMap<String, (bool, HttpClient)>>,
     pub read_posts: &'static [&'static str],
     pub values: Map<String, Value>,
     pub fs: Fs,
@@ -582,8 +583,13 @@ impl Cx {
     /// allowlist (any GET, and the POSTs the provider lists as reads).
     fn client_for(&self, url: &mediarr_http::Url) -> PResult<HttpClient> {
         let origin = url.origin().ascii_serialization();
+        // A client made outside safe mode registers no guarded service: it would be refused
+        // once safe mode is on, as after an import.
+        let safe = self.http.policy().safe_mode() || self.fs.safe_mode();
         let mut clients = self.clients.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(client) = clients.get(&origin) {
+        if let Some((made_in_safe_mode, client)) = clients.get(&origin)
+            && *made_in_safe_mode == safe
+        {
             return Ok(client.clone());
         }
         let mut allow = ReadAllowlist::builder("subtitle provider").get("read", ".*");
@@ -602,7 +608,7 @@ impl Cx {
         } else {
             client
         };
-        clients.insert(origin, client.clone());
+        clients.insert(origin, (safe, client.clone()));
         Ok(client)
     }
 
