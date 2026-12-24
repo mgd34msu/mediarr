@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use mediarr_core::commands::{Priority, Trigger};
 use mediarr_core::files::TitleStats;
 use mediarr_core::media::library::AddFromSource;
@@ -587,7 +587,17 @@ impl Collections {
             return Ok(0);
         };
         let mut added = 0;
-        for movie in view.movies.iter().filter(|m| m.title_id.is_none()) {
+        // Only films that are in cinemas or out (upstream's `SyncCollectionMovies`): the daily
+        // run adds the others once they are, and some announced ones are never made.
+        let today = Utc::now().date_naive();
+        let out = |movie: &&CollectionMovie| {
+            movie
+                .release_date
+                .as_deref()
+                .and_then(|d| d.parse::<NaiveDate>().ok())
+                .is_some_and(|d| d <= today)
+        };
+        for movie in view.movies.iter().filter(|m| m.title_id.is_none()).filter(out) {
             if crate::service::is_excluded(&self.core, movie.tmdb_id).await {
                 continue;
             }
