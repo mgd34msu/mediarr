@@ -717,6 +717,7 @@ pub async fn release_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             indexer = chosen.and_then(|p| p.indexer_id);
             enabled = chosen.is_some_and(|p| p.enabled);
         }
+        let mark = ctx.tally.mark();
         if unresolved && indexer.is_none() && !enabled {
             ctx.tally.unmapped(
                 &src.key,
@@ -748,6 +749,7 @@ pub async fn release_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             tags: ctx.kept_tags(tags_of(ctx, src, record)),
         };
         if input.required.is_empty() && input.ignored.is_empty() && input.preferred.is_empty() {
+            ctx.tally.take_back(mark);
             ctx.tally.skipped(&src.key, "releaseProfile", &name, "it has no terms");
             continue;
         }
@@ -823,7 +825,10 @@ pub async fn release_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 existing.retain(|p| p.id != profile.id);
                 existing.push(profile);
             }
-            Err(e) => ctx.tally.failed(&src.key, "releaseProfile", &name, e.to_string()),
+            Err(e) => {
+                ctx.tally.take_back(mark);
+                ctx.tally.failed(&src.key, "releaseProfile", &name, e.to_string());
+            }
         }
     }
     ctx.plan(sort, existing);

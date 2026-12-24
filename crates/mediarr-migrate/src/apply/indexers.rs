@@ -770,6 +770,7 @@ pub async fn indexers_of(ctx: &mut Ctx, src: &SourceData, prowlarr: &ProwlarrSee
                     })
                     .map(|p| p.id)
             });
+        let mark = ctx.tally.mark();
         let area = format!("indexer: {name}");
         let mut joined_uses = uses;
         let taken = |wanted: &str, own: Option<i64>| {
@@ -909,7 +910,10 @@ pub async fn indexers_of(ctx: &mut Ctx, src: &SourceData, prowlarr: &ProwlarrSee
                 existing.retain(|p| p.id != present.id);
                 existing.push(present);
             }
-            Err(e) => ctx.tally.failed(&src.key, "indexer", &name, e.to_string()),
+            Err(e) => {
+                ctx.tally.take_back(mark);
+                ctx.tally.failed(&src.key, "indexer", &name, e.to_string());
+            }
         }
     }
     ctx.plan("indexer", existing);

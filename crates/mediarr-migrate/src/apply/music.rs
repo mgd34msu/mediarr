@@ -84,6 +84,7 @@ pub async fn metadata_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         input.name = name_for(current.map(|p| p.name.as_str()), &name, &src.key, |wanted| {
             existing.iter().any(|p| p.name.eq_ignore_ascii_case(wanted))
         });
+        let mark = ctx.tally.mark();
         if current.is_none() && input.name != name {
             ctx.tally.unmapped(
                 &src.key,
@@ -141,7 +142,10 @@ pub async fn metadata_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 existing.retain(|p| p.id != profile.id);
                 existing.push(profile);
             }
-            Err(e) => ctx.tally.failed(&src.key, "metadataProfile", &name, e.to_string()),
+            Err(e) => {
+                ctx.tally.take_back(mark);
+                ctx.tally.failed(&src.key, "metadataProfile", &name, e.to_string());
+            }
         }
     }
     ctx.plan("metadataProfile", existing);

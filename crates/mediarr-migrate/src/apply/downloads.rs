@@ -447,6 +447,7 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             });
         let by_name =
             found_by_name || target.is_some() && ctx.mapped(src, BY_NAME, &id) == target && before == target;
+        let mark = ctx.tally.mark();
         let area = format!("download client: {name}");
         let current = target.and_then(|t| existing.iter().find(|c| c.id == t));
         let input = match current {
@@ -619,7 +620,10 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 }
                 existing.push(client);
             }
-            Err(e) => ctx.tally.failed(&src.key, "downloadClient", &name, e.to_string()),
+            Err(e) => {
+                ctx.tally.take_back(mark);
+                ctx.tally.failed(&src.key, "downloadClient", &name, e.to_string());
+            }
         }
     }
     ctx.plan("downloadClient", existing);

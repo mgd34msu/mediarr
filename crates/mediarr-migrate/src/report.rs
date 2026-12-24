@@ -137,6 +137,17 @@ impl Tally {
         });
     }
 
+    /// Where the settings reported so far end, for [`Tally::take_back`].
+    pub fn mark(&self) -> usize {
+        self.unmapped.len()
+    }
+
+    /// Takes back what was reported since `mark` about how a record is kept here, when it could
+    /// not be stored after all.
+    pub fn take_back(&mut self, mark: usize) {
+        self.unmapped.truncate(mark);
+    }
+
     pub fn masked(&mut self, source: &str, area: impl Into<String>, field: impl Into<String>) {
         let (area, field) = (area.into(), field.into());
         if self.masked.iter().any(|m| m.source == source && m.area == area && m.field == field) {

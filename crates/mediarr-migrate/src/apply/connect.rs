@@ -324,6 +324,7 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             .cloned();
         let new_name =
             free_name(|wanted| existing.iter().any(|n| n.name.eq_ignore_ascii_case(wanted)), &name, &src.key);
+        let mark = ctx.tally.mark();
         if current.is_none() && new_name != name {
             ctx.tally.unmapped(
                 &src.key,
@@ -439,7 +440,10 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 existing.retain(|n| n.id != view.id);
                 existing.push(service.store().get(view.id).await?.into());
             }
-            Err(e) => ctx.tally.failed(&src.key, "notification", &name, e.to_string()),
+            Err(e) => {
+                ctx.tally.take_back(mark);
+                ctx.tally.failed(&src.key, "notification", &name, e.to_string());
+            }
         }
     }
     ctx.plan("notification", existing);
@@ -675,6 +679,7 @@ pub async fn import_lists(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 why.clone(),
             );
         }
+        let mark = ctx.tally.mark();
         let monitor = monitor_of(app, record);
         let monitor = match monitor {
             Some(m) if monitor_options.contains(&m) => Some(m),
@@ -882,7 +887,10 @@ pub async fn import_lists(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 existing.retain(|l| l.id != view.id);
                 existing.push(view.into());
             }
-            Err(e) => ctx.tally.failed(&src.key, "importList", &name, e.to_string()),
+            Err(e) => {
+                ctx.tally.take_back(mark);
+                ctx.tally.failed(&src.key, "importList", &name, e.to_string());
+            }
         }
     }
     ctx.plan("importList", existing);

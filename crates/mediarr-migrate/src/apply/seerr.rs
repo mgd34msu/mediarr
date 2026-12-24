@@ -656,6 +656,7 @@ pub async fn users(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 !all.iter().any(|u| u.username_key == key)
             })
             .unwrap_or_else(|| base.clone());
+        let mark = ctx.tally.mark();
         if username != base {
             ctx.tally.unmapped(
                 &src.key,
@@ -727,7 +728,10 @@ pub async fn users(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 claimed.insert(saved.id);
                 all.push(account);
             }
-            Err(e) => ctx.tally.failed(&src.key, "user", &username, e.to_string()),
+            Err(e) => {
+                ctx.tally.take_back(mark);
+                ctx.tally.failed(&src.key, "user", &username, e.to_string());
+            }
         }
     }
     ctx.plan("user", all);
