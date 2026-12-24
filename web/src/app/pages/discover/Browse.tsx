@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { apiDelete, apiGet, apiPost } from "@/lib/api";
 import { useCan } from "@/lib/auth";
@@ -50,6 +50,27 @@ function query(params: DiscoverListParams, page: number): string {
   return `/discover/list?${values.toString()}`;
 }
 
+/** The entries of the pages, each once, and how many pages at the end brought nothing new. */
+function gather(pages: DiscoverResults[]): { entries: DiscoverEntry[]; barren: number } {
+  const seen = new Set<string>();
+  const entries: DiscoverEntry[] = [];
+  let barren = 0;
+  for (const page of pages) {
+    const before = entries.length;
+    for (const entry of page.results) {
+      const key = `${entry.media}:${entry.source}:${Object.values(entry.ids).join(",")}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      entries.push(entry);
+    }
+    barren = entries.length > before ? 0 : barren + 1;
+  }
+  return { entries, barren };
+}
+
+/** How many pages without anything new are read in a row before the reader has to ask for more. */
+const EMPTY_PAGES = 5;
+
 /** Results page after page, with a button for the next. */
 function InfiniteResults({ params }: { params: DiscoverListParams }) {
   const pages = useInfiniteQuery({
@@ -59,25 +80,29 @@ function InfiniteResults({ params }: { params: DiscoverListParams }) {
     getNextPageParam: (last) => (last.page < last.totalPages ? last.page + 1 : undefined),
     staleTime: 5 * 60_000,
   });
+  // The settings can hide everything on a page. The next is then read by itself, up to a point.
+  const { entries, barren } = gather(pages.data?.pages ?? []);
+  const goOn = pages.hasNextPage && !pages.isFetching && !pages.isError && barren % EMPTY_PAGES !== 0;
+  const { fetchNextPage } = pages;
+  useEffect(() => {
+    if (goOn) void fetchNextPage();
+  }, [goOn, fetchNextPage]);
   if (!pages.data) {
     if (pages.error) return <ErrorState title={t("This list could not be loaded.")} error={pages.error} onRetry={() => void pages.refetch()} />;
     return <Loading label={t("Loading the list")} />;
   }
-  const seen = new Set<string>();
-  const entries: DiscoverEntry[] = [];
-  for (const page of pages.data.pages) {
-    for (const entry of page.results) {
-      const key = `${entry.media}:${entry.source}:${Object.values(entry.ids).join(",")}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      entries.push(entry);
-    }
-  }
-  if (entries.length === 0) return <EmptyState icon="search" title={t("Nothing here")} />;
+  if (entries.length === 0 && (goOn || pages.isFetchingNextPage)) return <Loading label={t("Loading the list")} />;
+  if (entries.length === 0 && !pages.hasNextPage) return <EmptyState icon="search" title={t("Nothing here")} />;
   return (
     <div className="flex flex-col gap-6">
       {pages.data.pages.some((page) => page.stale) ? <Banner tone="warn" title={t("Some of this is from the cache: the provider could not be reached.")} /> : null}
-      <PosterGrid entries={entries} />
+      {entries.length > 0 ? (
+        <PosterGrid entries={entries} />
+      ) : pages.error ? null : (
+        <EmptyState icon="search" title={t("Nothing to show so far")}>
+          {t("Everything on the pages read is hidden by the request settings. There are more pages.")}
+        </EmptyState>
+      )}
       {pages.error ? <ErrorState title={t("The next page could not be loaded.")} error={pages.error} onRetry={() => void pages.fetchNextPage()} /> : null}
       {pages.hasNextPage ? (
         <div className="flex justify-center">
