@@ -993,7 +993,9 @@ impl Fs {
             .await
     }
 
-    /// Copies a file: its contents and its permissions. Says how many bytes it has.
+    /// Copies a file: its contents, its permissions and the date it was last changed. Says how
+    /// many bytes it has. A disk that does not take the date leaves the copy with the present
+    /// one.
     ///
     /// When this succeeds, the whole copy is on the disk under the name `to`, as large as the
     /// original, and the original may be deleted. The copy is made beside the target under a
