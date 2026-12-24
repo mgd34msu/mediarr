@@ -10,12 +10,12 @@ use chrono::{Duration as ChronoDuration, Utc};
 use futures_util::FutureExt;
 use mediarr_core::commands::CommandContext;
 use mediarr_core::events::Action;
-use mediarr_fs::Mutation;
 use mediarr_db::sea_orm::sea_query::Expr;
 use mediarr_db::sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, NotSet, QueryFilter, QueryOrder,
     QuerySelect, Set,
 };
+use mediarr_fs::Mutation;
 use mediarr_import::local::is_media;
 use mediarr_releases::ReleaseKind;
 use serde_json::{Value, json};
@@ -277,8 +277,7 @@ async fn stored_rows<C: ConnectionTrait>(
     media_file_id: i64,
 ) -> Result<(Vec<file::Model>, Vec<wanted::Model>)> {
     let tracks = file::Entity::find().filter(file::Column::MediaFileId.eq(media_file_id)).all(conn).await?;
-    let open =
-        wanted::Entity::find().filter(wanted::Column::MediaFileId.eq(media_file_id)).all(conn).await?;
+    let open = wanted::Entity::find().filter(wanted::Column::MediaFileId.eq(media_file_id)).all(conn).await?;
     Ok((tracks, open))
 }
 
@@ -1493,7 +1492,8 @@ impl Subtitles {
                 break;
             }
             if done % 5 == 0 {
-                ctx.progress(format!("Searching for missing subtitles: {done} of {total} media file(s)")).await;
+                ctx.progress(format!("Searching for missing subtitles: {done} of {total} media file(s)"))
+                    .await;
             }
             let Ok(media) = self.media(id).await else { continue };
             if (settings.only_monitored && !media.monitored)
@@ -2397,7 +2397,10 @@ impl Subtitles {
             .unwrap_or(row.language.clone());
         if doc == before {
             let message = format!("Nothing in the {} subtitles was to be changed.", language_name(&key));
-            return Ok(SubtitleActionResult { message, subtitle: self.track_at(media.file_id, &path).await? });
+            return Ok(SubtitleActionResult {
+                message,
+                subtitle: self.track_at(media.file_id, &path).await?,
+            });
         }
         self.write_doc(&path, &doc, label).await?;
         let message = format!("{} subtitles modified: {}.", language_name(&key), used.join(", "));

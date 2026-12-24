@@ -386,7 +386,8 @@ fn detect_rewrite(
     let shared = |root: &String| {
         let ours = trim(root);
         plex_movies.iter().chain(plex_series).any(|theirs| {
-            ours.strip_prefix(&trim(theirs)).is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '\\']))
+            ours.strip_prefix(&trim(theirs))
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '\\']))
         })
     };
     for (roots, plex, kind) in [(movie_roots, plex_movies, "film"), (series_roots, plex_series, "series")] {
