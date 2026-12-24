@@ -15,7 +15,7 @@ use mediarr_db::sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter
 use tokio::sync::{RwLock, RwLockReadGuard};
 
 use super::library::{
-    Library, PATH_MAX, check_folder, clean_folder_name, find_title, find_version, join, place,
+    Library, PATH_MAX, below, check_folder_below, clean_folder_name, find_title, find_version, join, place,
 };
 use crate::entity::{root_folder, title, title_version};
 use crate::error::{Error, Result};
@@ -136,6 +136,7 @@ impl Drop for Promised {
 #[must_use = "the folder is kept only for as long as this value lives"]
 pub struct HeldFolder {
     path: String,
+    name: String,
     root_folder_id: i64,
     _promised: Promised,
 }
@@ -146,9 +147,10 @@ impl HeldFolder {
         &self.path
     }
 
-    /// The last part of the path: the name of the folder.
+    /// The folder as a new version takes it: the last part of the path, or, when a folder of
+    /// several levels was asked of [`Library::free_folder`], all of them.
     pub fn name(&self) -> String {
-        Path::new(&self.path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+        self.name.clone()
     }
 
     /// The root folder it is in.
@@ -189,22 +191,43 @@ pub(super) fn candidates(wanted: &str, distinction: Option<&str>) -> impl Iterat
         .chain((2u32..).map(move |n| with_addition(&base, &n.to_string())))
 }
 
-/// The names, in lower case, of the folders directly in the root folder `root` that hold a
-/// version, going by the paths in the database.
-pub(super) async fn names_used<C: ConnectionTrait>(conn: &C, root: &str) -> Result<HashSet<String>> {
+/// Where the versions in one root folder are: their folders as they lie below it, and every
+/// folder on the way to one, in lower case.
+pub(super) struct Taken {
+    folders: HashSet<String>,
+    around: HashSet<String>,
+}
+
+impl Taken {
+    /// Whether the folder lies inside the folder of a version.
+    pub(super) fn is_inside(&self, folder: &str) -> bool {
+        let folder = folder.to_lowercase();
+        folder.match_indices('/').any(|(end, _)| self.folders.contains(&folder[..end]))
+    }
+
+    /// Whether the folder is that of a version, has one inside it, or lies inside one.
+    pub(super) fn is_taken(&self, folder: &str) -> bool {
+        let name = folder.to_lowercase();
+        self.folders.contains(&name) || self.around.contains(&name) || self.is_inside(folder)
+    }
+}
+
+/// The folders below the root folder `root` that versions have, going by the paths in the
+/// database.
+pub(super) async fn names_used<C: ConnectionTrait>(conn: &C, root: &str) -> Result<Taken> {
     let paths: Vec<String> = title_version::Entity::find()
         .select_only()
         .column(title_version::Column::Path)
         .into_tuple()
         .all(conn)
         .await?;
-    Ok(paths.iter().filter_map(|path| name_below(Path::new(path), Path::new(root))).collect())
-}
-
-/// The name, in lower case, of the folder directly in `root` that `path` is or lies in.
-fn name_below(path: &Path, root: &Path) -> Option<String> {
-    let first = path.strip_prefix(root).ok()?.components().next()?;
-    Some(first.as_os_str().to_string_lossy().to_lowercase())
+    let mut taken = Taken { folders: HashSet::new(), around: HashSet::new() };
+    for folder in paths.iter().filter_map(|path| below(path, root)) {
+        let folder = folder.to_lowercase();
+        taken.around.extend(folder.match_indices('/').map(|(end, _)| folder[..end].to_string()));
+        taken.folders.insert(folder);
+    }
+    Ok(taken)
 }
 
 /// Why a folder cannot be used, going by who is in the way.
@@ -423,7 +446,8 @@ impl Library {
         if !others.is_empty() {
             return Ok(Err(others));
         }
-        Ok(Ok(HeldFolder { path: path.to_string(), root_folder_id, _promised: promised }))
+        let name = Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        Ok(Ok(HeldFolder { path: path.to_string(), name, root_folder_id, _promised: promised }))
     }
 
     /// A folder in a root folder for a title or version that is being added, under a name that
@@ -446,17 +470,31 @@ impl Library {
         distinction: Option<&str>,
     ) -> Result<HeldFolder> {
         let wanted = wanted.trim();
-        check_folder(wanted)?;
+        check_folder_below(wanted)?;
         let root = root_folder::Entity::find_by_id(root_folder_id)
             .one(self.db.conn())
             .await?
             .ok_or_else(|| Error::invalid(format!("root folder {root_folder_id} does not exist")))?;
-        for name in candidates(wanted, distinction) {
+        // Of a folder of several levels, the last one is the title's own and gets the addition.
+        let (above, own) = match wanted.rsplit_once('/') {
+            Some((above, own)) => (Some(above), own),
+            None => (None, wanted),
+        };
+        // Limited, so that a folder above that stays kept by another cannot be tried for ever.
+        for own in candidates(own, distinction).take(10_000) {
+            let name = match above {
+                Some(above) => format!("{above}/{own}"),
+                None => own,
+            };
             let path = join(&root.path, &name);
             // As in `hold`: promised first, looked up then.
             let Ok(promised) = self.promises.make(&path, For::New).await else { continue };
-            if !names_used(self.db.conn(), &root.path).await?.contains(&name.to_lowercase()) {
-                return Ok(HeldFolder { path, root_folder_id: root.id, _promised: promised });
+            let used = names_used(self.db.conn(), &root.path).await?;
+            if used.is_inside(&name) {
+                return Err(Error::conflict(format!("{path} is inside the folder of another title")));
+            }
+            if !used.is_taken(&name) {
+                return Ok(HeldFolder { path, name, root_folder_id: root.id, _promised: promised });
             }
         }
         Err(Error::Internal(format!("there is no free folder name for {wanted}")))

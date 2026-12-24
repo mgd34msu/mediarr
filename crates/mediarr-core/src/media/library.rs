@@ -468,9 +468,30 @@ pub(super) fn check_folder(folder: &str) -> Result<()> {
     Ok(())
 }
 
+/// Refuses a folder that cannot be one below a root folder. It is the name of one folder, or
+/// several with `/` between them, which a folder name format of several levels makes, such as
+/// `H/Heat (1995)`.
+pub(super) fn check_folder_below(folder: &str) -> Result<()> {
+    if is_whole_path(folder) || folder.split('/').any(|part| check_folder(part).is_err()) {
+        return Err(Error::invalid(format!(
+            "{folder:?} is not a usable folder name: it must name a folder inside the root folder"
+        )));
+    }
+    Ok(())
+}
+
 pub(super) fn join(root: &str, folder: &str) -> String {
     let sep = if root.contains('\\') && !root.contains('/') { '\\' } else { '/' };
+    let folder = folder.replace('/', &sep.to_string());
     format!("{}{sep}{folder}", root.trim_end_matches(['/', '\\']))
+}
+
+/// The folder at `path` as it lies below the root folder `root`, with `/` between its levels;
+/// nothing when it is not below it.
+pub(super) fn below(path: &str, root: &str) -> Option<String> {
+    let below = Path::new(path).strip_prefix(root).ok()?;
+    let parts: Vec<_> = below.components().map(|part| part.as_os_str().to_string_lossy()).collect();
+    (!parts.is_empty()).then(|| parts.join("/"))
 }
 
 /// Whether `folder` is written as a whole path and not as one folder name.
@@ -1590,9 +1611,9 @@ fn check_version(
         VERSION_NAME_MAX,
         "a version needs a name of at most 100 characters",
     )?;
-    let folder = text::optional("the folder of a version", new.folder.as_deref(), 255)?;
+    let folder = text::optional("the folder of a version", new.folder.as_deref(), PATH_MAX)?;
     if let Some(folder) = &folder {
-        check_folder(folder)?;
+        check_folder_below(folder)?;
     }
     text::json("the settings of a version", &new.data)?;
     let data = fields::complete_settings(&descriptor.version_fields, &new.data).map_err(Error::invalid)?;
@@ -1844,7 +1865,16 @@ async fn version_folder(
 ) -> Result<String> {
     let name = &new.name;
     let folder = match &new.folder {
-        Some(folder) => folder.clone(),
+        Some(folder) => {
+            // Several levels could lead into the folder of another title.
+            if folder.contains('/') && names_used(txn, &root.path).await?.is_inside(folder) {
+                return Err(Error::conflict(format!(
+                    "{} is inside the folder of another title",
+                    join(&root.path, folder)
+                )));
+            }
+            folder.clone()
+        }
         None => {
             let base = match title.year {
                 Some(year) => format!("{} ({year})", title.name),
@@ -1862,12 +1892,12 @@ async fn version_folder(
             let used = names_used(txn, &root.path).await?;
             candidates(wanted, None)
                 .find(|name| {
-                    !used.contains(&name.to_lowercase()) && !promises.is_promised(&join(&root.path, name))
+                    !used.is_taken(name) && !promises.is_promised(&join(&root.path, name))
                 })
                 .ok_or_else(|| Error::Internal(format!("there is no free folder name for {wanted}")))?
         }
     };
-    check_folder(&folder)?;
+    check_folder_below(&folder)?;
     let path = join(&root.path, &folder);
     check_path_length(&path)?;
     Ok(path)
@@ -1911,9 +1941,10 @@ fn containing_root<'r>(
 
 /// Where a version lives after a change: the root folder and the path.
 ///
-/// `folder` is one folder name inside the root folder, or a whole path, which must lie inside
-/// the root folder: the one given, else the one of the title's media type that contains it.
-/// With a root folder and no folder, the version keeps the name of its folder.
+/// `folder` is a folder inside the root folder, as a new version may be given one, or a whole
+/// path, which must lie inside the root folder: the one given, else the one of the title's
+/// media type that contains it. With a root folder and no folder, the version keeps its folder
+/// as it lies below the root folder it is in.
 pub(super) async fn place<C: ConnectionTrait>(
     txn: &C,
     title: &title::Model,
@@ -1954,14 +1985,24 @@ pub(super) async fn place<C: ConnectionTrait>(
             };
             let name = match folder {
                 Some(name) => name.to_string(),
-                None => Path::new(&existing.path)
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .ok_or_else(|| {
-                        Error::Internal(format!("the path {} has no folder name", existing.path))
-                    })?,
+                None => {
+                    // With a folder name format of several levels this is more than its name.
+                    let current = match existing.root_folder_id {
+                        Some(id) => root_folder::Entity::find_by_id(id).one(txn).await?,
+                        None => None,
+                    };
+                    current
+                        .and_then(|current| below(&existing.path, &current.path))
+                        .or_else(|| {
+                            let name = Path::new(&existing.path).file_name()?;
+                            Some(name.to_string_lossy().into_owned())
+                        })
+                        .ok_or_else(|| {
+                            Error::Internal(format!("the path {} has no folder name", existing.path))
+                        })?
+                }
             };
-            check_folder(&name)?;
+            check_folder_below(&name)?;
             let path = join(&root.path, &name);
             (root, path)
         }
