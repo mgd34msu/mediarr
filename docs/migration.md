@@ -110,13 +110,14 @@ second install, and the report says so. Import such installs in **runs of their 
 its own mapping:
 
 ```sh
-mediarr --data-dir /var/lib/mediarr migrate --map-folder /movies=/srv/media/movies \
+mediarr_cli migrate --map-folder /movies=/srv/media/movies \
   --from radarr=http://192.168.1.10:7878,KEY --from prowlarr=http://192.168.1.10:9696,KEY
-mediarr --data-dir /var/lib/mediarr migrate --map-folder /movies=/srv/media/movies-4k \
+mediarr_cli migrate --map-folder /movies=/srv/media/movies-4k \
   --from radarr-4k=http://192.168.1.10:7879,KEY --from prowlarr=http://192.168.1.10:9696,KEY
 ```
 
-In the wizard, import the first install, then change the installs and the mapping and import
+(`mediarr_cli` is [the command line](#the-command-line) of a systemd install.) In the wizard,
+import the first install, then change the installs and the mapping and import
 again. Give each install the same instance name every time, and add Prowlarr to every run when
 the installs get their indexers from it, so that those are not imported a second time. To bring
 in recent changes later, repeat all of the runs.
@@ -163,10 +164,22 @@ on the Home page until something has been migrated) takes you through it, while 
 
 `mediarr migrate` does the same while Mediarr is **stopped** (it takes the data directory for
 itself, as the running application does, so it stops at once if Mediarr is running). Give the
-same data directory and database options the application uses, before `migrate`:
+same data directory and database options the application uses, before `migrate`, and run it as
+the user Mediarr runs as. The examples are for the systemd service, whose user and settings this
+function gives the command ([more about it](configuration.md#with-the-systemd-service)):
 
 ```sh
-mediarr --data-dir /var/lib/mediarr migrate --dry-run \
+mediarr_cli() {
+  sudo systemd-run --quiet --pipe --wait --collect \
+    -p User=mediarr -p EnvironmentFile=-/etc/mediarr/mediarr.env \
+    /usr/local/bin/mediarr --data-dir /var/lib/mediarr "$@"
+}
+```
+
+Elsewhere, write `mediarr --data-dir DIR` where they say `mediarr_cli`.
+
+```sh
+mediarr_cli migrate --dry-run \
   --from radarr=http://192.168.1.10:7878,0123456789abcdef0123456789abcdef \
   --from radarr-4k=http://192.168.1.10:7879,fedcba9876543210fedcba9876543210 \
   --from sonarr=http://192.168.1.10:8989,00112233445566778899aabbccddeeff \
@@ -190,14 +203,14 @@ how many credentials were not given out. The exit status is 0 when the run compl
 
 ```sh
 # The full report of a dry run, to read at leisure:
-mediarr --data-dir /var/lib/mediarr migrate --dry-run --markdown --from RADARR --from SONARR > dry-run.md
+mediarr_cli migrate --dry-run --markdown --from RADARR --from SONARR > dry-run.md
 
 # Installs on another machine, whose folders are mounted here elsewhere:
-mediarr --data-dir /var/lib/mediarr migrate --from RADARR --from SONARR \
+mediarr_cli migrate --from RADARR --from SONARR \
   --map-folder /smbshares/movies=/mnt/movies --map-folder /smbshares/tv=/mnt/tv
 
 # Importing from database copies of installs that no longer run:
-mediarr --data-dir /var/lib/mediarr migrate --sqlite /backups/radarr.db --sqlite sonarr-anime=/backups/sonarr-anime.db
+mediarr_cli migrate --sqlite /backups/radarr.db --sqlite sonarr-anime=/backups/sonarr-anime.db
 ```
 
 With Docker, run it in a one-off container on the same volume while the main container is
@@ -276,7 +289,8 @@ When Mediarr shows what you expect, hand the work over to it:
 5. **Lift safe mode** with the same data and database options the application uses:
 
    ```sh
-   mediarr --data-dir /var/lib/mediarr lift-safe-mode --real-data-may-change
+   # systemd (mediarr_cli: see "The command line"); elsewhere: mediarr --data-dir DIR ...
+   mediarr_cli lift-safe-mode --real-data-may-change
    # Docker:
    docker compose run --rm mediarr lift-safe-mode --real-data-may-change
    ```

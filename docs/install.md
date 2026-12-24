@@ -253,6 +253,9 @@ systemctl status mediarr
 journalctl -u mediarr -f
 ```
 
+Subcommands such as `migrate` have to run as the service's user with its settings; see
+[With the systemd service](configuration.md#with-the-systemd-service).
+
 ### Without systemd
 
 Run the binary as any user; data goes to `./data` unless told otherwise:

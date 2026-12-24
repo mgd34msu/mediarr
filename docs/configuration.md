@@ -71,7 +71,34 @@ The container image also reads `PUID`, `PGID`, `UMASK` and `EXTRA_GIDS`; see
 
 The subcommands use the same options as the application (`--data-dir`, `--postgres-url`,
 `--config` and so on), given before the subcommand:
-`mediarr --data-dir /var/lib/mediarr migrate --dry-run --from radarr=http://192.168.1.10:7878,KEY`.
+`mediarr --data-dir DIR migrate --dry-run --from radarr=http://192.168.1.10:7878,KEY`. Run them
+as the user Mediarr runs as, so that it can read what they write.
+
+#### With the systemd service
+
+The service runs as the user `mediarr` and takes its settings from `/etc/mediarr/mediarr.env`. A
+command typed by hand has neither. `systemd-run` gives it both; define this once in your shell:
+
+```sh
+mediarr_cli() {
+  sudo systemd-run --quiet --pipe --wait --collect \
+    -p User=mediarr -p EnvironmentFile=-/etc/mediarr/mediarr.env \
+    /usr/local/bin/mediarr --data-dir /var/lib/mediarr "$@"
+}
+```
+
+Then `mediarr_cli lift-safe-mode --real-data-may-change`, for example.
+
+- Do not run a command with `sudo` alone: what it creates belongs to root, such as
+  [`token.key`](#the-data-directory), and the service cannot read it
+  (`sudo chown -R mediarr:mediarr /var/lib/mediarr` repairs that).
+- `sudo -u mediarr` does not read `mediarr.env`, and the program stops when it is started in a
+  folder the `mediarr` user may not look into, such as your home folder.
+- A file a command is given, such as a database copy, needs its full path and must be readable
+  by `mediarr`.
+- With [the self-update drop-in](install.md#updating-in-place) the program is
+  `/opt/mediarr/mediarr`. Variables you set in a drop-in of the unit are added as
+  `-p Environment=NAME=value`.
 
 ## The configuration file
 
@@ -363,11 +390,14 @@ good: it marks the database and the data directory, and from then on Mediarr onl
 data in safe mode, whatever the options say. To end it, stop Mediarr and run:
 
 ```sh
-mediarr --data-dir /var/lib/mediarr lift-safe-mode --real-data-may-change
+mediarr --data-dir DIR lift-safe-mode --real-data-may-change
+# With the systemd service (see "Subcommands"):
+mediarr_cli lift-safe-mode --real-data-may-change
 ```
 
-with the same data directory and database options the application uses. There is no way to
-lift it from the web interface or the API.
+with the same data directory and database options the application uses, as the user it runs
+as ([with the systemd service](#with-the-systemd-service)). There is no way to lift it from the
+web interface or the API.
 
 With SQLite, safe mode needs the database **inside the data directory**, because nothing outside
 it may be written. When `--sqlite-path` points elsewhere, or the database file is a link that
