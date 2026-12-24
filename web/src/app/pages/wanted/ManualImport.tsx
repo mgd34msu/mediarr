@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { type FormEvent, useState } from "react";
 import { QueryView } from "@/app/QueryView";
@@ -6,7 +6,7 @@ import { apiPost } from "@/lib/api";
 import type { ImportFileResult, ImportMode, ManualImportCandidate, Title } from "@/lib/api-types";
 import { formatBytes } from "@/lib/format";
 import { manualImportQuery } from "@/lib/library";
-import { libraryQuery, mediaTypesQuery } from "@/lib/queries";
+import { libraryQuery, mediaTypesQuery, titleQuery } from "@/lib/queries";
 import { useAction } from "@/lib/useAction";
 import { Button } from "@/ui/Button";
 import { type Column, DataList } from "@/ui/DataList";
@@ -66,6 +66,12 @@ interface Choice {
   titleName: string | null;
 }
 
+/** A version picked for a file. It counts for as long as the file has the title the version is of. */
+interface VersionChoice {
+  titleId: number;
+  versionId: number;
+}
+
 /** Files of a folder or a download, imported by hand into the titles they are of. */
 export function ManualImportPage() {
   const view = useSearch({ from: "/wanted/manual-import" });
@@ -75,32 +81,53 @@ export function ManualImportPage() {
   const candidates = useQuery(manualImportQuery({ folder: view.folder, downloadId: view.downloadId, filterExistingFiles: filterExisting }));
   const [selected, setSelected] = useState<Set<string | number>>(() => new Set());
   const [choices, setChoices] = useState<Record<string, Choice>>({});
+  const [versionChoices, setVersionChoices] = useState<Record<string, VersionChoice>>({});
   const [picking, setPicking] = useState<string | null>(null);
   const [mode, setMode] = useState<ImportMode>("auto");
   const [results, setResults] = useState<ImportFileResult[] | null>(null);
 
   const choiceOf = (candidate: ManualImportCandidate): Choice => choices[candidate.path] ?? { titleId: candidate.titleId, titleName: candidate.titleName };
-  const chosen = (candidates.data ?? []).filter((candidate) => selected.has(candidate.path) && choiceOf(candidate).titleId !== null);
+  const titleIds = [...new Set((candidates.data ?? []).flatMap((candidate) => choiceOf(candidate).titleId ?? []))];
+  const titles = useQueries({ queries: titleIds.map((id) => titleQuery(id)) });
+  const titleOf = new Map(titleIds.map((id, index) => [id, titles[index]]));
+  /**
+   * The version a file goes to: the one picked, else the one the server proposes, else the only
+   * one there is. Null when nobody has said which of several it is, and while the versions are
+   * not known: an import takes the place of the file a version has, so it is never guessed.
+   */
+  const versionOf = (candidate: ManualImportCandidate): number | null => {
+    const { titleId } = choiceOf(candidate);
+    const versions = (titleId === null ? undefined : titleOf.get(titleId)?.data?.versions) ?? [];
+    const picked = versionChoices[candidate.path];
+    const said = picked !== undefined && picked.titleId === titleId ? picked.versionId : titleId === candidate.titleId ? candidate.versionId : null;
+    if (versions.some((version) => version.id === said)) return said;
+    return versions.length === 1 ? (versions[0]?.id ?? null) : null;
+  };
+  /**
+   * Whether the file goes somewhere else than the server supposed when it listed it. What it
+   * said then, which items the file holds and what is in its way, does not count any more.
+   */
+  const changed = (candidate: ManualImportCandidate): boolean => {
+    const versionId = versionOf(candidate);
+    return choiceOf(candidate).titleId !== candidate.titleId || (versionId !== null && versionId !== candidate.versionId);
+  };
+  const chosen = (candidates.data ?? []).filter((candidate) => selected.has(candidate.path) && versionOf(candidate) !== null);
   const run = useAction(
     () =>
       apiPost<ImportFileResult[]>("/manualimport", {
         importMode: mode,
-        files: chosen.map((candidate) => {
-          const choice = choiceOf(candidate);
-          const changed = choice.titleId !== candidate.titleId;
-          return {
-            path: candidate.path,
-            folderName: candidate.folderName,
-            titleId: choice.titleId,
-            versionId: changed ? null : candidate.versionId,
-            itemIds: changed ? null : candidate.itemIds,
-            quality: candidate.quality,
-            languages: candidate.languages,
-            releaseGroup: candidate.releaseGroup,
-            edition: candidate.edition,
-            downloadId: candidate.downloadId,
-          };
-        }),
+        files: chosen.map((candidate) => ({
+          path: candidate.path,
+          folderName: candidate.folderName,
+          titleId: choiceOf(candidate).titleId,
+          versionId: versionOf(candidate),
+          itemIds: changed(candidate) ? null : candidate.itemIds,
+          quality: candidate.quality,
+          languages: candidate.languages,
+          releaseGroup: candidate.releaseGroup,
+          edition: candidate.edition,
+          downloadId: candidate.downloadId,
+        })),
       }),
     {
       refresh: ["title", "mediaFile", "history", "queue"],
@@ -113,6 +140,53 @@ export function ManualImportPage() {
     },
   );
 
+  // The column is there when a title among the files has several versions, or its versions could not be read.
+  const asksVersion = titles.some((title) => (title.data ? title.data.versions.length > 1 : title.error !== null));
+  const versionColumn: Column<ManualImportCandidate> = {
+    id: "version",
+    header: t("Version"),
+    cell: (candidate) => {
+      const { titleId } = choiceOf(candidate);
+      if (titleId === null) return null;
+      const title = titleOf.get(titleId);
+      const versions = title?.data?.versions;
+      if (versions === undefined) {
+        return title?.error ? (
+          <span className="flex flex-col items-start text-sm text-danger">
+            {t("The versions could not be loaded.")}
+            <Button variant="quiet" icon="refresh" onClick={() => void title.refetch()}>
+              {t("Try again")}
+            </Button>
+          </span>
+        ) : null;
+      }
+      const versionId = versionOf(candidate);
+      if (versions.length === 1) return versions[0]?.name;
+      return (
+        <select
+          aria-label={t("{titleLabel} for {name}", { titleLabel: t("Version"), name: candidate.name })}
+          aria-invalid={(selected.has(candidate.path) && versionId === null) || undefined}
+          className="min-h-11 rounded-lg border border-line bg-surface px-2 aria-invalid:border-danger"
+          value={versionId ?? ""}
+          onChange={(event) => {
+            setVersionChoices({ ...versionChoices, [candidate.path]: { titleId, versionId: Number(event.target.value) } });
+            setSelected(new Set([...selected, candidate.path]));
+          }}
+        >
+          {versionId === null ? (
+            <option value="" disabled>
+              {t("Choose a version")}
+            </option>
+          ) : null}
+          {versions.map((version) => (
+            <option key={version.id} value={version.id}>
+              {version.name}
+            </option>
+          ))}
+        </select>
+      );
+    },
+  };
   const columns: Column<ManualImportCandidate>[] = [
     {
       id: "file",
@@ -121,11 +195,15 @@ export function ManualImportPage() {
       cell: (candidate) => (
         <span className="min-w-0">
           <span className="block wrap-anywhere">{candidate.relativePath}</span>
-          {candidate.rejections.map((rejection) => (
-            <span key={rejection.reason + rejection.message} className={`block text-sm ${rejection.kind === "permanent" ? "text-danger" : "text-warn"}`}>
-              {rejection.message}
-            </span>
-          ))}
+          {changed(candidate) ? (
+            <span className="block text-sm text-ink-muted">{t("Checked again when it is imported.")}</span>
+          ) : (
+            candidate.rejections.map((rejection) => (
+              <span key={rejection.reason + rejection.message} className={`block text-sm ${rejection.kind === "permanent" ? "text-danger" : "text-warn"}`}>
+                {rejection.message}
+              </span>
+            ))
+          )}
         </span>
       ),
     },
@@ -141,6 +219,7 @@ export function ManualImportPage() {
         );
       },
     },
+    ...(asksVersion ? [versionColumn] : []),
     { id: "quality", header: t("Quality"), cell: (candidate) => <Badge tone="accent">{candidate.qualityName}</Badge> },
     { id: "languages", header: t("Languages"), wideOnly: true, cell: (candidate) => candidate.languages.join(", ") },
     { id: "group", header: t("Group"), wideOnly: true, cell: (candidate) => candidate.releaseGroup ?? "" },
