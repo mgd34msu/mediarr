@@ -147,7 +147,12 @@ export interface ExclusionView {
 export const importListExclusionsQuery = (view: ExclusionView) =>
   queryOptions({
     queryKey: ["importListExclusion", view, pageRows],
-    queryFn: ({ signal }) => apiGet<Page<ImportListExclusionResource>>(withQuery("/exclusions", { page: view.page, pageSize: pageRows, search: view.search }), signal),
+    queryFn: async ({ signal }) => {
+      const ask = (page: number) => apiGet<Page<ImportListExclusionResource>>(withQuery("/exclusions", { page, pageSize: pageRows, search: view.search }), signal);
+      const found = await ask(view.page);
+      // Removing all that was on a later page leaves it empty: the last page there is stands in.
+      return found.records.length === 0 && found.page > 1 && found.total > 0 ? ask(Math.ceil(found.total / found.pageSize)) : found;
+    },
     placeholderData: keepPreviousData,
   });
 
