@@ -369,9 +369,8 @@ impl Discovery for super::Tmdb {
         let ask = Ask::get(API, &["collection", &number])?.query("language", LANGUAGE);
         let found = session.json(Class::Details, ask).await?;
         let adult = session.wants_adult();
-        let mut parts: Vec<DiscoverHit> = each(&found, "parts")
-            .filter_map(|entry| hit(entry, Some(DiscoverMedia::Movie), adult))
-            .collect();
+        let mut parts: Vec<DiscoverHit> =
+            each(&found, "parts").filter_map(|entry| hit(entry, Some(DiscoverMedia::Movie), adult)).collect();
         parts.sort_by(|a, b| match (&a.date, &b.date) {
             (Some(a), Some(b)) => a.cmp(b),
             (Some(_), None) => std::cmp::Ordering::Less,
