@@ -57,7 +57,7 @@ export function VirtualDataList<Row>({ label, columns, count, rowAt, rowKey, onR
     const minWidth = `calc(14rem + ${[...fixed, selection ? "2.75rem" : "0rem", actions ? actionsWidth : "0rem"].join(" + ")})`;
     const span = columns.length + (selection ? 1 : 0) + (actions ? 1 : 0);
     return (
-      <div className="overflow-x-auto rounded-xl border border-line bg-surface">
+      <div className="relative overflow-x-auto rounded-xl border border-line bg-surface">
         <table className="w-full table-fixed text-start text-sm wrap-break-word" style={{ minWidth } as CSSProperties} aria-label={label} aria-rowcount={count + 1}>
           <colgroup>
             {selection ? <col style={{ width: "2.75rem" }} /> : null}

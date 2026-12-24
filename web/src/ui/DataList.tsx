@@ -90,7 +90,7 @@ export function DataList<Row>({ label, columns, rows, rowKey, actions, selection
 
   return (
     <>
-      <div className="hidden overflow-x-auto rounded-xl border border-line bg-surface md:block">
+      <div className="relative hidden overflow-x-auto rounded-xl border border-line bg-surface md:block">
         <table className="w-full text-start text-sm wrap-break-word" aria-label={label}>
           <thead className="border-b border-line text-ink-muted">
             <tr>
