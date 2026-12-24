@@ -164,7 +164,7 @@ fn client(cx: &Context, s: &Value, program: &Program) -> Result<(HttpClient, Str
     let http = cx
         .http
         .for_service(&format!("import list {}", program.name.to_lowercase()), &base, services::arr())
-        .map_err(|e| Error::from_http(&format!("the other {}", program.name), e))?;
+        .map_err(|e| cx.failed(&format!("the other {}", program.name), e))?;
     Ok((http, base))
 }
 

@@ -69,6 +69,19 @@ pub struct Context {
     pub callbacks: Callbacks,
 }
 
+impl Context {
+    /// The error of a request that did not get through. In safe mode a refused request was
+    /// refused for that reason.
+    pub fn failed(&self, what: &str, error: mediarr_http::Error) -> Error {
+        match error {
+            mediarr_http::Error::Refused { reason, .. } if self.safe_mode => {
+                Error::SafeMode(format!("a request to {what} that is not allowed here ({reason})"))
+            }
+            error => Error::from_http(what, error),
+        }
+    }
+}
+
 /// How long a sign-in that comes back to Mediarr's address is waited for.
 const CALLBACK_LIFETIME: Duration = Duration::from_secs(15 * 60);
 
@@ -183,7 +196,7 @@ impl Context {
     ) -> Result<(StatusCode, Value)> {
         let what = host_of(url);
         let request = Request::post(url).and_then(|r| r.form(form));
-        let request = request.map_err(|e| Error::from_http(&what, e))?;
+        let request = request.map_err(|e| self.failed(&what, e))?;
         let (status, retry, text) = self.send_request(&self.http, request, url, headers, None).await?;
         if status == StatusCode::TOO_MANY_REQUESTS {
             return Err(Error::RateLimited { retry_after: retry });
@@ -209,7 +222,7 @@ impl Context {
         json: Option<&Value>,
     ) -> Result<(StatusCode, Duration, String)> {
         let what = host_of(url);
-        let request = request.map_err(|e| Error::from_http(&what, e))?;
+        let request = request.map_err(|e| self.failed(&what, e))?;
         self.send_request(http, request, url, headers, json).await
     }
 
@@ -224,12 +237,12 @@ impl Context {
         let what = host_of(url);
         let mut request = request.timeout(REQUEST_TIMEOUT);
         for (name, value) in headers {
-            request = request.header(name, value).map_err(|e| Error::from_http(&what, e))?;
+            request = request.header(name, value).map_err(|e| self.failed(&what, e))?;
         }
         if let Some(body) = json {
-            request = request.json(body).map_err(|e| Error::from_http(&what, e))?;
+            request = request.json(body).map_err(|e| self.failed(&what, e))?;
         }
-        let mut response = http.execute(request).await.map_err(|e| Error::from_http(&what, e))?;
+        let mut response = http.execute(request).await.map_err(|e| self.failed(&what, e))?;
         let status = response.status();
         let retry = response
             .headers()
@@ -248,7 +261,7 @@ impl Context {
                     bytes.extend_from_slice(&chunk);
                 }
                 Ok(None) => break,
-                Err(error) => return Err(Error::from_http(&what, error)),
+                Err(error) => return Err(self.failed(&what, error)),
             }
         }
         let body = String::from_utf8(bytes)

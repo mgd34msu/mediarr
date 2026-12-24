@@ -110,7 +110,7 @@ impl Source for PlexWatchlist {
         let http = cx
             .http
             .for_service("import list plex", DISCOVER, services::plex_tv())
-            .map_err(|e| Error::from_http("plex", e))?;
+            .map_err(|e| cx.failed("plex", e))?;
         let id = identifier(s, &cx.name);
         let token = text(s, "accessToken");
         let mut items = Vec::new();
@@ -170,24 +170,24 @@ impl Source for PlexWatchlist {
         let http = cx
             .http
             .for_service("import list plex", PLEX_TV, services::plex_tv())
-            .map_err(|e| Error::from_http("plex", e))?;
+            .map_err(|e| cx.failed("plex", e))?;
         let id = identifier(s, &cx.name);
         match name {
             "startAuth" => {
                 let request = mediarr_http::Request::post(&format!("{PLEX_TV}/api/v2/pins?strong=false"))
-                    .map_err(|e| Error::from_http("plex.tv", e))?;
+                    .map_err(|e| cx.failed("plex.tv", e))?;
                 let mut request = request.timeout(std::time::Duration::from_secs(30));
                 for (name, value) in plex_headers(&id) {
-                    request = request.header(name, value).map_err(|e| Error::from_http("plex.tv", e))?;
+                    request = request.header(name, value).map_err(|e| cx.failed("plex.tv", e))?;
                 }
-                let response = http.execute(request).await.map_err(|e| Error::from_http("plex.tv", e))?;
+                let response = http.execute(request).await.map_err(|e| cx.failed("plex.tv", e))?;
                 if !response.status().is_success() {
                     return Err(Error::fetch(format!(
                         "plex.tv refused to start the sign-in ({})",
                         response.status()
                     )));
                 }
-                let answer: Value = response.json().await.map_err(|e| Error::from_http("plex.tv", e))?;
+                let answer: Value = response.json().await.map_err(|e| cx.failed("plex.tv", e))?;
                 Ok(ActionOutcome::data(json!({
                     "pinId": int(&answer["id"]).unwrap_or(0).to_string(),
                     "userCode": string(&answer["code"]),

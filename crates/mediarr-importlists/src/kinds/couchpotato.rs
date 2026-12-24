@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use super::util::{self, int, string};
 use super::{Context, Fetched, Implementation, Source};
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::fields::{Field, flag, number, text};
 use crate::model::{ListItem, ListKind, ListType};
 
@@ -62,7 +62,7 @@ impl Source for CouchPotato {
         let http = cx
             .http
             .for_service("import list couchpotato", &service, allow)
-            .map_err(|e| Error::from_http("CouchPotato", e))?;
+            .map_err(|e| cx.failed("CouchPotato", e))?;
         let status = if flag(s, "onlyActive") { "?status=active" } else { "" };
         let url = format!("{}/api/{}/movie.list/{status}", base(s), text(s, "apiKey"));
         let answer = cx.json_with(&http, &url, &[("accept", "application/json")]).await?;

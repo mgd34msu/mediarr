@@ -54,7 +54,7 @@ impl Source for Headphones {
         let http = cx
             .http
             .for_service("import list headphones", &base, allow)
-            .map_err(|e| Error::from_http("Headphones", e))?;
+            .map_err(|e| cx.failed("Headphones", e))?;
         let mut address = url::Url::parse(&format!("{base}/api"))
             .map_err(|_| Error::invalid("the Headphones address is not valid"))?;
         address.query_pairs_mut().append_pair("cmd", "getIndex").append_pair("apikey", text(s, "apiKey"));
