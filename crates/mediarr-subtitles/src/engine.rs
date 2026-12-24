@@ -2875,6 +2875,10 @@ impl Subtitles {
         let media_file_id =
             row.media_file_id.ok_or_else(|| Error::invalid("the record has no media file"))?;
         let media = self.media(media_file_id).await?;
+        // Before the blacklist is written: either all of what was asked for is done or nothing.
+        if input.delete_and_search {
+            self.core().fs().check(Mutation::RemoveFile, &media.path)?;
+        }
         let language = row.language.clone().unwrap_or_default();
         self.add_blacklist(&media, &provider, &subtitle_id, &language).await?;
         let mut message =
