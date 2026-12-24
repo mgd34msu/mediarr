@@ -456,7 +456,12 @@ pub fn variable(ctx: &Ctx, notice: &RequestNotice, name: &str) -> String {
     let reporter = person(notice.issue.as_ref().map(|i| &i.reported_by));
     let commenter = person(notice.comment.as_ref().map(|c| &c.user));
     let media = notice.media.clone().unwrap_or_default();
-    let avatar = |user: &NoticeUser| user.avatar.as_deref().map(|a| absolute(ctx, a)).unwrap_or_default();
+    // The pictures accounts come with are whole addresses. A bare path is one an import
+    // brought from another server, which a receiver would not find here.
+    let avatar = |user: &NoticeUser| {
+        let whole = |a: &&str| a.starts_with("http://") || a.starts_with("https://");
+        user.avatar.as_deref().filter(whole).unwrap_or_default().to_string()
+    };
     match name {
         "notification_type" => notice.event.upstream_name().into(),
         "event" => notice.event.label().into(),
