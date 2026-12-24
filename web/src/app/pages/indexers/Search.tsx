@@ -259,8 +259,14 @@ function Results({ view }: { view: SearchView }) {
       />
     );
   const failures = results.data.indexers.filter((outcome) => outcome.error);
-  // Left out before anything was asked: turned off, over a limit, or resting after failures.
-  const skipped = results.data.indexers.filter((outcome) => outcome.skipped);
+  // Not asked at all: turned off, over a limit, resting after failures, or unable to search by
+  // what was asked for. Most of a long list can be that, so they are listed by the reason.
+  const skipped = results.data.indexers.filter(
+    (outcome) => outcome.skipped && !outcome.error,
+  );
+  const reasons = new Map<string, string[]>();
+  for (const { skipped: reason, indexer } of skipped)
+    if (reason) reasons.set(reason, [...(reasons.get(reason) ?? []), indexer]);
   const asked = results.data.indexers.length - skipped.length;
   const rows = sorted(results.data.releases, sort);
   const picked = rows.filter((release) => selected.has(keyOf(release)));
@@ -363,24 +369,6 @@ function Results({ view }: { view: SearchView }) {
           </ul>
         </Banner>
       ) : null}
-      {skipped.length > 0 ? (
-        <Banner
-          tone="warn"
-          title={tn(
-            "One indexer was left out of this search",
-            "{count} indexers were left out of this search",
-            skipped.length,
-          )}
-        >
-          <ul>
-            {skipped.map((outcome) => (
-              <li key={outcome.indexerId}>
-                {outcome.indexer}: {outcome.skipped}
-              </li>
-            ))}
-          </ul>
-        </Banner>
-      ) : null}
       {notSent.length > 0 ? (
         <Banner
           tone="danger"
@@ -400,10 +388,30 @@ function Results({ view }: { view: SearchView }) {
         </Banner>
       ) : null}
       <div className="flex flex-wrap items-end justify-between gap-3">
-        <p className="text-sm text-ink-muted" aria-live="polite">
-          {tn("One release", "{count} releases", results.data.releases.length)}{" "}
-          {tn("from one indexer", "from {count} indexers", asked)}
-        </p>
+        <div className="min-w-0 text-sm text-ink-muted">
+          <p aria-live="polite">
+            {tn("One release", "{count} releases", results.data.releases.length)}{" "}
+            {tn("from one indexer", "from {count} indexers", asked)}
+          </p>
+          {skipped.length > 0 ? (
+            <>
+              <p className="mt-1">
+                {tn(
+                  "One indexer was left out of this search",
+                  "{count} indexers were left out of this search",
+                  skipped.length,
+                )}
+              </p>
+              <ul className="list-disc ps-5 wrap-anywhere">
+                {[...reasons].map(([reason, names]) => (
+                  <li key={reason}>
+                    {names.join(", ")}: {reason}
+                  </li>
+                ))}
+              </ul>
+            </>
+          ) : null}
+        </div>
         <div className="flex flex-wrap items-end gap-3">
           {picked.length > 0 ? (
             <Button
