@@ -222,6 +222,20 @@ fn number(value: &Value, key: &str) -> Option<f64> {
     }
 }
 
+/// Bits per second of a stream. Matroska files have them in a tag and not in the stream.
+fn bitrate(stream: &Value) -> Option<i64> {
+    let tagged = || {
+        let tags = stream.get("tags")?;
+        number(tags, "BPS").or_else(|| number(tags, "BPS-eng"))
+    };
+    number(stream, "bit_rate").or_else(tagged).map(|bits| bits as i64)
+}
+
+/// Whether the picture is marked as holding one view for each eye.
+fn is_stereo(stream: &Value) -> bool {
+    stream.get("tags").and_then(|tags| text(tags, "stereo_mode")).is_some_and(|mode| mode != "mono")
+}
+
 fn rate(value: &str) -> Option<f64> {
     let (num, den) = value.split_once('/')?;
     let (num, den): (f64, f64) = (num.parse().ok()?, den.parse().ok()?);
@@ -412,7 +426,7 @@ pub fn from_probe(probe: &Value) -> MediaInfo {
         info.video_format = Some(codec);
         info.width = number(video, "width").map(|w| w as i32);
         info.height = number(video, "height").map(|h| h as i32);
-        info.video_bitrate = number(video, "bit_rate").map(|b| b as i64);
+        info.video_bitrate = bitrate(video);
         info.video_bit_depth = number(video, "bits_per_raw_sample").map(|b| b as i32).or_else(|| {
             text(video, "pix_fmt").map(|p| {
                 if p.contains("10") {
@@ -434,7 +448,7 @@ pub fn from_probe(probe: &Value) -> MediaInfo {
         let (range, kind) = dynamic_range(video);
         info.video_dynamic_range = range;
         info.video_dynamic_range_type = kind;
-        info.video_multi_view_count = if text(video, "stereo_mode").is_some() { 2 } else { 1 };
+        info.video_multi_view_count = if is_stereo(video) { 2 } else { 1 };
     }
     info.audio_stream_count = audio.len() as i32;
     if let Some(first) = audio.first() {
@@ -442,7 +456,7 @@ pub fn from_probe(probe: &Value) -> MediaInfo {
         info.audio_profile = text(first, "profile");
         info.audio_codec = Some(audio_codec(&format_name, info.audio_profile.as_deref()));
         info.audio_format = Some(format_name);
-        info.audio_bitrate = number(first, "bit_rate").map(|b| b as i64);
+        info.audio_bitrate = bitrate(first);
         info.audio_channels = channels(first);
         info.audio_sample_rate = number(first, "sample_rate").map(|r| r as i32);
         info.audio_bits_per_sample = number(first, "bits_per_raw_sample")
