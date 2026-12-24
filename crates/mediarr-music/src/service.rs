@@ -109,6 +109,25 @@ impl NewItemMonitor {
     }
 }
 
+/// The albums a change of what is monitored is for.
+#[derive(Debug, Clone, Copy)]
+enum Which<'a> {
+    All,
+    These(&'a [i64]),
+    /// Those that are still as the same change left them when the artist was added, before any
+    /// file of it was known. One that is not was changed since then, by a person, a request or
+    /// an added album, and stays as it is.
+    Untouched,
+}
+
+/// What an artist whose first refresh is not over was added with: which albums to monitor, and
+/// those that were named.
+fn added_with(detail: &TitleDetail, options: &Value) -> (MonitorType, Vec<String>) {
+    let albums = data::albums(detail);
+    let known = albums.iter().filter_map(|a| a.foreign_id.clone().map(|id| (id, a.name.as_str())));
+    (MonitorType::of(options), named_albums(options, known))
+}
+
 /// The MusicBrainz ids of the albums the add options name in `albumsToMonitor`, as album items
 /// keep them: named by id (plain or behind `musicbrainz:`), as `{ "id": ... }`, or, by an import
 /// list that knows no more, as `{ "title": ... }`. `albums` are the artist's, by id and title;
@@ -795,75 +814,69 @@ impl ArtistService {
         monitor: MonitorType,
         albums_to_monitor: &[String],
     ) -> Result<()> {
+        self.monitor_albums(title_id, version_id, monitor, albums_to_monitor, Which::All).await
+    }
+
+    async fn monitor_albums(
+        &self,
+        title_id: i64,
+        version_id: i64,
+        monitor: MonitorType,
+        albums_to_monitor: &[String],
+        which: Which<'_>,
+    ) -> Result<()> {
         if monitor == MonitorType::Unknown && albums_to_monitor.is_empty() {
             return Ok(());
         }
         let detail = self.detail(title_id).await?;
         let albums = data::albums(&detail);
+        let now = Utc::now();
+        let with_files = Self::albums_with_files(&detail, &self.with_files(version_id).await?);
+        let released = |album: &Item| data::release_date(album).is_some_and(|d| d <= now);
+        let first = albums
+            .iter()
+            .filter(|a| data::release_date(a).is_some())
+            .min_by_key(|a| data::release_date(a))
+            .map(|a| a.id);
+        let latest = albums
+            .iter()
+            .filter(|a| data::release_date(a).is_some())
+            .max_by_key(|a| data::release_date(a))
+            .map(|a| a.id);
+        let wanted = |album: &Item, has_files: bool| {
+            if !albums_to_monitor.is_empty() {
+                return Some(album.foreign_id.as_ref().is_some_and(|f| albums_to_monitor.contains(f)));
+            }
+            match monitor {
+                MonitorType::All => Some(true),
+                // Upstream unmonitors what is out and leaves the rest as it was added.
+                MonitorType::Future => Some(!has_files && !released(album)),
+                MonitorType::Missing if has_files => Some(false),
+                MonitorType::Missing => released(album).then_some(true),
+                MonitorType::Existing if has_files => Some(true),
+                MonitorType::Existing => released(album).then_some(false),
+                MonitorType::Latest => Some(Some(album.id) == latest),
+                MonitorType::First => Some(Some(album.id) == first),
+                MonitorType::None => Some(false),
+                MonitorType::Unknown => None,
+            }
+        };
         let mut on = Vec::new();
         let mut off = Vec::new();
-        if !albums_to_monitor.is_empty() {
-            for album in &albums {
-                if album.foreign_id.as_ref().is_some_and(|f| albums_to_monitor.contains(f)) {
-                    on.push(album.id);
-                } else {
-                    off.push(album.id);
-                }
+        for album in &albums {
+            let meant = match which {
+                Which::All => true,
+                Which::These(ids) => ids.contains(&album.id),
+                Which::Untouched => wanted(album, false)
+                    .is_none_or(|at_first| at_first == album.monitored_in.contains(&version_id)),
+            };
+            if !meant {
+                continue;
             }
-        } else {
-            let now = Utc::now();
-            let with_files = Self::albums_with_files(&detail, &self.with_files(version_id).await?);
-            let released = |album: &Item| data::release_date(album).is_some_and(|d| d <= now);
-            let first = albums
-                .iter()
-                .filter(|a| data::release_date(a).is_some())
-                .min_by_key(|a| data::release_date(a))
-                .map(|a| a.id);
-            let latest = albums
-                .iter()
-                .filter(|a| data::release_date(a).is_some())
-                .max_by_key(|a| data::release_date(a))
-                .map(|a| a.id);
-            for album in &albums {
-                let has = with_files.contains(&album.id);
-                let wanted = match monitor {
-                    MonitorType::All => Some(true),
-                    // Upstream unmonitors what is out and leaves the rest as it was added.
-                    MonitorType::Future => {
-                        if has || released(album) {
-                            Some(false)
-                        } else {
-                            Some(true)
-                        }
-                    }
-                    MonitorType::Missing => {
-                        if has {
-                            Some(false)
-                        } else if released(album) {
-                            Some(true)
-                        } else {
-                            None
-                        }
-                    }
-                    MonitorType::Existing => {
-                        if has {
-                            Some(true)
-                        } else if released(album) {
-                            Some(false)
-                        } else {
-                            None
-                        }
-                    }
-                    MonitorType::Latest => Some(Some(album.id) == latest),
-                    MonitorType::First => Some(Some(album.id) == first),
-                    MonitorType::None => Some(false),
-                    MonitorType::Unknown => None,
-                };
-                match wanted {
-                    Some(true) => on.push(album.id),
-                    Some(false) => off.push(album.id),
-                    None => {}
-                }
+            match wanted(album, with_files.contains(&album.id)) {
+                Some(true) => on.push(album.id),
+                Some(false) => off.push(album.id),
+                None => {}
             }
         }
         let library = self.core.library();
@@ -1090,14 +1103,9 @@ impl ArtistService {
     /// (upstream's `ArtistScannedHandler`).
     async fn finish_add(&self, title_id: i64, options: &Value) -> Result<()> {
         let detail = self.detail(title_id).await?;
-        let monitor = MonitorType::of(options);
-        let albums = data::albums(&detail);
-        let albums_to_monitor = named_albums(
-            options,
-            albums.iter().filter_map(|a| a.foreign_id.clone().map(|id| (id, a.name.as_str()))),
-        );
+        let (monitor, named) = added_with(&detail, options);
         for version in &detail.title.versions {
-            self.apply_monitoring(title_id, version.id, monitor, &albums_to_monitor).await?;
+            self.monitor_albums(title_id, version.id, monitor, &named, Which::Untouched).await?;
         }
         let mut kept = detail.title.data.clone();
         if let Some(object) = kept.as_object_mut() {
@@ -1221,6 +1229,13 @@ impl ArtistService {
                 }
                 if !off.is_empty() {
                     library.set_items_monitored(version.id, &off, false, true).await?;
+                }
+            }
+            // Until the first refresh is over, what the artist was added with says it for these too.
+            if let Some(options) = detail.title.data.get("addOptions").filter(|o| o.is_object()) {
+                let (monitor, named) = added_with(&self.detail(title_id).await?, options);
+                for version in &detail.title.versions {
+                    self.monitor_albums(title_id, version.id, monitor, &named, Which::These(&ids)).await?;
                 }
             }
         }
