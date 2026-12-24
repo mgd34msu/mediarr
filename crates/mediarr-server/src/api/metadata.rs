@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::State;
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use mediarr_core::Core;
 use mediarr_core::commands::{Command, Priority, Trigger};
@@ -582,7 +582,21 @@ pub struct Picture(pub Vec<u8>);
     )
 )]
 pub async fn image(State(core): State<Core>, Query(query): Query<ImageQuery>) -> Result<Response, ApiError> {
-    let picture = gateway(&core)?.image(&query.url, query.height).await?;
+    let picture = match gateway(&core)?.image(&query.url, query.height).await {
+        Ok(picture) => picture,
+        Err(error) => {
+            let error = ApiError::from(error);
+            // A page asks for the same pictures over and over; one that does not exist will
+            // hardly do so within the hour.
+            let gone = error.status == StatusCode::NOT_FOUND;
+            let mut answer = error.into_response();
+            if gone {
+                let kept = HeaderValue::from_static("private, max-age=3600");
+                answer.headers_mut().insert(header::CACHE_CONTROL, kept);
+            }
+            return Ok(answer);
+        }
+    };
     Ok((
         [
             (header::CONTENT_TYPE, picture.content_type.to_string()),
