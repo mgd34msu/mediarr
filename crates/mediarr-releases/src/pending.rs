@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Duration, Utc};
 use mediarr_core::Core;
+use mediarr_core::scheduler::Task;
 use mediarr_db::Db;
 use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
@@ -24,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::decision::DecisionSettings;
+use crate::profiles::DelayProfile;
 use crate::service::Releases;
 use crate::store::pending_release as row;
 
@@ -314,6 +316,13 @@ impl PendingStore {
     }
 }
 
+/// What the times of waiting releases are worked out from, read once for all of them.
+struct Waits {
+    delays: HashMap<String, Vec<DelayProfile>>,
+    minimum_age: i32,
+    rss: Option<Task>,
+}
+
 /// The waiting releases as the queue sees them.
 #[derive(Debug)]
 pub struct PendingQueue {
@@ -329,38 +338,50 @@ impl PendingQueue {
             .ok_or_else(|| mediarr_downloads::Error::Unsupported("no download clients are set up".into()))
     }
 
+    async fn waits(&self, pending: &[Pending]) -> Waits {
+        let mut delays = HashMap::new();
+        for media_type in pending.iter().map(|p| &p.media_type).collect::<BTreeSet<_>>() {
+            let profiles = self.releases.delay_profiles(media_type).await.unwrap_or_default();
+            delays.insert(media_type.clone(), profiles);
+        }
+        Waits {
+            delays,
+            minimum_age: self.core.settings().get::<DecisionSettings>().minimum_age,
+            rss: self.core.scheduler().get(crate::search::RSS_SYNC).await.ok(),
+        }
+    }
+
     /// When the release will be grabbed, if nothing better comes: once its delay is over, at
     /// the RSS sync after (upstream's estimated completion time of a pending release).
-    async fn grabbed_at(&self, pending: &Pending, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    fn grabbed_at(pending: &Pending, waits: &Waits, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
         let published = pending.published_at?;
         let resource = pending.resource.as_ref()?;
         let tags = pending.grab.as_ref().map(|g| g.target.tags.clone()).unwrap_or_default();
-        let delay = self
-            .releases
-            .delay_profiles(&pending.media_type)
-            .await
-            .ok()
-            .and_then(|profiles| {
-                profiles
-                    .into_iter()
-                    .filter(|d| d.tags.is_empty() || d.tags.iter().any(|t| tags.contains(t)))
-                    .min_by_key(|d| d.order)
-            })
+        let delay = waits
+            .delays
+            .get(&pending.media_type)
+            .into_iter()
+            .flatten()
+            .filter(|d| d.tags.is_empty() || d.tags.iter().any(|t| tags.contains(t)))
+            .min_by_key(|d| d.order)
             .map(|d| d.delay(resource.protocol))
             .unwrap_or(0);
-        let minimum_age = self.core.settings().get::<DecisionSettings>().minimum_age;
-        let mut eta = published + Duration::minutes(i64::from(delay.max(minimum_age)));
-        let rss = self.core.scheduler().get(crate::search::RSS_SYNC).await.ok();
-        match rss.as_ref().and_then(|t| t.next_execution) {
+        let mut eta = published + Duration::minutes(i64::from(delay.max(waits.minimum_age)));
+        match waits.rss.as_ref().and_then(|t| t.next_execution) {
             Some(next) if eta < next => eta = next,
-            _ => eta += Duration::seconds(rss.map(|t| t.interval_secs).unwrap_or(0)),
+            _ => eta += Duration::seconds(waits.rss.as_ref().map(|t| t.interval_secs).unwrap_or(0)),
         }
         Some(eta.max(now))
     }
 
-    async fn item(&self, pending: &Pending, names: &HashMap<i64, String>, now: DateTime<Utc>) -> QueueItem {
+    fn item(
+        pending: &Pending,
+        names: &HashMap<i64, String>,
+        waits: &Waits,
+        now: DateTime<Utc>,
+    ) -> QueueItem {
         let release = pending.grab.as_ref().map(|g| &g.release);
-        let eta = self.grabbed_at(pending, now).await;
+        let eta = Self::grabbed_at(pending, waits, now);
         let size = release.and_then(|r| r.size).unwrap_or(0);
         let mut messages = Vec::new();
         if pending.reason == PendingReason::DownloadClientUnavailable {
@@ -479,11 +500,8 @@ impl mediarr_downloads::service::PendingQueue for PendingQueue {
         let ids: Vec<i64> = shown.iter().map(|p| p.title_id).collect();
         let names = mediarr_downloads::blocklist::title_names(self.core.db(), &ids).await?;
         let now = mediarr_db::now();
-        let mut items = Vec::with_capacity(shown.len());
-        for pending in &shown {
-            items.push(self.item(pending, &names, now).await);
-        }
-        Ok(items)
+        let waits = self.waits(&shown).await;
+        Ok(shown.iter().map(|pending| Self::item(pending, &names, &waits, now)).collect())
     }
 
     async fn remove(&self, queue_id: i64, blocklist: bool) -> mediarr_downloads::Result<bool> {
