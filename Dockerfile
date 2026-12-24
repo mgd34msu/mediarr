@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1.7
 #
 # Mediarr container image: one binary with the web interface inside it, ffmpeg/ffprobe for
-# media information and subtitles, chromaprint's fpcalc for audio fingerprints, and tzdata.
+# media information and subtitles, chromaprint's fpcalc for audio fingerprints, GnuPG for
+# request mail protected with PGP, and tzdata.
 #
 # Build for this machine:
 #   docker build -t mediarr .
@@ -77,6 +78,8 @@ RUN set -eux; \
       ca-certificates \
       curl \
       ffmpeg \
+      gpg \
+      gpg-agent \
       libchromaprint-tools \
       tini \
       util-linux \

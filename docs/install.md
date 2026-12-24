@@ -8,11 +8,12 @@ It needs nothing else to run; a few external programs add features when they are
 | `ffprobe` (part of FFmpeg) | Reading codecs, resolution, audio and subtitle tracks of media files | Media information is missing; embedded subtitles are not seen |
 | `ffmpeg` | Subtitle work on media files (extraction, synchronisation) | Those subtitle features are unavailable |
 | `fpcalc` (Chromaprint) | Identifying music files by their audio fingerprint | Music is matched by tags and names only |
+| `gpg` with `gpg-agent` (GnuPG) | Encrypting request email to a user's PGP key, and signing it | No mail goes to a user who entered a PGP key, and none from a mail connection with a signing key |
 
-The container image includes all three. Elsewhere, install them from your system's packages;
-Mediarr finds them on the `PATH`, or at the paths set in its settings (the `ffprobe` path in
-the media management settings, the `fpcalc` path in the music settings, `ffmpeg` in the
-subtitle settings).
+The container image includes all of them. Elsewhere, install them from your system's packages;
+Mediarr finds them on the `PATH`, and the first three also at the paths set in its settings (the
+`ffprobe` path in the media management settings, the `fpcalc` path in the music settings,
+`ffmpeg` in the subtitle settings).
 
 Mediarr sends nothing about you or your installation anywhere: no telemetry, no usage
 statistics, no crash reports, no update checks, no announcements fetched from a server. It
@@ -119,8 +120,8 @@ docker exec -it mediarr mediarr --version
 ### Building the image
 
 The `Dockerfile` at the top of the source builds the web interface with bun, compiles Mediarr
-with cargo, and puts it into a small Debian image with FFmpeg, Chromaprint's `fpcalc` and
-tzdata.
+with cargo, and puts it into a small Debian image with FFmpeg, Chromaprint's `fpcalc`, GnuPG
+and tzdata.
 
 ```sh
 docker build -t mediarr:latest .
@@ -197,6 +198,7 @@ sudo install -m 0644 systemd/mediarr.service /etc/systemd/system/mediarr.service
 
 Install FFmpeg and Chromaprint from your distribution (`apt install ffmpeg
 libchromaprint-tools`, `dnf install ffmpeg chromaprint-tools`, `pacman -S ffmpeg chromaprint`).
+For PGP-protected request mail also GnuPG (`gnupg`, on Fedora `gnupg2`), which most systems have.
 
 ### Media folders
 
