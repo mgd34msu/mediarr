@@ -37,6 +37,9 @@ fn language_encodings(bytes: &[u8], language: Option<&Language>) -> &'static [&'
         "bul" | "mkd" | "mac" | "rus" | "ukr" | "bel" => &["windows-1251", "iso-8859-5"],
         "vie" => &["windows-1258"],
         "lit" | "lav" | "est" => &["windows-1257", "iso-8859-13", "iso-8859-4"],
+        // windows-1252 has a letter for nearly every byte, so that text in any other alphabet
+        // would pass for it: without a language the detector decides.
+        "" => &[],
         _ => &["windows-1252", "iso-8859-15"],
     }
 }
