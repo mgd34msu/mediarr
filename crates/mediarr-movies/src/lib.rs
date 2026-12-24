@@ -212,7 +212,7 @@ impl Extension for MoviesExtension {
         let movies = Arc::new(service::MovieService::new(core.clone()));
         core.library().set_adder(MEDIA_TYPE, movies.clone());
         if let Some(pipeline) = core.service::<mediarr_import::Pipeline>() {
-            pipeline.register(MEDIA_TYPE, Arc::new(import::MovieImport));
+            pipeline.register(MEDIA_TYPE, Arc::new(import::MovieImport::new(core.clone())));
         }
         for command in commands::all(core, &movies) {
             core.commands().register(command)?;

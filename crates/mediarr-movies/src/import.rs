@@ -1,7 +1,9 @@
 //! The movie's part of the import pipeline: a movie is one file, named from the movie.
 
 use chrono::{DateTime, NaiveDate, Utc};
+use mediarr_core::Core;
 use mediarr_core::media::library::{Title, TitleDetail};
+use mediarr_core::media_settings::{FileDate, MediaManagementSettings};
 use mediarr_import::MediaImport;
 use mediarr_releases::ReleaseKind;
 use mediarr_releases::naming::{NamingFile, NamingSubject, NamingTitle};
@@ -11,8 +13,16 @@ use serde_json::Value;
 
 use crate::data;
 
-#[derive(Debug, Default, Clone, Copy)]
-pub struct MovieImport;
+#[derive(Debug, Clone)]
+pub struct MovieImport {
+    core: Core,
+}
+
+impl MovieImport {
+    pub fn new(core: Core) -> Self {
+        Self { core }
+    }
+}
 
 fn date(data: &Value, key: &str) -> Option<DateTime<Utc>> {
     let raw = data.get(key)?.as_str()?;
@@ -91,13 +101,13 @@ impl MediaImport for MovieImport {
         detail.title.data.get("runtime").and_then(Value::as_i64).filter(|r| *r > 0)
     }
 
-    /// Upstream's file date for movies: the digital or disc release, else the cinema release.
+    /// Upstream's `ChangeFileDate`: the day in cinemas, or that of the disc release and else
+    /// the digital one, as the setting says.
     fn release_date(&self, detail: &TitleDetail, _items: &[i64]) -> Option<DateTime<Utc>> {
         let data = &detail.title.data;
-        [date(data, "digitalRelease"), date(data, "physicalRelease")]
-            .into_iter()
-            .flatten()
-            .min()
-            .or_else(|| date(data, "inCinemas"))
+        match self.core.settings().get::<MediaManagementSettings>().file_date {
+            FileDate::LocalAirDate => date(data, "inCinemas"),
+            _ => date(data, "physicalRelease").or_else(|| date(data, "digitalRelease")),
+        }
     }
 }
