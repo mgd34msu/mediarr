@@ -2,9 +2,10 @@
 //! archive, each subtitle file of which is offered on its own), and Bayflix and Vladoon Mooo
 //! (JSON searches).
 
-use std::time::Duration;
+use std::collections::VecDeque;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
-use base64::Engine;
 use serde_json::{Value, json};
 
 use super::util::{all, asked, attr, doc_all, first, jarr, jint, jstr, parse_html, re, text};
@@ -15,6 +16,46 @@ use crate::language::SubLang;
 use crate::video::{Video, sanitize};
 
 const ARCHIVE_CACHE: Duration = Duration::from_secs(24 * 3600);
+/// The most memory the kept archives take together.
+const ARCHIVE_CACHE_BYTES: usize = 32 * 1024 * 1024;
+
+/// The archives downloaded while searching, for the download that follows. A search of a whole
+/// library fetches thousands of them, so the oldest make way for new ones.
+#[derive(Debug, Default)]
+struct Archives {
+    /// Oldest first.
+    kept: VecDeque<(String, Instant, Arc<[u8]>)>,
+    size: usize,
+}
+
+impl Archives {
+    fn get(&self, link: &str) -> Option<Arc<[u8]>> {
+        let (_, at, bytes) = self.kept.iter().find(|(kept, _, _)| kept == link)?;
+        (at.elapsed() < ARCHIVE_CACHE).then(|| bytes.clone())
+    }
+
+    fn keep(&mut self, link: &str, bytes: &[u8]) {
+        let size = &mut self.size;
+        self.kept.retain(|(kept, at, old)| {
+            let stays = kept != link && at.elapsed() < ARCHIVE_CACHE;
+            if !stays {
+                *size -= old.len();
+            }
+            stays
+        });
+        if bytes.len() > ARCHIVE_CACHE_BYTES {
+            return;
+        }
+        while self.size + bytes.len() > ARCHIVE_CACHE_BYTES {
+            let Some((_, _, old)) = self.kept.pop_front() else { break };
+            self.size -= old.len();
+        }
+        self.size += bytes.len();
+        self.kept.push_back((link.to_string(), Instant::now(), bytes.into()));
+    }
+}
+
+static ARCHIVES: LazyLock<Mutex<Archives>> = LazyLock::new(Mutex::default);
 
 /// A page as text: UTF-8, else Windows-1251 as the Bulgarian sites write.
 fn decode(bytes: &[u8]) -> String {
@@ -51,6 +92,13 @@ fn fix_naming(title: &str, episode: bool) -> String {
         .unwrap_or_else(|| title.to_string())
 }
 
+/// A title as Subs.sab.bz and Subsunacs are asked for it: cleaned up, but with its
+/// apostrophes, which their titles have.
+fn search_title(title: &str) -> String {
+    // A character that cleaning leaves alone holds the apostrophe's place.
+    sanitize(&title.replace(['\'', '’'], "\u{1}")).replace('\u{1}', "'")
+}
+
 fn ascii(text: &str) -> String {
     use unicode_normalization::UnicodeNormalization;
     text.nfkd().filter(|c| c.is_ascii()).collect::<String>().trim().to_string()
@@ -82,17 +130,14 @@ async fn archive_bytes(
     link: &str,
     fetch: impl std::future::Future<Output = PResult<Vec<u8>>>,
 ) -> PResult<Vec<u8>> {
-    let key = format!("archive:{link}");
-    if let Some(b) = cx
-        .recall_fresh(&key, ARCHIVE_CACHE)
-        .await
-        .and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).ok())
-    {
-        return Ok(b);
+    let key = format!("{}:{link}", cx.key);
+    let kept = ARCHIVES.lock().unwrap_or_else(|e| e.into_inner()).get(&key);
+    if let Some(bytes) = kept {
+        return Ok(bytes.to_vec());
     }
     let bytes = fetch.await?;
     if archive::kind(&bytes).is_some() {
-        cx.remember_fresh(&key, base64::engine::general_purpose::STANDARD.encode(&bytes)).await;
+        ARCHIVES.lock().unwrap_or_else(|e| e.into_inner()).keep(&key, &bytes);
     }
     Ok(bytes)
 }
@@ -171,7 +216,7 @@ fn finds(
 
 fn member_named(cx: &Cx, bytes: &[u8], name: &str) -> PResult<Vec<u8>> {
     archive::members(bytes)
-        .map_err(|e| cx.parse_error(e))?
+        .map_err(|e| cx.err(ProviderErrorKind::SubtitleUnavailable, e))?
         .into_iter()
         .find(|m| m.name == name)
         .map(|m| super::util::fix_line_ending(m.data))
@@ -251,7 +296,7 @@ impl Provider for SubsSabBz {
     }
 
     async fn search(&self, cx: &Cx, video: &Video, languages: &[SubLang]) -> PResult<Vec<Found>> {
-        let mut title = ascii(&sanitize(&fix_naming(&video.title, video.is_episode())));
+        let mut title = ascii(&search_title(&fix_naming(&video.title, video.is_episode())));
         if title.is_empty() {
             title =
                 video.alternative_titles.iter().map(|t| ascii(t)).find(|t| !t.is_empty()).unwrap_or_default();
@@ -337,7 +382,7 @@ impl Provider for SubsUnacs {
         let mut out = Vec::new();
         for code in ["bg", "en"] {
             let Some(lang) = asked(languages, code) else { continue };
-            let title = sanitize(&fix_naming(&video.title, video.is_episode()));
+            let title = search_title(&fix_naming(&video.title, video.is_episode()));
             let m = if video.is_episode() {
                 format!("{title} {:02} {:02}", video.season.unwrap_or(0), video.episode.unwrap_or(0))
             } else {
@@ -654,7 +699,7 @@ impl Provider for Bayflix {
         })
         .await?;
         if archive::kind(&bytes).is_none() {
-            return Err(cx.parse_error("the download is not an archive"));
+            return Err(cx.err(ProviderErrorKind::SubtitleUnavailable, "the download is not an archive"));
         }
         Ok(bytes)
     }
@@ -767,7 +812,7 @@ impl Provider for VladoonMooo {
         })
         .await?;
         if archive::kind(&bytes).is_none() {
-            return Err(cx.parse_error("the download is not an archive"));
+            return Err(cx.err(ProviderErrorKind::SubtitleUnavailable, "the download is not an archive"));
         }
         Ok(bytes)
     }

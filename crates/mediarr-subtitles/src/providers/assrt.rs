@@ -9,6 +9,7 @@ use unicode_normalization::UnicodeNormalization;
 use super::util::{asked, jarr, jint, jstr, re, release_matches};
 use super::{BOTH, Cx, Found, PResult, Provider, ProviderInfo, SubtitleProviderField as F};
 use crate::archive;
+use crate::error::ProviderErrorKind;
 use crate::language::SubLang;
 use crate::video::{Guess, Video};
 use mediarr_releases::ReleaseKind;
@@ -234,7 +235,7 @@ impl Provider for Assrt {
             .describe("Chinese Subtitles Provider")
             .languages(&["zh", "zt", "en"])
             .kinds(BOTH)
-            .fields(vec![F::text("token", "Token")])
+            .fields(vec![F::password("token", "Token")])
             .required(&["token"])
     }
 
@@ -272,7 +273,10 @@ impl Provider for Assrt {
                 subs = self.search_subs(cx, title).await?;
                 if !subs.is_empty() {
                     title_only = true;
-                    cx.remember_fresh(&show_key, "1").await;
+                    // Stored only when the episode was asked for and missed, so that it ages.
+                    if !known_pack {
+                        cx.remember_fresh(&show_key, "1").await;
+                    }
                     break;
                 }
             }
@@ -378,7 +382,8 @@ impl Provider for Assrt {
         cx.pace(gap).await;
         let bytes = cx.bytes_of(cx.get(&archive_url)?.timeout(Duration::from_secs(30))).await?;
         let wanted = jstr(&file, "f");
-        let members = archive::members(&bytes).map_err(|e| cx.parse_error(e))?;
+        let members = archive::chinese_members(&bytes)
+            .map_err(|e| cx.err(ProviderErrorKind::SubtitleUnavailable, e))?;
         members
             .into_iter()
             .find(|m| m.name.replace('\\', "/").rsplit('/').next() == Some(wanted.as_str()))

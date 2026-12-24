@@ -28,6 +28,12 @@ fn hosszupuska_naming(title: &str) -> String {
     }
 }
 
+fn on_hosszupuska(link: &str) -> bool {
+    url::Url::parse(link).is_ok_and(|u| {
+        u.host_str().is_some_and(|h| h == "hosszupuskasub.com" || h.ends_with(".hosszupuskasub.com"))
+    })
+}
+
 #[async_trait::async_trait]
 impl Provider for Hosszupuska {
     fn info(&self) -> ProviderInfo {
@@ -112,13 +118,17 @@ impl Provider for Hosszupuska {
                     _ => continue,
                 };
                 let Some(lang) = asked(languages, code) else { continue };
-                let Some(href) = cells.get(6).and_then(|c| first(*c, "a")).and_then(|a| attr(a, "href"))
-                else {
-                    continue;
-                };
-                let link = super::util::absolute(HOSSZUPUSKA, &href);
+                // The cell links to the file twice, first by way of an advertising service.
+                let own_link = cells
+                    .get(6)
+                    .into_iter()
+                    .flat_map(|c| all(*c, "a"))
+                    .filter_map(|a| attr(a, "href"))
+                    .map(|href| super::util::absolute(HOSSZUPUSKA, &href))
+                    .find(|link| on_hosszupuska(link));
+                let Some(link) = own_link else { continue };
                 let id =
-                    href.split('=').nth(1).and_then(|s| s.split('.').next()).unwrap_or(&href).to_string();
+                    link.split('=').nth(1).and_then(|s| s.split('.').next()).unwrap_or(&link).to_string();
                 let version = version.unwrap_or_default();
                 let releases: Vec<String> = version.split(',').map(|s| s.trim().to_string()).collect();
                 let mut matches = vec!["season", "episode"];

@@ -16,6 +16,9 @@ pub struct Karagarga;
 
 const BASE: &str = "https://karagarga.in";
 const CACHE: Duration = Duration::from_secs(7 * 24 * 3600);
+/// How long a sign-in is relied on. A session the sites have ended does not always show in
+/// what they answer.
+const SIGN_IN: Duration = Duration::from_secs(3600);
 
 impl Karagarga {
     fn req(&self, cx: &Cx, method: mediarr_http::Method, url: &str) -> PResult<super::Req> {
@@ -23,7 +26,7 @@ impl Karagarga {
     }
 
     async fn login(&self, cx: &Cx) -> PResult<()> {
-        if cx.recall("signed_in").await.is_some() {
+        if cx.recall_fresh("signed_in", SIGN_IN).await.is_some() {
             return Ok(());
         }
         let (user, pass) = (cx.text("username"), cx.text("password"));
@@ -62,7 +65,7 @@ impl Karagarga {
         if page.contains("ips_password") && page.to_lowercase().contains("sign in") {
             return Err(cx.err(ProviderErrorKind::Authentication, "invalid forum username/password"));
         }
-        cx.remember("signed_in", "1").await;
+        cx.remember_fresh("signed_in", "1").await;
         Ok(())
     }
 

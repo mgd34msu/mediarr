@@ -255,7 +255,7 @@ impl Provider for AltyaziDb {
         let req = self.request(cx, &found.data_str("url"))?;
         match self.checked(cx, req, false).await? {
             Answer::Bytes(bytes) => Ok(bytes),
-            _ => Err(cx.err(ProviderErrorKind::Other, "the subtitle is no longer there")),
+            _ => Err(cx.err(ProviderErrorKind::SubtitleUnavailable, "the subtitle is no longer there")),
         }
     }
 

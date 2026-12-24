@@ -67,12 +67,6 @@ pub fn simple(text: &str) -> String {
     sanitize(text).replace(' ', "")
 }
 
-/// Whether a provider's title is one of the video's titles.
-pub fn same_title(video: &Video, title: &str) -> bool {
-    let wanted = simple(title);
-    !wanted.is_empty() && video.titles().iter().any(|t| simple(t) == wanted)
-}
-
 /// The kind of release name a video has.
 pub fn release_kind(video: &Video) -> ReleaseKind {
     if video.is_movie() { ReleaseKind::Movie } else { ReleaseKind::Episode }
@@ -100,69 +94,11 @@ pub fn release_matches(video: &Video, releases: &[String]) -> Matches {
     matches
 }
 
-/// Matches a provider gives by the ids it searched with.
-pub fn id_matches(video: &Video, imdb: bool, tvdb: bool) -> Vec<&'static str> {
-    let mut out = Vec::new();
-    if imdb {
-        out.push(if video.is_movie() { "imdb_id" } else { "series_imdb_id" });
-    }
-    if tvdb && video.is_episode() {
-        out.push("series_tvdb_id");
-    }
-    out
-}
-
-/// The season and episode numbers in a text like `S01E02`, `1x02`.
-pub fn season_episode(text: &str) -> Option<(i32, i32)> {
-    static RE: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r"(?i)s(\d{1,3})[ ._-]*e(\d{1,4})|\b(\d{1,2})x(\d{1,3})\b")
-            .unwrap_or_else(|e| panic!("{e}"))
-    });
-    let caps = RE.captures(text)?;
-    let season = caps.get(1).or(caps.get(3))?.as_str().parse().ok()?;
-    let episode = caps.get(2).or(caps.get(4))?.as_str().parse().ok()?;
-    Some((season, episode))
-}
-
 /// The first four-digit year in a text.
 pub fn year_in(text: &str) -> Option<i32> {
     static RE: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(r"\b(19\d{2}|20\d{2})\b").unwrap_or_else(|e| panic!("{e}")));
     RE.captures(text).and_then(|c| c.get(1)).and_then(|m| m.as_str().parse().ok())
-}
-
-/// Matches on the series, season and episode, when the provider's ones are the video's.
-pub fn episode_matches(
-    video: &Video,
-    series: Option<&str>,
-    season: Option<i32>,
-    episode: Option<i32>,
-) -> Vec<&'static str> {
-    let mut out = Vec::new();
-    if video.is_episode() {
-        if series.is_some_and(|s| same_title(video, s)) {
-            out.push("series");
-        }
-        if season.is_some() && season == video.season {
-            out.push("season");
-        }
-        if episode.is_some() && episode == video.episode {
-            out.push("episode");
-        }
-    }
-    out
-}
-
-/// Matches on the film's title and year.
-pub fn movie_matches(video: &Video, title: Option<&str>, year: Option<i32>) -> Vec<&'static str> {
-    let mut out = Vec::new();
-    if title.is_some_and(|t| same_title(video, t)) {
-        out.push(if video.is_movie() { "title" } else { "series" });
-    }
-    if year.is_some() && year == video.year {
-        out.push("year");
-    }
-    out
 }
 
 /// The IMDb id with its `tt`, zero-padded to seven digits.
@@ -207,39 +143,11 @@ pub fn number_in(text: &str) -> Option<i64> {
     digits.parse().ok()
 }
 
-/// Whether a release name or comment says the subtitle is for the hearing impaired.
-pub fn says_hi(text: &str) -> bool {
-    static RE: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r"(?i)\b(hi|sdh|cc|hearing[ ._-]?impaired|closed[ ._-]?captions?)\b")
-            .unwrap_or_else(|e| panic!("{e}"))
-    });
-    RE.is_match(text)
-}
-
-/// Whether a release name or comment says the subtitle is forced.
-pub fn says_forced(text: &str) -> bool {
-    static RE: LazyLock<regex::Regex> =
-        LazyLock::new(|| regex::Regex::new(r"(?i)\b(forced|foreign)\b").unwrap_or_else(|e| panic!("{e}")));
-    RE.is_match(text)
-}
-
-/// The query a name search uses: title, and the season and episode for an episode.
-pub fn name_query(video: &Video) -> String {
-    match (video.is_episode(), video.season, video.episode) {
-        (true, Some(s), Some(e)) => format!("{} S{s:02}E{e:02}", video.title),
-        _ => match video.year {
-            Some(y) => format!("{} {y}", video.title),
-            None => video.title.clone(),
-        },
-    }
-}
-
-/// The language asked for with this two-letter code; the plain one before its forced or
-/// hearing-impaired variants.
+/// The language to give a find on a site that does not say which of its subtitles are forced
+/// or for the hearing impaired: the plain one with this two-letter code. Nothing when only a
+/// forced or hearing-impaired variant is asked for, as such a site cannot answer that.
 pub fn asked(languages: &[SubLang], code2: &str) -> Option<SubLang> {
-    let mut found: Vec<&SubLang> = languages.iter().filter(|l| l.language.code2 == code2).collect();
-    found.sort_by_key(|l| (l.forced, l.hi));
-    found.first().map(|l| **l)
+    languages.iter().find(|l| l.language.code2 == code2 && !l.forced && !l.hi).copied()
 }
 
 /// The asked-for language matching this one, with the marks the provider gave it when they
@@ -250,8 +158,8 @@ pub fn asked_as(languages: &[SubLang], language: &Language, forced: bool, hi: bo
         .find(|l| l.language.code2 == language.code2 && l.forced == forced && l.hi == hi)
         .copied()
         .or_else(|| {
-            let plain = asked(languages, language.code2)?;
-            Some(SubLang::new(plain.language, forced, hi))
+            let other = languages.iter().find(|l| l.language.code2 == language.code2)?;
+            Some(SubLang::new(other.language, forced, hi))
         })
 }
 
@@ -293,9 +201,10 @@ pub fn episode_range(text: &str) -> Option<(i32, i32)> {
     Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
 }
 
-/// Line endings made `\n`, as subliminal's `fix_line_ending`.
+/// Line endings made `\n`, as subliminal's `fix_line_ending`. Text in UTF-16, known by its zero
+/// bytes, stays as it is: a 0x0D byte is also half of other characters there, such as 不.
 pub fn fix_line_ending(bytes: Vec<u8>) -> Vec<u8> {
-    if !bytes.contains(&b'\r') {
+    if !bytes.contains(&b'\r') || bytes.contains(&0) {
         return bytes;
     }
     let mut out = Vec::with_capacity(bytes.len());
@@ -336,10 +245,8 @@ pub fn is_xz(bytes: &[u8]) -> bool {
 
 /// The bytes of an xz stream, unpacked.
 pub fn unxz(bytes: &[u8]) -> Result<Vec<u8>, String> {
-    let mut out = Vec::new();
-    std::io::Read::read_to_end(&mut lzma_rust2::XzReader::new(bytes, true), &mut out)
-        .map_err(|e| format!("the xz stream could not be unpacked: {e}"))?;
-    Ok(out)
+    crate::archive::unpack_whole(lzma_rust2::XzReader::new(bytes, true))
+        .map_err(|e| format!("the xz stream could not be unpacked: {e}"))
 }
 
 /// The share of `candidate`'s words that are also in `reference`.

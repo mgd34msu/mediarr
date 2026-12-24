@@ -7,6 +7,7 @@
 
 pub mod encoding;
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 
 use regex::Regex;
@@ -131,22 +132,49 @@ pub struct SubDoc {
     pub fps: f64,
 }
 
+/// A digit in a time: subtitles in Arabic or Persian are also timed with their own digits.
+macro_rules! digit {
+    () => {
+        "[0-9\u{660}-\u{669}\u{6f0}-\u{6f9}\u{ff10}-\u{ff19}]"
+    };
+}
+
 static SRT_TIME: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(\d{1,3}):(\d{1,2}):(\d{1,2})[,.:](\d{1,3})\s*-->\s*(\d{1,3}):(\d{1,2}):(\d{1,2})[,.:](\d{1,3})",
-    )
-    .unwrap_or_else(|e| panic!("{e}"))
+    let time = concat!(
+        "(",
+        digit!(),
+        "{1,3}):(",
+        digit!(),
+        "{1,2}):(",
+        digit!(),
+        "{1,2})[,.:](",
+        digit!(),
+        "{1,3})"
+    );
+    Regex::new(&format!(r"{time}\s*-->\s*{time}")).unwrap_or_else(|e| panic!("{e}"))
 });
 static VTT_TIME: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?:(\d{1,3}):)?(\d{1,2}):(\d{1,2})[.,](\d{1,3})\s*-->\s*(?:(\d{1,3}):)?(\d{1,2}):(\d{1,2})[.,](\d{1,3})")
-        .unwrap_or_else(|e| panic!("{e}"))
+    let time = concat!(
+        "(?:(",
+        digit!(),
+        "{1,3}):)?(",
+        digit!(),
+        "{1,2}):(",
+        digit!(),
+        "{1,2})[.,](",
+        digit!(),
+        "{1,3})"
+    );
+    Regex::new(&format!(r"{time}\s*-->\s*{time}")).unwrap_or_else(|e| panic!("{e}"))
 });
 static MICRODVD_LINE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\{(\d+)\}\{(\d*)\}(.*)$").unwrap_or_else(|e| panic!("{e}")));
+    LazyLock::new(|| Regex::new(r"^\{([0-9]+)\}\{([0-9]*)\}(.*)$").unwrap_or_else(|e| panic!("{e}")));
 static MPL2_LINE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\[(\d+)\]\[(\d*)\](.*)$").unwrap_or_else(|e| panic!("{e}")));
-static TMP_LINE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^(\d{1,2}):(\d{2}):(\d{2})[:=](.*)$").unwrap_or_else(|e| panic!("{e}")));
+    LazyLock::new(|| Regex::new(r"^\[([0-9]+)\]\[([0-9]*)\](.*)$").unwrap_or_else(|e| panic!("{e}")));
+static TMP_LINE: LazyLock<Regex> = LazyLock::new(|| {
+    let time = concat!("^(", digit!(), "{1,2}):(", digit!(), "{2}):(", digit!(), "{2})[:=](.*)$");
+    Regex::new(time).unwrap_or_else(|e| panic!("{e}"))
+});
 static HTML_TAG: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)</?([a-z]+)(?:[^>]*)>").unwrap_or_else(|e| panic!("{e}")));
 static ASS_BLOCK: LazyLock<Regex> =
@@ -156,20 +184,70 @@ static FONT_COLOR: LazyLock<Regex> = LazyLock::new(|| {
         .unwrap_or_else(|e| panic!("{e}"))
 });
 
-/// Text without HTML-like tags and ASS override blocks.
+/// The switch into ASS drawing mode (`\p1`) and out of it (`\p0`).
+static DRAWING_TAG: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\\p([0-9]+)").unwrap_or_else(|e| panic!("{e}")));
+/// Where a subtitle stands on the screen.
+static POSITION_TAG: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\\(?:an?[0-9]{1,2}|pos\([^)]*\))").unwrap_or_else(|e| panic!("{e}")));
+
+/// `text` without the shapes an ASS event draws: what stands between a `\p1` block and the
+/// next `\p0` is a list of coordinates, not words.
+fn without_drawings(text: &str) -> Cow<'_, str> {
+    if !DRAWING_TAG.is_match(text) {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::new();
+    let (mut drawing, mut at) = (false, 0);
+    for block in ASS_BLOCK.find_iter(text) {
+        if !drawing {
+            out.push_str(&text[at..block.start()]);
+        }
+        out.push_str(block.as_str());
+        if let Some(mode) = DRAWING_TAG.captures_iter(block.as_str()).last() {
+            drawing = mode[1].bytes().any(|d| d != b'0');
+        }
+        at = block.end();
+    }
+    if !drawing {
+        out.push_str(&text[at..]);
+    }
+    Cow::Owned(out)
+}
+
+/// Text without HTML-like tags, ASS override blocks and drawings.
 pub fn strip_tags(text: &str) -> String {
-    let without_html = HTML_TAG.replace_all(text, "");
+    let text = without_drawings(text);
+    let without_html = HTML_TAG.replace_all(&text, "");
     ASS_BLOCK.replace_all(&without_html, "").replace("\\h", " ")
 }
 
-fn ms(h: &str, m: &str, s: &str, frac: &str) -> i64 {
-    let n = |t: &str| t.parse::<i64>().unwrap_or(0);
-    let frac_ms = match frac.len() {
-        1 => n(frac) * 100,
-        2 => n(frac) * 10,
-        _ => n(&frac[..3.min(frac.len())]),
+fn digit(c: char) -> Option<i64> {
+    let zero = match c {
+        '0'..='9' => '0',
+        '\u{660}'..='\u{669}' => '\u{660}',
+        '\u{6f0}'..='\u{6f9}' => '\u{6f0}',
+        '\u{ff10}'..='\u{ff19}' => '\u{ff10}',
+        _ => return None,
     };
-    ((n(h) * 60 + n(m)) * 60 + n(s)) * 1000 + frac_ms
+    Some(i64::from(u32::from(c) - u32::from(zero)))
+}
+
+/// A time in milliseconds from its fields; `None` when one of them is not a number.
+fn ms(h: &str, m: &str, s: &str, frac: &str) -> Option<i64> {
+    let n = |t: &str| {
+        // More digits than any time has would not fit the sum.
+        if t.is_empty() || t.chars().nth(6).is_some() {
+            return None;
+        }
+        t.chars().try_fold(0, |sum, c| Some(sum * 10 + digit(c)?))
+    };
+    // The fraction is read to the millisecond: `5` is half a second, `50` too.
+    let thousandths: String = frac.chars().chain("000".chars()).take(3).collect();
+    if frac.is_empty() {
+        return None;
+    }
+    Some(((n(h)? * 60 + n(m)?) * 60 + n(s)?) * 1000 + n(&thousandths)?)
 }
 
 /// SubRip and WebVTT markup to ASS override tags.
@@ -229,11 +307,37 @@ static ASS_TAG_SPLIT: LazyLock<Regex> = LazyLock::new(|| {
         .unwrap_or_else(|e| panic!("{e}"))
 });
 
-/// ASS override tags to SubRip markup: italic, bold, underline, strike-out and colour.
-fn ass_to_html(text: &str) -> String {
+/// How a document's text goes into SubRip or WebVTT, and what of the override blocks goes with
+/// it besides italic, bold, underline, strike-out and colour.
+#[derive(Debug, Clone, Copy)]
+struct Kept {
+    /// Text in braces that is no tag: words in a SubRip or WebVTT file, a comment in ASS.
+    braces: bool,
+    /// `\h` is the hard space of ASS; in the other formats it is text, such as `C:\home`.
+    hard_spaces: bool,
+    /// The placement tags, which SubRip players read.
+    placement: Placement,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Placement {
+    None,
+    /// The alignment only: ASS coordinates mean nothing outside their script.
+    Alignment,
+    All,
+}
+
+/// ASS override tags to SubRip markup. Tags left open are closed, and lines without anything
+/// are left out, as an empty line ends a cue.
+fn ass_to_html(text: &str, kept: Kept) -> String {
+    let text = without_drawings(text);
+    // An alignment beside `\pos` or `\move` says which corner of the text stands there, not
+    // where on the screen the text goes.
+    let alignment_places = !(text.contains("\\pos(") || text.contains("\\move("));
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
+    let mut rest = &*text;
     let mut color_open = false;
+    let mut open_tags: Vec<String> = Vec::new();
     while let Some(start) = rest.find('{') {
         out.push_str(&rest[..start]);
         let Some(end) = rest[start..].find('}') else {
@@ -242,10 +346,38 @@ fn ass_to_html(text: &str) -> String {
             break;
         };
         let block = &rest[start + 1..start + end];
+        rest = &rest[start + end + 1..];
+        if kept.braces && !block.contains('\\') {
+            let _ = write!(out, "{{{block}}}");
+            continue;
+        }
+        let placed: String = POSITION_TAG
+            .find_iter(block)
+            .map(|m| m.as_str())
+            .filter(|tag| match kept.placement {
+                Placement::None => false,
+                Placement::Alignment => alignment_places && tag.starts_with("\\an"),
+                Placement::All => true,
+            })
+            .collect();
+        if !placed.is_empty() {
+            let _ = write!(out, "{{{placed}}}");
+        }
         for c in ASS_TAG_SPLIT.captures_iter(block) {
             if let (Some(tag), Some(on)) = (c.get(1), c.get(2)) {
-                let open = on.as_str() == "1";
-                let _ = write!(out, "<{}{}>", if open { "" } else { "/" }, tag.as_str());
+                let tag = tag.as_str();
+                let open = open_tags.iter().position(|t| t == tag);
+                match (on.as_str() == "1", open) {
+                    (true, None) => {
+                        open_tags.push(tag.to_string());
+                        let _ = write!(out, "<{tag}>");
+                    }
+                    (false, Some(i)) => {
+                        open_tags.remove(i);
+                        let _ = write!(out, "</{tag}>");
+                    }
+                    _ => {}
+                }
             } else if let Some(bgr) = c.get(3).or_else(|| c.get(4)) {
                 let bgr = bgr.as_str();
                 if color_open {
@@ -258,13 +390,28 @@ fn ass_to_html(text: &str) -> String {
                 color_open = false;
             }
         }
-        rest = &rest[start + end + 1..];
     }
     out.push_str(rest);
+    for tag in open_tags.iter().rev() {
+        let _ = write!(out, "</{tag}>");
+    }
     if color_open {
         out.push_str("</font>");
     }
-    out
+    if kept.hard_spaces {
+        out = out.replace("\\h", " ");
+    }
+    let lines: Vec<&str> = out.split('\n').filter(|line| !line.trim().is_empty()).collect();
+    lines.join("\n").trim_end().to_string()
+}
+
+/// Whether a written cue has anything to read: markup alone shows nothing.
+fn has_words(cue: &str) -> bool {
+    let without_html = HTML_TAG.replace_all(cue, "");
+    let without_tags = ASS_BLOCK.replace_all(&without_html, |c: &regex::Captures<'_>| {
+        if c[0].contains('\\') { String::new() } else { c[0].to_string() }
+    });
+    !without_tags.trim().is_empty()
 }
 
 impl SubDoc {
@@ -302,37 +449,37 @@ impl SubDoc {
     fn parse_srt(&mut self, text: &str) {
         let mut current: Option<Event> = None;
         let mut lines: Vec<&str> = Vec::new();
-        let flush = |current: &mut Option<Event>, lines: &mut Vec<&str>, events: &mut Vec<Event>| {
-            if let Some(mut event) = current.take() {
-                while lines.last().is_some_and(|l| l.trim().is_empty()) {
-                    lines.pop();
+        // `followed`: a timing line comes next, not the end of the file.
+        let flush =
+            |current: &mut Option<Event>, lines: &mut Vec<&str>, events: &mut Vec<Event>, followed: bool| {
+                if let Some(mut event) = current.take() {
+                    while lines.last().is_some_and(|l| l.trim().is_empty()) {
+                        lines.pop();
+                    }
+                    // A number alone just before the next timing line belongs to that cue.
+                    if followed && lines.last().is_some_and(|l| l.trim().chars().all(|c| digit(c).is_some()))
+                    {
+                        lines.pop();
+                    }
+                    while lines.last().is_some_and(|l| l.trim().is_empty()) {
+                        lines.pop();
+                    }
+                    event.text = html_to_ass(&lines.join("\n"));
+                    events.push(event);
                 }
-                // A number alone just before the next timing line belongs to that cue.
-                if lines.last().is_some_and(|l| l.trim().chars().all(|c| c.is_ascii_digit())) {
-                    lines.pop();
-                }
-                while lines.last().is_some_and(|l| l.trim().is_empty()) {
-                    lines.pop();
-                }
-                event.text = html_to_ass(&lines.join("\n"));
-                events.push(event);
-            }
-            lines.clear();
-        };
+                lines.clear();
+            };
         for line in text.lines() {
             if let Some(c) = SRT_TIME.captures(line) {
-                flush(&mut current, &mut lines, &mut self.events);
-                current = Some(Event {
-                    start: ms(&c[1], &c[2], &c[3], &c[4]),
-                    end: ms(&c[5], &c[6], &c[7], &c[8]),
-                    style: "Default".into(),
-                    ..Event::default()
-                });
+                flush(&mut current, &mut lines, &mut self.events, true);
+                current = ms(&c[1], &c[2], &c[3], &c[4])
+                    .zip(ms(&c[5], &c[6], &c[7], &c[8]))
+                    .map(|(start, end)| Event { start, end, style: "Default".into(), ..Event::default() });
             } else if current.is_some() {
                 lines.push(line);
             }
         }
-        flush(&mut current, &mut lines, &mut self.events);
+        flush(&mut current, &mut lines, &mut self.events, false);
     }
 
     fn parse_vtt(&mut self, text: &str) {
@@ -344,7 +491,7 @@ impl SubDoc {
                 if timing.is_none() {
                     if let Some(c) = VTT_TIME.captures(line) {
                         let g = |i: usize| c.get(i).map(|m| m.as_str()).unwrap_or("0");
-                        timing = Some((ms(g(1), g(2), g(3), g(4)), ms(g(5), g(6), g(7), g(8))));
+                        timing = ms(g(1), g(2), g(3), g(4)).zip(ms(g(5), g(6), g(7), g(8)));
                     }
                     continue;
                 }
@@ -429,13 +576,15 @@ impl SubDoc {
                     };
                     let time = |t: &str| {
                         let parts: Vec<&str> = t.split([':', '.']).collect();
-                        if parts.len() == 4 { ms(parts[0], parts[1], parts[2], parts[3]) } else { 0 }
+                        if parts.len() == 4 { ms(parts[0], parts[1], parts[2], parts[3]) } else { None }
                     };
+                    // A line whose times cannot be read shows at no known moment.
+                    let Some((start, end)) = time(get("start")).zip(time(get("end"))) else { continue };
                     let text_index = format.iter().position(|f| f == "text").unwrap_or(format.len() - 1);
                     let raw_text = fields.get(text_index).copied().unwrap_or("");
                     self.events.push(Event {
-                        start: time(get("start")),
-                        end: time(get("end")),
+                        start,
+                        end,
                         text: raw_text.replace("\\N", "\n").replace("\\n", "\n"),
                         style: get("style").to_string(),
                         name: get("name").to_string(),
@@ -468,7 +617,10 @@ impl SubDoc {
             && c.get(2).map(|m| m.as_str()) == Some("1")
             && let Ok(fps) = c[3].trim().parse::<f64>()
         {
-            self.fps = fps;
+            // A rate no video has would put every line at no time a player can show.
+            if fps.is_finite() && fps > 1.0 {
+                self.fps = fps;
+            }
             lines.next();
         }
         for line in lines {
@@ -492,7 +644,7 @@ impl SubDoc {
         for line in text.lines() {
             if let Some(c) = MPL2_LINE.captures(line.trim()) {
                 let start: i64 = c[1].parse().unwrap_or(0);
-                let end: i64 = c[2].parse().unwrap_or(start + 30);
+                let end: i64 = c[2].parse().unwrap_or(start.saturating_add(30));
                 let body: Vec<String> = c[3]
                     .split('|')
                     .map(|l| match l.strip_prefix('/') {
@@ -501,8 +653,8 @@ impl SubDoc {
                     })
                     .collect();
                 self.events.push(Event {
-                    start: start * 100,
-                    end: end * 100,
+                    start: start.saturating_mul(100),
+                    end: end.saturating_mul(100),
                     text: body.join("\n"),
                     style: "Default".into(),
                     ..Event::default()
@@ -514,8 +666,10 @@ impl SubDoc {
     fn parse_tmp(&mut self, text: &str) {
         let mut parsed: Vec<(i64, String)> = Vec::new();
         for line in text.lines() {
-            if let Some(c) = TMP_LINE.captures(line.trim()) {
-                parsed.push((ms(&c[1], &c[2], &c[3], "0"), c[4].replace('|', "\n")));
+            if let Some(c) = TMP_LINE.captures(line.trim())
+                && let Some(start) = ms(&c[1], &c[2], &c[3], "0")
+            {
+                parsed.push((start, c[4].replace('|', "\n")));
             }
         }
         for (i, (start, body)) in parsed.iter().enumerate() {
@@ -557,16 +711,40 @@ impl SubDoc {
         self.events.iter().filter(|e| !e.comment && !e.is_empty())
     }
 
+    /// The events a SubRip or WebVTT file shows, each with its text as written there, in the
+    /// order they start.
+    fn cues(&self, vtt: bool) -> Vec<(&Event, String)> {
+        let ass = matches!(self.format, SubFormat::Ass | SubFormat::Ssa);
+        let kept = Kept {
+            braces: matches!(self.format, SubFormat::Srt | SubFormat::Vtt),
+            hard_spaces: ass,
+            placement: match self.format {
+                _ if vtt => Placement::None,
+                _ if ass => Placement::Alignment,
+                SubFormat::Srt => Placement::All,
+                _ => Placement::None,
+            },
+        };
+        let mut cues: Vec<(&Event, String)> = self
+            .events
+            .iter()
+            .filter(|e| !e.comment)
+            .map(|e| (e, ass_to_html(&e.text, kept)))
+            .filter(|(_, text)| has_words(text))
+            .collect();
+        cues.sort_by_key(|(e, _)| e.start);
+        cues
+    }
+
     fn write_srt(&self) -> String {
         let mut out = String::new();
-        for (i, event) in self.shown().enumerate() {
+        for (i, (event, text)) in self.cues(false).into_iter().enumerate() {
             let _ = write!(
                 out,
-                "{}\n{} --> {}\n{}\n\n",
+                "{}\n{} --> {}\n{text}\n\n",
                 i + 1,
                 srt_time(event.start, ','),
                 srt_time(event.end, ','),
-                ass_to_html(&event.text).trim_end()
             );
         }
         out
@@ -574,13 +752,13 @@ impl SubDoc {
 
     fn write_vtt(&self) -> String {
         let mut out = String::from("WEBVTT\n\n");
-        for event in self.shown() {
+        for (event, text) in self.cues(true) {
             let _ = write!(
                 out,
                 "{} --> {}\n{}\n\n",
                 srt_time(event.start, '.'),
                 srt_time(event.end, '.'),
-                ass_to_html(&event.text).replace("<font ", "<c ").replace("</font>", "</c>").trim_end()
+                text.replace("<font ", "<c ").replace("</font>", "</c>")
             );
         }
         out

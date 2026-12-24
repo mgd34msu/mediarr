@@ -177,7 +177,9 @@ impl Provider for GreekSubs {
                 _ => None,
             }
         };
-        let Some(form) = form else { return Err(cx.parse_error("the download form is missing")) };
+        let Some(form) = form else {
+            return Err(cx.err(ProviderErrorKind::SubtitleUnavailable, "the download form is missing"));
+        };
         let bytes = cx
             .bytes_of(
                 cx.post(&url)?.browser().header("Referer", &url).form(&form).timeout(Duration::from_secs(10)),
@@ -286,11 +288,16 @@ impl Provider for GreekSubtitles {
         if bytes.is_empty() {
             return Err(cx.err(ProviderErrorKind::Other, "the download is empty"));
         }
-        let member = archive::members(&bytes).map_err(|e| cx.parse_error(e))?.into_iter().find(|m| {
-            !m.name.rsplit('/').next().unwrap_or_default().starts_with('.')
-                && archive::is_subtitle_name(&m.name)
-        });
-        let Some(member) = member else { return Err(cx.parse_error("the archive holds no subtitle")) };
+        let member = archive::members(&bytes)
+            .map_err(|e| cx.err(ProviderErrorKind::SubtitleUnavailable, e))?
+            .into_iter()
+            .find(|m| {
+                !m.name.rsplit('/').next().unwrap_or_default().starts_with('.')
+                    && archive::is_subtitle_name(&m.name)
+            });
+        let Some(member) = member else {
+            return Err(cx.err(ProviderErrorKind::SubtitleUnavailable, "the archive holds no subtitle"));
+        };
         let data = match std::str::from_utf8(&member.data) {
             Ok(_) => member.data,
             Err(_) => encoding_rs::WINDOWS_1253.decode(&member.data).0.into_owned().into_bytes(),
@@ -323,6 +330,22 @@ fn attr_of(node: roxmltree::Node<'_, '_>, name: &str) -> String {
 
 fn node_text(node: roxmltree::Node<'_, '_>) -> String {
     node.descendants().filter(|n| n.is_text()).filter_map(|n| n.text()).collect::<String>().trim().to_string()
+}
+
+/// XML that is not well formed only for an ampersand written as itself, made readable. A
+/// document that reads as it is stays untouched.
+fn with_ampersands_escaped(text: String) -> String {
+    if roxmltree::Document::parse(&text).is_ok() {
+        return text;
+    }
+    re(r"&(amp;|lt;|gt;|quot;|apos;|#[0-9]+;|#x[0-9A-Fa-f]+;)?")
+        .replace_all(
+            &text,
+            |c: &regex::Captures| {
+                if c.get(1).is_some() { c[0].to_string() } else { "&amp;".to_string() }
+            },
+        )
+        .into_owned()
 }
 
 impl XSubs {
@@ -359,18 +382,20 @@ impl XSubs {
     }
 
     async fn xml(&self, cx: &Cx, path: &str) -> PResult<String> {
-        cx.text_of(
-            cx.get(&format!("{XSUBS}{path}"))?
-                .header("User-Agent", "Subliminal/2.1")
-                .timeout(Duration::from_secs(10)),
-        )
-        .await
+        let text = cx
+            .text_of(
+                cx.get(&format!("{XSUBS}{path}"))?
+                    .header("User-Agent", "Subliminal/2.1")
+                    .timeout(Duration::from_secs(10)),
+            )
+            .await?;
+        Ok(with_ampersands_escaped(text))
     }
 
     async fn show_ids(&self, cx: &Cx) -> PResult<Vec<(String, i64)>> {
-        let text = match cx.recall_fresh("shows", SHOWS_CACHE).await {
-            Some(t) => t,
-            None => self.xml(cx, "/series/all.xml").await?,
+        let (text, downloaded) = match cx.recall_fresh("shows", SHOWS_CACHE).await {
+            Some(t) => (t, false),
+            None => (self.xml(cx, "/series/all.xml").await?, true),
         };
         let doc = roxmltree::Document::parse(&text).map_err(|e| cx.parse_error(e))?;
         let mut ids = Vec::new();
@@ -385,7 +410,8 @@ impl XSubs {
                 }
             }
         }
-        if !ids.is_empty() {
+        // Only a list just downloaded is stored, so that its age counts from the download.
+        if downloaded && !ids.is_empty() {
             cx.remember_fresh("shows", text).await;
         }
         Ok(ids)
@@ -485,7 +511,9 @@ impl Provider for XSubs {
                 if video.episode_title.as_deref().is_some_and(|t| sanitize(t) == sanitize(&title)) {
                     matches.push("title");
                 }
-                if video.year.is_none() {
+                // The show was looked up with the video's year; a video without one matches a
+                // series that release names carry no year for.
+                if video.year.is_some() || video.original_series {
                     matches.push("year");
                 }
                 if let Some(group) = &video.release_group

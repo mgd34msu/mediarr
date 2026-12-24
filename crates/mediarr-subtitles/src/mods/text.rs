@@ -6,7 +6,7 @@ use fancy_regex::{Captures, Regex};
 
 use super::ModId;
 use super::ocr::OcrTable;
-use crate::format::SubDoc;
+use crate::format::{Event, SubDoc};
 use crate::language::Language;
 
 fn re(pattern: &str) -> Regex {
@@ -361,6 +361,14 @@ fn modify_line(
     Some(Outcome::Keep(line))
 }
 
+/// Takes `events` as the document's, unless that would leave nothing to show: a subtitle of
+/// sound descriptions alone would become an empty file, and its text would be lost.
+pub fn keep_if_shown(doc: &mut SubDoc, events: Vec<Event>) {
+    if events.iter().any(|e| !e.comment && !e.is_empty()) {
+        doc.events = events;
+    }
+}
+
 /// Runs the line modifications over every event, dropping events that end up empty.
 pub fn apply_line_mods(
     doc: &mut SubDoc,
@@ -372,7 +380,7 @@ pub fn apply_line_mods(
     let code = language.map(|l| l.official_code3()).unwrap_or("");
     let ocr = ocr.as_deref();
     let mut kept = Vec::with_capacity(doc.events.len());
-    for mut event in std::mem::take(&mut doc.events) {
+    for mut event in doc.events.iter().cloned() {
         let entry = event.text.trim().to_string();
         if entry.is_empty() {
             continue;
@@ -467,5 +475,5 @@ pub fn apply_line_mods(
         event.text = text;
         kept.push(event);
     }
-    doc.events = kept;
+    keep_if_shown(doc, kept);
 }

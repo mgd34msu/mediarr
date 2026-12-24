@@ -388,7 +388,7 @@ pub struct SubtitleProviderView {
     pub movies: bool,
     pub episodes: bool,
     pub hashes: Vec<String>,
-    /// Bazarr no longer lets it be used: its site closed or blocks automated use.
+    /// Its site has closed: it is still listed, and never asked.
     pub retired: bool,
     #[schema(required = true)]
     pub integration: Option<String>,
@@ -453,7 +453,7 @@ impl SubtitleNameInfo {
     /// Reads a subtitle file's name.
     pub fn of(file_name: &str) -> Self {
         let name = file_name.rsplit(['/', '\\']).next().unwrap_or(file_name);
-        let language = crate::language::parse_file_name("", name).map(|l| l.key());
+        let language = crate::language::parse_file_name("", &tags_of(name)).map(|l| l.key());
         let stem = name.rsplit_once('.').map(|(stem, _)| stem).unwrap_or(name);
         let parsed = mediarr_releases::parser::parse(mediarr_releases::kind::ReleaseKind::Episode, stem);
         let found = parsed.episode.as_ref();
@@ -461,6 +461,32 @@ impl SubtitleNameInfo {
         let season = found.filter(|e| episode.is_some() || e.season_number > 0).map(|e| e.season_number);
         Self { file_name: file_name.to_string(), language, season, episode }
     }
+}
+
+/// The end of a subtitle file's name that tags it: its language and marks, without the title
+/// before them. Words of a title can be language codes as well ("It Comes Back", "My Way").
+fn tags_of(name: &str) -> String {
+    use crate::language::{FORCED_MARKS, HI_MARKS, parse_file_name};
+    let stem = name.rsplit_once('.').map(|(stem, _)| stem).unwrap_or(name);
+    let parts = stem.split(['.', '_', ' ', '[', ']', '(', ')']).filter(|p| !p.is_empty());
+    let mut tags: Vec<&str> = parts
+        .rev()
+        .take_while(|part| {
+            let lower = part.to_lowercase();
+            FORCED_MARKS.contains(&lower.as_str())
+                || HI_MARKS.contains(&lower.as_str())
+                // Marks that say nothing about the language: `.default`, a dash, a count. A
+                // longer number is a year, which belongs to the title.
+                || lower == "default"
+                || lower.chars().all(|c| !c.is_alphanumeric())
+                || (lower.len() <= 2 && lower.chars().all(|c| c.is_ascii_digit()))
+                || parse_file_name("", &format!("{lower}.srt")).is_some()
+        })
+        .collect();
+    tags.reverse();
+    // The last part stands for the extension, which is not read.
+    tags.push("srt");
+    tags.join(".")
 }
 
 /// The names of subtitle files to read.

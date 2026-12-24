@@ -26,7 +26,6 @@ impl Provider for Shooter {
             .languages(&["en", "zh"])
             .kinds(BOTH)
             .hashes(&["shooter"])
-            .hash_verifiable()
             .read_posts(&["^/api/subapi\\.php$"])
     }
 
@@ -113,9 +112,9 @@ impl TvSubtitles {
 
     /// Every show of the site: its name, id and first year.
     async fn shows(&self, cx: &Cx) -> PResult<Vec<(String, i64, Option<i32>)>> {
-        let page = match cx.recall_fresh("shows", SHOWS_CACHE).await {
-            Some(p) => p,
-            None => self.page(cx, "tvshows.html").await?,
+        let (page, downloaded) = match cx.recall_fresh("shows", SHOWS_CACHE).await {
+            Some(p) => (p, false),
+            None => (self.page(cx, "tvshows.html").await?, true),
         };
         let shows: Vec<(String, i64, Option<i32>)> = {
             let html = parse_html(&page);
@@ -143,7 +142,10 @@ impl TvSubtitles {
         if shows.is_empty() {
             return Err(cx.err(ProviderErrorKind::Other, "No shows found in tvshows.html"));
         }
-        cx.remember_fresh("shows", page).await;
+        // Only a list just downloaded is stored, so that its age counts from the download.
+        if downloaded {
+            cx.remember_fresh("shows", page).await;
+        }
         Ok(shows)
     }
 
@@ -182,9 +184,9 @@ impl TvSubtitles {
 
     async fn episode_ids(&self, cx: &Cx, show: i64, season: i32) -> PResult<Vec<(i32, i64)>> {
         let key = format!("episodes:{show}:{season}");
-        let page = match cx.recall_fresh(&key, EPISODES_CACHE).await {
-            Some(p) => p,
-            None => self.page(cx, &format!("tvshow-{show}-{season}.html")).await?,
+        let (page, downloaded) = match cx.recall_fresh(&key, EPISODES_CACHE).await {
+            Some(p) => (p, false),
+            None => (self.page(cx, &format!("tvshow-{show}-{season}.html")).await?, true),
         };
         let ids: Vec<(i32, i64)> = {
             let html = parse_html(&page);
@@ -204,7 +206,7 @@ impl TvSubtitles {
                 })
                 .collect()
         };
-        if !ids.is_empty() {
+        if downloaded && !ids.is_empty() {
             cx.remember_fresh(&key, page).await;
         }
         Ok(ids)
@@ -298,7 +300,8 @@ impl Provider for TvSubtitles {
                     .timeout(Duration::from_secs(10)),
             )
             .await?;
-        let members = archive::members(&bytes).map_err(|e| cx.parse_error(e))?;
+        let members =
+            archive::members(&bytes).map_err(|e| cx.err(ProviderErrorKind::SubtitleUnavailable, e))?;
         if members.len() > 1 {
             return Err(cx.err(ProviderErrorKind::Other, "More than one file to unzip"));
         }
@@ -439,9 +442,10 @@ impl Provider for YifySubtitles {
         let url = url::Url::parse(YIFY).and_then(|b| b.join(&button)).map_err(|e| cx.parse_error(e))?;
         let bytes = cx.bytes_of(cx.get(url.as_str())?.browser().header("Referer", &page_link)).await?;
         if !matches!(archive::kind(&bytes), Some(archive::Kind::Zip)) {
-            return Err(cx.parse_error("the download is not a zip archive"));
+            return Err(cx.err(ProviderErrorKind::SubtitleUnavailable, "the download is not a zip archive"));
         }
-        let members = archive::members(&bytes).map_err(|e| cx.parse_error(e))?;
+        let members =
+            archive::members(&bytes).map_err(|e| cx.err(ProviderErrorKind::SubtitleUnavailable, e))?;
         let subs: Vec<&archive::Member> = members
             .iter()
             .filter(|m| m.name.to_lowercase().ends_with(".srt") || m.name.to_lowercase().ends_with(".sub"))
@@ -453,6 +457,6 @@ impl Provider for YifySubtitles {
             .find(valid)
             .or(subs.first().copied())
             .map(|m| fix_line_ending(m.data.clone()))
-            .ok_or_else(|| cx.parse_error("the archive holds no subtitle"))
+            .ok_or_else(|| cx.err(ProviderErrorKind::SubtitleUnavailable, "the archive holds no subtitle"))
     }
 }

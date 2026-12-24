@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use serde_json::json;
 
-use super::util::{all, attr, doc_all, doc_first, first, parse_html, re, text};
+use super::util::{all, asked, asked_languages, attr, doc_all, doc_first, first, parse_html, re, text};
 use super::{BOTH, Cx, Found, PResult, Provider, ProviderInfo, Req, SubtitleProviderField as F};
 use crate::archive::similarity;
 use crate::error::ProviderErrorKind;
@@ -298,12 +298,10 @@ impl Provider for Subf2m {
             }
             paths
         };
-        let wanted: Vec<(String, SubLang)> = languages
-            .iter()
-            .filter_map(|l| {
-                let code = l.language.code2;
-                LANGUAGES.iter().any(|(_, c)| *c == code).then(|| (code.to_string(), *l))
-            })
+        let wanted: Vec<(String, SubLang)> = asked_languages(languages)
+            .into_iter()
+            .filter(|l| LANGUAGES.iter().any(|(_, c)| *c == l.code2))
+            .filter_map(|l| Some((l.code2.to_string(), asked(languages, l.code2)?)))
             .collect();
         let mut out = Vec::new();
         for path in paths {

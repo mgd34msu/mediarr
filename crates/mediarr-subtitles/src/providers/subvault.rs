@@ -4,15 +4,25 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::util::{jarr, jstr};
+use super::util::{jarr, jstr, re};
 use super::{Cx, EPISODES, Found, PResult, Provider, ProviderInfo};
 use crate::language::{Language, SubLang};
-use crate::video::Video;
+use crate::video::{Video, equivalent_release_groups, sanitize_release_group};
 
 #[derive(Debug)]
 pub struct Subvault;
 
 const BASE: &str = "https://api.subvault.tv";
+
+/// Whether the video's release group, or one that releases the same cuts, is among what a
+/// subtitle says it fits. SubVault often gives nothing but group names.
+fn names_the_group(video: &Video, releases: &[String]) -> bool {
+    let Some(group) = video.release_group.as_deref().map(sanitize_release_group) else { return false };
+    equivalent_release_groups(&group).iter().filter(|g| !g.is_empty()).any(|group| {
+        let word = re(&format!(r"\b{}\b", regex::escape(group)));
+        releases.iter().any(|release| word.is_match(&sanitize_release_group(release)))
+    })
+}
 
 /// Addic7ed's name of a language, which SubVault takes.
 fn addic7ed_name(language: &Language) -> String {
@@ -100,6 +110,9 @@ impl Subvault {
                     let mut matches = vec!["title", "series", "season", "episode", "tvdb_id"];
                     if tvdb_matching {
                         matches.push("year");
+                    }
+                    if names_the_group(video, &releases) {
+                        matches.push("release_group");
                     }
                     let id = sub
                         .get("subtitleId")

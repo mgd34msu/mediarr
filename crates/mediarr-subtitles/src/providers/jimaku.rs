@@ -22,6 +22,53 @@ fn is_archive(name: &str) -> bool {
     ARCHIVES.iter().any(|a| name.ends_with(a))
 }
 
+/// The names an entry of the video's title, or of its season, may carry, the closest first.
+/// Entries of later seasons are told apart only by their names.
+fn entry_names(video: &Video) -> Vec<String> {
+    let mut names = Vec::new();
+    let season = video.season.filter(|_| video.is_episode());
+    for title in video.titles() {
+        match season {
+            // Specials are filed under names of their own, which say nothing about ours.
+            Some(0) => {}
+            Some(n) if n > 1 => {
+                let ordinal = match (n % 10, n % 100) {
+                    (1, v) if v != 11 => "st",
+                    (2, v) if v != 12 => "nd",
+                    (3, v) if v != 13 => "rd",
+                    _ => "th",
+                };
+                names.push(format!("{title} {n}"));
+                names.push(format!("{title} season {n}"));
+                names.push(format!("{title} {n}{ordinal} season"));
+                if let Some(roman) = ["II", "III", "IV", "V", "VI"].get((n - 2) as usize) {
+                    names.push(format!("{title} {roman}"));
+                }
+            }
+            _ => {
+                if let Some(year) = video.year {
+                    names.push(format!("{title} {year}"));
+                }
+                names.push(title);
+            }
+        }
+    }
+    names.iter().map(|n| simple(n)).filter(|n| !n.is_empty()).collect()
+}
+
+/// The entry that is the video's: by AniList id when it is known, else by name, as a search
+/// by name also lists other titles.
+fn entry_of<'a>(entries: &'a [Value], video: &Video) -> Option<&'a Value> {
+    if let Some(id) = video.anilist_id {
+        return entries.iter().find(|e| jint(e, "anilist_id") == Some(id));
+    }
+    entry_names(video).iter().find_map(|name| {
+        entries.iter().find(|e| {
+            ["name", "english_name", "japanese_name"].iter().any(|key| simple(&jstr(e, key)) == *name)
+        })
+    })
+}
+
 /// The languages a file name says it holds; Japanese when it says nothing clear.
 fn languages_of(name: &str) -> Vec<String> {
     let dots: Vec<&str> = name.split('.').collect();
@@ -191,9 +238,7 @@ impl Provider for Jimaku {
         }
         let Some(data) = data else { return Ok(Vec::new()) };
         let entries = data.as_array().cloned().unwrap_or_default();
-        let Some(entry) = entries.iter().find(|e| jint(e, "anilist_id") == video.anilist_id) else {
-            return Ok(Vec::new());
-        };
+        let Some(entry) = entry_of(&entries, video) else { return Ok(Vec::new()) };
         let entry_id = jstr(entry, "id");
         let entry_name = jstr(entry, "name");
         let is_movie =
@@ -205,6 +250,8 @@ impl Provider for Jimaku {
         let offset = video.anidb_season_offset.filter(|_| video.is_episode());
         let mut only_archives = false;
         let mut files = None;
+        // The number the entry files the episode under, when it is not the library's.
+        let mut entry_number = None;
         for retry in 0..2 {
             let mut adjusted = None;
             if episodic
@@ -222,6 +269,7 @@ impl Provider for Jimaku {
             if files.is_some() {
                 if adjusted.is_some() {
                     episode = adjusted;
+                    entry_number = adjusted;
                 }
                 break;
             }
@@ -293,7 +341,7 @@ impl Provider for Jimaku {
                 .release(filename.clone())
                 .link(url.clone())
                 .matched(&matches)
-                .data(json!({ "url": url, "episode": episode }));
+                .data(json!({ "url": url, "episode": episode, "entryNumber": entry_number }));
             found.own_matches = true;
             found.machine = whisper.is_match(&filename);
             out.push(found);
@@ -306,7 +354,18 @@ impl Provider for Jimaku {
             .get(&found.data_str("url"))?
             .header("Authorization", &self.key(cx)?)
             .timeout(Duration::from_secs(10));
-        cx.bytes_of(req).await
+        let bytes = cx.bytes_of(req).await?;
+        // A season pack numbers its files as the entry does.
+        if let Some(number) = found.data.get("entryNumber").and_then(|n| n.as_i64())
+            && crate::archive::kind(&bytes).is_some()
+        {
+            let members = crate::archive::members(&bytes)
+                .map_err(|e| cx.err(ProviderErrorKind::SubtitleUnavailable, e))?;
+            if let Some(member) = crate::archive::numbered(&members, number as i32, found.forced) {
+                return Ok(member.data.clone());
+            }
+        }
+        Ok(bytes)
     }
 
     async fn test(&self, cx: &Cx) -> PResult<String> {

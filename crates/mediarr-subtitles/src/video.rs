@@ -50,6 +50,9 @@ pub struct Video {
     /// How far AniDB's episode numbers of a later season are from the library's (from the
     /// anime mapping): episode 1 of season 2 is AniDB's episode 1 + offset.
     pub anidb_season_offset: Option<i32>,
+    /// The episode's number on AniDB as the anime mapping gives it. A mapping of single
+    /// episodes follows no offset, so the number cannot be worked out from one.
+    pub anidb_episode: Option<i32>,
     pub release_group: Option<String>,
     /// The generic source class (`Web`, `TV`, `Disk-HD`...).
     pub source: Option<String>,
@@ -116,12 +119,10 @@ impl Video {
         imdb_number(self.series_imdb_id.as_deref()?)
     }
 
-    /// The episode's number on AniDB: the library's number moved by the season's offset.
+    /// The episode's number on AniDB: what the mapping says, else the library's number
+    /// moved by the season's offset.
     pub fn anidb_episode_number(&self) -> Option<i32> {
-        match (self.episode, self.anidb_season_offset) {
-            (Some(e), Some(off)) => Some(e + off),
-            _ => None,
-        }
+        self.anidb_episode.or_else(|| Some(self.episode? + self.anidb_season_offset?))
     }
 
     /// The IMDb id that identifies what is searched for: the film's, or the series'.
@@ -180,6 +181,7 @@ impl Video {
             anidb_episode_id: media.anidb_episode_id,
             anilist_id: media.anilist_id,
             anidb_season_offset: None,
+            anidb_episode: None,
             release_group: media
                 .release_group
                 .clone()
@@ -299,7 +301,10 @@ impl Guess {
                 guess.titles.push(episode.series_title_info.title_without_year.clone());
             }
             guess.year = episode.series_title_info.year;
-            guess.season = Some(episode.season_number);
+            // A name numbered by the series' count states no season.
+            let absolute_only =
+                episode.episode_numbers.is_empty() && !episode.absolute_episode_numbers.is_empty();
+            guess.season = (!absolute_only).then_some(episode.season_number);
             guess.episodes = episode.episode_numbers.clone();
             if guess.episodes.is_empty() && !episode.absolute_episode_numbers.is_empty() {
                 guess.episodes = episode.absolute_episode_numbers.clone();

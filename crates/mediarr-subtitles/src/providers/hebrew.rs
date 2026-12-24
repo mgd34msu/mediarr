@@ -5,58 +5,20 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::util::{
-    all, asked, attr, doc_all, first, fix_line_ending, jarr, jstr, parse_html, set_cookie, text,
-};
+use super::util::{all, asked, attr, doc_all, first, fix_line_ending, jstr, parse_html, set_cookie, text};
 use super::{BOTH, Cx, Found, PResult, Provider, ProviderInfo, SubtitleProviderField as F};
 use crate::archive;
 use crate::error::ProviderErrorKind;
 use crate::language::SubLang;
 use crate::video::{Video, sanitize};
 
-const TMDB_KEY: &str = "a51ee051bcd762543373903de296e0a3";
 const SHOW_CACHE: Duration = Duration::from_secs(7 * 24 * 3600);
 
-/// The IMDb id of a title, from the video or else looked up on TMDb as Bazarr does.
-async fn imdb_of(cx: &Cx, video: &Video, title: &str) -> PResult<Option<String>> {
-    let known = if video.is_episode() { video.series_imdb_id.clone() } else { video.imdb_id.clone() };
-    if known.is_some() {
-        return Ok(known);
-    }
-    let category = if video.is_movie() { "movie" } else { "tv" };
-    let key = format!("imdb:{category}:{title}:{:?}", video.year);
-    if let Some(id) = cx.recall_fresh(&key, SHOW_CACHE).await {
-        return Ok(Some(id).filter(|i| !i.is_empty()));
-    }
-    let tmdb = if video.is_movie() { video.tmdb_id } else { video.series_tmdb_id };
-    let tmdb = match tmdb {
-        Some(id) => Some(id),
-        None => {
-            let mut params = vec![
-                ("api_key", TMDB_KEY.to_string()),
-                ("query", title.replace('\'', "")),
-                ("language", "en".into()),
-            ];
-            if let Some(y) = video.year {
-                params.push(("year", y.to_string()));
-            }
-            let found = cx
-                .json_of(cx.get(&format!("http://api.tmdb.org/3/search/{category}"))?.query(&params))
-                .await?;
-            jarr(&found, "results").first().and_then(|r| r.get("id")).and_then(Value::as_i64)
-        }
-    };
-    let Some(tmdb) = tmdb else { return Ok(None) };
-    let suffix = if video.is_movie() { "" } else { "/external_ids" };
-    let details = cx
-        .json_of(
-            cx.get(&format!("http://api.tmdb.org/3/{category}/{tmdb}{suffix}"))?
-                .query(&[("api_key", TMDB_KEY), ("language", "en")]),
-        )
-        .await?;
-    let imdb = jstr(&details, "imdb_id");
-    cx.remember_fresh(&key, imdb.clone()).await;
-    Ok(Some(imdb).filter(|i| !i.is_empty()))
+/// The IMDb id of the film or of the series, which these sites file their subtitles by. It
+/// comes from the library: a title without one is not searched for.
+fn imdb_of(video: &Video) -> Option<&str> {
+    let id = if video.is_episode() { &video.series_imdb_id } else { &video.imdb_id };
+    id.as_deref().filter(|id| !id.is_empty())
 }
 
 /// Series, season, episode, IMDb id and title matches for a subtitle of the searched title.
@@ -167,6 +129,27 @@ impl Ktuvit {
             .unwrap_or_default())
     }
 
+    /// What the site hands out to download one subtitle with.
+    async fn download_identifier(&self, cx: &Cx, found: &Found) -> PResult<String> {
+        let request = json!({ "request": { "FilmID": found.data_str("film"), "SubtitleID": found.data_str("id"), "FontSize": 0, "FontColor": "", "PredefinedLayout": -1 } });
+        let response = cx
+            .send(
+                self.req(
+                    cx,
+                    mediarr_http::Method::POST,
+                    "Services/ContentProvider.svc/RequestSubtitleDownload",
+                )?
+                .json(&request),
+            )
+            .await?;
+        let body = response.text().await.map_err(|e| cx.transport_error(e))?;
+        let identifier = jstr(&d_field(cx, &body, "DownloadIdentifier")?, "DownloadIdentifier");
+        if identifier.is_empty() {
+            return Err(cx.err(ProviderErrorKind::SubtitleUnavailable, "Missing DownloadIdentifier"));
+        }
+        Ok(identifier)
+    }
+
     /// The (release, subtitle id) rows of a page's subtitle table.
     fn rows(page: &str, table: &str, id_attr: &str) -> Vec<(String, String)> {
         let html = parse_html(page);
@@ -204,7 +187,7 @@ impl Provider for Ktuvit {
             .describe("Hebrew Subtitles Provider")
             .languages(&["he"])
             .kinds(BOTH)
-            .fields(vec![F::text("email", "Email"), F::text("hashed_password", "Hashed Password")])
+            .fields(vec![F::text("email", "Email"), F::password("hashed_password", "Hashed Password")])
             .read_posts(&[
                 "^/Services/MembershipService\\.svc/Login$",
                 "^/Services/ContentProvider\\.svc/SearchPage_search$",
@@ -214,11 +197,11 @@ impl Provider for Ktuvit {
 
     async fn search(&self, cx: &Cx, video: &Video, languages: &[SubLang]) -> PResult<Vec<Found>> {
         let Some(lang) = asked(languages, "he") else { return Ok(Vec::new()) };
+        let Some(imdb) = imdb_of(video) else { return Ok(Vec::new()) };
         if !self.login(cx).await? {
             return Ok(Vec::new());
         }
         for title in video.titles() {
-            let Some(imdb) = imdb_of(cx, video, &title).await? else { continue };
             let mut query = json!({
                 "FilmName": title, "Actors": [], "Studios": [], "Directors": [], "Genres": [], "Countries": [], "Languages": [],
                 "Year": "", "Rating": [], "Page": 1, "SearchType": if video.is_episode() { "1" } else { "0" }, "WithSubsOnly": false,
@@ -234,7 +217,7 @@ impl Provider for Ktuvit {
             let mut out: BTreeMap<String, Found> = BTreeMap::new();
             for film in films {
                 let link = jstr(&film, "IMDB_Link");
-                if link.trim_end_matches('/').rsplit('/').next() != Some(imdb.as_str()) {
+                if link.trim_end_matches('/').rsplit('/').next() != Some(imdb) {
                     continue;
                 }
                 let film_id = jstr(&film, "ID");
@@ -262,7 +245,7 @@ impl Provider for Ktuvit {
                     if page.len() < 10 { Vec::new() } else { Self::rows(&page, "tr", "data-sub-id") }
                 };
                 for (release, id) in rows {
-                    let matches = hebrew_matches(video, &title, &imdb);
+                    let matches = hebrew_matches(video, &title, imdb);
                     out.insert(
                         id.clone(),
                         Found::new("ktuvit", id.clone(), lang)
@@ -282,22 +265,15 @@ impl Provider for Ktuvit {
 
     async fn download(&self, cx: &Cx, found: &Found) -> PResult<Vec<u8>> {
         self.login(cx).await?;
-        let request = json!({ "request": { "FilmID": found.data_str("film"), "SubtitleID": found.data_str("id"), "FontSize": 0, "FontColor": "", "PredefinedLayout": -1 } });
-        let response = cx
-            .send(
-                self.req(
-                    cx,
-                    mediarr_http::Method::POST,
-                    "Services/ContentProvider.svc/RequestSubtitleDownload",
-                )?
-                .json(&request),
-            )
-            .await?;
-        let body = response.text().await.map_err(|e| cx.transport_error(e))?;
-        let identifier = jstr(&d_field(cx, &body, "DownloadIdentifier")?, "DownloadIdentifier");
-        if identifier.is_empty() {
-            return Err(cx.parse_error("Missing DownloadIdentifier"));
-        }
+        let identifier = match self.download_identifier(cx, found).await {
+            Ok(identifier) => identifier,
+            // The site may have ended the session kept from an earlier sign-in.
+            Err(_) => {
+                cx.forget("signed_in").await;
+                self.login(cx).await?;
+                self.download_identifier(cx, found).await?
+            }
+        };
         let bytes = cx
             .bytes_of(self.req(
                 cx,
@@ -331,8 +307,8 @@ impl Provider for Wizdom {
 
     async fn search(&self, cx: &Cx, video: &Video, languages: &[SubLang]) -> PResult<Vec<Found>> {
         let Some(lang) = asked(languages, "he") else { return Ok(Vec::new()) };
+        let Some(imdb) = imdb_of(video) else { return Ok(Vec::new()) };
         for title in video.titles() {
-            let Some(imdb) = imdb_of(cx, video, &title).await? else { continue };
             let response =
                 cx.send_any(cx.get(&format!("https://wizdom.xyz/api/releases/{imdb}"))?.browser()).await?;
             if response.status().as_u16() == 500 {
@@ -367,7 +343,7 @@ impl Provider for Wizdom {
                     Some(Value::String(s)) => s.clone(),
                     _ => continue,
                 };
-                let matches = hebrew_matches(video, &title, &imdb);
+                let matches = hebrew_matches(video, &title, imdb);
                 out.insert(
                     id.clone(),
                     Found::new("wizdom", id.clone(), lang)
@@ -398,7 +374,7 @@ impl Provider for Wizdom {
             return Err(cx.err(ProviderErrorKind::Other, "the download is empty"));
         }
         let members: Vec<archive::Member> = archive::members(&bytes)
-            .map_err(|e| cx.parse_error(e))?
+            .map_err(|e| cx.err(ProviderErrorKind::SubtitleUnavailable, e))?
             .into_iter()
             .filter(|m| m.name.ends_with(".srt") || m.name.ends_with(".sub"))
             .collect();
@@ -411,7 +387,7 @@ impl Provider for Wizdom {
         };
         chosen
             .map(|m| fix_line_ending(m.data.clone()))
-            .ok_or_else(|| cx.parse_error("the archive holds no subtitle"))
+            .ok_or_else(|| cx.err(ProviderErrorKind::SubtitleUnavailable, "the archive holds no subtitle"))
     }
 }
 
@@ -433,7 +409,8 @@ impl Provider for SubsCenter {
     }
 
     async fn search(&self, cx: &Cx, video: &Video, languages: &[SubLang]) -> PResult<Vec<Found>> {
-        if asked(languages, "he").is_none() {
+        // Hearing-impaired subtitles are marked here; forced ones are not told apart.
+        if !languages.iter().any(|l| l.language.code2 == "he" && !l.forced) {
             return Ok(Vec::new());
         }
         let title = video.title.clone();
@@ -552,7 +529,7 @@ impl Provider for SubsCenter {
             return Err(cx.err(ProviderErrorKind::DownloadLimitExceeded, "Daily limit exceeded"));
         }
         let members: Vec<archive::Member> = archive::members(&bytes)
-            .map_err(|e| cx.parse_error(e))?
+            .map_err(|e| cx.err(ProviderErrorKind::SubtitleUnavailable, e))?
             .into_iter()
             .filter(|m| !m.name.ends_with(".txt"))
             .collect();

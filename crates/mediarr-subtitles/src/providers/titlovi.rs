@@ -272,7 +272,8 @@ impl Provider for Titlovi {
             }
             return Err(cx.err(ProviderErrorKind::Other, "Unidentified archive type"));
         }
-        let members = archive::members(&bytes).map_err(|e| cx.parse_error(e))?;
+        let members =
+            archive::members(&bytes).map_err(|e| cx.err(ProviderErrorKind::SubtitleUnavailable, e))?;
         if members.len() > 1 && found.data.get("pack").and_then(Value::as_bool) == Some(true) {
             let (s, e) = (
                 found.data.get("season").and_then(Value::as_i64).unwrap_or(0),

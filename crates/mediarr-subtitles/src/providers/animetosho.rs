@@ -190,6 +190,6 @@ impl Provider for AnimeTosho {
         if !is_xz(&bytes) {
             return Err(cx.err(ProviderErrorKind::Other, "unidentified archive type"));
         }
-        unxz(&bytes).map_err(|e| cx.parse_error(e))
+        unxz(&bytes).map_err(|e| cx.err(ProviderErrorKind::SubtitleUnavailable, e))
     }
 }

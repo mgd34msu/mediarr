@@ -78,7 +78,7 @@ impl Provider for SubsRo {
             .message("API key required. Get your key from Subs.ro website: https://subs.ro/api")
             .languages(&["ro", "en"])
             .kinds(BOTH)
-            .fields(vec![F::text("api_key", "API Key")])
+            .fields(vec![F::password("api_key", "API Key")])
             .required(&["api_key"])
     }
 

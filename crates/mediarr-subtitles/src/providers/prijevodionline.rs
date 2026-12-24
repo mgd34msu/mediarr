@@ -346,7 +346,10 @@ impl Provider for PrijevodiOnline {
             )
             .await?;
         if crate::archive::kind(&bytes).is_none() {
-            return Err(cx.parse_error(format!("unrecognized archive format for subtitle {}", found.id)));
+            return Err(cx.err(
+                ProviderErrorKind::SubtitleUnavailable,
+                format!("unrecognized archive format for subtitle {}", found.id),
+            ));
         }
         Ok(bytes)
     }

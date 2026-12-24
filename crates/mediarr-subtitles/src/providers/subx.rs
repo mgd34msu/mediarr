@@ -183,7 +183,7 @@ impl Provider for Subx {
             .message("API key required. Get your key from SubX website: https://subx-api.duckdns.org/")
             .languages(&["es", "ea"])
             .kinds(BOTH)
-            .fields(vec![F::text("api_key", "API Key")])
+            .fields(vec![F::password("api_key", "API Key")])
             .required(&["api_key"])
     }
 

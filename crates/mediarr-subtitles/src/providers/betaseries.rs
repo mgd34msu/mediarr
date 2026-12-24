@@ -78,7 +78,7 @@ impl Provider for BetaSeries {
             .describe("French / English Provider for TV Shows Only")
             .languages(&["fr", "en"])
             .kinds(EPISODES)
-            .fields(vec![F::text("token", "API KEY")])
+            .fields(vec![F::password("token", "API KEY")])
             .required(&["token"])
     }
 
@@ -138,7 +138,7 @@ impl Provider for BetaSeries {
     async fn download(&self, cx: &Cx, found: &Found) -> PResult<Vec<u8>> {
         let response = cx.send_any(cx.get(&found.data_str("url"))?.timeout(Duration::from_secs(10))).await?;
         if response.status().as_u16() == 404 {
-            return Err(cx.err(ProviderErrorKind::Other, "the subtitle is no longer there"));
+            return Err(cx.err(ProviderErrorKind::SubtitleUnavailable, "the subtitle is no longer there"));
         }
         if !response.status().is_success() {
             return Err(cx.status_error(response.status(), response).await);
@@ -149,7 +149,7 @@ impl Provider for BetaSeries {
         }
         // From an archive, the file named after the release group, else the first.
         let members: Vec<archive::Member> = archive::members(&bytes)
-            .map_err(|e| cx.parse_error(e))?
+            .map_err(|e| cx.err(ProviderErrorKind::SubtitleUnavailable, e))?
             .into_iter()
             .filter(|m| !m.name.rsplit('/').next().unwrap_or_default().starts_with('.'))
             .collect();
@@ -158,7 +158,7 @@ impl Provider for BetaSeries {
             members.iter().find(|m| !group.is_empty() && m.name.contains(&group)).or(members.first());
         chosen
             .map(|m| m.data.clone())
-            .ok_or_else(|| cx.err(ProviderErrorKind::Other, "the archive holds no subtitle"))
+            .ok_or_else(|| cx.err(ProviderErrorKind::SubtitleUnavailable, "the archive holds no subtitle"))
     }
 
     async fn test(&self, cx: &Cx) -> PResult<String> {

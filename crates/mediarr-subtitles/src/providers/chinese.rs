@@ -15,7 +15,7 @@ use super::util::{
 };
 use super::{BOTH, Cx, Found, PResult, Provider, ProviderInfo, Req, SubtitleProviderField as F};
 use crate::archive::{self, Member};
-use crate::error::ProviderErrorKind;
+use crate::error::{ProviderError, ProviderErrorKind};
 use crate::language::{Language, SubLang};
 use crate::video::Video;
 
@@ -37,14 +37,17 @@ fn readable(data: &[u8], language: Option<&Language>) -> bool {
         && crate::format::is_valid(&crate::format::encoding::decode(data, language).0)
 }
 
-/// Whether one of the words is in a name; plain ASCII words must stand alone.
+/// Whether a word is in a lowercase name with no other ASCII letter or digit next to it.
+fn stands_alone(name: &str, word: &str) -> bool {
+    let in_word = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
+    name.match_indices(word)
+        .any(|(at, _)| !name[..at].ends_with(in_word) && !name[at + word.len()..].starts_with(in_word))
+}
+
+/// Whether one of the words is in a lowercase name; plain ASCII words must stand alone.
 fn has_keyword(name: &str, words: &[&str]) -> bool {
     words.iter().any(|w| {
-        if w.is_ascii() && w.chars().all(char::is_alphanumeric) {
-            re(&format!(r"(?<![a-z0-9]){}(?![a-z0-9])", regex::escape(w))).is_match(name)
-        } else {
-            name.contains(w)
-        }
+        if w.chars().all(|c| c.is_ascii_alphanumeric()) { stands_alone(name, w) } else { name.contains(w) }
     })
 }
 
@@ -297,7 +300,8 @@ impl SubHd {
                 best = Some((member, score));
             }
         }
-        best.filter(|(_, s)| *s > -50).map(|(m, _)| m.data.clone())
+        // A file that scores below nothing is in the other script or of another episode.
+        best.filter(|(_, s)| *s > -1).map(|(m, _)| m.data.clone())
     }
 }
 
@@ -433,19 +437,22 @@ impl Provider for SubHd {
             .await?;
         let bytes = file.bytes().await.map_err(|e| cx.transport_error(e))?.to_vec();
         if archive::kind(&bytes).is_some() {
-            let members = archive::members(&bytes).map_err(|e| cx.parse_error(e))?;
+            let members = archive::chinese_members(&bytes)
+                .map_err(|e| cx.err(ProviderErrorKind::SubtitleUnavailable, e))?;
             let episode = found.data.get("episode").and_then(Value::as_i64);
             return Self::pick(&members, &found.data_str("language"), episode)
                 .map(fix_line_ending)
                 .ok_or_else(|| {
                     cx.err(
-                        ProviderErrorKind::Other,
+                        ProviderErrorKind::SubtitleUnavailable,
                         "the archive holds no usable subtitle (image subtitles are not supported)",
                     )
                 });
         }
         if bytes.starts_with(b"PG") || file_url.to_lowercase().ends_with(".sup") {
-            return Err(cx.err(ProviderErrorKind::Other, "the subtitle is a picture-based SUP file"));
+            return Err(
+                cx.err(ProviderErrorKind::SubtitleUnavailable, "the subtitle is a picture-based SUP file")
+            );
         }
         Ok(fix_line_ending(bytes))
     }
@@ -656,19 +663,22 @@ fn extract_name(name: &str) -> String {
 
 /// The Chinese variants a file name says it holds (`chs`, `cht`), from its own name up.
 fn variant_labels(name: &str) -> Vec<&'static str> {
-    let simplified = re(r"(?<![a-z0-9])(?:chs|chn|zh[-_.](?:cn|sg|hans)|gb(?:2312|k|18030)?)(?![a-z0-9])");
-    let traditional = re(r"(?<![a-z0-9])(?:cht|twn|zh[-_.](?:tw|hk|mo|hant)|big5)(?![a-z0-9])");
+    const SIMPLIFIED: &[&str] =
+        &["chs", "chn", "zh-cn", "zh-sg", "zh-hans", "gb", "gb2312", "gbk", "gb18030"];
+    const TRADITIONAL: &[&str] = &["cht", "twn", "zh-tw", "zh-hk", "zh-mo", "zh-hant", "big5"];
     for part in name.replace('\\', "/").to_lowercase().rsplit('/') {
+        // `zh_cn` and `zh.cn` are the same mark as `zh-cn`.
+        let dashed = part.replace(['_', '.'], "-");
+        let marked = |words: &[&str]| words.iter().any(|w| stands_alone(&dashed, w));
         let mut labels = Vec::new();
-        if simplified.is_match(part)
+        if marked(SIMPLIFIED)
             || ["简体", "簡體", "简中", "簡中", "简英", "簡英", "简日", "簡日"]
                 .iter()
                 .any(|m| part.contains(m))
         {
             labels.push("chs");
         }
-        if traditional.is_match(part)
-            || ["繁体", "繁體", "繁中", "繁英", "繁日"].iter().any(|m| part.contains(m))
+        if marked(TRADITIONAL) || ["繁体", "繁體", "繁中", "繁英", "繁日"].iter().any(|m| part.contains(m))
         {
             labels.push("cht");
         }
@@ -718,6 +728,18 @@ fn zimuku_pick(members: &[Member], code: &str, mixed: bool) -> Option<Vec<u8>> {
     candidates.sort_by_key(|c| std::cmp::Reverse((c.0, c.1)));
     let language = Language::from_code2(code);
     candidates.into_iter().map(|c| c.2).find(|m| readable(&m.data, language.as_ref())).map(|m| m.data.clone())
+}
+
+/// The failure an error status from Zimuku is.
+fn answered(cx: &Cx, status: u16) -> ProviderError {
+    let kind = match status {
+        429 => ProviderErrorKind::TooManyRequests,
+        401 => ProviderErrorKind::Authentication,
+        403 => ProviderErrorKind::Forbidden,
+        400..=499 => ProviderErrorKind::Other,
+        _ => ProviderErrorKind::ServiceUnavailable,
+    };
+    cx.err(kind, format!("Zimuku answered HTTP {status}"))
 }
 
 /// What a yunsuo-guarded page answered.
@@ -802,16 +824,19 @@ impl Zimuku {
         Err(cx.err(ProviderErrorKind::Other, "too many redirects"))
     }
 
-    /// Gets a page past the yunsuo challenge.
+    /// Gets a page past the yunsuo challenge. Only a page the site answered with success is
+    /// given back: an error page holds no rows and would read as a search that found nothing.
     async fn fetch(&self, cx: &Cx, url: &str, referer: Option<&str>, timeout: Duration) -> PResult<Page> {
         let location = re(r#"self\.location = "(.*)" \+ stringToHex\("#);
         let image = re(r#"<img.*?src="data:image/bmp;base64,(.*?)".*?>"#);
         let mut external_tried = false;
         let mut paid_pending = false;
-        let mut last = None;
+        // A 404 with no challenge on it, on the last try.
+        let mut missing = false;
         for _ in 0..YUNSUO_RETRIES {
             let (status, page) = self.fetch_once(cx, url, referer, timeout).await?;
             let body = page.text();
+            missing = status == 404 && !location.is_match(&body) && !image.is_match(&body);
             if status == 404 {
                 if paid_pending {
                     cx.remember(
@@ -860,15 +885,17 @@ impl Zimuku {
                         .await?;
                     self.keep(cx, set_cookies(&response)).await;
                 }
-                last = Some(page);
                 continue;
             }
             if !location.is_match(&body) {
-                return Ok(page);
+                return if (200..300).contains(&status) { Ok(page) } else { Err(answered(cx, status)) };
             }
-            last = Some(page);
         }
-        last.ok_or_else(|| cx.err(ProviderErrorKind::Other, "Zimuku's challenge was not passed"))
+        Err(if missing {
+            answered(cx, 404)
+        } else {
+            cx.err(ProviderErrorKind::Other, "Zimuku's challenge was not passed")
+        })
     }
 
     fn absolute(base: &str, href: &str) -> Option<String> {
@@ -937,7 +964,9 @@ impl Zimuku {
         languages: &[SubLang],
     ) -> PResult<Vec<Found>> {
         let mut term = keyword.to_string();
-        if let Some(s) = video.season.filter(|_| video.is_episode()) {
+        // Specials are not listed as a season of their own: they are searched like a film.
+        let numbered = video.season.filter(|s| video.is_episode() && *s > 0);
+        if let Some(s) = numbered {
             term.push_str(&format!(".S{s:02}"));
         } else if let Some(y) = video.year {
             term.push_str(&format!(" {y:4}"));
@@ -954,7 +983,7 @@ impl Zimuku {
             }
             parts.reverse();
             let Some(next) = Self::absolute(ZIMUKU, &parts.concat()) else { break };
-            page = self.fetch_once(cx, &next, None, Duration::from_secs(30)).await?.1;
+            page = self.fetch(cx, &next, None, Duration::from_secs(30)).await?;
         }
         let body = page.text();
         let items: Vec<(String, String)> = {
@@ -969,7 +998,7 @@ impl Zimuku {
         let mut out = Vec::new();
         for (title, href) in items {
             let mut year = video.year;
-            if let Some(season) = video.season.filter(|_| video.is_episode()) {
+            if let Some(season) = numbered {
                 if let Some(y) =
                     super::util::captured(&re(r"(\d{4})"), &title).and_then(|y| y.parse::<i32>().ok())
                 {
@@ -1034,15 +1063,22 @@ impl Provider for Zimuku {
         }
         let code = found.data_str("language");
         if archive::kind(&file.body).is_some() {
-            let members = archive::members(&file.body).map_err(|e| cx.parse_error(e))?;
+            let members = archive::chinese_members(&file.body)
+                .map_err(|e| cx.err(ProviderErrorKind::SubtitleUnavailable, e))?;
             let mixed = found.data.get("mixed").and_then(Value::as_bool).unwrap_or(false);
             return zimuku_pick(&members, &code, mixed).map(fix_line_ending).ok_or_else(|| {
-                cx.err(ProviderErrorKind::Other, "the archive holds no usable subtitle for the language")
+                cx.err(
+                    ProviderErrorKind::SubtitleUnavailable,
+                    "the archive holds no usable subtitle for the language",
+                )
             });
         }
         if !SUBTITLE_EXTENSIONS.iter().any(|e| file.disposition.contains(e)) {
             if file.disposition.ends_with(".sup") || file.body.starts_with(b"PG") {
-                return Err(cx.err(ProviderErrorKind::Other, "the subtitle is a picture-based SUP file"));
+                return Err(cx.err(
+                    ProviderErrorKind::SubtitleUnavailable,
+                    "the subtitle is a picture-based SUP file",
+                ));
             }
             return Err(cx.err(
                 ProviderErrorKind::Other,

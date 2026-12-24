@@ -401,6 +401,17 @@ impl MediaFiles for LibraryFiles {
         for (media_type, kind) in self.media_types() {
             let ids = self.core.library().title_ids(&media_type).await?;
             let files = self.core.files().of_titles(&ids).await?;
+            // A film is described by its title alone, so the films are read together. An
+            // episode also needs its series' items, which are read series by series.
+            if kind == MediaKind::Movie {
+                let with_files: Vec<i64> = files.keys().copied().collect();
+                for title in self.core.library().titles(&with_files).await? {
+                    let Some(files) = files.get(&title.id) else { continue };
+                    let detail = mediarr_core::media::library::TitleDetail { title, items: Vec::new() };
+                    out.extend(files.iter().map(|f| self.describe(f, &detail, kind, &labels)));
+                }
+                continue;
+            }
             for (title_id, files) in files {
                 if files.is_empty() {
                     continue;

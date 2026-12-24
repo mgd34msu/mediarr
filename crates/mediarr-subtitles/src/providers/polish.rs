@@ -20,7 +20,8 @@ fn subhash(hash: &str) -> Option<String> {
     let mut out = String::new();
     for i in 0..5 {
         let t = add[i] + usize::from_str_radix(hash.get(idx[i]..idx[i] + 1)?, 16).ok()?;
-        let v = u64::from_str_radix(hash.get(t..t + 2)?, 16).ok()?;
+        // From the hash's last place on there is only one digit to take.
+        let v = u64::from_str_radix(hash.get(t..hash.len().min(t + 2))?, 16).ok()?;
         out.push(format!("{:x}", v * mul[i]).chars().last()?);
     }
     Some(out)
@@ -127,7 +128,6 @@ impl Provider for NapiProjekt {
             .languages(&["pl"])
             .kinds(BOTH)
             .hashes(&["napiprojekt"])
-            .hash_verifiable()
             .fields(vec![
                 F::switch("only_authors", "Skip subtitles without authors or possibly AI generated", false),
                 F::switch("only_real_names", "Download subtitles only from authors that have a real name", false)
@@ -283,7 +283,10 @@ impl Napisy24 {
         let info: std::collections::HashMap<&str, &str> =
             head.split('|').skip(1).filter_map(|p| p.split_once(':')).collect();
         let imdb = info.get("imdb").map(|i| format!("tt{i:0>7}")).unwrap_or_default();
-        let member = archive::members(body).map_err(|e| cx.parse_error(e))?.into_iter().next();
+        let member = archive::members(body)
+            .map_err(|e| cx.err(ProviderErrorKind::SubtitleUnavailable, e))?
+            .into_iter()
+            .next();
         let Some(member) = member else { return Ok(None) };
         Ok(Some((imdb, fix_line_ending(member.data))))
     }
@@ -298,7 +301,6 @@ impl Provider for Napisy24 {
             .languages(&["pl"])
             .kinds(BOTH)
             .hashes(&["opensubtitles"])
-            .hash_verifiable()
             .fields(vec![F::text("username", "Username"), F::password("password", "Password")])
             .read_posts(&["^/run/CheckSubAgent\\.php$"])
     }
@@ -325,9 +327,8 @@ impl Provider for Napisy24 {
             ..Video::default()
         };
         let hash = found.data_str("hash");
-        self.query(cx, &video, &hash)
-            .await?
-            .map(|(_, content)| content)
-            .ok_or_else(|| cx.err(ProviderErrorKind::Other, "Napisy24 no longer has this subtitle"))
+        self.query(cx, &video, &hash).await?.map(|(_, content)| content).ok_or_else(|| {
+            cx.err(ProviderErrorKind::SubtitleUnavailable, "Napisy24 no longer has this subtitle")
+        })
     }
 }

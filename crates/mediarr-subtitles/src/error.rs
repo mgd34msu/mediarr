@@ -89,6 +89,8 @@ pub enum ProviderErrorKind {
     Timeout,
     /// The provider could not be reached.
     Connection,
+    /// This one subtitle could not be had; the provider itself is fine and is not left alone.
+    SubtitleUnavailable,
     /// The provider said something else went wrong.
     Other,
 }
@@ -108,6 +110,7 @@ impl ProviderErrorKind {
             Self::Configuration => "ConfigurationError",
             Self::Timeout => "Timeout",
             Self::Connection => "ConnectionError",
+            Self::SubtitleUnavailable => "SubtitleUnavailable",
             Self::Other => "ProviderError",
         }
     }

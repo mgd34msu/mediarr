@@ -6,6 +6,7 @@ use serde_json::json;
 
 use super::util::{asked, attr, doc_all, doc_first, first, parse_html, re, text};
 use super::{Cx, EPISODES, Found, PResult, Provider, ProviderInfo};
+use crate::error::ProviderErrorKind;
 use crate::language::SubLang;
 use crate::video::Video;
 
@@ -182,7 +183,8 @@ impl Provider for AnimeKalesi {
         if !bytes.starts_with(b"PK\x03\x04") {
             return Ok(super::util::fix_line_ending(bytes));
         }
-        let members = crate::archive::members(&bytes).map_err(|e| cx.parse_error(e))?;
+        let members =
+            crate::archive::members(&bytes).map_err(|e| cx.err(ProviderErrorKind::SubtitleUnavailable, e))?;
         let subs: Vec<&crate::archive::Member> = members
             .iter()
             .filter(|m| m.name.to_lowercase().ends_with(".srt") || m.name.to_lowercase().ends_with(".ass"))
@@ -192,6 +194,6 @@ impl Provider for AnimeKalesi {
             subs.iter().find(|m| subs.len() > 1 && m.name.to_lowercase().contains(&version)).or(subs.first());
         chosen
             .map(|m| super::util::fix_line_ending(m.data.clone()))
-            .ok_or_else(|| cx.parse_error("the archive holds no subtitle"))
+            .ok_or_else(|| cx.err(ProviderErrorKind::SubtitleUnavailable, "the archive holds no subtitle"))
     }
 }

@@ -9,6 +9,7 @@ use super::{Cx, Found, PResult, Provider, ProviderInfo, SubtitleProviderField as
 use crate::embedded;
 use crate::error::ProviderErrorKind;
 use crate::language::{Language, SubLang};
+use crate::score;
 use crate::video::Video;
 
 pub struct Embedded;
@@ -55,9 +56,11 @@ impl Provider for Embedded {
             return Ok(Vec::new());
         }
         let ffprobe = cx.tools.ffprobe.clone().ok_or_else(|| cx.config_error("ffprobe was not found"))?;
+        // What fails here or in the download concerns this one file, so the provider is not
+        // paused for the others.
         let mut probe = embedded::probe(&cx.fs, &ffprobe, &video.path)
             .await
-            .map_err(|e| cx.err(ProviderErrorKind::Other, e))?;
+            .map_err(|e| cx.err(ProviderErrorKind::SubtitleUnavailable, e))?;
         if cx.flag("use_mediainfo")
             && let Some(mediainfo) = &cx.tools.mediainfo
         {
@@ -73,6 +76,7 @@ impl Provider for Embedded {
             None
         };
         let mut streams: Vec<(embedded::Stream, SubLang)> = Vec::new();
+        let mut untagged = Vec::new();
         for stream in &probe.subtitles {
             let codec = if stream.codec == "srt" { "subrip" } else { stream.codec.as_str() };
             if !codecs.iter().any(|c| c == codec) || !embedded::is_text(&stream.codec) {
@@ -80,15 +84,21 @@ impl Provider for Embedded {
             }
             let Some(lang) = embedded::stream_language(stream, fallback) else { continue };
             let unknown = stream.language.is_empty() || stream.language == "und";
-            // A track with no language counts only where no other track has the same marks.
-            if unknown
-                && streams
-                    .iter()
-                    .any(|(_, l)| l.language == lang.language && l.forced == lang.forced && l.hi == lang.hi)
-            {
-                continue;
+            if unknown {
+                untagged.push((stream.clone(), lang));
+            } else {
+                streams.push((stream.clone(), lang));
             }
-            streams.push((stream.clone(), lang));
+        }
+        // A track with no language counts only where no other track has the same marks, also
+        // one that comes after it in the file.
+        for (stream, lang) in untagged {
+            if !streams
+                .iter()
+                .any(|(_, l)| l.language == lang.language && l.forced == lang.forced && l.hi == lang.hi)
+            {
+                streams.push((stream, lang));
+            }
         }
         let mut streams = embedded::drop_incomplete(streams, probe.duration);
         if cx.flag("hi_fallback") {
@@ -110,6 +120,13 @@ impl Provider for Embedded {
         }
         let only_forced = languages.iter().all(|l| l.forced);
         let also_forced = languages.iter().any(|l| l.forced);
+        // With the preference on, a track of the file counts as matching in every respect, which
+        // puts it before other subtitles of the same score.
+        let preferred: &[&str] = match (cx.flag("prefer_embedded"), video.is_movie()) {
+            (false, _) => &[],
+            (true, true) => score::MOVIE_KEYS,
+            (true, false) => score::EPISODE_KEYS,
+        };
         let stem = video.stem();
         let mut out = Vec::new();
         for (stream, lang) in streams {
@@ -132,6 +149,7 @@ impl Provider for Embedded {
                     .release(format!("{stem}.{suffix}"))
                     .link(video.path.display().to_string())
                     .matched(&["hash"])
+                    .matched(preferred)
                     .data(json!({"index": stream.index, "codec": stream.codec}));
             found.hi_verifiable = true;
             if lang.hi {
@@ -150,7 +168,7 @@ impl Provider for Embedded {
         let timeout = Duration::from_secs(cx.number("timeout", 600.0).max(30.0) as u64);
         embedded::extract(&cx.fs, &ffmpeg, &path, index, &codec, timeout)
             .await
-            .map_err(|e| cx.err(ProviderErrorKind::Other, e))
+            .map_err(|e| cx.err(ProviderErrorKind::SubtitleUnavailable, e))
     }
 
     async fn test(&self, cx: &Cx) -> PResult<String> {

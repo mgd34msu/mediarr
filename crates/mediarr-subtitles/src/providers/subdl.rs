@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::util::{asked_as, fix_line_ending, jarr, jbool, jint, jstr, re, release_matches};
 use super::{BOTH, Cx, Found, PResult, Provider, ProviderInfo, Req, SubtitleProviderField as F};
-use crate::error::ProviderErrorKind;
+use crate::error::{ProviderError, ProviderErrorKind};
 use crate::language::{Language, SubLang};
 use crate::video::{Guess, Video};
 use mediarr_releases::ReleaseKind;
@@ -821,7 +821,11 @@ impl Provider for SubDl {
 
     async fn download(&self, cx: &Cx, found: &Found) -> PResult<Vec<u8>> {
         if found.data.get("ai").and_then(|v| v.as_bool()).unwrap_or(false) {
-            return self.translate(cx, found).await;
+            // A translation that did not come about says nothing about the downloads.
+            return self
+                .translate(cx, found)
+                .await
+                .map_err(|e| ProviderError { kind: ProviderErrorKind::SubtitleUnavailable, ..e });
         }
         let key = self.key(cx)?;
         let url = super::util::absolute("https://dl.subdl.com", &found.data_str("url"));
@@ -836,25 +840,50 @@ impl Provider for SubDl {
             .await?;
         let bytes = match answer {
             Checked::Ok(bytes) if !bytes.is_empty() => bytes,
-            Checked::Ok(_) => return Err(cx.err(ProviderErrorKind::Other, "the download was empty")),
-            Checked::Rejected(m) => return Err(cx.err(ProviderErrorKind::Other, m)),
+            Checked::Ok(_) => {
+                return Err(cx.err(ProviderErrorKind::SubtitleUnavailable, "the download was empty"));
+            }
+            Checked::Rejected(m) => return Err(cx.err(ProviderErrorKind::SubtitleUnavailable, m)),
         };
-        if crate::archive::kind(&bytes).is_none()
-            && !found.data.get("direct").and_then(|v| v.as_bool()).unwrap_or(false)
-        {
-            return Err(cx.parse_error("the download is not an archive"));
+        // Line endings are only for text: an archive with bytes changed cannot be opened.
+        if crate::archive::kind(&bytes).is_some() {
+            return Ok(bytes);
+        }
+        if !found.data.get("direct").and_then(|v| v.as_bool()).unwrap_or(false) {
+            return Err(cx.err(ProviderErrorKind::SubtitleUnavailable, "the download is not an archive"));
         }
         Ok(fix_line_ending(bytes))
     }
 
+    /// One request of its own: a search takes a site it cannot reach, or one that turns the
+    /// request down, as an empty result.
     async fn test(&self, cx: &Cx) -> PResult<String> {
-        let mut policy = Policy::default();
-        let params = vec![
-            ("imdb_id".to_string(), "tt0133093".to_string()),
-            ("type".into(), "movie".into()),
-            ("languages".into(), "EN".into()),
-        ];
-        let (items, _) = self.search_once(cx, &params, false, &mut policy).await?;
-        Ok(format!("The API key was accepted; a test search found {} subtitles", items.len()))
+        let key = self.key(cx)?;
+        let query =
+            [("api_key", key.as_str()), ("imdb_id", "tt0133093"), ("type", "movie"), ("languages", "EN")];
+        let answer = self
+            .checked(cx, || Ok(cx.get(&format!("{SERVER}subtitles"))?.query(&query)))
+            .await
+            .map_err(|mut e| {
+                // A failed connection is reported with the whole address, the key in it.
+                e.message = mediarr_core::logs::cleanse(&e.message);
+                e
+            })?;
+        let bytes = match answer {
+            Checked::Ok(bytes) => bytes,
+            Checked::Rejected(m) => return Err(cx.err(ProviderErrorKind::Other, m)),
+        };
+        let payload: Value = serde_json::from_slice(&bytes)
+            .ok()
+            .filter(|v: &Value| v.is_object())
+            .ok_or_else(|| cx.parse_error("SubDL's answer could not be read"))?;
+        if ["success", "status"].iter().any(|k| payload.get(k) == Some(&Value::Bool(false))) {
+            let why = jstr(&payload, "error");
+            let why =
+                if why.is_empty() { message_of(&payload, "SubDL turned the request down") } else { why };
+            return Err(cx.err(ProviderErrorKind::Other, why));
+        }
+        let found = jarr(&payload, "subtitles").len();
+        Ok(format!("The API key was accepted; a test search found {found} subtitles"))
     }
 }

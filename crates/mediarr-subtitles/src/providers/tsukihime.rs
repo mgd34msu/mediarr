@@ -225,6 +225,8 @@ impl Provider for TsukiHime {
         if !is_xz(&bytes) {
             return Err(cx.err(ProviderErrorKind::Other, "TsukiHime returned an unidentified archive type"));
         }
-        unxz(&bytes).map_err(|_| cx.parse_error("TsukiHime subtitle decompression failed"))
+        unxz(&bytes).map_err(|_| {
+            cx.err(ProviderErrorKind::SubtitleUnavailable, "TsukiHime subtitle decompression failed")
+        })
     }
 }

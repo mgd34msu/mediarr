@@ -17,6 +17,18 @@ use crate::settings::{SyncEngine, SyncSettings};
 /// Frames per second of the activity signals.
 const RATE: f64 = 100.0;
 
+/// How far above the others the best shift has to stand to be a match, in standard deviations
+/// of the scores of all shifts. The best of thousands of shifts always scores something, also
+/// against music or other words than the subtitle's: such a chance best stays around 3, where
+/// a real match is well above 4.
+const MIN_PEAK: f64 = 4.0;
+/// The least share of its lines' time a match has to lie over speech more than by chance; a
+/// reference that is all sound or all silence leaves only rounding noise.
+const MIN_SCORE: f64 = 0.02;
+/// The shifts the best one is compared with, in seconds either way: a narrow search for the
+/// shift still needs enough others to stand out from.
+const PEAK_WINDOW: f64 = 60.0;
+
 /// What a sync is aligned against.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Reference {
@@ -108,25 +120,48 @@ fn intervals(doc: &SubDoc) -> Vec<(f64, f64)> {
         .collect()
 }
 
-/// The best shift (in frames) for one ratio, and its score: the sum, over the subtitle's lines,
-/// of the reference's centred activity under each line.
-fn best_shift(prefix: &[f64], lines: &[(f64, f64)], ratio: f64, max_shift: i64) -> (i64, f64) {
+/// Each shift (in frames) up to `max_shift` either way for one ratio, with its score: the sum,
+/// over the subtitle's lines, of the reference's centred activity under each line.
+fn shift_scores<'a>(
+    prefix: &'a [f64],
+    lines: &[(f64, f64)],
+    ratio: f64,
+    max_shift: i64,
+) -> impl Iterator<Item = (i64, f64)> + use<'a> {
     let n = prefix.len() as i64 - 1;
-    let sum = |a: i64, b: i64| -> f64 {
+    let sum = move |a: i64, b: i64| -> f64 {
         let a = a.clamp(0, n) as usize;
         let b = b.clamp(0, n) as usize;
         if b > a { prefix[b] - prefix[a] } else { 0.0 }
     };
     let scaled: Vec<(i64, i64)> =
         lines.iter().map(|(s, e)| ((s * ratio).round() as i64, (e * ratio).round() as i64)).collect();
+    (-max_shift..=max_shift)
+        .map(move |shift| (shift, scaled.iter().map(|(s, e)| sum(s + shift, e + shift)).sum()))
+}
+
+/// The best shift (in frames) for one ratio, and its score.
+fn best_shift(prefix: &[f64], lines: &[(f64, f64)], ratio: f64, max_shift: i64) -> (i64, f64) {
     let mut best: (i64, f64) = (0, f64::MIN);
-    for shift in -max_shift..=max_shift {
-        let score: f64 = scaled.iter().map(|(s, e)| sum(s + shift, e + shift)).sum();
+    for (shift, score) in shift_scores(prefix, lines, ratio, max_shift) {
         if score > best.1 || (score == best.1 && shift.abs() < best.0.abs()) {
             best = (shift, score);
         }
     }
     best
+}
+
+/// How far a score stands above those of all shifts, in their standard deviations.
+fn peak_height(prefix: &[f64], lines: &[(f64, f64)], ratio: f64, window: i64, score: f64) -> f64 {
+    let (mut count, mut mean, mut squares) = (0.0f64, 0.0f64, 0.0f64);
+    for (_, other) in shift_scores(prefix, lines, ratio, window) {
+        count += 1.0;
+        let delta = other - mean;
+        mean += delta / count;
+        squares += delta * (other - mean);
+    }
+    let deviation = (squares / count).sqrt();
+    if deviation > 0.0 { (score - mean) / deviation } else { 0.0 }
 }
 
 /// The ratios tried for a frame-rate mismatch: none, and the common film, PAL and NTSC pairs.
@@ -211,7 +246,12 @@ pub fn align(doc: &SubDoc, reference: &[f32], settings: &SyncSettings) -> Outcom
     let (ratio, shift, score) = best;
     let offset_ms = (shift as f64 * 1000.0 / RATE).round() as i64;
     let normalized = score / total;
+    let window = max_shift.max((PEAK_WINDOW * RATE) as i64);
+    let peak = peak_height(&prefix, &lines, ratio, window, score);
     let mut problems = Vec::new();
+    if peak < MIN_PEAK || normalized < MIN_SCORE {
+        problems.push("no shift fits clearly better than the others".to_string());
+    }
     if normalized < settings.quality_min_score {
         problems
             .push(format!("the alignment scored {normalized:.2}, under {:.2}", settings.quality_min_score));
@@ -304,7 +344,12 @@ async fn builtin(job: &Job<'_>) -> Result<Outcome, String> {
             subtitle_activity(&doc, 0)
         }
     };
-    Ok(align(job.doc, &reference, job.settings))
+    // The search for the shift can take a minute of computing, too long to hold up one of
+    // the runtime's threads.
+    let (doc, settings) = (job.doc.clone(), job.settings.clone());
+    tokio::task::spawn_blocking(move || align(&doc, &reference, &settings))
+        .await
+        .map_err(|e| format!("the alignment stopped: {e}"))
 }
 
 async fn program(job: &Job<'_>, configured: &str, names: &[&str]) -> Result<PathBuf, String> {
@@ -316,6 +361,12 @@ async fn program(job: &Job<'_>, configured: &str, names: &[&str]) -> Result<Path
     Err(format!("{} was not found; set where it is under Subtitles › Sync", names[0]))
 }
 
+/// When the first and the last shown line of a document start.
+fn span(doc: &SubDoc) -> Option<(i64, i64)> {
+    let starts = doc.events.iter().filter(|e| !e.comment && !e.is_empty()).map(|e| e.start);
+    Some((starts.clone().min()?, starts.max()?))
+}
+
 /// Reads what an external program wrote, and works out the shift and ratio it applied from
 /// the first and last lines.
 async fn read_result(job: &Job<'_>, out: &Path, message: Option<String>) -> Result<Outcome, String> {
@@ -323,14 +374,17 @@ async fn read_result(job: &Job<'_>, out: &Path, message: Option<String>) -> Resu
     let _ = job.fs.remove_file(out).await;
     let (text, _) = crate::format::encoding::decode(&bytes, None);
     let synced = SubDoc::parse(&text, Some(job.doc.fps)).ok_or("the synced subtitle could not be read")?;
-    let (first_a, last_a) = (job.doc.events.first(), job.doc.events.last());
-    let (first_b, last_b) = (synced.events.first(), synced.events.last());
-    let (ratio, offset_ms) = match (first_a, last_a, first_b, last_b) {
-        (Some(fa), Some(la), Some(fb), Some(lb)) if la.start > fa.start => {
-            let ratio = (lb.start - fb.start) as f64 / (la.start - fa.start) as f64;
-            (ratio, fb.start - (fa.start as f64 * ratio).round() as i64)
+    // The program was given the file, which may hold less than the document it was written
+    // from: a SubRip file has no comments and no drawings.
+    let given = job.fs.read(job.subtitle).await.map_err(|e| e.to_string())?;
+    let (given, _) = crate::format::encoding::decode(&given, None);
+    let given = SubDoc::parse(&given, Some(job.doc.fps));
+    let (ratio, offset_ms) = match (span(given.as_ref().unwrap_or(job.doc)), span(&synced)) {
+        (Some((first_a, last_a)), Some((first_b, last_b))) if last_a > first_a => {
+            let ratio = (last_b - first_b) as f64 / (last_a - first_a) as f64;
+            (ratio, first_b - (first_a as f64 * ratio).round() as i64)
         }
-        (Some(fa), _, Some(fb), _) => (1.0, fb.start - fa.start),
+        (Some((first_a, _)), Some((first_b, _))) => (1.0, first_b - first_a),
         _ => (1.0, 0),
     };
     let s = job.settings;
