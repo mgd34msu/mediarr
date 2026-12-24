@@ -42,7 +42,21 @@ export function t(key: MessageKey, values?: MessageValues): string {
  * uses its `one` form where its rules say "one" and the other form elsewhere.
  */
 export function tn(one: MessageKey, other: MessageKey, count: number, values?: MessageValues): string {
-  return t(plurals().select(count) === "one" ? one : other, { count, ...values });
+  return t(formFor(one, other, count), { count, ...values });
+}
+
+/**
+ * The form for `count`. The rules of the language in use are for its own words: a form that is
+ * not translated is shown in English and chosen as English chooses. Nor is a form that does not
+ * name the number used for any other number than one, whatever the language counts as "one".
+ */
+function formFor(one: MessageKey, other: MessageKey, count: number): MessageKey {
+  const ownOne = messages === english ? undefined : messages[one];
+  const ownOther = messages === english ? undefined : messages[other];
+  const singular = plurals().select(count) === "one";
+  if (ownOne && singular && (count === 1 || ownOne.includes("{count}"))) return one;
+  if (ownOther && (count !== 1 || !singular)) return other;
+  return count === 1 ? one : other;
 }
 
 let pluralRules: Intl.PluralRules | undefined;
