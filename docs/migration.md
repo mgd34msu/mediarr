@@ -29,8 +29,10 @@ The usual path is: [prepare](#before-you-start), [dry run](#the-dry-run),
    at another path than the installs do (Radarr has the movies at `/smbshares/movies`, Mediarr
    at `/mnt/movies`), give a [folder mapping](#folder-mappings); otherwise use the same paths,
    or in Docker the same container paths as the old containers.
-2. Start Mediarr once and create the owner account. When its SQLite database is kept outside the
-   data directory (`--sqlite-path`), move it in first: an import needs it there
+2. Start Mediarr once and create the owner account. Without one, the owner of Jellyseerr or
+   Overseerr becomes the owner here, and the import is refused when they have a password there,
+   because it cannot be read and nobody could sign in afterwards. When Mediarr's SQLite database is
+   kept outside the data directory (`--sqlite-path`), move it in first: an import needs it there
    ([safe mode](configuration.md#safe-mode)).
 3. Enter your [metadata provider keys](configuration.md#metadata-provider-keys) in Settings ›
    Metadata, before the import. When a Sonarr is among the installs, **TheTVDB** needs one: Sonarr
@@ -66,35 +68,50 @@ The usual path is: [prepare](#before-you-start), [dry run](#the-dry-run),
 A database copy (`sonarr.db`, `radarr.db`, `lidarr.db`, `prowlarr.db`, `bazarr.db`, `db.sqlite3`)
 is useful when an install is no longer running. Copy the file while the install is stopped;
 Mediarr opens the copy read-only. An install that stopped cleanly leaves no `-wal` file beside
-its database. When one is there, the newest records are in it and not in the database file
-alone: start the install and stop it again before copying.
+its database. When one is there, the newest records are in it and not in the database file, and
+Mediarr refuses a copy that has one with something in it. Start the install and stop it again
+before copying. When it cannot be started any more, copy the `-wal` file along and fold it into the
+copy: `sqlite3 radarr.db "PRAGMA wal_checkpoint(TRUNCATE)"`.
 
 Over an API, installs do not give out their secrets: download client passwords, indexer API
 keys and notification tokens come back masked. Those records are imported without the secret
-and listed in the report, so that you can fill them in.
+and listed in the report, so that you can fill them in. A download client, import list or indexer
+that does not work without its secret is imported switched off; switch it on after entering it.
+
+The request limits of Jellyseerr and Overseerr become Mediarr's, both the general ones and those of
+a user. Mediarr counts over at most 365 days, so a limit without a period counts over 365 days.
 
 ### What is not brought over
 
 These are not read at all, and the report does not list them. Set them up again in Mediarr:
 
-- which **collections** Radarr monitors. Mediarr too adds the missing films of a monitored
-  collection by itself, but after the import no collection is monitored: turn on those you want
-  under Movies › Collections, or no new film of them is added after the cutover;
-- the **notification services of Jellyseerr, Overseerr and Bazarr** (Discord, Telegram, mail and so
-  on): add them under Settings › Connect. Those of the other applications are imported;
-- what belongs to one user of Jellyseerr or Overseerr: their own request limits, languages, places
-  to be notified at, watchlist, and whether their Plex watchlist is requested (Users, on the page
-  of the user, and each user's own profile);
-- how Sonarr and Radarr clean the library of titles that are on no import list, and the country
-  Radarr takes age ratings from;
+- what belongs to one user of Jellyseerr or Overseerr: their languages, places to be notified at,
+  watchlist, and whether their Plex watchlist is requested (Users, on the page of the user, and each
+  user's own profile);
+- how Sonarr and Radarr clean the library of titles that are on no import list. Set *Clean library
+  level* under Settings › Import lists with care: Mediarr has one level for movies, series and music
+  together, so what Radarr did to movies alone would remove series and artists too;
 - the auto-tagging rules of Sonarr, Radarr and Lidarr (Settings › Tags; the tags that titles
   already have do come along);
 - saved custom filters, and the settings for metadata files such as Kodi's `.nfo` files;
-- the custom Discover rows, override rules and blocklisted titles of Jellyseerr and Overseerr
-  (Settings › Users: Discover rows, Request rules and Request blocklist), and their connection to
-  Tautulli;
+- the custom Discover rows and override rules of Jellyseerr and Overseerr (Settings › Users:
+  Discover rows and Request rules), their blocklisted titles (the Request blocklist at the end of
+  the Requests page), and their connection to Tautulli (Settings › Users);
 - Bazarr's blacklist of subtitles, and Prowlarr's history and statistics;
 - each application's own sign-in, address and interface settings.
+
+The report lists these:
+
+- The **notifications of Jellyseerr, Overseerr and Bazarr** (Discord, Telegram, mail and so on): add
+  them under Settings › Connect. Those of the other applications are imported.
+- **Collections that a second Radarr install monitors**, such as `4k`: Mediarr adds the films of a
+  collection as the usual version, so only the collections of the default install stay monitored. One
+  whose root folder was not imported is left out too. Choose its folder under Movies › Collections
+  and monitor it there.
+- **Import lists of Trakt, Spotify, Simkl and MyAnimeList** need an application of your own,
+  registered at the service (its client ID, and the secret where one is asked for). The other
+  programs use one of theirs, which Mediarr cannot use, so such lists are reported as not imported:
+  add them again under Settings › Import lists, where each says at which page to register.
 
 ## Several installs of one application
 
@@ -106,9 +123,14 @@ only one install has get only that version.
 Give each install after the first an **instance name**: `4k`, `anime`, `uhd-remux`. The
 install without one is the default instance and its versions get the media type's usual
 version name; the others are named after the instance (`4k` becomes `4K`, `anime` becomes
-`Anime`). Profiles and custom formats of the same name are merged when they are the
+`Anime`). Profiles, custom formats and import lists of the same name are merged when they are the
 same, and imported side by side with the instance added to the name when they differ, so that
-each version keeps the profile it had.
+each version keeps the profile it had. A title has one delay profile, so of two installs' delay
+profiles for the same titles the first stays, and the report lists what the other had differently.
+
+Keep the name of an install from one run to the next. Under another name it counts as another
+install: its titles are then left out, because the folder they are in belongs to the install of
+the earlier run, and the report says under which name to import it.
 
 Every **download client** record of an install becomes a client here. Two records of one install
 stay two clients even when both point at the same program, such as one for TV and one tagged for
@@ -129,9 +151,18 @@ into Sonarr, Radarr and Lidarr are matched with Prowlarr's instead of being impo
 Indexers an application has of its own are imported from it. When it is not among them, the
 connection test finds the Prowlarr the installs sync from and offers to add it.
 
-A download client that is already in Mediarr with the same kind and name (one added by hand,
+Eight of Prowlarr's definitions are [not bundled with
+Mediarr](configuration.md#indexer-definitions-of-your-own). An indexer that uses one is imported
+with its settings and stays in the list, but is not used until a file of that name, such as
+`tr4ker.yml`, is in `Definitions/Custom/` of Mediarr's data directory. Prowlarr keeps its copies in
+the folder `Definitions` of its own data directory. Choices from a list, such as the order of
+results, are set again after that; the report names them.
+
+A download client that is already in Mediarr with the same kind, name and tags (one added by hand,
 or reached under another address) is taken as the same client: it keeps the connection it has
-here and only gains what it lacks, such as a category for another media type.
+here and only gains what it lacks, such as a category for another media type. A client that an
+earlier import made from two installs, although they give it different tags, is parted when both
+are in the same run: the first install keeps it, and the other gets one of its own.
 
 ### Installs that use the same folder name
 
@@ -160,9 +191,11 @@ in recent changes later, repeat all of the runs.
 An install usually runs on another machine or in a container, and names its folders as it sees
 them (`/smbshares/movies`, `/data/tv`, `D:\Films`). A folder mapping says where such a folder is
 on this machine, as *their folder* = *folder here*: `/smbshares/movies` = `/mnt/movies`. Every
-path read from the installs (titles, root folders, files) goes through the mappings before
+path read from the installs (titles, root folders, files, the folders of a blackhole download
+client, the script a notification runs) goes through the mappings before
 anything is imported; the innermost matching folder wins, and a path no mapping covers is kept
-as it is. Windows folders are matched without regard to case or slash direction.
+as it is. A mapping of `/` holds for everything. Windows folders are matched without regard to case
+or slash direction.
 
 The mappings of a run hold for all of its installs, and a folder can be mapped only once. Installs
 that use the same name for different folders need
@@ -189,7 +222,8 @@ on the Home page until something has been migrated) takes you through it, while 
    a Prowlarr that is not in the list, the page names it and adds it at the address the
    installs use; change the address if this machine reaches it another way, and give its key.
 3. **Dry run.** Reads everything and reports what would be imported, merged and skipped.
-4. **Import.** Asks for confirmation, puts this instance into safe mode, and imports.
+4. **Import.** Asks for confirmation, puts this instance into safe mode once at least one install
+   has been read, and imports.
 5. **Reports and history.** Every dry run and import is kept with its report, and can be
    exported as JSON or Markdown.
 
@@ -232,7 +266,9 @@ mediarr_cli migrate --dry-run \
 
 Each flag can be repeated. The summary lists, per install and kind of record, how many were
 found, imported, merged, skipped and failed, and how many settings had no place in Mediarr and
-how many credentials were not given out. The exit status is 0 when the run completed.
+how many credentials were not given out. The exit status is 0 when the run completed. A run that
+could read none of its installs fails: it imports nothing and does not turn safe mode on. One that
+could read only some of them completes, and names the others.
 
 **Keys on the command line are recorded**: `sudo` writes the commands it runs to the system log,
 and your shell keeps them in its history. To leave the keys out, use the wizard, or put the
@@ -273,7 +309,11 @@ writing anything. Its report has:
   formats, indexers, download clients, history, and so on): found, would import, would merge
   (already in Mediarr from an earlier run or from another install), skipped and failed, each
   skipped and failed record with its reason. Common reasons: a title without a TMDB, TVDB or
-  MusicBrainz id; a file the install lists that is not at its path from Mediarr's view.
+  MusicBrainz id; a file the install lists that is not at its path from Mediarr's view; a title in
+  the same folder as one of another install of the application
+  ([how to import both](#installs-that-use-the-same-folder-name)). A title that the install could
+  not be asked for completely, because it was too busy to answer, is left as it is in Mediarr and
+  listed as failed: import again.
 - **Settings with no place in Mediarr**: settings of the installs that Mediarr has no
   equivalent for, or a second install's value where Mediarr keeps one value for all (naming
   per media type, media management), with the value that was kept.
@@ -283,35 +323,44 @@ writing anything. Its report has:
 - **Credentials the installs did not give out**: records that will need their secret filled
   in.
 
+When something would keep the import itself from being made, the dry run ends by saying what.
+
 Read the skipped and failed lists. Most issues are fixed on Mediarr's side (a folder mapping,
 a mount) or in the old install (an unmatched title), followed by another dry run.
 
 ## Importing
 
-The real import runs the same steps and writes. Before it starts, Mediarr marks its data for
-safe mode: the database and the data directory carry the mark, and from then on Mediarr runs on
+The real import runs the same steps and writes. Before it writes anything, Mediarr marks its data
+for safe mode: the database and the data directory carry the mark, and from then on Mediarr runs on
 this data only in safe mode, whatever its options say.
 
 The import can be run again at any time. Mediarr remembers what each source record became, so
 a second run updates what it imported before and adds what is new in the installs, without
-making anything twice. Run it again just before the cutover to pick up recent changes. History
-is written in batches, each in one transaction with its memory, so an import that stops part
+making anything twice. A file the old program has replaced or deleted since the last run is taken
+out of the library when it is also gone from the disk; no file is deleted. For Jellyseerr and
+Overseerr, a second run covers requests, issues with their comments, and the permissions and limits
+of the users the import added. What you changed in these since the last run is left as it is and
+listed in the report.
+
+Run it again just before the cutover to pick up recent changes, and look through the failed titles
+of that last run: what is listed there has not been brought up to date. An import that stops part
 way can simply be started again.
 
 ## Living with both
 
-In safe mode Mediarr shows the imported library, searches indexers, follows the queue of the
-download clients, takes requests and reports what it would do, but it does not grab, import,
-rename, delete, or tell media servers to scan. It sends no notifications either: nobody is told
+In safe mode Mediarr shows the imported library, searches indexers (but not those with
+[a proxy of their own](configuration.md#safe-mode)), follows the queue of the download clients,
+takes requests and reports what it would do, but it does not grab, import, rename, delete, or tell
+media servers to scan. It sends no notifications either: nobody is told
 of a new request, so look at the requests page now and then. The old installs keep doing the
-work. This is the time to:
+work and sending theirs. This is the time to:
 
 - compare the library, wanted lists and calendars with the old installs;
 - fill in the credentials listed in the report (download client passwords, indexer keys,
   notification tokens), and any metadata provider key that is still missing (Settings ›
   Metadata), TheTVDB's above all: series from Sonarr are not brought up to date without it;
-- set up [what is not brought over](#what-is-not-brought-over), above all the collections to
-  monitor and the notifications that Jellyseerr, Overseerr or Bazarr sent;
+- set up [what is not brought over](#what-is-not-brought-over), above all the notifications that
+  Jellyseerr, Overseerr or Bazarr sent;
 - check the root folders, profiles and versions of a few titles of each install;
 - add users who did not come from Jellyseerr or Overseerr, and set up sign-in.
 
@@ -330,7 +379,8 @@ When Mediarr shows what you expect, hand the work over to it:
    that. Taking out the entries of the download clients and media servers is not enough: while
    a file is there, Mediarr refuses every address on this machine and your network that the
    file does not list, so it could not reach them at all
-   ([read-only services](configuration.md#read-only-services)).
+   ([read-only services](configuration.md#read-only-services)). The same goes for a download client
+   or media server that you add to Mediarr later.
 5. **Lift safe mode** with the same data and database options the application uses:
 
    ```sh
@@ -353,5 +403,7 @@ When Mediarr shows what you expect, hand the work over to it:
    installs' APIs.
 
 Keep the old installs' data (and a Mediarr backup from before the cutover) until you are sure.
+Such a backup still holds the mark of safe mode, so it can only be restored
+[in safe mode](configuration.md#backups).
 If something is wrong, stop Mediarr and start the old installs again: nothing of theirs was
 changed by the import.

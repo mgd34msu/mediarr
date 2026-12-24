@@ -145,6 +145,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
+          # Not the build records that the image's trial builds leave with the run.
+          pattern: mediarr-*
           path: archives
           merge-multiple: true
       - name: Put the programs of the archives where the Dockerfile takes them from
@@ -193,6 +195,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
+          pattern: mediarr-*
           path: dist
           merge-multiple: true
       - name: Notes from the CHANGELOG

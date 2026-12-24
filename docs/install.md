@@ -11,9 +11,13 @@ It needs nothing else to run; a few external programs add features when they are
 | `gpg` with `gpg-agent` (GnuPG) | Encrypting request email to a user's PGP key, and signing it | No mail goes to a user who entered a PGP key, and none from a mail connection with a signing key |
 
 The container image includes all of them. Elsewhere, install them from your system's packages;
-Mediarr finds them on the `PATH`, and the first three also at the paths set in its settings (the
-`ffprobe` path in the media management settings, the `fpcalc` path in the music settings,
-`ffmpeg` in the subtitle settings).
+Mediarr finds them on the `PATH`, and the first three also at the paths set in its settings:
+`ffprobe` in Settings › Media management, `fpcalc` in Settings › General under Music, `ffmpeg` in
+Settings › Subtitles.
+
+Subtitles can be set up to use three more, which the image does not hold: `mediainfo` to read the
+languages of subtitle tracks in place of `ffprobe`, and `ffsubsync` or `alass` to synchronise in
+place of Mediarr's own way.
 
 Mediarr sends nothing about you or your installation anywhere: no telemetry, no usage
 statistics, no crash reports, no update checks, no announcements fetched from a server. It
@@ -174,12 +178,14 @@ memory for that, for each platform that is built at the same time.
 `docker-compose.yml` at the top of the source runs Mediarr with SQLite:
 
 ```sh
-docker compose up -d --build
+docker compose up -d
 ```
 
 Edit the volumes (data directory, and the one folder that holds [media and
 downloads](#paths)), `PUID`/`PGID` and
-`MEDIARR_ALLOWED_HOSTS` first.
+`MEDIARR_ALLOWED_HOSTS` first. The published image is used, so the file is enough by itself. With
+`--build`, or when the image cannot be fetched, it is [built](#building-the-image) from the
+checkout of the source the file lies in.
 
 With **PostgreSQL**, add `packaging/docker/docker-compose.postgres.yml`, which starts a
 PostgreSQL server for Mediarr alone and points Mediarr at it. Put the database password in
@@ -187,7 +193,7 @@ PostgreSQL server for Mediarr alone and points Mediarr at it. Put the database p
 
 ```sh
 echo "MEDIARR_DB_PASSWORD=$(openssl rand -hex 24)" > .env
-docker compose -f docker-compose.yml -f packaging/docker/docker-compose.postgres.yml up -d --build
+docker compose -f docker-compose.yml -f packaging/docker/docker-compose.postgres.yml up -d
 ```
 
 Behind Traefik, add `packaging/reverse-proxy/traefik-labels.yml` the same way. Other reverse
@@ -204,7 +210,7 @@ Release archives (`mediarr-<version>-x86_64-unknown-linux-gnu.tar.gz` and
 this documentation, the service files in `systemd/`, the reverse-proxy examples in
 `packaging/reverse-proxy/` and the licence texts of the third-party code
 (`THIRD-PARTY-LICENSES.txt`). The released binaries need glibc
-2.28 or newer (any distribution from 2018 on); the `-musl` builds need nothing.
+2.28 or newer (any distribution from 2018 on); a `-musl` archive you build yourself needs nothing.
 
 ```sh
 tar -xzf mediarr-0.1.0-x86_64-unknown-linux-gnu.tar.gz
@@ -220,7 +226,8 @@ sudo install -m 0644 systemd/mediarr.service /etc/systemd/system/mediarr.service
 ```
 
 Install FFmpeg and Chromaprint from your distribution (`apt install ffmpeg
-libchromaprint-tools`, `dnf install ffmpeg chromaprint-tools`, `pacman -S ffmpeg chromaprint`).
+libchromaprint-tools`, `dnf install ffmpeg-free chromaprint-tools`, `pacman -S ffmpeg
+chromaprint`).
 For PGP-protected request mail also GnuPG (`gnupg`, on Fedora `gnupg2`), which most systems have.
 
 ### Media folders
@@ -349,6 +356,10 @@ another account (to reach network shares, for example), add to the XML before in
 
 Environment variables (`MEDIARR_BIND`, `MEDIARR_URL_BASE` and the rest) go into the XML as
 `<env name="…" value="…"/>` lines, or into `config.toml` in the data directory.
+
+**Restart** in Mediarr, also after a restore or an update in place, goes through WinSW: Mediarr
+ends with the exit code 75, which WinSW writes to its log as a failure, and WinSW starts it again
+after 10 seconds, or after 60 when it is the second time within an hour (`onfailure` in the XML).
 
 Mediarr listens on `127.0.0.1`, so only this computer reaches it. To reach it from other
 machines, create the owner account first, then set `MEDIARR_BIND` to `0.0.0.0` (in the XML,
@@ -524,7 +535,12 @@ keep the old binary and the backup until the new version runs well: [going back 
 version](#going-back-to-an-older-version) needs both.
 
 ```sh
+# Docker: then the same docker run command as before
+docker pull ghcr.io/mgd34msu/mediarr:latest && docker stop mediarr && docker rm mediarr
+
 # Docker Compose
+docker compose pull && docker compose up -d
+# Docker Compose, with an image you build yourself
 git pull && docker compose up -d --build
 
 # systemd
@@ -546,11 +562,12 @@ System › Updates can update Mediarr by itself, from one of three sources:
   tar.gz, tar.xz or tar.zst. If it holds a built `mediarr` program, that program is used. If
   it holds the source, the source is built. You can give the SHA-256 the archive must have.
 
-Building needs `git` (for a repository), [Bun](https://bun.sh) and a Rust toolchain (`cargo`)
-on the machine. Mediarr finds them on its `PATH`, in `~/.cargo/bin` and `~/.bun/bin`, or at
-the paths set under Updates › Source. The build runs at a low priority with half of the
-processors, so the server stays usable; its output shows live on the page. The build output is
-kept in `updates/target` in the data directory, so later builds are faster.
+Building needs `git` (for a repository), [Bun](https://bun.sh), a Rust toolchain (`cargo`) and a C
+compiler on the machine ([Requirements](#requirements)). Mediarr finds the first three on its
+`PATH`, in `~/.cargo/bin` and `~/.bun/bin`, or at the paths set under Updates › Source. The build
+runs at a low priority with half of the processors, so the server stays usable; its output shows
+live on the page. The build output is kept in `updates/target` in the data directory, so later
+builds are faster.
 
 When the new program is built, Mediarr starts it once to read its version and shows the
 version, its SHA-256 and where it came from. An older version than the one that runs is only
@@ -563,13 +580,14 @@ database once (`mediarr --check-start`, which upgrades the database) before it t
 that check fails, or the new version later fails to start or exits three times before it is
 serving, Mediarr puts the old program back, along with the database copy, and starts it
 again. With PostgreSQL the database is not copied: if the old version then refuses the
-newer database, and so does not start, [go back with the update
-backup](#going-back-to-an-older-version). System › Updates shows how the last update ended.
+newer database, and so does not start, [restore the update
+backup](#going-back-to-an-older-version) with `mediarr restore`. System › Updates shows how the
+last update ended.
 
 The updater is off in three cases:
 
-- **Docker:** a program replaced inside a container would be undone by the next image. Update
-  the image instead.
+- **Docker and other containers:** a program replaced inside a container would be undone by the
+  next image. Update the image instead.
 - **Package managers:** a Mediarr installed by a package manager is updated with that package
   manager.
 - **Safe mode:** safe mode does not allow running programs or replacing files outside the data
@@ -606,39 +624,45 @@ repository address needs neither: Mediarr clones it into its data directory.
 
 Once a newer version has upgraded the database, an older one does not start on it: it stops with
 "the database was last used by a newer version of Mediarr" (and systemd or Docker start it over
-and over). There is then no System › Backups to restore from. Give the older version an empty
-database, and restore the backup made before the upgrade into that:
+and over). `mediarr restore` puts the backup made before the upgrade back while Mediarr is
+stopped, also on a database that a newer version has upgraded:
 
 1. Stop Mediarr (`sudo systemctl stop mediarr`, `docker compose stop mediarr`).
-2. Put the newer database aside, without deleting it.
-   - **SQLite:** in the [data directory](configuration.md#the-data-directory), move `mediarr.db`
-     into another folder, together with `mediarr.db-wal` and `mediarr.db-shm` where they exist.
-     Leave everything else where it is, `backups/` and `token.key` above all.
-   - **PostgreSQL:** rename the database and make an empty one under the old name, as an
-     administrator of the database server:
+2. Put the older version in place (after a failed in-place update it is back already).
+3. List the backups, and restore one by its name:
 
-     ```sql
-     ALTER DATABASE mediarr RENAME TO mediarr_newer;
-     CREATE DATABASE mediarr OWNER mediarr;
-     ```
+   ```sh
+   mediarr --data-dir DIR restore
+   mediarr --data-dir DIR restore mediarr_backup_v0.1.0_2026.12.24_17.37.19.zip
+   ```
 
-     With `MEDIARR_POSTGRES_SCHEMA`, rename that schema and create it again instead, inside the
-     database: `ALTER SCHEMA mediarr RENAME TO mediarr_newer;` and
-     `CREATE SCHEMA mediarr AUTHORIZATION mediarr;`. With the compose files:
+   The backup an in-place update made has the kind *update*. Give the command the options or
+   variables that say where the data is, as the application has them, and run it as the same
+   user: `mediarr_cli restore` [with the systemd service](configuration.md#with-the-systemd-service),
+   `docker compose run --rm mediarr restore` with Docker Compose.
+4. Start Mediarr, and sign in as before.
 
-     ```sh
-     docker compose -f docker-compose.yml -f packaging/docker/docker-compose.postgres.yml \
-       exec mediarr-db psql -U mediarr -d postgres \
-       -c 'ALTER DATABASE mediarr RENAME TO mediarr_newer' -c 'CREATE DATABASE mediarr'
-     ```
+With SQLite, the start replaces the database, and the one it replaces stays beside it as
+`mediarr.db.before-restore`. With PostgreSQL, the data is in the database as soon as the command
+has ended. What changed after the backup was made is not in it.
 
-3. Put the older version in place (after a failed in-place update it is back already) and start
-   it.
-4. Create an owner account. Any name and password will do: the restore replaces the account with
-   those the backup holds.
-5. In System › Backups, restore the backup made before the upgrade. The backups in the data
-   directory are listed there, the one of an in-place update with the kind *update*. When you
-   had set another folder for backups, the empty database does not know it: upload the file.
-6. Restart Mediarr, and sign in as before.
+In place of a name, the command takes the path of a backup file.
 
-What changed after the backup was made is not in it.
+A backup of imported data made before you lifted [safe mode](configuration.md#safe-mode) still holds
+the mark of safe mode. When safe mode is no longer on, turn it on for the command and for the start
+after it: set `MEDIARR_SAFE_MODE=true` where the application has its other settings, or give
+`--safe-mode=true` both times (before `restore`). Without it the command refuses such a backup, and
+once one is restored, Mediarr exits at every start. To leave safe mode again, start Mediarr this
+once, stop it, run `lift-safe-mode`, and take the setting out
+([Backups](configuration.md#backups)).
+
+**When the database is lost or damaged,** the backups cannot be listed: give the name or the path
+of one. The files are in the folders `manual`, `scheduled` and `update` of `backups/` in the
+[data directory](configuration.md#the-data-directory), unless you had set another folder.
+
+- **SQLite:** move `mediarr.db` into another folder first, with `mediarr.db-wal` and
+  `mediarr.db-shm` if they are there. Leave everything else where it is, `token.key` above all.
+- **PostgreSQL:** the command needs an empty database, or an empty schema when you use
+  `MEDIARR_POSTGRES_SCHEMA`. Rename the damaged one and create it again, as an administrator of the
+  database server: `ALTER DATABASE mediarr RENAME TO mediarr_damaged;` and
+  `CREATE DATABASE mediarr OWNER mediarr;`.

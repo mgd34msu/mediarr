@@ -107,8 +107,11 @@ RUN chmod 0755 /usr/local/bin/mediarr-entrypoint
 
 # The data directory is /config; the server listens on every address of the container.
 # PUID, PGID and UMASK say who the server runs as and how it creates files (see the
-# entrypoint). TZ sets the time zone of schedules; log times are always UTC.
+# entrypoint). TZ sets the time zone of schedules; log times are always UTC. MEDIARR_PACKAGE says
+# that a new version comes with a new image, also under a runtime that leaves no mark of a
+# container: Mediarr then offers no update of its program in place.
 ENV MEDIARR_DATA_DIR=/config \
+    MEDIARR_PACKAGE=docker \
     MEDIARR_BIND=0.0.0.0 \
     MEDIARR_PORT=7979 \
     PUID=1000 \

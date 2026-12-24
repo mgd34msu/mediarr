@@ -41,7 +41,7 @@ if [ "$#" -eq 0 ]; then
     set -- /usr/local/bin/mediarr
 else
     case "$1" in
-        -* | migrate | lift-safe-mode | help) set -- /usr/local/bin/mediarr "$@" ;;
+        -* | migrate | restore | lift-safe-mode | help) set -- /usr/local/bin/mediarr "$@" ;;
         mediarr) shift; set -- /usr/local/bin/mediarr "$@" ;;
     esac
 fi

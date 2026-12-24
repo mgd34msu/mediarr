@@ -692,10 +692,12 @@ impl Updater {
     /// The proxy variables the update programs (git, bun, cargo) are given when the general
     /// proxy is on, so a machine that reaches the internet only through it can still fetch and
     /// build. The credentials go in the URL, SOCKS as `socks5h://`/`socks4a://` so that name
-    /// lookup goes through the proxy too, and `NO_PROXY` carries the bypass list (and localhost
-    /// and the private networks when the proxy bypasses local addresses). Empty when no proxy
-    /// is set.
-    fn proxy_env(&self) -> Vec<(&'static str, String)> {
+    /// lookup goes through the proxy too, and `NO_PROXY` carries the bypass list. When the proxy
+    /// bypasses local addresses, it also carries what Mediarr's own requests reach directly
+    /// then: localhost, the private networks and the names of a local network. `repository` is
+    /// the address git is sent to, or empty: `NO_PROXY` cannot say "every name without a dot",
+    /// so a repository at such a name is listed itself. Empty when no proxy is set.
+    fn proxy_env(&self, repository: &str) -> Vec<(&'static str, String)> {
         use mediarr_http::ProxyKind;
         let proxy: mediarr_core::proxy::ProxySettings = self.core.settings().get();
         let host = proxy.hostname.trim();
@@ -737,9 +739,20 @@ impl Updater {
                     "169.254.0.0/16",
                     "fc00::/7",
                     "fe80::/10",
+                    ".localhost",
+                    ".local",
+                    ".lan",
+                    ".home.arpa",
+                    ".internal",
                 ]
                 .map(str::to_string),
             );
+            if let Ok(url) = url::Url::parse(repository)
+                && let Some(name) = url.domain().map(|name| name.trim_end_matches('.'))
+                && !name.contains('.')
+            {
+                no_proxy.push(name.to_string());
+            }
         }
         let no_proxy = no_proxy.join(",");
         vec![
@@ -755,8 +768,8 @@ impl Updater {
     }
 
     /// Adds [`Updater::proxy_env`] to a program's environment.
-    fn with_proxy(&self, mut spec: Program) -> Program {
-        for (name, value) in self.proxy_env() {
+    fn with_proxy(&self, mut spec: Program, repository: &str) -> Program {
+        for (name, value) in self.proxy_env(repository) {
             spec = spec.env(name, value);
         }
         spec
@@ -770,13 +783,25 @@ impl Updater {
         program: &Path,
         spec: Program,
     ) -> Result<(), String> {
+        self.step_to("", ctx, title, program, spec).await
+    }
+
+    /// [`Updater::step`] for a step of git that reaches the repository at the address given.
+    async fn step_to(
+        &self,
+        repository: &str,
+        ctx: &CommandContext,
+        title: &str,
+        program: &Path,
+        spec: Program,
+    ) -> Result<(), String> {
         self.say(format!("» {title}"));
         ctx.progress(title.to_string()).await;
         let (sender, mut lines) = tokio::sync::mpsc::unbounded_channel();
         // The build steps (git, bun, cargo) reach the network, so they go through the general
         // proxy when one is set; on a machine that only the proxy can leave, a direct clone or
         // fetch would otherwise fail.
-        let run = self.fs().run_program_lines(program, self.with_proxy(spec), sender);
+        let run = self.fs().run_program_lines(program, self.with_proxy(spec, repository), sender);
         tokio::pin!(run);
         loop {
             tokio::select! {
@@ -825,7 +850,8 @@ impl Updater {
                 Self::git_spec(&["-C", &here, "remote", "set-url", "origin", url]),
             )
             .await?;
-            self.step(
+            self.step_to(
+                url,
                 ctx,
                 "git fetch",
                 &git,
@@ -855,7 +881,7 @@ impl Updater {
                 args.extend(["--branch", branch]);
             }
             args.extend(["--", url, &here]);
-            self.step(ctx, "git clone", &git, Self::git_spec(&args)).await
+            self.step_to(url, ctx, "git clone", &git, Self::git_spec(&args)).await
         }
     }
 
@@ -884,7 +910,18 @@ impl Updater {
             self.say("The folder's branch has no upstream to pull from; it is built as it is.");
             return Ok(());
         }
-        self.step(ctx, "git pull", &git, Self::git_spec(&["-C", &here, "pull", "--ff-only"])).await
+        // The address the branch is pulled from; without one, git says itself what is wrong.
+        let url = self
+            .fs()
+            .run_program(
+                &git,
+                Self::git_spec(&["-C", &here, "ls-remote", "--get-url"]).timeout(Duration::from_secs(60)),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        let url = url.stdout_text();
+        self.step_to(url.trim(), ctx, "git pull", &git, Self::git_spec(&["-C", &here, "pull", "--ff-only"]))
+            .await
     }
 
     async fn commit_of(&self, settings: &UpdateSettings, dir: &Path) -> Option<String> {

@@ -23,7 +23,9 @@ For each value, the first of these that gives it is used:
 
 The database is the exception to mixing: the most specific place that names a database
 (a PostgreSQL URL or a SQLite path) decides it as a whole, so a PostgreSQL URL in the
-environment is never combined with a SQLite path from the file.
+environment is never combined with a SQLite path from the file. A PostgreSQL schema given on the
+command line or in the environment also goes with a URL from the file. A database variable or key
+left empty counts as not set.
 
 ## Options and environment variables
 
@@ -40,7 +42,7 @@ environment is never combined with a SQLite path from the file.
 | `--sqlite-path FILE` | `MEDIARR_SQLITE_PATH` | `[database] sqlite-path` | `mediarr.db` | SQLite database file. A relative path is inside the data directory. [Safe mode](#safe-mode), and so an import from other applications, needs it inside the data directory. |
 | `--log-level LEVEL` | `MEDIARR_LOG_LEVEL` | `[log] level` | `info` | Lowest level shown on the console: `trace`, `debug`, `info`, `warn` or `error`. |
 | `--safe-mode [BOOL]` | `MEDIARR_SAFE_MODE` | `safe-mode` | `false` | Run in safe mode. `--safe-mode` alone means `true`. See [Safe mode](#safe-mode). |
-| `--workers N` | `MEDIARR_WORKERS` | `workers` | `4` | How many background commands may run at once, 1 to 64. |
+| `--workers N` | `MEDIARR_WORKERS` | `workers` | `4` | How many background commands may run at once, 1 to 64. The update of the [local copies](#local-copies) of metadata, which takes many hours the first time, runs beside them. |
 | `--auth-method METHOD` | `MEDIARR_AUTH_METHOD` | `[auth] method` | the stored setting (`forms`) | Sign-in method: `none`, `basic`, `forms` or `external`. Overrides Settings › Users. |
 | `--trusted-proxy NETWORK` (repeatable) | `MEDIARR_TRUSTED_PROXIES` (comma-separated) | `[auth] trusted-proxies` (list) | none | Address (`192.168.1.2`) or network (`172.30.0.0/24`, `fd00:30::/64`) of a reverse proxy whose forwarded headers are believed. Added to the proxies named in Settings › Users. |
 | `--auth-user-header HEADER` | `MEDIARR_AUTH_USER_HEADER` | `[auth] user-header` | the stored setting (`Remote-User`) | Header a trusted proxy names the signed-in user in, with the `external` method. |
@@ -55,7 +57,8 @@ Other environment variables:
 | `MEDIARR_LOG` | Console levels per component, for troubleshooting: levels separated by commas, each for everything (`debug`) or for one component (`mediarr_db=debug`), such as `warn,mediarr_indexers=debug`. A value that is not understood stops the start. |
 | `MEDIARR_LIVE_ENV` | Names a read-only services file. See [Read-only services](#read-only-services). |
 | `TZ` | Time zone of schedules, such as the hour of the scheduled backup, where the system does not set one (containers). Log files and the console always write times in UTC, which end in `Z`. |
-| `PATH` | Where `ffprobe`, `ffmpeg` and `fpcalc` are looked for, unless their location is set in Settings. |
+| `PATH` | Where `ffprobe`, `ffmpeg`, `fpcalc` and the other [programs Mediarr runs](install.md) are looked for, unless their location is set in Settings. |
+| `MEDIARR_PACKAGE`, `MEDIARR_PACKAGE_MESSAGE` | For those who package Mediarr, set where it runs or where it is built. The first names what updates it (`docker` in the container image, or the name of a package manager) and turns off [updating in place](install.md#updating-in-place). The second is shown in System › Health; it may start with `Warn:` or `Error:`. |
 | `MEDIARR_DB_CONNECT_LOG` | Development only: names a file where each database connection is recorded. An installation has no use for it. |
 
 The container image also reads `PUID`, `PGID`, `UMASK` and `EXTRA_GIDS`; see
@@ -67,6 +70,7 @@ The container image also reads `PUID`, `PGID`, `UMASK` and `EXTRA_GIDS`; see
 |---|---|
 | `mediarr` | Run the application. |
 | `mediarr migrate --from SOURCE … [--sqlite [NAME=]PATH …] [--map-folder THEIRS=HERE …] [--dry-run] [--markdown]` | Import existing installs while Mediarr is stopped. See [migration.md](migration.md). |
+| `mediarr restore [BACKUP]` | Restore a backup while Mediarr is stopped, by its name in the backup folder or by the path of a backup file. Without one, list the backups. Works on a database that a newer version has upgraded. See [Going back to an older version](install.md#going-back-to-an-older-version). |
 | `mediarr lift-safe-mode --real-data-may-change` | Take the safe-mode mark off the data while Mediarr is stopped. See [Safe mode](#safe-mode). |
 
 The subcommands use the same options as the application (`--data-dir`, `--postgres-url`,
@@ -92,8 +96,7 @@ Then `mediarr_cli lift-safe-mode --real-data-may-change`, for example.
 - Do not run a command with `sudo` alone: what it creates belongs to root, such as
   [`token.key`](#the-data-directory), and the service cannot read it
   (`sudo chown -R mediarr:mediarr /var/lib/mediarr` repairs that).
-- `sudo -u mediarr` does not read `mediarr.env`, and the program stops when it is started in a
-  folder the `mediarr` user may not look into, such as your home folder.
+- `sudo -u mediarr` does not read `mediarr.env`.
 - A file a command is given, such as a database copy, needs its full path and must be readable
   by `mediarr`.
 - `sudo` writes the whole command to the system log, API keys included. How to leave them out is
@@ -152,13 +155,15 @@ The data directory belongs to Mediarr. It holds:
 | `config.toml` | The configuration file, when you write one here. |
 | `logs/` | Log files. Their level, size and how many are kept are set in Settings › General, Logging. |
 | `backups/` | Backups, in a folder per kind (`manual/`, `scheduled/`, `update/`). The folder can be moved in Settings › General. |
-| `cache/`, `metadata/` | Scratch files of the subtitle work, and downloaded artwork. They can be deleted while Mediarr is stopped; it fills them again. |
+| `cache/` | Scratch files of the subtitle work. Can be deleted while Mediarr is stopped; it fills it again. |
+| `metadata/images/` | Pictures. One that is only shown small, such as the posters of the library, is kept as copies up to 500 pixels high; the original is kept only when it is shown or written to a folder at its own size. The room for them is *Most megabytes of pictures* in Settings › Metadata, 2048 by default; System › Health says when the library needs more. Can be deleted while Mediarr is stopped; it fills it again. |
 | `copies/` | The [local copies](#local-copies) of metadata sources, one `SOURCE.sqlite` file each, unless another folder is set in Settings › Metadata. They can be deleted while Mediarr is stopped; it fills them again, which for TMDB takes a day or more. |
-| `Definitions/Custom/` | Indexer definitions of your own (Cardigann `.yml` files). You put them there, and nothing can bring them back. Not part of a [backup](#backups). |
+| `Definitions/Custom/` | [Indexer definitions of your own](#indexer-definitions-of-your-own). You put them there, and nothing can bring them back. Not part of a [backup](#backups). |
 | `restore/` | A restored backup on SQLite that waits for the next start. |
+| `mediarr.db.before-restore` | The SQLite database that the last restore replaced. Can be deleted. |
 | `updates/` | The cloned repository (`updates/source`) and the build output (`updates/target`) of [in-place updates](install.md#updating-in-place). |
 | `token.key` | The key that the tokens of the media servers, and of the people who sign in with Plex, are encrypted with in the database. Made when the first token is stored. Not part of a [backup](#backups). |
-| `mediarr.lock` | Held while Mediarr runs, so that a second process on the same data stops at once. |
+| `mediarr.lock`, `mediarr.db.lock` | Held while Mediarr runs, so that a second process on the same data stops at once. |
 | `safe-mode` | Present when the data holds an import from real installs. See [Safe mode](#safe-mode). |
 
 Defaults per installation method:
@@ -170,6 +175,22 @@ Defaults per installation method:
 | macOS launchd agent | `~/Library/Application Support/Mediarr` |
 | Windows service | `C:\ProgramData\Mediarr` |
 | Running `mediarr` by hand | `./data`, below the working directory |
+
+The database holds your passwords and keys as they are. On Linux and macOS, Mediarr therefore keeps
+the database files and the backups readable by its own account only. It makes a new data directory
+for that account alone, and takes the rights of everybody outside the owner and the group away
+from one that is there already, at every start. When you move the backups to a network share,
+which may know no such rights, protect that folder yourself.
+
+### Indexer definitions of your own
+
+A Cardigann definition (a `.yml` file) in `Definitions/Custom/` adds an indexer, or takes the place
+of the bundled definition of the same name. Mediarr reads the folder when it starts and with the
+task *Indexer Definition Update* (System › Tasks), once a day or when you run it.
+
+Eight definitions of Prowlarr are not bundled, because no licence is stated for them: `alingpt`,
+`alingpt-api`, `astratorrent`, `brasiltracker`, `deep-water-api`, `rudub`, `torrentproject2` and
+`tr4ker`. To use one, put the file of that name, such as `tr4ker.yml`, into the folder.
 
 ## Databases
 
@@ -206,7 +227,11 @@ CREATE SCHEMA mediarr AUTHORIZATION mediarr;
 
 Use percent-encoding for special characters in the password
 (`@` as `%40`). Options of the connection go into the URL's query, such as
-`?sslmode=require`.
+`?sslmode=require`. Without `sslmode`, the connection is encrypted when the server offers it, and
+its certificate is not checked. With `sslmode=verify-ca` or `sslmode=verify-full` the certificate
+is checked against the certificate store of the system. For one from an authority of your own,
+install that authority's certificate on the system or name its file:
+`?sslmode=verify-full&sslrootcert=/config/ca.pem`.
 
 **Choose the database when you set Mediarr up.** An installation cannot be moved from SQLite to
 PostgreSQL or back: nothing converts the data, and a [backup](#backups) is restored only on the
@@ -228,6 +253,13 @@ the Newznab and Torznab feeds) below `/mediarr`, sends `/` to `/mediarr/`, and a
 elsewhere. The proxy passes the path on unchanged: do not strip it. Changing the URL base
 takes a restart. Example proxy configurations are in
 [`packaging/reverse-proxy/`](../packaging/reverse-proxy/).
+
+## HTTPS
+
+A reverse proxy in front usually takes the HTTPS connections. Mediarr can do it by itself too: in
+Settings › General, Host, turn on *Serve over HTTPS too*, name the certificate file (PEM, with the
+full chain) and its key file, and restart. It then answers on the *HTTPS port*, 7980 by default,
+besides the HTTP port. In a container, publish that port as well.
 
 ## Allowed hosts
 
@@ -331,9 +363,10 @@ setting, and the start-up log says so.
 | Method | Behaviour |
 |---|---|
 | `forms` (default) | Mediarr's sign-in page with a session cookie. People sign in with a Mediarr account, or with a Plex, Jellyfin or Emby account of the servers set up in Settings › Media servers, as enabled in Settings › Users. |
-| `basic` | The browser asks for a user name and password (HTTP Basic) of a Mediarr account. |
+| `basic` | The sign-in page, and besides it the browser's own question for a user name and password (HTTP Basic), with a Mediarr account. |
 | `external` | A proxy in front signs people in and names the user in a header. Mediarr believes the header only from a trusted proxy. |
 | `none` | Nobody signs in: every visitor acts as the owner. Only for an installation nobody else can reach. |
+| OpenID Connect | The sign-in page sends people to your [single sign-on provider](#single-sign-on). Chosen in Settings › Users only. |
 
 With every method, programs use an API key (`X-Api-Key` header or `apikey` query parameter),
 made per user in the profile page. The first visit to a new installation asks for the owner
@@ -341,11 +374,29 @@ account.
 
 **Local addresses.** Settings › Users, "Signing in is needed", can be set to "Except from
 this network (as the owner)": requests from private and loopback addresses then act as the
-owner without signing in. Behind a proxy, name it as trusted, or every visitor
-looks local.
+owner without signing in. "Except from this machine (as the owner)" does so for loopback addresses
+alone. Behind a proxy, name it as trusted, or every visitor looks local.
 
-**Locked out.** If a proxy that signs people in stops working, restart Mediarr with
-`--auth-method forms` (or `MEDIARR_AUTH_METHOD=forms`) and sign in with a Mediarr account.
+**Locked out.** If a proxy or a provider that signs people in stops working, restart Mediarr with
+`--auth-method forms` (or `MEDIARR_AUTH_METHOD=forms`) and sign in with a Mediarr account. The owner
+can always sign in with a password.
+
+### Single sign-on
+
+People can sign in with an OpenID Connect provider, such as Authentik, Authelia or Keycloak:
+
+1. In Settings › General, Host, set the *Application URL*, the address people open Mediarr at.
+2. At the provider, register Mediarr as a client with the redirect address
+   `<application URL>/api/v1/auth/oidc/callback`.
+3. In Settings › Users, turn on *Single sign-on (OpenID Connect)* to have a button for it on the
+   sign-in page, or choose it under *How people sign in* to go to the provider at once. Enter the
+   issuer (an `https://` address), the client ID, and the client secret, or the path of a file that
+   holds it.
+
+A person signs in as the user with the email address the provider has verified. *Who may sign in*
+narrows that to the addresses you name, and *Make users of those allowed* lets in those who have no
+account here yet, with the default permissions. When the provider is chosen under *How people sign
+in*, adding `/?local` to Mediarr's address shows the sign-in page.
 
 ### Forward authentication
 
@@ -397,10 +448,18 @@ In safe mode Mediarr reads but does not change anything outside its own data dir
 - no programs are run except the readers `ffprobe`, `mediainfo` and `fpcalc`;
 - no state-changing call goes to download clients or media servers (no grabs, no removals,
   no library scans);
-- no notification and no mail is sent, not even as a test. That is not counted as a failure of
-  the service. What happens in safe mode is not sent later either;
-- everything else works: browsing, searching the indexers, metadata, the request workflow,
-  reports.
+- indexers are tested, signed in to and searched, but the file of a release is not fetched from
+  them, because a site counts that as a grab. The proxy set in Settings › General is used, but none
+  of the HTTP and SOCKS proxies under Indexers › Proxies: an indexer that has one is not searched
+  until safe mode is lifted;
+- no notification is sent: no message, mail, webhook or custom script, so nobody hears of a request
+  or an issue either. The Test button says that safe mode refused it. None of this counts as a
+  failure of the service, and what happens in safe mode is not sent later;
+- no subtitle is searched for, downloaded or translated, because it could not be written;
+- maintenance rules that delete something run as dry runs only;
+- everything else works: browsing, metadata, making and approving requests, signing in, reports.
+  Import lists are read; those that are signed in at Trakt or Spotify renew their access there,
+  which is the one thing they send.
 
 Turn it on with `--safe-mode`, `MEDIARR_SAFE_MODE=true` or `safe-mode = true`.
 
@@ -434,8 +493,9 @@ working directory, the directory of its executable, or a directory above either,
 file `MEDIARR_LIVE_ENV` names. It reads them when it starts.
 
 **While such a file is there, what it does not list is refused too.** Outside safe mode Mediarr
-then sends no request to an address on this machine or on a private network that no file lists:
-not to download clients, media servers, indexers or a FlareSolverr you set up in Mediarr itself.
+then sends no request to an address on this machine or on a private network that no file lists,
+and none to another port of a machine that one lists: not to download clients, media servers,
+indexers or a FlareSolverr you set up in Mediarr itself.
 A listed service can only be read from, whatever Mediarr is set up to do with it. Public
 addresses are not affected as long as every listed host name can be looked up. So the file is for
 trying Mediarr beside existing installs. To let Mediarr take over, remove every such file, and
@@ -445,10 +505,9 @@ restart.
 **List the services by IP address**, or by a name that the machine or container Mediarr runs in can
 look up. While a listed name has no address, Mediarr cannot tell that service from any other and
 refuses every request that does not go to another listed service: to public addresses too, and in
-safe mode too. Metadata, indexers and import lists then all fail, and System › Logs has
-`the address of this protected service cannot be looked up`, with the name of the entry as `guard`.
-Names that often have no address are those of containers on another Docker network, those only
-your desktop knows, and those of machines that are switched off.
+safe mode too. Metadata, indexers and import lists then all fail, and System › Health names the
+entry. Names that often have no address are those of containers on another Docker network, those
+only your desktop knows, and those of machines that are switched off.
 
 ```sh
 # Address and key of each service; a second install gets _2, _3 ...
@@ -465,9 +524,13 @@ QBITTORRENT_PASSWORD=secret
 
 Known services: `SONARR`, `RADARR`, `LIDARR`, `PROWLARR`, `BAZARR`, `QBITTORRENT` (or `QBIT`),
 `SABNZBD`, `NZBGET`, `TRANSMISSION`, `DELUGE`, `PLEX`, `JELLYFIN`, `EMBY`, `JELLYSEERR`,
-`OVERSEERR`. Keys end in `_URL`, `_API_KEY`, `_USERNAME`, `_PASSWORD`, `_TOKEN` or `_CONTACT`. A
-line that is not understood stops Mediarr from starting, so that no service is left unguarded
-by a typing error. System › Status lists the read-only services.
+`OVERSEERR`, `TAUTULLI`. Keys end in `_URL`, `_API_KEY`, `_USERNAME`, `_PASSWORD`, `_TOKEN` or
+`_CONTACT`. A line that is not understood stops Mediarr from starting, so that no service is left
+unguarded by a typing error. System › Status lists the read-only services.
+
+**To keep a record** of the requests, make a folder named `evidence` beside the file and restart.
+Every request Mediarr sends or refuses is then added to `evidence/live-guard.jsonl`, without its
+keys. Nothing shortens that file; without the folder there is no record.
 
 ## Metadata provider keys
 
@@ -478,14 +541,27 @@ again. A backup holds the database, keys included, so keep backups private.
 | Provider | Key | Used for |
 |---|---|---|
 | TMDB | API key or API read access token (free account at themoviedb.org) | Movies, series details and artwork, Discover, people, collections |
-| TheTVDB | API key, and a subscriber PIN for keys that need one | Series and episodes. A series numbered by TheTVDB, as every series imported from Sonarr is, is only brought up to date with this key. |
+| TheTVDB | API key, and a subscriber PIN for keys that need one | Series and episodes, and movies TMDB does not have. A series numbered by TheTVDB, as every series imported from Sonarr is, is only brought up to date with this key. |
 | fanart.tv | API key; optionally a personal client key | Artwork |
-| AcoustID | Application API key | Identifying music files by their audio fingerprint |
-| MusicBrainz, Cover Art Archive, TVmaze, TheXEM, anime-lists | none | Music, album art, series, scene and anime numbering |
+| AcoustID | Application API key, and from 2027 your own user API key | Identifying music files by their audio fingerprint |
+| OMDb | API key (free at omdbapi.com, for 1000 requests a day) | Ratings of IMDb, Rotten Tomatoes and Metacritic, on the pages of films and series under Discover |
+| MusicBrainz, Cover Art Archive, TVmaze, TheXEM, Anime-Lists | none | Music, album art, series, scene and anime numbering |
+
+From 1 January 2027 AcoustID wants a second key with every lookup: the user API key of an AcoustID
+account, shown at <https://acoustid.org/api-key> after signing in. Without it, lookups are refused
+from then on, and the AcoustID card says that a user key is needed.
 
 Settings › Metadata also sets the order providers are asked in per media type, the contact
 address sent to providers that ask for one (MusicBrainz), how long to wait for rate limits,
-and the cache size. When a provider cannot be reached, answers come from the cache.
+and the cache size. When a provider cannot be reached, answers come from the cache. A key a provider
+refuses is reported in System › Health and tried again after an hour.
+
+**Series keep their numbering.** Every provider numbers seasons and episodes its own way, so
+another provider does not take over a series whose episodes it lists differently. The exception is
+TheTVDB, whose numbers releases follow: once it has a key, series that came from TVmaze or TMDB get
+its seasons and episodes at the next refresh, and files whose number it does not have are no longer
+linked; they stay on disk. Without a key for TheTVDB, series whose episodes come from it stay as
+they are, and System › Health says how many wait for a key.
 
 **Hide adult titles** (Settings › Metadata, off by default) leaves adult titles out of searches
 and Discover, whether they come from the source or from a local copy.
@@ -501,27 +577,32 @@ source. Each source is set in Settings › Metadata, Local copies:
 | Local first | What the copy holds is answered from it; the rest is asked of the source and kept in the copy. |
 | Local only | The source is never asked when something is looked up; only the update of the copy reads from it. |
 
+A TMDB copy holds titles only. With **Local only**, movie collections, people, Discover and the
+import lists of TMDB do not work; use **Local first** to keep them.
+
 **Copies are on from the first start.** A new installation is set as below and begins to fill its
 copies as soon as it runs, before anything is set up, in safe mode too:
 
 | Source | Set to | How it is copied |
 |---|---|---|
-| TMDB | Local first | Every movie and series, whole, adult titles included: first an index from TMDB's daily export of identifiers, then each title, then only what TMDB's change lists name. It needs your TMDB key: once one is entered, it starts at the next start or daily update, or with **Start filling**. Over a million titles at 20 requests a second take a day or more and several gigabytes. |
+| TMDB | Local first | Every movie and series, whole, adult titles included: first an index from TMDB's daily export of identifiers, then each title, then only what TMDB's change lists name. It needs your TMDB key, and starts as soon as one is entered. Over a million titles at 20 requests a second take a day or more and several gigabytes. |
 | TVmaze | Local first | Every show, whole: TVmaze's list of shows, then each show, then the shows it lists as updated. It needs no key and starts at once. The list alone is some 200 MB within minutes; the shows and their episodes add to it for about a day. |
 | TheXEM, Anime-Lists | Local only | Small; read whole at every update. No key. |
-| MusicBrainz | Live | Too large to copy here. Run your own MusicBrainz server (the official `musicbrainz-docker` setup loads MusicBrainz's database and keeps it current) and give its address; Mediarr asks it in place of musicbrainz.org, without the limit of one request a second. |
+| MusicBrainz | Live | Too large to copy here. Run your own MusicBrainz server (the official `musicbrainz-docker` setup loads MusicBrainz's database and keeps it current) and give its address; Mediarr asks it in place of musicbrainz.org, without the limit of one request a second. When your server does not answer, its card and System › Health say so. |
 
-On a metered connection or a small disk, change this as soon as the owner account exists. Setting
-a source to **Live** ends the use of its copy and stops a fill that is running. **Pause the daily
-update** stops the requests of the update and goes on reading what the copy holds. Neither removes
-the file; **Delete the copy** frees its space.
+On a metered connection or a small disk, change this as soon as the owner account exists, and
+before you enter a TMDB key. Setting a source to **Live** ends the use of its copy and stops a fill
+that is running. **Pause the daily update** stops the requests of the update; what the copy holds
+is then used for as long as an answer in the cache, asked of the source again after that, and used
+when the source cannot be reached. Neither removes the file; **Delete the copy** frees its space.
 
-Copies update themselves once a day, at every start and when their settings change, fetching
-side by side within each source's rate limit. A first fill stops with Mediarr and resumes where
+Copies update themselves once a day, side by side within each source's rate limit, and at a start
+when the last update is most of a day old. A first fill stops with Mediarr and resumes where
 it left off; until a copy has been filled once it is not relied on, and what it lacks is asked of
-the source in either mode. Each copy can be updated now. Each is a database file of its own in
-`copies/` in the data directory, or the folder set as *Folder of the copies*, so it can live on
-another disk and be thrown away whole.
+the source in either mode. A filled copy answers what it holds even when its source has no key or
+refuses it. Each copy can be updated now. Each is a database file of its own in `copies/` in the
+data directory, or the folder set as *Folder of the copies*, so it can live on another disk and be
+thrown away whole. Nothing is added to a copy while less than 2 GB are free on its disk.
 
 ## Outgoing requests
 
@@ -530,35 +611,67 @@ no update checks. It talks only to the services you set up and the metadata sour
 you use. On a new installation these include TVmaze, TheXEM and Anime-Lists from the first start,
 for their [local copies](#local-copies).
 
-- **Proxy.** The proxy set in Settings › General carries the web requests Mediarr makes, not
-  only those of indexers: download clients, media servers, metadata, lists, subtitle providers
-  and the notifications sent over the web. Hosts in its bypass list are reached directly, and so
-  are this machine and private networks unless you turn that off. An indexer that shares a tag
-  with one of the proxies under Indexers › Proxies goes through that one instead.
+- **Proxy.** The proxy set in Settings › General carries the web requests Mediarr makes, in safe
+  mode too, and not only those of indexers: download clients, media servers, metadata, lists,
+  subtitle providers, the notifications sent over the web, and `git`, `bun` and `cargo` of an
+  [in-place update](install.md#updating-in-place). An indexer that shares a tag with one of the
+  proxies under Indexers › Proxies goes through that one instead.
+  - *Hosts reached directly* lists names, addresses and networks that do not go through it.
+  - *Reach this machine and private networks directly* is on unless you turn it off. It covers
+    private addresses, `localhost`, names without a dot, and names ending in `.localhost`, `.local`,
+    `.lan`, `.home.arpa` or `.internal`. Any other name goes to the proxy, also when it leads to a
+    machine of yours; put it on the list. A package registry of yours at a name without a dot
+    belongs there too, for `bun` and `cargo` in an in-place update.
+  - Host names are left to the proxy to look up. In safe mode, or with a
+    [read-only services](#read-only-services) file, they are looked up on this machine as well.
 - **What the proxy does not carry.** These connect directly, so they show your own address, and
   fail on a network that only lets the proxy out:
   - mail: the connection to your mail server;
   - the clock check, which asks the time server over UDP;
-  - the programs Mediarr runs: `git`, `bun` and `cargo` of an
-    [in-place update](install.md#updating-in-place), and your custom scripts. They read
-    `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` from Mediarr's own environment, so set those for
-    the service if they should use a proxy;
-  - everything in [safe mode](#safe-mode), which uses no proxy at all.
+  - your custom scripts. They read `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` from Mediarr's own
+    environment, so set those for the service if they should use a proxy;
+  - the reading of your existing installs during an [import](migration.md).
+- **Certificates.** *Certificate validation* in Settings › General, Host, holds for web requests and
+  for mail alike; certificates are checked against the store of the system. With *Disabled for local
+  addresses*, a name that goes through the proxy counts as local only when it is written as one, as
+  above.
 - **Clock check.** A health check asks a time server whether this machine's clock is right,
   because indexer sign-ins and signed requests fail when it is off: a warning at five minutes,
   an error at a day. The server is `pool.ntp.org` by default; set *Time server* in
   Settings › General (a host name or address, with `:port` when it is not 123) to your router
   or NAS to keep the question on your network.
-- **TRaSH guide.** Once you have picked something from the guide, Mediarr reads the guide from
-  GitHub once a day to keep what you picked current.
+- **TRaSH guide.** Once you have picked something from the guide, Mediarr asks `api.github.com`
+  once a day whether the guide has changed, and downloads it from `codeload.github.com` when it
+  has. With nothing picked, GitHub is asked only when you press **Check for changes**.
+- **Anime in import lists.** Lists of AniList, MyAnimeList and Simkl with anime that have no id at
+  TheTVDB or TMDB read the ids from the project
+  [Fribb/anime-lists](https://github.com/Fribb/anime-lists) (`raw.githubusercontent.com`), at most
+  once a day.
+
+## Notes on some settings
+
+- **Import lists that clean the library** (*Clean library level*, Settings › Import lists) do so only
+  when every enabled list was read whole; a list says when part of it is not known. The one level
+  holds for movies, series and music together.
+- **Scan after imports** (Settings › Media servers) asks the server for the folder that something was
+  imported into. A server that sees the files under another path is asked to look through its
+  libraries of that kind instead. To have it look at the one folder, set how the paths differ (*Map
+  Paths From* and *Map Paths To*) in a Plex or Emby / Jellyfin connection under Settings › Connect.
+  After a subtitle was changed, only a server that has the folder under the same path is asked, and a
+  library that is turned off in Mediarr never is.
+- **Import using a script** (Settings › Media management) runs your script in the middle of an
+  import. Until it ends, or is stopped after five minutes, Mediarr does not scan, rename, move or
+  delete files of the same movie, series or artist: a request for that is answered with status 409,
+  and a command such as `RescanSeries` waits. So the script must not wait for one. To have something
+  done after an import, use a *Custom Script* connection with the event for finished imports.
 
 ## Backups
 
 Mediarr backs itself up: a zip archive with the database (on PostgreSQL, one file of rows per
 table) and a copy of the configuration file with its secrets removed.
 
-- **On schedule**: every 7 days by default, kept 28 days (Settings › General, Backups; 0
-  days between backups turns them off).
+- **On schedule**: every 7 days, on Sunday at 3 in the morning, kept 28 days. Settings › General,
+  Backups changes all of that; 0 days between backups turns them off.
 - **By hand**: System › Backups › Back up now. Kept until you delete them.
 
 Backups are in `backups/` in the data directory unless another folder is set. Restore from
@@ -566,11 +679,21 @@ System › Backups, from a listed backup or an uploaded archive, then restart Me
 holds in memory describes the old data. On PostgreSQL the restore replaces the data in one
 transaction at once; on SQLite the checked copy waits and is put in place at the next start,
 before the database is opened (System › Backups shows a restore that is waiting, and can call
-it off).
+it off). On PostgreSQL the restore first waits up to half a minute for tasks that are running, and
+is refused, with nothing changed, when one takes longer. The update of the [local
+copies](#local-copies) is stopped, and goes on after the restart.
+
+A backup made in [safe mode](#safe-mode) of imported data holds the mark that keeps it there, so it
+is only restored in safe mode: start Mediarr with safe mode on, restore it, and leave safe mode on
+for the restart. Lift it only after that restart, when you want to leave it: before, on SQLite, the
+mark is not yet in the database, so there is nothing to lift.
 
 A backup is restored on the kind of database it was made on. One made with SQLite can be
 uploaded to an installation on PostgreSQL, and the other way round, but restoring it there is
 refused.
+
+When Mediarr does not start, or an older version is to take over again, `mediarr restore` does the
+same [from the command line](install.md#going-back-to-an-older-version).
 
 A backup does not hold your own indexer definitions: keep a copy of `Definitions/Custom/`, and
 put it into the data directory when you move.
