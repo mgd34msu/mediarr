@@ -1579,6 +1579,10 @@ async fn title(
     };
     let title_id = detail.title.id;
     lib.by_link.insert(link_value.to_lowercase(), title_id);
+    // A title that several installs have is as old as at the one that had it first.
+    if let Some(added_at) = v::added(record, "added").filter(|at| *at < detail.title.added_at) {
+        ctx.core.library().set_added_at(title_id, added_at).await?;
+    }
 
     // Mapping and monitoring of the items in this version.
     let mut placed = Placed::default();
@@ -1878,9 +1882,19 @@ async fn adopt_files(
                 .or_else(|| existing.map(|f| f.indexer_flags.clone()))
                 .unwrap_or_default(),
         };
-        let outcome = match existing {
-            Some(found) => ctx.core.files().update(found.id, new).await.map(|f| (f, false)),
-            None => ctx.core.files().add(new).await.map(|f| (f, true)),
+        let added_at = v::added(file, "dateAdded");
+        let files = ctx.core.files();
+        let outcome = match (existing, added_at) {
+            (Some(found), _) => match files.update(found.id, new).await {
+                Ok(stored) => match added_at.filter(|at| *at != stored.added_at) {
+                    Some(at) => files.set_added_at(stored.id, at).await,
+                    None => Ok(stored),
+                }
+                .map(|f| (f, false)),
+                Err(e) => Err(e),
+            },
+            (None, Some(at)) => files.add_as_of(new, at).await.map(|f| (f, true)),
+            (None, None) => files.add(new).await.map(|f| (f, true)),
         };
         match outcome {
             Ok((stored, created)) => {
