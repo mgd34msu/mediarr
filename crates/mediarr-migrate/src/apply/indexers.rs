@@ -652,7 +652,8 @@ pub async fn indexers_of(ctx: &mut Ctx, src: &SourceData, prowlarr: &ProwlarrSee
     }
     let is_prowlarr = src.app == Some(SourceApp::Prowlarr);
     let service = indexers(ctx)?;
-    let schemas = service.schema();
+    let mut schemas = service.schema();
+    schemas.extend(service.retired_schema());
     let profiles = service.profiles().await?;
     let mut existing: Vec<Present> = match ctx.planned("indexer") {
         Some(present) => present,
