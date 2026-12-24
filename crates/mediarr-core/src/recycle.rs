@@ -50,6 +50,43 @@ fn other_disk(error: &mediarr_fs::FsError) -> bool {
     error.io_kind() == Some(std::io::ErrorKind::CrossesDevices)
 }
 
+/// How many of the entries that could not be removed from the bin are named in the log.
+const NAMED_FAILURES: u64 = 5;
+
+/// What clearing the bin did.
+#[derive(Default)]
+struct Cleared {
+    removed: u64,
+    failed: u64,
+}
+
+impl Cleared {
+    /// Counts an entry that stays because of `error`. One that is gone by now is none, and
+    /// safe mode is no matter of one entry.
+    fn keep(&mut self, path: &Path, error: mediarr_fs::FsError) -> Result<()> {
+        if error.is_safe_mode() {
+            return Err(error.into());
+        }
+        if error.io_kind() == Some(std::io::ErrorKind::NotFound) {
+            return Ok(());
+        }
+        self.failed += 1;
+        if self.failed <= NAMED_FAILURES {
+            tracing::warn!(path = %path.display(), %error, "something in the recycle bin could not be removed");
+        }
+        Ok(())
+    }
+
+    /// `message`, and what stayed.
+    fn told(&self, message: String) -> String {
+        match self.failed {
+            0 => message,
+            1 => format!("{message}; 1 entry could not be removed, the log says why"),
+            n => format!("{message}; {n} entries could not be removed, the log says why"),
+        }
+    }
+}
+
 /// A place in the bin that nobody else is given while this lives.
 struct Place {
     path: PathBuf,
@@ -424,8 +461,11 @@ impl RecycleBin {
         let limit = SystemTime::now()
             .checked_sub(Duration::from_secs(u64::from(settings.recycle_bin_cleanup_days) * 86_400))
             .unwrap_or(SystemTime::UNIX_EPOCH);
-        let removed = self.remove_older(&bin, limit, false).await?;
-        Ok(format!("Removed {removed} files from the recycle bin"))
+        let mut cleared = Cleared::default();
+        for entry in self.fs.read_dir(&bin).await? {
+            self.remove_from_bin(&entry, Some(limit), &mut cleared).await?;
+        }
+        Ok(cleared.told(format!("Removed {} files from the recycle bin", cleared.removed)))
     }
 
     /// Removes everything from the recycle bin.
@@ -436,39 +476,65 @@ impl RecycleBin {
         if !self.fs.exists(&bin).await {
             return Ok("The recycle bin is empty".into());
         }
-        let mut removed = 0;
+        let mut cleared = Cleared::default();
+        let mut entries = 0;
         for entry in self.fs.read_dir(&bin).await? {
-            if entry.is_dir {
-                self.fs.remove_dir_all(&entry.path).await?;
-            } else {
-                self.fs.remove_file(&entry.path).await?;
+            let failed = cleared.failed;
+            self.remove_from_bin(&entry, None, &mut cleared).await?;
+            if cleared.failed == failed {
+                entries += 1;
             }
-            removed += 1;
         }
-        Ok(format!("Emptied the recycle bin ({removed} entries)"))
+        Ok(cleared.told(format!("Emptied the recycle bin ({entries} entries)")))
     }
 
-    async fn remove_older(&self, folder: &Path, limit: SystemTime, remove_self: bool) -> Result<u64> {
-        let mut removed = 0;
-        for entry in self.fs.read_dir(folder).await? {
-            // What is only just being put here still has the dates it had in the library.
-            if entry.is_symlink || self.is_taken(&entry.path) {
-                continue;
+    /// Removes one entry of the bin. With `older_than`, only the files that were put there
+    /// before that time and the folders that are left empty, and no links; without, all of it.
+    /// What cannot be removed is counted and stays, and everything else is gone through.
+    async fn remove_from_bin(
+        &self,
+        entry: &mediarr_fs::Entry,
+        older_than: Option<SystemTime>,
+        cleared: &mut Cleared,
+    ) -> Result<()> {
+        // What is only just being put here still has the dates it had in the library.
+        if self.is_taken(&entry.path) {
+            return Ok(());
+        }
+        if entry.is_dir {
+            let inside = match self.fs.read_dir(&entry.path).await {
+                Ok(inside) => inside,
+                Err(error) => return cleared.keep(&entry.path, error),
+            };
+            for inner in inside {
+                Box::pin(self.remove_from_bin(&inner, older_than, cleared)).await?;
             }
-            if entry.is_dir {
-                removed += Box::pin(self.remove_older(&entry.path, limit, true)).await?;
-            } else if entry.is_file {
-                let modified = self.fs.metadata(&entry.path).await?.modified().unwrap_or(SystemTime::now());
-                if modified < limit {
-                    self.fs.remove_file(&entry.path).await?;
-                    removed += 1;
+            match self.fs.read_dir(&entry.path).await {
+                Ok(left) if left.is_empty() => {
+                    if let Err(error) = self.fs.remove_dir(&entry.path).await {
+                        cleared.keep(&entry.path, error)?;
+                    }
                 }
+                Ok(_) => {}
+                Err(error) => cleared.keep(&entry.path, error)?,
+            }
+            return Ok(());
+        }
+        if let Some(limit) = older_than {
+            if !entry.is_file || entry.is_symlink {
+                return Ok(());
+            }
+            match self.fs.metadata(&entry.path).await {
+                Ok(meta) if meta.modified().is_ok_and(|modified| modified < limit) => {}
+                Ok(_) => return Ok(()),
+                Err(error) => return cleared.keep(&entry.path, error),
             }
         }
-        if remove_self && self.fs.read_dir(folder).await?.is_empty() {
-            self.fs.remove_dir(folder).await?;
+        match self.fs.remove_file(&entry.path).await {
+            Ok(()) => cleared.removed += 1,
+            Err(error) => cleared.keep(&entry.path, error)?,
         }
-        Ok(removed)
+        Ok(())
     }
 }
 
