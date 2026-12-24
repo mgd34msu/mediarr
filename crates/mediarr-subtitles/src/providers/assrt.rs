@@ -378,7 +378,7 @@ impl Provider for Assrt {
         cx.pace(gap).await;
         let bytes = cx.bytes_of(cx.get(&archive_url)?.timeout(Duration::from_secs(30))).await?;
         let wanted = jstr(&file, "f");
-        let members = archive::members(&bytes).map_err(|e| cx.parse_error(e))?;
+        let members = archive::chinese_members(&bytes).map_err(|e| cx.parse_error(e))?;
         members
             .into_iter()
             .find(|m| m.name.replace('\\', "/").rsplit('/').next() == Some(wanted.as_str()))

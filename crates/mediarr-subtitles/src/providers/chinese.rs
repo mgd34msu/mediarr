@@ -436,7 +436,7 @@ impl Provider for SubHd {
             .await?;
         let bytes = file.bytes().await.map_err(|e| cx.transport_error(e))?.to_vec();
         if archive::kind(&bytes).is_some() {
-            let members = archive::members(&bytes).map_err(|e| cx.parse_error(e))?;
+            let members = archive::chinese_members(&bytes).map_err(|e| cx.parse_error(e))?;
             let episode = found.data.get("episode").and_then(Value::as_i64);
             return Self::pick(&members, &found.data_str("language"), episode)
                 .map(fix_line_ending)
@@ -1040,7 +1040,7 @@ impl Provider for Zimuku {
         }
         let code = found.data_str("language");
         if archive::kind(&file.body).is_some() {
-            let members = archive::members(&file.body).map_err(|e| cx.parse_error(e))?;
+            let members = archive::chinese_members(&file.body).map_err(|e| cx.parse_error(e))?;
             let mixed = found.data.get("mixed").and_then(Value::as_bool).unwrap_or(false);
             return zimuku_pick(&members, &code, mixed).map(fix_line_ending).ok_or_else(|| {
                 cx.err(ProviderErrorKind::Other, "the archive holds no usable subtitle for the language")

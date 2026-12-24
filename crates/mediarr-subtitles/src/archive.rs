@@ -61,10 +61,23 @@ pub fn is_subtitle_name(name: &str) -> bool {
 /// The subtitle files in the archive. Nested archives are opened as well. Only these are
 /// unpacked, and only as much of them as [`TOTAL_LIMIT`] and [`FILE_LIMIT`] allow.
 pub fn members(bytes: &[u8]) -> Result<Vec<Member>, String> {
+    unpack(bytes, zip_name)
+}
+
+/// [`members`] of an archive from a Chinese site, where a name that is not UTF-8 is in GBK or
+/// Big5. A short name does not tell that by itself, and it carries the mark of its script.
+pub fn chinese_members(bytes: &[u8]) -> Result<Vec<Member>, String> {
+    unpack(bytes, chinese_name)
+}
+
+/// How a member's name is read from its bytes.
+type Names = fn(&[u8]) -> Option<String>;
+
+fn unpack(bytes: &[u8], names: Names) -> Result<Vec<Member>, String> {
     let work = || {
         let mut out = Vec::new();
         let mut budget = Budget { bytes: TOTAL_LIMIT, files: FILE_LIMIT };
-        collect(bytes, "", 0, &mut budget, &mut out)?;
+        collect(bytes, "", 0, names, &mut budget, &mut out)?;
         Ok(out)
     };
     // Unpacking a large archive takes a while: the runtime moves its other work off this
@@ -115,6 +128,7 @@ fn collect(
     bytes: &[u8],
     prefix: &str,
     depth: u8,
+    names: Names,
     budget: &mut Budget,
     out: &mut Vec<Member>,
 ) -> Result<(), String> {
@@ -131,7 +145,7 @@ fn collect(
                 if file.is_dir() {
                     continue;
                 }
-                let name = zip_name(file.name_raw())
+                let name = names(file.name_raw())
                     .unwrap_or_else(|| file.name().map(|n| n.to_string()).unwrap_or_default());
                 if !wanted(&name) || file.size() > budget.file_limit() {
                     continue;
@@ -148,7 +162,8 @@ fn collect(
             let mut names_of = std::collections::HashMap::new();
             let mut declared = 0;
             for (index, member) in archive.members().enumerate() {
-                let name = member.meta.name_lossy();
+                let raw = member.meta.name_bytes();
+                let name = names(raw).unwrap_or_else(|| member.meta.name_lossy());
                 let size = member.meta.unpacked_size;
                 if !member.meta.has_payload()
                     || !wanted(&name)
@@ -220,7 +235,7 @@ fn collect(
     for member in found {
         let name = if prefix.is_empty() { member.name.clone() } else { format!("{prefix}/{}", member.name) };
         if depth < 2 && kind_of_name(&member.name) && self::kind(&member.data).is_some() {
-            collect(&member.data, &name, depth + 1, budget, out)?;
+            collect(&member.data, &name, depth + 1, names, budget, out)?;
         } else if is_subtitle_name(&member.name) {
             out.push(Member { name, data: member.data });
         }
@@ -238,6 +253,24 @@ fn zip_name(raw: &[u8]) -> Option<String> {
     detector.feed(raw, true);
     let (name, _, bad) = detector.guess(None, chardetng::Utf8Detection::Deny).decode(raw);
     (!bad).then(|| name.into_owned())
+}
+
+/// Characters the names of Chinese subtitle files are marked with.
+const CHINESE_MARKS: &str = "简簡繁体體中英双雙语語字幕日第集季";
+
+/// A name from a Chinese site. GBK and Big5 accept much of each other's bytes; the reading
+/// with more of the usual marks is the right one, and GBK is the more common of the two.
+fn chinese_name(raw: &[u8]) -> Option<String> {
+    if let Ok(name) = std::str::from_utf8(raw) {
+        return Some(name.to_string());
+    }
+    [encoding_rs::GB18030, encoding_rs::BIG5]
+        .into_iter()
+        .filter_map(|encoding| encoding.decode_without_bom_handling_and_without_replacement(raw))
+        .map(|name| (name.chars().filter(|c| CHINESE_MARKS.contains(*c)).count(), name.into_owned()))
+        .min_by_key(|(marks, _)| std::cmp::Reverse(*marks))
+        .map(|(_, name)| name)
+        .or_else(|| zip_name(raw))
 }
 
 fn kind_of_name(name: &str) -> bool {
