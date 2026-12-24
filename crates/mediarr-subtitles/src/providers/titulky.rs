@@ -296,8 +296,10 @@ impl Provider for Titulky {
         }
         let bytes = response.bytes().await.map_err(|e| cx.transport_error(e))?.to_vec();
         if archive::kind(&bytes).is_some() {
-            let members = archive::members(&bytes).map_err(|e| cx.parse_error(e))?;
-            let names = archive::file_names(&bytes).map_err(|e| cx.parse_error(e))?;
+            let members =
+                archive::members(&bytes).map_err(|e| cx.err(ProviderErrorKind::SubtitleUnavailable, e))?;
+            let names =
+                archive::file_names(&bytes).map_err(|e| cx.err(ProviderErrorKind::SubtitleUnavailable, e))?;
             if is_limit_notice(&names, &members) {
                 return Err(cx.err(
                     ProviderErrorKind::DownloadLimitExceeded,

@@ -213,7 +213,8 @@ impl Provider for AvistazNetwork {
         if archive::kind(&bytes).is_some()
             && let Some(episode) = episode
         {
-            let members = archive::members(&bytes).map_err(|e| cx.parse_error(e))?;
+            let members =
+                archive::members(&bytes).map_err(|e| cx.err(ProviderErrorKind::SubtitleUnavailable, e))?;
             let season_episodes = found.data.get("seasonEpisodes").and_then(|e| e.as_i64()).map(|e| e as i32);
             if let Some(data) = Self::pick_episode(&members, episode, season_episodes) {
                 return Ok(data);

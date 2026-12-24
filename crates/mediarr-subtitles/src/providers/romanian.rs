@@ -178,11 +178,14 @@ impl Provider for RegieLive {
                 "RegieLive download failed: provider returned an invalid archive payload",
             ));
         }
-        let member = archive::members(&bytes).map_err(|e| cx.parse_error(e))?.into_iter().find(|m| {
-            !m.name.rsplit('/').next().unwrap_or_default().starts_with('.')
-                && archive::is_subtitle_name(&m.name)
-                && !m.name.to_lowercase().ends_with(".txt")
-        });
+        let member = archive::members(&bytes)
+            .map_err(|e| cx.err(ProviderErrorKind::SubtitleUnavailable, e))?
+            .into_iter()
+            .find(|m| {
+                !m.name.rsplit('/').next().unwrap_or_default().starts_with('.')
+                    && archive::is_subtitle_name(&m.name)
+                    && !m.name.to_lowercase().ends_with(".txt")
+            });
         member.map(|m| super::util::fix_line_ending(m.data)).ok_or_else(|| {
             cx.err(
                 ProviderErrorKind::Other,

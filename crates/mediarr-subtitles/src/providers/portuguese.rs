@@ -546,7 +546,10 @@ impl Provider for LegendasNet {
         let response = self.authorized(cx, url.as_str(), &[], Call::Download).await?;
         let bytes = response.bytes().await.map_err(|e| cx.transport_error(e))?.to_vec();
         if archive::kind(&bytes).is_some() {
-            let first = archive::members(&bytes).map_err(|e| cx.parse_error(e))?.into_iter().next();
+            let first = archive::members(&bytes)
+                .map_err(|e| cx.err(ProviderErrorKind::SubtitleUnavailable, e))?
+                .into_iter()
+                .next();
             return first
                 .map(|m| fix_line_ending(m.data))
                 .ok_or_else(|| cx.parse_error("the archive is empty"));

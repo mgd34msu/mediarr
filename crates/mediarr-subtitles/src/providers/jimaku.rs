@@ -359,7 +359,8 @@ impl Provider for Jimaku {
         if let Some(number) = found.data.get("entryNumber").and_then(|n| n.as_i64())
             && crate::archive::kind(&bytes).is_some()
         {
-            let members = crate::archive::members(&bytes).map_err(|e| cx.parse_error(e))?;
+            let members = crate::archive::members(&bytes)
+                .map_err(|e| cx.err(ProviderErrorKind::SubtitleUnavailable, e))?;
             if let Some(member) = crate::archive::numbered(&members, number as i32, found.forced) {
                 return Ok(member.data.clone());
             }

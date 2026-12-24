@@ -283,7 +283,10 @@ impl Napisy24 {
         let info: std::collections::HashMap<&str, &str> =
             head.split('|').skip(1).filter_map(|p| p.split_once(':')).collect();
         let imdb = info.get("imdb").map(|i| format!("tt{i:0>7}")).unwrap_or_default();
-        let member = archive::members(body).map_err(|e| cx.parse_error(e))?.into_iter().next();
+        let member = archive::members(body)
+            .map_err(|e| cx.err(ProviderErrorKind::SubtitleUnavailable, e))?
+            .into_iter()
+            .next();
         let Some(member) = member else { return Ok(None) };
         Ok(Some((imdb, fix_line_ending(member.data))))
     }

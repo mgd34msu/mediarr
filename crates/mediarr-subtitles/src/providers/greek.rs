@@ -286,10 +286,13 @@ impl Provider for GreekSubtitles {
         if bytes.is_empty() {
             return Err(cx.err(ProviderErrorKind::Other, "the download is empty"));
         }
-        let member = archive::members(&bytes).map_err(|e| cx.parse_error(e))?.into_iter().find(|m| {
-            !m.name.rsplit('/').next().unwrap_or_default().starts_with('.')
-                && archive::is_subtitle_name(&m.name)
-        });
+        let member = archive::members(&bytes)
+            .map_err(|e| cx.err(ProviderErrorKind::SubtitleUnavailable, e))?
+            .into_iter()
+            .find(|m| {
+                !m.name.rsplit('/').next().unwrap_or_default().starts_with('.')
+                    && archive::is_subtitle_name(&m.name)
+            });
         let Some(member) = member else {
             return Err(cx.err(ProviderErrorKind::SubtitleUnavailable, "the archive holds no subtitle"));
         };

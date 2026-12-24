@@ -5,9 +5,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::util::{
-    all, asked, attr, doc_all, first, fix_line_ending, jstr, parse_html, set_cookie, text,
-};
+use super::util::{all, asked, attr, doc_all, first, fix_line_ending, jstr, parse_html, set_cookie, text};
 use super::{BOTH, Cx, Found, PResult, Provider, ProviderInfo, SubtitleProviderField as F};
 use crate::archive;
 use crate::error::ProviderErrorKind;
@@ -376,7 +374,7 @@ impl Provider for Wizdom {
             return Err(cx.err(ProviderErrorKind::Other, "the download is empty"));
         }
         let members: Vec<archive::Member> = archive::members(&bytes)
-            .map_err(|e| cx.parse_error(e))?
+            .map_err(|e| cx.err(ProviderErrorKind::SubtitleUnavailable, e))?
             .into_iter()
             .filter(|m| m.name.ends_with(".srt") || m.name.ends_with(".sub"))
             .collect();
@@ -531,7 +529,7 @@ impl Provider for SubsCenter {
             return Err(cx.err(ProviderErrorKind::DownloadLimitExceeded, "Daily limit exceeded"));
         }
         let members: Vec<archive::Member> = archive::members(&bytes)
-            .map_err(|e| cx.parse_error(e))?
+            .map_err(|e| cx.err(ProviderErrorKind::SubtitleUnavailable, e))?
             .into_iter()
             .filter(|m| !m.name.ends_with(".txt"))
             .collect();

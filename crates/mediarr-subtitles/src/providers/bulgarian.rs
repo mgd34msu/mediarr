@@ -216,7 +216,7 @@ fn finds(
 
 fn member_named(cx: &Cx, bytes: &[u8], name: &str) -> PResult<Vec<u8>> {
     archive::members(bytes)
-        .map_err(|e| cx.parse_error(e))?
+        .map_err(|e| cx.err(ProviderErrorKind::SubtitleUnavailable, e))?
         .into_iter()
         .find(|m| m.name == name)
         .map(|m| super::util::fix_line_ending(m.data))

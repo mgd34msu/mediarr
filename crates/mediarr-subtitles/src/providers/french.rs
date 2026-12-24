@@ -169,7 +169,7 @@ impl Provider for SousTitresEu {
             .await?;
         let name = found.data_str("name");
         archive::members(&bytes)
-            .map_err(|e| cx.parse_error(e))?
+            .map_err(|e| cx.err(ProviderErrorKind::SubtitleUnavailable, e))?
             .into_iter()
             .find(|m| m.name == name)
             .map(|m| m.data)
@@ -389,7 +389,7 @@ impl Provider for Subsynchro {
             ));
         }
         archive::members(&bytes)
-            .map_err(|e| cx.parse_error(e))?
+            .map_err(|e| cx.err(ProviderErrorKind::SubtitleUnavailable, e))?
             .into_iter()
             .find(|m| {
                 !m.name.rsplit('/').next().unwrap_or_default().starts_with('.')

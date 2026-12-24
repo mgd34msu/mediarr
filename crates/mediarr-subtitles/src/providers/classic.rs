@@ -300,7 +300,8 @@ impl Provider for TvSubtitles {
                     .timeout(Duration::from_secs(10)),
             )
             .await?;
-        let members = archive::members(&bytes).map_err(|e| cx.parse_error(e))?;
+        let members =
+            archive::members(&bytes).map_err(|e| cx.err(ProviderErrorKind::SubtitleUnavailable, e))?;
         if members.len() > 1 {
             return Err(cx.err(ProviderErrorKind::Other, "More than one file to unzip"));
         }
@@ -443,7 +444,8 @@ impl Provider for YifySubtitles {
         if !matches!(archive::kind(&bytes), Some(archive::Kind::Zip)) {
             return Err(cx.parse_error("the download is not a zip archive"));
         }
-        let members = archive::members(&bytes).map_err(|e| cx.parse_error(e))?;
+        let members =
+            archive::members(&bytes).map_err(|e| cx.err(ProviderErrorKind::SubtitleUnavailable, e))?;
         let subs: Vec<&archive::Member> = members
             .iter()
             .filter(|m| m.name.to_lowercase().ends_with(".srt") || m.name.to_lowercase().ends_with(".sub"))

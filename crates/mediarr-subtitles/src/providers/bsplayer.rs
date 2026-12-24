@@ -182,8 +182,9 @@ impl Provider for BsPlayer {
             return Err(cx.err(ProviderErrorKind::ServiceUnavailable, "error 500 on the server"));
         }
         // The file comes gzipped.
-        crate::archive::unpack_whole(flate2::read::GzDecoder::new(bytes.as_slice()))
-            .map_err(|e| cx.parse_error(format!("the download could not be unpacked: {e}")))
+        crate::archive::unpack_whole(flate2::read::GzDecoder::new(bytes.as_slice())).map_err(|e| {
+            cx.err(ProviderErrorKind::SubtitleUnavailable, format!("the download could not be unpacked: {e}"))
+        })
     }
 
     async fn test(&self, cx: &Cx) -> PResult<String> {

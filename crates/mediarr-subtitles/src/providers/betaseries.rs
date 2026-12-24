@@ -149,7 +149,7 @@ impl Provider for BetaSeries {
         }
         // From an archive, the file named after the release group, else the first.
         let members: Vec<archive::Member> = archive::members(&bytes)
-            .map_err(|e| cx.parse_error(e))?
+            .map_err(|e| cx.err(ProviderErrorKind::SubtitleUnavailable, e))?
             .into_iter()
             .filter(|m| !m.name.rsplit('/').next().unwrap_or_default().starts_with('.'))
             .collect();
