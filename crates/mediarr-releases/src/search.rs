@@ -1564,8 +1564,15 @@ fn target_of(
                     let mut release_dates: Vec<DateTime<Utc>> =
                         releases.iter().filter_map(|r| date(&r.data, "releaseDate")).collect();
                     release_dates.extend(date(&item.data, "releaseDate"));
-                    let durations: Vec<i64> =
-                        releases.iter().filter_map(|r| album_duration(&inside(r.id, "track"))).collect();
+                    // The size limits go by the releases that would be taken: where one was
+                    // chosen and no other will do, a longer edition must not widen them.
+                    let any = item.data.get("anyReleaseOk").and_then(Value::as_bool).unwrap_or(true);
+                    let chosen = !any && releases.iter().any(|r| r.monitored_in.contains(&version.id));
+                    let durations: Vec<i64> = releases
+                        .iter()
+                        .filter(|r| !chosen || r.monitored_in.contains(&version.id))
+                        .filter_map(|r| album_duration(&inside(r.id, "track")))
+                        .collect();
                     let secondary_types = item
                         .data
                         .get("secondaryTypes")
