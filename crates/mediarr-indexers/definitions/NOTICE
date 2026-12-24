@@ -55,7 +55,8 @@ for the way its engine works. Each says so in its second line. The changes:
 - houseofdevil, newretro, thenewfun, torrenttrader: the text about OnlyUpload names Mediarr's
   search page.
 - rutor: a search that has both an IMDb id and a name asks for the id alone, and names are
-  searched at the address the comments give.
+  searched at the address the comments give, with the season and episode that Jackett leaves
+  out.
 - showrss: keeps the id showrss-yml, under which it is set up. Jackett calls it showrss.
 - torrentleech: series are searched by name, because the answer to an IMDb id is the whole
   series, whatever season and episode are asked for.
