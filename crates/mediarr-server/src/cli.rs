@@ -3,6 +3,8 @@
 //! Every option can also be given as an environment variable. Options that are not given are
 //! left to the configuration file and the built-in defaults (see `mediarr_core::config`).
 
+pub mod restore;
+
 use std::net::IpAddr;
 use std::path::PathBuf;
 
@@ -129,6 +131,18 @@ pub enum Command {
     /// the application is stopped. Installs are only read: over their API with GET requests,
     /// or from a copy of their database. A real import puts the data into safe mode for good.
     Migrate(Migrate),
+    /// Restore a backup while the application is stopped. This also works on a database that a
+    /// newer version has upgraded, which this version does not start on.
+    Restore(Restore),
+}
+
+/// The flags of `restore`.
+#[derive(Debug, Clone, clap::Args)]
+pub struct Restore {
+    /// Name of a backup in the backup folder, or the path of a backup file. Without it, the
+    /// backups are listed and nothing is changed.
+    #[arg(value_name = "BACKUP")]
+    pub backup: Option<String>,
 }
 
 /// The flags of `migrate`.

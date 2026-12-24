@@ -3,6 +3,7 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use mediarr_server::cli::Command;
+use mediarr_server::cli::restore::{Restored, restore};
 use mediarr_server::{
     Cli, Exit, finish_logging, init_logging, lift_safe_mode, media_modules, migrate, serve, stop_signal,
     write_openapi,
@@ -82,6 +83,19 @@ async fn run(cli: Cli) -> ExitCode {
             }
         };
     }
+    if let Some(Command::Restore(args)) = &cli.command {
+        // Like the one above, this says what it did on the console only.
+        return match restore(&cli.overrides(), args.backup.as_deref()).await {
+            Ok(done) => {
+                let _ = say_restored(std::io::stdout().lock(), &done);
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                let _ = writeln!(std::io::stderr(), "mediarr: no backup was restored: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if let Err(e) = init_logging(&cli).await {
         // Logging is what could not be set up, so this is said without it.
         let _ = writeln!(std::io::stderr(), "mediarr: {e}");
@@ -144,6 +158,39 @@ async fn run(cli: Cli) -> ExitCode {
             // If the application got as far as having a stored log, the reason is in it too.
             finish_logging().await;
             ExitCode::FAILURE
+        }
+    }
+}
+
+fn say_restored(mut out: impl Write, done: &Restored) -> std::io::Result<()> {
+    match done {
+        Restored::Done(outcome) if outcome.pending => writeln!(
+            out,
+            "mediarr: the backup {} was checked and is ready; the next start replaces the database with it",
+            outcome.backup.name
+        ),
+        Restored::Done(outcome) => writeln!(
+            out,
+            "mediarr: the database now holds the data of the backup {}; Mediarr can be started again",
+            outcome.backup.name
+        ),
+        Restored::Choices(backups) if backups.is_empty() => {
+            writeln!(
+                out,
+                "mediarr: there are no backups in the backup folder; give the path of a backup file"
+            )
+        }
+        Restored::Choices(backups) => {
+            for backup in backups {
+                writeln!(
+                    out,
+                    "{}  {:<9}  {}",
+                    backup.time.format("%Y-%m-%d %H:%M:%S UTC"),
+                    backup.kind.as_str(),
+                    backup.name
+                )?;
+            }
+            Ok(())
         }
     }
 }
