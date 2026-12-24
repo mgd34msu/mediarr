@@ -655,6 +655,7 @@ impl Users {
             blocklisted,
             version_name: defaults.version_name,
             four_k_version_name: four_k_allowed.then_some(defaults.four_k_version_name),
+            partial_requests: settings.partial_requests,
             stale,
         })
     }

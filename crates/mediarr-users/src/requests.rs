@@ -2,7 +2,7 @@
 //! changing, retrying and removing, with quotas, the blocklist and the rules that give a
 //! request its profile, root folder and tags.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use mediarr_core::Action;
 use mediarr_core::paging::Paging;
@@ -103,6 +103,11 @@ fn rule_fit(rule: &MediaRequestRule, user_id: i64, version: &str, summary: &Summ
         fit += 1;
     }
     Some(fit)
+}
+
+/// Whether two lists name the same seasons or albums, in whatever order.
+fn same_choice<T: Ord>(a: &[T], b: &[T]) -> bool {
+    a.iter().collect::<BTreeSet<_>>() == b.iter().collect::<BTreeSet<_>>()
 }
 
 fn check_rule(input: &MediaRequestRuleInput) -> Result<()> {
@@ -374,7 +379,7 @@ impl Users {
                     .filter(|part| settings.allow_specials || part.number != Some(0))
                     .cloned()
                     .collect();
-                if seasons.is_empty() || !settings.partial_requests {
+                if seasons.is_empty() {
                     return Ok(Target { whole: true, parts: allowed });
                 }
                 let mut parts = Vec::new();
@@ -412,6 +417,23 @@ impl Users {
                 Ok(Target { whole: false, parts })
             }
         }
+    }
+
+    /// The seasons a caller's choice asks for. Where seasons are not requested one by one, a
+    /// choice that leaves some out is refused rather than widened without a word, and one that
+    /// names them all asks for the series.
+    fn named_seasons(&self, summary: &Summary, seasons: Vec<i32>) -> Result<Vec<i32>> {
+        if summary.kind != Kind::Series || self.request_settings().partial_requests || seasons.is_empty() {
+            return Ok(seasons);
+        }
+        let mut numbers = summary.parts.iter().filter_map(|part| part.number);
+        if numbers.any(|number| number != 0 && !seasons.contains(&number)) {
+            return Err(Error::invalid(format!(
+                "seasons of {} cannot be requested one by one here: ask for all of them",
+                summary.title
+            )));
+        }
+        Ok(Vec::new())
     }
 
     /// Drops what other requests of the same version already ask for; fails when nothing is
@@ -661,7 +683,8 @@ impl Users {
             return Err(Error::forbidden(format!("{} is on the blocklist", summary.title)));
         }
         let version = self.version_for(media_type, ask.four_k)?;
-        let target = self.target(&summary, &ask.seasons, &ask.albums)?;
+        let seasons = self.named_seasons(&summary, ask.seasons.clone())?;
+        let target = self.target(&summary, &seasons, &ask.albums)?;
         if summary.kind != Kind::Movie && target.parts.is_empty() {
             return Err(Error::invalid(format!("{} has nothing that can be requested yet", summary.title)));
         }
@@ -925,23 +948,23 @@ impl Users {
         };
         let (summary, _) = self.summary(&row.media_type, &row.source, &row.foreign_id).await?;
         let version = self.version_for(&row.media_type, four_k)?;
-        let items_changed = change.seasons.is_some() || change.albums.is_some() || four_k != row.is_4k;
+        let existing = request_item::Entity::find()
+            .filter(request_item::Column::RequestId.eq(id))
+            .all(self.conn())
+            .await?;
+        let asked_seasons: Vec<i32> = existing.iter().filter_map(|i| i.number).collect();
+        let asked_albums: Vec<String> = existing.iter().filter_map(|i| i.foreign_id.clone()).collect();
+        // The edit dialog sends the choice back as it stands: only another one changes it.
+        let seasons = change.seasons.clone().filter(|chosen| !same_choice(chosen, &asked_seasons));
+        let albums = change.albums.clone().filter(|chosen| !same_choice(chosen, &asked_albums));
         let mut target = None;
-        if items_changed {
-            let existing = request_item::Entity::find()
-                .filter(request_item::Column::RequestId.eq(id))
-                .all(self.conn())
-                .await?;
-            let seasons = change.seasons.clone().unwrap_or_else(|| {
-                if row.whole { Vec::new() } else { existing.iter().filter_map(|i| i.number).collect() }
-            });
-            let albums = change.albums.clone().unwrap_or_else(|| {
-                if row.whole {
-                    Vec::new()
-                } else {
-                    existing.iter().filter_map(|i| i.foreign_id.clone()).collect()
-                }
-            });
+        if seasons.is_some() || albums.is_some() || four_k != row.is_4k {
+            let seasons = match seasons {
+                Some(chosen) => self.named_seasons(&summary, chosen)?,
+                None if row.whole => Vec::new(),
+                None => asked_seasons,
+            };
+            let albums = albums.unwrap_or(if row.whole { Vec::new() } else { asked_albums });
             let wanted = self.target(&summary, &seasons, &albums)?;
             target = Some(
                 self.not_requested_yet(&row.media_type, &summary, &version, wanted, Some(id), false).await?,
