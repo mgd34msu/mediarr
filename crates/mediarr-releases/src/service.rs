@@ -1271,6 +1271,11 @@ fn terms(what: &str, list: &[String]) -> Result<Vec<String>> {
     Ok(out)
 }
 
+/// Whether a release profile can be saved, all but its indexer: an error says why not.
+pub fn check_release_profile(input: &ReleaseProfileInput) -> Result<()> {
+    checked_release(input.clone()).map(drop)
+}
+
 fn checked_release(input: ReleaseProfileInput) -> Result<ReleaseProfileInput> {
     let name =
         text::optional("the name of a release profile", Some(&input.name), NAME_MAX)?.unwrap_or_default();
