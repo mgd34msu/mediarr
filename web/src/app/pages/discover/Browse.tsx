@@ -198,12 +198,22 @@ export function DiscoverSearchPage() {
   );
 }
 
+/** The titles of credits, the best known first, each once however many parts or jobs it lists. */
+function titlesOf(credits: PersonCredit[]): DiscoverEntry[] {
+  const found = new Map<string, DiscoverEntry>();
+  for (const { title } of [...credits].sort((a, b) => (b.title.popularity ?? 0) - (a.title.popularity ?? 0))) {
+    // A film and a series may carry the same number, so the kind belongs to the key.
+    const key = `${title.media}:${title.source}:${Object.values(title.ids).join(",")}`;
+    // The marks of what is in the library or asked for, where the answer carries them.
+    const status = (title as PersonCredit["title"] & { status?: DiscoverEntry["status"] }).status;
+    found.set(key, { ...title, status: status ?? { availability: "unknown", availability4k: "unknown", titleId: null, mediaType: null } });
+  }
+  return [...found.values()];
+}
+
 function Credits({ title, credits }: { title: string; credits: PersonCredit[] }) {
-  if (credits.length === 0) return null;
-  const entries: DiscoverEntry[] = credits.map((credit) => ({
-    ...credit.title,
-    status: { availability: "unknown", availability4k: "unknown", titleId: null, mediaType: null },
-  }));
+  const entries = titlesOf(credits);
+  if (entries.length === 0) return null;
   return (
     <section className="mt-10">
       <h2 className="mb-4 text-lg font-semibold">{title}</h2>
@@ -226,15 +236,6 @@ export function PersonPage() {
           detail.birthday ? (detail.placeOfBirth ? t("Born {date} in {place}", { date: detail.birthday, place: detail.placeOfBirth }) : t("Born {date}", { date: detail.birthday })) : null,
           detail.deathday ? t("Died {date}", { date: detail.deathday }) : null,
         ].filter(Boolean);
-        const byPopularity = (a: PersonCredit, b: PersonCredit) => (b.title.popularity ?? 0) - (a.title.popularity ?? 0);
-        const cast = [...detail.cast].sort(byPopularity);
-        const seen = new Set<string>();
-        const crew = [...detail.crew].sort(byPopularity).filter((credit) => {
-          const key = Object.values(credit.title.ids).join(",");
-          if (seen.has(key)) return false;
-          seen.add(key);
-          return true;
-        });
         return (
           <article>
             <header className="flex flex-col gap-6 sm:flex-row">
@@ -245,8 +246,8 @@ export function PersonPage() {
                 {detail.biography ? <p className="mt-4 max-w-3xl text-sm whitespace-pre-line">{detail.biography}</p> : null}
               </div>
             </header>
-            <Credits title={t("Appearances")} credits={cast} />
-            <Credits title={t("Crew")} credits={crew} />
+            <Credits title={t("Appearances")} credits={detail.cast} />
+            <Credits title={t("Crew")} credits={detail.crew} />
           </article>
         );
       }}
