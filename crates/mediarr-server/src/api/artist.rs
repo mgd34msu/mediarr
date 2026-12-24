@@ -45,6 +45,7 @@ pub(crate) fn artists(core: &Core) -> Result<Arc<ArtistService>, ApiError> {
         answers::OtherSite,
         answers::NotFound,
         answers::Conflict,
+        super::metadata::Unavailable,
         answers::Internal
     )
 )]
@@ -384,6 +385,7 @@ pub async fn import_existing(
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
         answers::BodyTooLarge,
+        super::metadata::Unavailable,
         answers::Internal
     )
 )]
@@ -460,6 +462,7 @@ pub async fn delete_album(
         answers::OtherSite,
         answers::NotFound,
         answers::Conflict,
+        super::metadata::Unavailable,
         answers::Internal
     )
 )]

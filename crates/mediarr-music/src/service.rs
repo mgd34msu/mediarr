@@ -109,6 +109,25 @@ impl NewItemMonitor {
     }
 }
 
+/// The albums a change of what is monitored is for.
+#[derive(Debug, Clone, Copy)]
+enum Which<'a> {
+    All,
+    These(&'a [i64]),
+    /// Those that are still as the same change left them when the artist was added, before any
+    /// file of it was known. One that is not was changed since then, by a person, a request or
+    /// an added album, and stays as it is.
+    Untouched,
+}
+
+/// What an artist whose first refresh is not over was added with: which albums to monitor, and
+/// those that were named.
+fn added_with(detail: &TitleDetail, options: &Value) -> (MonitorType, Vec<String>) {
+    let albums = data::albums(detail);
+    let known = albums.iter().filter_map(|a| a.foreign_id.clone().map(|id| (id, a.name.as_str())));
+    (MonitorType::of(options), named_albums(options, known))
+}
+
 /// The MusicBrainz ids of the albums the add options name in `albumsToMonitor`, as album items
 /// keep them: named by id (plain or behind `musicbrainz:`), as `{ "id": ... }`, or, by an import
 /// list that knows no more, as `{ "title": ... }`. `albums` are the artist's, by id and title;
@@ -196,13 +215,6 @@ fn named(failed: &[(String, Error)]) -> String {
         reasons.push(format!("and {} more", failed.len() - NAMED));
     }
     reasons.join("; ")
-}
-
-fn meta_error(error: mediarr_metadata::Error) -> Error {
-    match error {
-        mediarr_metadata::Error::NotFound(what) => Error::not_found(what),
-        other => Error::Conflict(other.to_string()),
-    }
 }
 
 fn now_text() -> String {
@@ -467,8 +479,7 @@ impl ArtistService {
 
     /// An artist from MusicBrainz, with the list of its albums.
     pub async fn fetch_artist(&self, id: &str, mode: Mode) -> Result<Artist> {
-        let (title, _) =
-            self.gateway()?.title(MEDIA_TYPE, "musicbrainz", id, mode).await.map_err(meta_error)?;
+        let (title, _) = self.gateway()?.title(MEDIA_TYPE, "musicbrainz", id, mode).await?;
         match title {
             mediarr_metadata::gateway::Title::Artist(artist) => Ok(*artist),
             _ => Err(Error::Internal(
@@ -479,8 +490,7 @@ impl ArtistService {
 
     /// An album from MusicBrainz, with its releases and their tracks.
     pub async fn fetch_album(&self, id: &str, mode: Mode) -> Result<Album> {
-        let (album, _) =
-            self.gateway()?.album(MEDIA_TYPE, "musicbrainz", id, mode).await.map_err(meta_error)?;
+        let (album, _) = self.gateway()?.album(MEDIA_TYPE, "musicbrainz", id, mode).await?;
         Ok(album)
     }
 
@@ -807,75 +817,69 @@ impl ArtistService {
         monitor: MonitorType,
         albums_to_monitor: &[String],
     ) -> Result<()> {
+        self.monitor_albums(title_id, version_id, monitor, albums_to_monitor, Which::All).await
+    }
+
+    async fn monitor_albums(
+        &self,
+        title_id: i64,
+        version_id: i64,
+        monitor: MonitorType,
+        albums_to_monitor: &[String],
+        which: Which<'_>,
+    ) -> Result<()> {
         if monitor == MonitorType::Unknown && albums_to_monitor.is_empty() {
             return Ok(());
         }
         let detail = self.detail(title_id).await?;
         let albums = data::albums(&detail);
+        let now = Utc::now();
+        let with_files = Self::albums_with_files(&detail, &self.with_files(version_id).await?);
+        let released = |album: &Item| data::release_date(album).is_some_and(|d| d <= now);
+        let first = albums
+            .iter()
+            .filter(|a| data::release_date(a).is_some())
+            .min_by_key(|a| data::release_date(a))
+            .map(|a| a.id);
+        let latest = albums
+            .iter()
+            .filter(|a| data::release_date(a).is_some())
+            .max_by_key(|a| data::release_date(a))
+            .map(|a| a.id);
+        let wanted = |album: &Item, has_files: bool| {
+            if !albums_to_monitor.is_empty() {
+                return Some(album.foreign_id.as_ref().is_some_and(|f| albums_to_monitor.contains(f)));
+            }
+            match monitor {
+                MonitorType::All => Some(true),
+                // Upstream unmonitors what is out and leaves the rest as it was added.
+                MonitorType::Future => Some(!has_files && !released(album)),
+                MonitorType::Missing if has_files => Some(false),
+                MonitorType::Missing => released(album).then_some(true),
+                MonitorType::Existing if has_files => Some(true),
+                MonitorType::Existing => released(album).then_some(false),
+                MonitorType::Latest => Some(Some(album.id) == latest),
+                MonitorType::First => Some(Some(album.id) == first),
+                MonitorType::None => Some(false),
+                MonitorType::Unknown => None,
+            }
+        };
         let mut on = Vec::new();
         let mut off = Vec::new();
-        if !albums_to_monitor.is_empty() {
-            for album in &albums {
-                if album.foreign_id.as_ref().is_some_and(|f| albums_to_monitor.contains(f)) {
-                    on.push(album.id);
-                } else {
-                    off.push(album.id);
-                }
+        for album in &albums {
+            let meant = match which {
+                Which::All => true,
+                Which::These(ids) => ids.contains(&album.id),
+                Which::Untouched => wanted(album, false)
+                    .is_none_or(|at_first| at_first == album.monitored_in.contains(&version_id)),
+            };
+            if !meant {
+                continue;
             }
-        } else {
-            let now = Utc::now();
-            let with_files = Self::albums_with_files(&detail, &self.with_files(version_id).await?);
-            let released = |album: &Item| data::release_date(album).is_some_and(|d| d <= now);
-            let first = albums
-                .iter()
-                .filter(|a| data::release_date(a).is_some())
-                .min_by_key(|a| data::release_date(a))
-                .map(|a| a.id);
-            let latest = albums
-                .iter()
-                .filter(|a| data::release_date(a).is_some())
-                .max_by_key(|a| data::release_date(a))
-                .map(|a| a.id);
-            for album in &albums {
-                let has = with_files.contains(&album.id);
-                let wanted = match monitor {
-                    MonitorType::All => Some(true),
-                    // Upstream unmonitors what is out and leaves the rest as it was added.
-                    MonitorType::Future => {
-                        if has || released(album) {
-                            Some(false)
-                        } else {
-                            Some(true)
-                        }
-                    }
-                    MonitorType::Missing => {
-                        if has {
-                            Some(false)
-                        } else if released(album) {
-                            Some(true)
-                        } else {
-                            None
-                        }
-                    }
-                    MonitorType::Existing => {
-                        if has {
-                            Some(true)
-                        } else if released(album) {
-                            Some(false)
-                        } else {
-                            None
-                        }
-                    }
-                    MonitorType::Latest => Some(Some(album.id) == latest),
-                    MonitorType::First => Some(Some(album.id) == first),
-                    MonitorType::None => Some(false),
-                    MonitorType::Unknown => None,
-                };
-                match wanted {
-                    Some(true) => on.push(album.id),
-                    Some(false) => off.push(album.id),
-                    None => {}
-                }
+            match wanted(album, with_files.contains(&album.id)) {
+                Some(true) => on.push(album.id),
+                Some(false) => off.push(album.id),
+                None => {}
             }
         }
         let library = self.core.library();
@@ -1102,14 +1106,9 @@ impl ArtistService {
     /// (upstream's `ArtistScannedHandler`).
     async fn finish_add(&self, title_id: i64, options: &Value) -> Result<()> {
         let detail = self.detail(title_id).await?;
-        let monitor = MonitorType::of(options);
-        let albums = data::albums(&detail);
-        let albums_to_monitor = named_albums(
-            options,
-            albums.iter().filter_map(|a| a.foreign_id.clone().map(|id| (id, a.name.as_str()))),
-        );
+        let (monitor, named) = added_with(&detail, options);
         for version in &detail.title.versions {
-            self.apply_monitoring(title_id, version.id, monitor, &albums_to_monitor).await?;
+            self.monitor_albums(title_id, version.id, monitor, &named, Which::Untouched).await?;
         }
         let mut kept = detail.title.data.clone();
         if let Some(object) = kept.as_object_mut() {
@@ -1233,6 +1232,13 @@ impl ArtistService {
                 }
                 if !off.is_empty() {
                     library.set_items_monitored(version.id, &off, false, true).await?;
+                }
+            }
+            // Until the first refresh is over, what the artist was added with says it for these too.
+            if let Some(options) = detail.title.data.get("addOptions").filter(|o| o.is_object()) {
+                let (monitor, named) = added_with(&self.detail(title_id).await?, options);
+                for version in &detail.title.versions {
+                    self.monitor_albums(title_id, version.id, monitor, &named, Which::These(&ids)).await?;
                 }
             }
         }
@@ -1376,7 +1382,8 @@ impl ArtistService {
             return HashSet::new();
         };
         match lists.exclusions().all(Some(MEDIA_TYPE)).await {
-            Ok(found) => found.into_iter().filter_map(|e| e.links.get("musicbrainzAlbum").cloned()).collect(),
+            // Exclusions keep the names of their identifiers in lower case.
+            Ok(found) => found.into_iter().filter_map(|mut e| e.links.remove("musicbrainzalbum")).collect(),
             Err(_) => HashSet::new(),
         }
     }
@@ -2453,6 +2460,39 @@ fn should_refresh_album(album: &Item, now: DateTime<Utc>) -> bool {
         return false;
     }
     data::release_date(album).is_some_and(|d| d > now - Duration::days(30))
+}
+
+#[async_trait::async_trait]
+impl mediarr_importlists::AlbumAdder for ArtistService {
+    async fn add(&self, album_mbid: &str, search: bool) -> Result<()> {
+        let album = self.fetch_album(album_mbid, Mode::Normal).await?;
+        let current = data::foreign_of(&album.ids);
+        let excluded = self.excluded_albums().await;
+        if current.as_ref().is_some_and(|id| excluded.contains(id)) {
+            // The list names it by an id that MusicBrainz merged into the one that is excluded.
+            tracing::debug!(%album_mbid, album = %album.title, "an album of an import list is excluded by another id");
+            return Ok(());
+        }
+        if let Some(artist) = album.artists.iter().find_map(|a| data::foreign_of(&a.ids))
+            && let Some(title_id) = self.existing(&artist).await?
+            && data::albums(&self.detail(title_id).await?).iter().any(|a| a.foreign_id == current)
+        {
+            // The list names it by an id that MusicBrainz merged into this one. Whether it is
+            // monitored has been decided, and is not decided again each time the list is read.
+            tracing::debug!(%album_mbid, album = %album.title, "an album of an import list is in the library by another id");
+            return Ok(());
+        }
+        let wanted = AddAlbum {
+            album_mbid: album_mbid.to_string(),
+            monitored: true,
+            search,
+            root_folder_id: None,
+            profile_id: None,
+            metadata_profile_id: None,
+            tags: Vec::new(),
+        };
+        self.add_album(wanted).await.map(|_| ())
+    }
 }
 
 #[async_trait::async_trait]

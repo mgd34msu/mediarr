@@ -49,6 +49,12 @@ fn artist_ids(body: &Value) -> Vec<i64> {
     ids(body, "artistIds", "artistId")
 }
 
+/// The ids under `key` in the entries of a list, as the command that moves many artists has them.
+fn ids_of_each(body: &Value, list: &str, key: &str) -> Vec<i64> {
+    let entries = body.get(list).and_then(Value::as_array);
+    entries.into_iter().flatten().filter_map(|entry| entry.get(key)?.as_i64()).collect()
+}
+
 fn pipeline(core: &Core) -> std::result::Result<Arc<Pipeline>, String> {
     core.service::<Pipeline>().ok_or_else(|| "the import pipeline is not running".to_string())
 }
@@ -162,6 +168,10 @@ impl CommandHandler for RefreshArtist {
         true
     }
 
+    fn titles(&self, body: &Value) -> Vec<i64> {
+        artist_ids(body)
+    }
+
     async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
         let wanted = artist_ids(&body);
         let new = body.get("isNewArtist").and_then(Value::as_bool).unwrap_or(false);
@@ -238,6 +248,10 @@ impl CommandHandler for RescanFolders {
         true
     }
 
+    fn titles(&self, body: &Value) -> Vec<i64> {
+        artist_ids(body)
+    }
+
     async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
         let pipeline = pipeline(&self.0)?;
         let mut wanted = artist_ids(&body);
@@ -283,6 +297,10 @@ impl CommandHandler for RenameArtist {
         Exclusivity::Type
     }
 
+    fn titles(&self, body: &Value) -> Vec<i64> {
+        artist_ids(body)
+    }
+
     async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
         let pipeline = pipeline(&self.0)?;
         let wanted = artist_ids(&body);
@@ -313,6 +331,10 @@ impl CommandHandler for RenameArtistFolder {
         Exclusivity::Type
     }
 
+    fn titles(&self, body: &Value) -> Vec<i64> {
+        artist_ids(body)
+    }
+
     async fn run(&self, _ctx: &CommandContext, body: Value) -> Outcome {
         let wanted = artist_ids(&body);
         let moved = pipeline(&self.0)?.rename_folders(&wanted).await.map_err(|e| e.to_string())?;
@@ -330,6 +352,10 @@ impl CommandHandler for MoveArtist {
 
     fn exclusivity(&self) -> Exclusivity {
         Exclusivity::Type
+    }
+
+    fn titles(&self, body: &Value) -> Vec<i64> {
+        artist_ids(body)
     }
 
     fn validate(&self, body: &Value) -> std::result::Result<(), String> {
@@ -373,6 +399,10 @@ impl CommandHandler for BulkMoveArtist {
 
     fn long_running(&self) -> bool {
         true
+    }
+
+    fn titles(&self, body: &Value) -> Vec<i64> {
+        ids_of_each(body, "artist", "artistId")
     }
 
     async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
@@ -520,8 +550,9 @@ impl ArtistSearch {
     }
 }
 
-/// Upstream's `AlbumSearch`: each album on its own, for each monitored version of its artist
-/// (for every version when a person asks and none is).
+/// Upstream's `AlbumSearch`: each album on its own, for the monitored versions of its artist that
+/// monitor it. When none does, a person who asks gets it for every monitored version, and for the
+/// first one of an artist that is not monitored at all.
 struct AlbumSearch(Core);
 
 #[async_trait::async_trait]
@@ -558,42 +589,19 @@ impl CommandHandler for AlbumSearch {
         let mut grabbed = 0;
         let mut searched = 0;
         'titles: for (title_id, items) in by_title {
-            let detail = match self.0.library().get_title(title_id).await {
-                Ok(detail) => detail,
-                Err(error) => {
-                    for item in items {
-                        tally.count::<(), _>("searching for an album", item, Err(&error));
-                    }
-                    continue;
-                }
-            };
-            let versions = &detail.title.versions;
-            let any_monitored = versions.iter().any(|v| v.monitored);
-            let versions: Vec<i64> = versions
-                .iter()
-                .filter(|v| v.monitored || (!any_monitored && ctx.trigger == Trigger::Manual))
-                .map(|v| v.id)
-                .collect();
             for item in items {
                 if ctx.is_cancelled() {
                     break 'titles;
                 }
                 report(ctx, "Searching for albums", searched, wanted.len(), 10).await;
                 searched += 1;
-                let mut failed = None;
-                for &version_id in &versions {
-                    let request = SearchRequest {
-                        title_id,
-                        version_id: Some(version_id),
-                        item_ids: vec![item],
-                        protocol: None,
-                    };
-                    match search.automatic(&request, source(ctx)).await {
-                        Ok(result) => grabbed += result.grabbed.len(),
-                        Err(error) => failed = failed.or(Some(error)),
-                    }
-                }
-                tally.count("searching for an album", item, failed.map_or(Ok(()), Err));
+                // With no version named, the search finds out which it is for, and asks the indexers
+                // once for all of them.
+                let request =
+                    SearchRequest { title_id, version_id: None, item_ids: vec![item], protocol: None };
+                let found = search.automatic(&request, source(ctx)).await;
+                grabbed += found.as_ref().map_or(0, |result| result.grabbed.len());
+                tally.count("searching for an album", item, found);
             }
         }
         tally.of_searches("albums", grabbed)
@@ -620,7 +628,8 @@ impl CommandHandler for WantedSearch {
         let user = ctx.trigger == Trigger::Manual;
         let titles = artist_ids(&body);
         pipeline(&self.core)?
-            .search_wanted_of(
+            .search_wanted_in(
+                ctx,
                 MEDIA_TYPE,
                 self.cutoff,
                 user,
@@ -653,8 +662,10 @@ impl CommandHandler for DownloadedAlbumsScan {
         let download_id = body.get("downloadClientId").and_then(Value::as_str);
         let mode: ImportMode =
             body.get("importMode").and_then(|m| serde_json::from_value(m.clone()).ok()).unwrap_or_default();
-        let results =
-            pipeline(&self.0)?.import_folder(path, download_id, mode).await.map_err(|e| e.to_string())?;
+        let results = pipeline(&self.0)?
+            .import_folder_of(Some(MEDIA_TYPE), path, download_id, mode)
+            .await
+            .map_err(|e| e.to_string())?;
         let imported = results.iter().filter(|r| r.imported).count();
         Ok(Some(format!("Imported {imported} of {} files", results.len())))
     }
@@ -675,6 +686,10 @@ impl CommandHandler for RetagArtist {
 
     fn long_running(&self) -> bool {
         true
+    }
+
+    fn titles(&self, body: &Value) -> Vec<i64> {
+        artist_ids(body)
     }
 
     fn validate(&self, body: &Value) -> std::result::Result<(), String> {
@@ -713,6 +728,10 @@ impl CommandHandler for RetagFiles {
 
     fn exclusivity(&self) -> Exclusivity {
         Exclusivity::Type
+    }
+
+    fn titles(&self, body: &Value) -> Vec<i64> {
+        artist_ids(body)
     }
 
     fn validate(&self, body: &Value) -> std::result::Result<(), String> {

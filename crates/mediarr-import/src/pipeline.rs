@@ -888,6 +888,12 @@ impl Pipeline {
             tracing::debug!(file = %local.path.display(), "the quality of the grabbed release differs from the file's");
         }
         let mut rejections = specs::evaluate(local, &ctx).await;
+        if !rejections.iter().any(|r| r.reason == "alreadyImported") {
+            rejections.extend(
+                self.refusal_of_leftover(local, version, items, &ctx.existing, &history, profile.as_ref())
+                    .await,
+            );
+        }
         if !local.existing_file {
             match self.folder_refusal(version).await {
                 Ok(refused) => rejections.extend(refused),
@@ -1414,6 +1420,10 @@ impl Pipeline {
         let said = version_said(detail, item.version_id, grab.as_ref())?;
         let identified = in_group.map(|g| &g.found);
         let mut local = self.local_file(kind, &source, item.folder_name.clone(), grab, false).await?;
+        // For a download of the queue the decisions ask by its id what came in from it before.
+        if request.manual || local.grab.is_none() {
+            self.recall_other_videos(detail, &mut local).await?;
+        }
         if let Some(quality) = item.quality {
             local.quality = quality.resolve(kind);
         }
@@ -2253,7 +2263,7 @@ fn is_pack(kind: ReleaseKind, name: &str) -> bool {
 
 /// The folder of the download or release a file came in: the nearest one above it with the name
 /// given for it, else its own.
-fn download_folder<'a>(path: &'a Path, folder_name: Option<&str>) -> &'a Path {
+pub(crate) fn download_folder<'a>(path: &'a Path, folder_name: Option<&str>) -> &'a Path {
     let named =
         |folder: &&Path| folder.file_name().is_some_and(|n| Some(&*n.to_string_lossy()) == folder_name);
     path.ancestors().skip(1).find(named).or_else(|| path.parent()).unwrap_or(path)

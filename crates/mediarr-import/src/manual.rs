@@ -336,6 +336,9 @@ impl Pipeline {
                     continue;
                 };
                 let detail = self.core().library().get_title(title_id).await?;
+                if known.is_none() {
+                    self.recall_other_videos(&detail, &mut local).await?;
+                }
                 local.fill_in_languages(original_language_of(&detail.title));
                 item.languages = language_names(&local);
                 // What is recorded of the file counts for the title it is recorded for.

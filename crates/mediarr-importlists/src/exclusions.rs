@@ -85,14 +85,20 @@ impl ExclusionSet {
     pub fn contains(&self, links: &BTreeMap<String, String>) -> bool {
         links
             .iter()
-            .any(|(source, value)| excludes(source) && self.0.contains(&(source.clone(), value.clone())))
+            .any(|(source, value)| excludes(source) && self.0.contains(&(stored_as(source), value.clone())))
     }
 }
 
 /// Whether a link can keep a title out. The name of an album cannot: albums of different
 /// artists share one.
 fn excludes(source: &str) -> bool {
-    source != ALBUM_TITLE
+    !source.eq_ignore_ascii_case(ALBUM_TITLE)
+}
+
+/// How an exclusion calls the source of an identifier. Lists call some in mixed case, such as
+/// `musicbrainzAlbum`.
+fn stored_as(source: &str) -> String {
+    source.trim().to_ascii_lowercase()
 }
 
 #[derive(Debug, Clone)]
@@ -113,7 +119,7 @@ fn check(input: &ExclusionInput) -> Result<Checked> {
     let title = mediarr_core::text::required("the title of an exclusion", &input.title, TITLE_MAX)?;
     let mut links = BTreeMap::new();
     for (source, value) in &input.links {
-        let (source, value) = (source.trim().to_ascii_lowercase(), value.trim());
+        let (source, value) = (stored_as(source), value.trim());
         if source.is_empty() || value.is_empty() {
             continue;
         }
@@ -141,7 +147,9 @@ fn check(input: &ExclusionInput) -> Result<Checked> {
 fn shares(row: &exclusion::Model, media_type: &str, links: &BTreeMap<String, String>) -> bool {
     row.media_type == media_type && {
         let own = links_of(&row.links);
-        links.iter().any(|(source, value)| excludes(source) && own.get(source).is_some_and(|v| v == value))
+        links.iter().any(|(source, value)| {
+            excludes(source) && own.get(&stored_as(source)).is_some_and(|v| v == value)
+        })
     }
 }
 

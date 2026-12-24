@@ -85,7 +85,7 @@ pub trait SearchPlanner: std::fmt::Debug + Send + Sync + 'static {
     }
 
     /// The indexer searches that cover a request, each sent on its own; the releases they
-    /// find are decided on together.
+    /// find are decided on together. The items are given with those that need one most first.
     fn queries(
         &self,
         _detail: &TitleDetail,
@@ -1238,9 +1238,12 @@ impl ReleaseSearch {
                 item_ids: asked.clone(),
             };
             let ctx = self.context(kind, detail, version, source, Some(criteria)).await?;
+            // What has no file yet comes first: a list a person waits for may not cover it all.
+            let mut by_need = asked.clone();
+            by_need.sort_by_key(|id| ctx.files.iter().any(|f| f.item_ids.contains(id)));
             let wanted = planner
                 .as_ref()
-                .and_then(|p| p.queries(detail, &scope, &asked, interactive))
+                .and_then(|p| p.queries(detail, &scope, &by_need, interactive))
                 .filter(|q| !q.is_empty())
                 .unwrap_or_else(|| vec![query_of(kind, detail, &scope, &asked, interactive)]);
             for mut query in wanted {

@@ -34,6 +34,7 @@ pub(crate) fn movies(core: &Core) -> Result<Arc<MovieService>, ApiError> {
         answers::OtherSite,
         answers::NotFound,
         answers::Conflict,
+        super::metadata::Unavailable,
         answers::Internal
     )
 )]
@@ -396,6 +397,7 @@ pub async fn delete_collection(
         answers::OtherSite,
         answers::NotFound,
         answers::Conflict,
+        super::metadata::Unavailable,
         answers::Internal
     )
 )]

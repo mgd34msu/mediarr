@@ -47,6 +47,12 @@ fn series_ids(body: &Value) -> Vec<i64> {
     ids(body, "seriesIds", "seriesId")
 }
 
+/// The ids under `key` in the entries of a list, as the commands that move many titles have them.
+fn ids_of_each(body: &Value, list: &str, key: &str) -> Vec<i64> {
+    let entries = body.get(list).and_then(Value::as_array);
+    entries.into_iter().flatten().filter_map(|entry| entry.get(key)?.as_i64()).collect()
+}
+
 fn pipeline(core: &Core) -> std::result::Result<Arc<Pipeline>, String> {
     core.service::<Pipeline>().ok_or_else(|| "the import pipeline is not running".to_string())
 }
@@ -138,6 +144,10 @@ impl CommandHandler for RefreshSeries {
         true
     }
 
+    fn titles(&self, body: &Value) -> Vec<i64> {
+        series_ids(body)
+    }
+
     async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
         let wanted = series_ids(&body);
         if wanted.is_empty() {
@@ -173,6 +183,10 @@ impl CommandHandler for RescanSeries {
         true
     }
 
+    fn titles(&self, body: &Value) -> Vec<i64> {
+        series_ids(body)
+    }
+
     async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
         let pipeline = pipeline(&self.0)?;
         let mut wanted = series_ids(&body);
@@ -204,6 +218,10 @@ impl CommandHandler for RenameSeries {
         RENAME_SERIES
     }
 
+    fn titles(&self, body: &Value) -> Vec<i64> {
+        series_ids(body)
+    }
+
     async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
         let pipeline = pipeline(&self.0)?;
         let mut count = 0;
@@ -233,6 +251,10 @@ impl CommandHandler for RenameSeriesFolder {
         RENAME_SERIES_FOLDER
     }
 
+    fn titles(&self, body: &Value) -> Vec<i64> {
+        series_ids(body)
+    }
+
     async fn run(&self, _ctx: &CommandContext, body: Value) -> Outcome {
         let wanted = series_ids(&body);
         let moved = pipeline(&self.0)?.rename_folders(&wanted).await.map_err(|e| e.to_string())?;
@@ -250,6 +272,10 @@ impl CommandHandler for MoveSeries {
 
     fn exclusivity(&self) -> Exclusivity {
         Exclusivity::Type
+    }
+
+    fn titles(&self, body: &Value) -> Vec<i64> {
+        series_ids(body)
     }
 
     fn validate(&self, body: &Value) -> std::result::Result<(), String> {
@@ -320,6 +346,10 @@ impl CommandHandler for BulkMoveSeries {
 
     fn long_running(&self) -> bool {
         true
+    }
+
+    fn titles(&self, body: &Value) -> Vec<i64> {
+        ids_of_each(body, "series", "seriesId")
     }
 
     async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
@@ -517,20 +547,27 @@ impl CommandHandler for EpisodeSearch {
         // The episodes of one series are searched for together.
         let mut by_title: std::collections::BTreeMap<i64, Vec<i64>> = std::collections::BTreeMap::new();
         let found = self.0.library().titles_of_items(&wanted).await.map_err(|e| e.to_string())?;
+        let mut tally = Tally::default();
         for id in &wanted {
-            let Some((_, title_id, kind)) = found.iter().find(|(item, ..)| item == id) else {
-                return Err(format!("there is no episode {id}"));
-            };
-            if kind != "episode" {
-                return Err(format!("item {id} is not an episode"));
+            match found.iter().find(|(item, ..)| item == id) {
+                Some((_, title_id, kind)) if kind == "episode" => {
+                    by_title.entry(*title_id).or_default().push(*id);
+                }
+                Some(_) => return Err(format!("item {id} is not an episode")),
+                // Removed from the library since the search was asked for.
+                None => tally.failed.push(format!("there is no episode {id}")),
             }
-            by_title.entry(*title_id).or_default().push(*id);
         }
         let mut grabbed = 0;
         let mut searched = 0;
-        let mut tally = Tally::default();
         for (title_id, items) in by_title {
-            let detail = self.0.library().get_title(title_id).await.map_err(|e| e.to_string())?;
+            let detail = match self.0.library().get_title(title_id).await {
+                Ok(detail) => detail,
+                Err(error) => {
+                    tally.failed(&self.0, title_id, error).await;
+                    continue;
+                }
+            };
             let versions = &detail.title.versions;
             // Upstream searches each episode on its own.
             for item in items {
@@ -596,7 +633,8 @@ impl CommandHandler for WantedSearch {
         let user = ctx.trigger == Trigger::Manual;
         let titles = series_ids(&body);
         pipeline(&self.core)?
-            .search_wanted_of(
+            .search_wanted_in(
+                ctx,
                 MEDIA_TYPE,
                 self.cutoff,
                 user,
@@ -628,8 +666,10 @@ impl CommandHandler for DownloadedEpisodesScan {
         let download_id = body.get("downloadClientId").and_then(Value::as_str);
         let mode: ImportMode =
             body.get("importMode").and_then(|m| serde_json::from_value(m.clone()).ok()).unwrap_or_default();
-        let results =
-            pipeline(&self.0)?.import_folder(path, download_id, mode).await.map_err(|e| e.to_string())?;
+        let results = pipeline(&self.0)?
+            .import_folder_of(Some(MEDIA_TYPE), path, download_id, mode)
+            .await
+            .map_err(|e| e.to_string())?;
         let imported = results.iter().filter(|r| r.imported).count();
         Ok(Some(format!("Imported {imported} of {} files", results.len())))
     }

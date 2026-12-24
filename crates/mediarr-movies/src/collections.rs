@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, NaiveDate, Utc};
 use mediarr_core::commands::{CommandContext, Priority, Trigger};
 use mediarr_core::files::TitleStats;
-use mediarr_core::media::library::AddFromSource;
+use mediarr_core::media::library::{AddFromSource, VersionChange};
 use mediarr_core::{Core, Error, Result};
 use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::entity::prelude::*;
@@ -20,7 +20,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use utoipa::ToSchema;
 
-use crate::service::meta_error;
 use crate::{MEDIA_TYPE, data};
 
 pub const COLLECTION_RESOURCE: &str = "collection";
@@ -482,16 +481,13 @@ impl Collections {
             .one(self.core.db().conn())
             .await?
             .ok_or_else(|| Error::not_found(format!("collection {id}")))?;
+        self.check_change(&change).await?;
         let turned_on = change.monitored == Some(true) && !row.monitored;
         let mut active: entity::ActiveModel = row.into();
         if let Some(monitored) = change.monitored {
             active.monitored = Set(monitored);
         }
         if let Some(root) = change.root_folder_id {
-            let folder = self.core.root_folders().get_without_unmapped(root).await?;
-            if folder.media_type != MEDIA_TYPE {
-                return Err(Error::invalid("that root folder is not for movies"));
-            }
             active.root_folder_id = Set(Some(root));
         }
         if let Some(profile) = change.profile_id {
@@ -525,31 +521,62 @@ impl Collections {
         Ok(view)
     }
 
-    /// Changes several collections at once.
+    /// Changes several collections at once. Nothing is changed when one of the ids is not there or
+    /// the change is not possible.
     pub async fn update_many(&self, bulk: CollectionBulkChange) -> Result<Vec<Collection>> {
+        self.core.events().allow_change()?;
+        let known: HashSet<i64> = entity::Entity::find()
+            .select_only()
+            .column(entity::Column::Id)
+            .into_tuple()
+            .all(self.core.db().conn())
+            .await?
+            .into_iter()
+            .collect();
+        if let Some(id) = bulk.collection_ids.iter().find(|id| !known.contains(id)) {
+            return Err(Error::not_found(format!("collection {id}")));
+        }
+        self.check_change(&bulk.change).await?;
         let mut out = Vec::new();
         for id in &bulk.collection_ids {
             let view = self.update(*id, bulk.change.clone()).await?;
             if let Some(monitor) = bulk.monitor_movies {
-                for movie in view.movies.iter().filter_map(|m| m.title_id) {
-                    let detail = self.core.library().get_title(movie).await?;
-                    for version in &detail.title.versions {
-                        self.core
-                            .library()
-                            .update_version(
-                                version.id,
-                                mediarr_core::media::library::VersionChange {
-                                    monitored: Some(monitor),
-                                    ..Default::default()
-                                },
-                            )
-                            .await?;
-                    }
-                }
+                let films: Vec<i64> = view.movies.iter().filter_map(|m| m.title_id).collect();
+                self.monitor_films(&films, monitor).await?;
             }
             out.push(self.get(*id).await?);
         }
         Ok(out)
+    }
+
+    /// Turns the monitoring of films of the library on or off. On is for the default version, as
+    /// in the bulk edit of films, because another one may be off on purpose; off is for all.
+    async fn monitor_films(&self, films: &[i64], monitor: bool) -> Result<()> {
+        let library = self.core.library();
+        for title in library.titles(films).await? {
+            let default = title.versions.iter().min_by_key(|v| v.position).map(|v| v.id);
+            for version in &title.versions {
+                if version.monitored == monitor || (monitor && default != Some(version.id)) {
+                    continue;
+                }
+                let change = VersionChange { monitored: Some(monitor), ..Default::default() };
+                library.update_version(version.id, change).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Refuses a change that cannot be made to any collection.
+    async fn check_change(&self, change: &CollectionChange) -> Result<()> {
+        if let Some(root) = change.root_folder_id
+            && self.core.root_folders().get_without_unmapped(root).await?.media_type != MEDIA_TYPE
+        {
+            return Err(Error::invalid("that root folder is not for movies"));
+        }
+        if let Some(availability) = &change.minimum_availability {
+            checked_availability(availability)?;
+        }
+        Ok(())
     }
 
     /// Reads a collection from TMDB: its films, its overview, its pictures.
@@ -563,10 +590,8 @@ impl Collections {
             .service::<Gateway>()
             .ok_or_else(|| Error::Internal("the metadata service is not running".into()))?;
         let address = format!("https://api.themoviedb.org/3/collection/{}", row.tmdb_id);
-        let found = gateway
-            .provider_json("tmdb", &address, &[("language", "en-US")], &[], &[], Mode::Normal)
-            .await
-            .map_err(meta_error)?;
+        let found =
+            gateway.provider_json("tmdb", &address, &[("language", "en-US")], &[], &[], Mode::Normal).await?;
         let picture = |v: &Value| v.as_str().filter(|p| !p.is_empty()).map(|p| format!("{PICTURES}{p}"));
         let movies: Vec<CollectionMovie> = found
             .get("parts")
@@ -700,6 +725,8 @@ impl Collections {
         }
         let rows = entity::Entity::find().all(self.core.db().conn()).await?;
         let mut refreshed = 0;
+        let mut failed = 0;
+        let mut first = String::new();
         let mut stopped = String::new();
         for (index, row) in rows.iter().enumerate() {
             if ctx.is_cancelled() {
@@ -712,11 +739,22 @@ impl Collections {
             match self.refresh(row.id).await {
                 Ok(_) => refreshed += 1,
                 Err(error) => {
-                    tracing::warn!(collection = %row.title, %error, "a collection could not be refreshed")
+                    tracing::warn!(collection = %row.title, %error, "a collection could not be refreshed");
+                    failed += 1;
+                    // One reason stands for all: mostly they fail because TMDB does not answer.
+                    if first.is_empty() {
+                        first = format!("{}: {error}", row.title);
+                    }
                 }
             }
         }
-        Ok(format!("Refreshed {refreshed} collections, removed {removed}{stopped}"))
+        let done = format!("Refreshed {refreshed} collections, removed {removed}{stopped}");
+        if failed == 0 {
+            return Ok(done);
+        }
+        let more = if failed > 1 { format!("; and {} more", failed - 1) } else { String::new() };
+        let message = format!("{done}. Not refreshed: {first}{more}");
+        if refreshed == 0 { Err(Error::unavailable(message)) } else { Ok(message) }
     }
 
     pub async fn delete(&self, id: i64) -> Result<()> {
