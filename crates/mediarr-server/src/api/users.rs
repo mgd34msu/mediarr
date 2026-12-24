@@ -4,6 +4,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use mediarr_core::Core;
+use mediarr_users::accounts::RequestUser;
 use mediarr_users::model::{
     IssueCommentInput, IssueCounts, IssueInput, IssuePage, IssueQuery, IssueStatus, IssueView,
     MediaRequestApproval, MediaRequestBlock, MediaRequestBlockInput, MediaRequestChange, MediaRequestCounts,
@@ -294,6 +295,26 @@ pub async fn create_request(
 )]
 pub async fn count_requests(State(core): State<Core>, Caller(me): Caller) -> ApiResult<MediaRequestCounts> {
     Ok(Json(users(&core)?.request_counts(&me).await?))
+}
+
+/// Everyone a request can be made for: id and display name, ordered by name. For those who
+/// manage requests, so the dialogs can offer another person to request for without the wider
+/// right to manage users.
+#[utoipa::path(
+    get,
+    path = "/request/user",
+    operation_id = "listRequestUsers",
+    tag = "Requests",
+    responses(
+        (status = 200, description = "The people", body = Vec<RequestUser>),
+        Unauthorized,
+        Forbidden,
+        answers::Internal
+    )
+)]
+pub async fn list_request_users(State(core): State<Core>, Caller(me): Caller) -> ApiResult<Vec<RequestUser>> {
+    me.require(p::MANAGE_REQUESTS, "see who requests can be made for")?;
+    Ok(Json(users(&core)?.request_users().await?))
 }
 
 /// One request.

@@ -257,6 +257,27 @@ impl Users {
         Ok(Some(Identity { user, via: "session", session: Some(id) }))
     }
 
+    /// For a browser session kept across visits (a "remember me" sign-in), how long its cookie
+    /// should still live: the session's own remaining life, so the cookie can be re-sent with a
+    /// `Max-Age` that keeps pace with the session as each visit extends it. `None` for a short,
+    /// browser-session cookie, for a caller not recognised by a session, or for a session that
+    /// is gone; none of those gets a `Max-Age`.
+    pub async fn session_max_age(&self, identity: &Identity) -> Result<Option<Duration>> {
+        let Some(id) = identity.session.as_deref() else {
+            return Ok(None);
+        };
+        let Some(row) = session::Entity::find_by_id(id.to_string()).one(self.conn()).await? else {
+            return Ok(None);
+        };
+        // A session not remembered lasts SHORT_SESSION_HOURS and stays a session cookie; a
+        // remembered one lasts at least a day. The life chosen at sign-in is kept as the session
+        // is extended, so the two never overlap and the length tells them apart.
+        if row.expires_at - row.last_seen_at <= chrono::Duration::hours(SHORT_SESSION_HOURS) {
+            return Ok(None);
+        }
+        Ok((row.expires_at - Utc::now()).to_std().ok())
+    }
+
     async fn by_external(&self, name: &str, create: bool) -> Result<Option<Identity>> {
         // The identifier a trusted proxy sends is matched against the user name first, which is
         // unique, and only then against the email address, and that only when exactly one
@@ -416,7 +437,11 @@ impl Users {
         let mut jellyfin = None;
         let mut emby = None;
         if let Some(servers) = servers {
-            plex = settings.plex_login && servers.first_of_kind(MediaServerKind::Plex).await?.is_some();
+            // Offer Plex sign-in when it can work: a Plex server is set up, or the owner's own
+            // account is a Plex one and so may sign in even without a server here.
+            plex = settings.plex_login
+                && (servers.first_of_kind(MediaServerKind::Plex).await?.is_some()
+                    || self.owner_is_plex().await?);
             if settings.jellyfin_login {
                 jellyfin = servers.first_of_kind(MediaServerKind::Jellyfin).await?.map(|row| row.name);
             }
@@ -438,7 +463,15 @@ impl Users {
             emby_server: emby,
             signed_in,
             ui_language: ui.ui_language,
-            application_title: ui.application_title,
+            // The installation's name is kept under Host settings; the sign-in page shows it as
+            // its heading, matching the browser tab and notifications.
+            application_title: self
+                .inner
+                .core
+                .settings()
+                .get::<mediarr_core::host::HostSettings>()
+                .instance_name()
+                .to_string(),
             // The server knows whether mail can be sent; it fills these in.
             password_reset: settings.password_reset,
             email_enabled: false,
@@ -484,6 +517,13 @@ impl Users {
         self.start_session(user, "local", input.remember, client).await
     }
 
+    /// Whether the owner's own account is a Plex account. Such an owner may be left without a
+    /// Plex server set up here, for example after a migration that brought none, and is exempt
+    /// from the Plex access check, so the Plex sign-in must still be offered to them.
+    async fn owner_is_plex(&self) -> Result<bool> {
+        Ok(self.owner().await?.is_some_and(|owner| owner.plex_id.is_some()))
+    }
+
     /// A Plex PIN to send the visitor to plex.tv with.
     pub async fn plex_pin(&self) -> Result<AuthPlexPin> {
         let setup = self.user_count().await? == 0;
@@ -492,9 +532,11 @@ impl Users {
             if !self.auth_settings().plex_login {
                 return Err(Error::forbidden("signing in with Plex is turned off"));
             }
-            // Outside first-run setup a Plex account can only sign in against a Plex server set
-            // up here; without one there is nothing to check its access against.
-            if servers.first_of_kind(MediaServerKind::Plex).await?.is_none() {
+            // Outside first-run setup a Plex account signs in against a Plex server set up here,
+            // which checks its access. The exception is an owner whose own account is a Plex
+            // one and who has no server here: they are exempt from that check, so the sign-in
+            // is still offered.
+            if servers.first_of_kind(MediaServerKind::Plex).await?.is_none() && !self.owner_is_plex().await? {
                 return Err(Error::forbidden("no Plex server is set up, so Plex accounts cannot sign in"));
             }
         }
@@ -534,10 +576,9 @@ impl Users {
             .one(self.conn())
             .await?;
         let setup = self.user_count().await? == 0;
-        // Outside first-run setup, signing in needs a Plex server to check access against.
-        if !setup && servers.first_of_kind(MediaServerKind::Plex).await?.is_none() {
-            return Err(Error::forbidden("no Plex server is set up, so Plex accounts cannot sign in"));
-        }
+        // Whether a Plex server is set up is checked per account below: a non-owner must reach
+        // one (plex_access), while the owner is exempt, so that an owner whose own account is a
+        // Plex one can still sign in when no Plex server was imported.
         let user = match found {
             Some(row) => {
                 let row = Self::usable(row)?;
