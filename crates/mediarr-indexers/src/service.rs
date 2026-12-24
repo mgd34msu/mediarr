@@ -1045,6 +1045,12 @@ fn protocol_of(implementation: &str) -> Protocol {
     }
 }
 
+/// The queries an hour a tracker is added with when it limits them: asking these more often
+/// gets the key refused for the rest of the hour (Prowlarr's defaults).
+fn hourly_query_limit(implementation: &str) -> Option<i64> {
+    matches!(implementation, "BroadcastheNet" | "FileList" | "PassThePopcorn").then_some(150)
+}
+
 /// The fields of a native indexer: the site address chosen from its links, its own settings,
 /// and those every indexer has.
 pub fn native_fields(n: &native::NativeDefinition) -> Vec<SchemaField> {
@@ -1066,6 +1072,15 @@ pub fn native_fields(n: &native::NativeDefinition) -> Vec<SchemaField> {
     }
     out.extend((n.fields)());
     out.extend(common_fields(info.protocol));
+    if let Some(limit) = hourly_query_limit(n.implementation) {
+        for field in &mut out {
+            match field.name.as_str() {
+                "queryLimit" => field.value = json!(limit),
+                "limitsUnit" => field.value = json!("hour"),
+                _ => {}
+            }
+        }
+    }
     out
 }
 
@@ -2247,14 +2262,15 @@ impl Indexers {
     async fn limit_reached(&self, row: &indexer_row::Model, grab: bool) -> Result<bool> {
         let fields = fields_from_json(&row.settings);
         let name = if grab { "grabLimit" } else { "queryLimit" };
-        let Some(limit) = fields
-            .iter()
-            .find(|f| f.name == name)
-            .and_then(|f| f.value.as_i64().or_else(|| f.value.as_str().and_then(|s| s.parse().ok())))
-        else {
-            return Ok(false);
+        // A setting that was never stored has its tracker's default; one stored empty does not.
+        let usual = hourly_query_limit(&row.implementation);
+        let limit = match fields.iter().find(|f| f.name == name) {
+            Some(f) => f.value.as_i64().or_else(|| f.value.as_str().and_then(|s| s.parse().ok())),
+            None => usual.filter(|_| !grab),
         };
-        let period = if field_text(&fields, "limitsUnit").as_deref() == Some("hour") {
+        let Some(limit) = limit else { return Ok(false) };
+        let unit = field_text(&fields, "limitsUnit").or_else(|| usual.map(|_| "hour".to_string()));
+        let period = if unit.as_deref() == Some("hour") {
             chrono::Duration::hours(1)
         } else {
             chrono::Duration::days(1)
