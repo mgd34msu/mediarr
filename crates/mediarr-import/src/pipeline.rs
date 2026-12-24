@@ -1076,10 +1076,11 @@ impl Pipeline {
 
     /// Imports files; each is decided on, put in place and recorded on its own, and the
     /// results are in the order of the request. What a request holds twice for one version is
-    /// imported once, from the largest file. The files of one title are imported in one
-    /// turn of that title (see [`crate::turns`]), so that nothing comes between those of a
-    /// pack. When its files are being moved, scanned or otherwise worked on for longer than an
-    /// import waits, all of them are turned down for the time being, with the reason [`BUSY`].
+    /// imported once, from the largest file or a copy of it in a better quality. The files of one
+    /// title are imported in one turn of that title (see [`crate::turns`]), so that nothing comes
+    /// between those of a pack. When its files are being moved, scanned or otherwise worked on for
+    /// longer than an import waits, all of them are turned down for the time being, with the
+    /// reason [`BUSY`].
     pub async fn import(&self, request: ImportRequest) -> Vec<ImportResult> {
         let mut title_ids: Vec<i64> = Vec::new();
         for item in &request.items {
@@ -1278,6 +1279,9 @@ impl Pipeline {
             let first = detail.items.iter().position(|item| file.items.contains(&item.id));
             (first.unwrap_or(usize::MAX), std::cmp::Reverse(file.local.size))
         });
+        if kind != ReleaseKind::Music {
+            ready = self.better_copies_first(&detail, ready).await;
+        }
         // What comes into each version of an artist, and which of its tracks give way to that.
         let mut coming: HashMap<i64, (Version, Coming)> = HashMap::new();
         if kind == ReleaseKind::Music {
@@ -1333,6 +1337,47 @@ impl Pipeline {
             }
         }
         results.into_iter().flatten().collect()
+    }
+
+    /// Puts the copies of a film or an episode in a better quality before the largest one: a
+    /// release can hold it as an x265 file in 1080p beside a larger x264 file in 720p. The quality
+    /// alone does not say it, because a making-of has that of the release it came with.
+    async fn better_copies_first(
+        &self,
+        detail: &TitleDetail,
+        mut files: Vec<(usize, Ready)>,
+    ) -> Vec<(usize, Ready)> {
+        if files.len() < 2 {
+            return files;
+        }
+        let mut profiles: HashMap<i64, Option<QualityProfile>> = HashMap::new();
+        for version in &detail.title.versions {
+            profiles.insert(version.id, self.profile_of(&detail.title.media_type, version).await);
+        }
+        let mut out = Vec::with_capacity(files.len());
+        while let Some((_, largest)) = files.first() {
+            let profile = profiles.get(&largest.version.id).and_then(Option::as_ref);
+            let better = |file: &Ready, than: &Ready| {
+                let quality = file.local.quality.quality.id;
+                profile.is_some_and(|p| {
+                    p.allows(quality)
+                        && p.compare_qualities(quality, than.local.quality.quality.id, false)
+                            == std::cmp::Ordering::Greater
+                })
+            };
+            let mut next = 0;
+            for (place, (_, file)) in files.iter().enumerate() {
+                if file.version.id == largest.version.id
+                    && file.items == largest.items
+                    && file.local.may_be_copy(largest.local.run_time())
+                    && better(file, &files[next].1)
+                {
+                    next = place;
+                }
+            }
+            out.push(files.remove(next));
+        }
+        out
     }
 
     /// Deletes what [`Pipeline::other_release_files`] finds, now that the new files are in place.
