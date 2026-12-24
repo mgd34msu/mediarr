@@ -26,7 +26,7 @@
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -62,16 +62,36 @@ const LONGEST_REST: Duration = Duration::from_secs(3600);
 /// The file name extensions a resized copy can have.
 const COPIES: [&str; 2] = ["jpg", "png"];
 
-/// What is going on with pictures that are not stored.
+/// What is going on with pictures and their files.
 #[derive(Debug, Default)]
 pub(crate) struct Fetching {
     /// The pictures on their way from their hosts.
     asked: Pending<Result<image_row::Model>>,
     /// Addresses whose host has no picture, and until when that is believed.
     absent: Mutex<HashMap<String, Instant>>,
+    /// The pictures whose files somebody reads or changes, or waits to.
+    turns: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
 }
 
 impl Fetching {
+    /// The turn to read or change the stored files of the picture at `url`, until dropped: a
+    /// file must not go away between being found and being read.
+    async fn turn(&self, url: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let turn = {
+            let mut turns = self.turns.lock().unwrap_or_else(|e| e.into_inner());
+            turns.retain(|_, turn| turn.strong_count() > 0);
+            match turns.get(url).and_then(Weak::upgrade) {
+                Some(turn) => turn,
+                None => {
+                    let turn = Arc::new(tokio::sync::Mutex::new(()));
+                    turns.insert(url.to_string(), Arc::downgrade(&turn));
+                    turn
+                }
+            }
+        };
+        turn.lock_owned().await
+    }
+
     fn is_absent(&self, url: &str) -> bool {
         let absent = self.absent.lock().unwrap_or_else(|e| e.into_inner());
         absent.get(url).is_some_and(|until| *until > Instant::now())
@@ -204,9 +224,9 @@ impl Gateway {
     }
 
     /// The provider whose pictures are served from the host of `url`.
-    fn image_host(&self, url: &Url) -> Result<&std::sync::Arc<Runtime>> {
+    fn image_host(&self, url: &Url) -> Result<&Arc<Runtime>> {
         let host = url.host_str().unwrap_or_default();
-        let serves = |runtime: &&std::sync::Arc<Runtime>| {
+        let serves = |runtime: &&Arc<Runtime>| {
             runtime.provider.info().hosts.iter().any(|known| known.images && known.covers(host))
         };
         self.runtimes.iter().find(serves).filter(|_| url.scheme() == "https").ok_or_else(|| {
@@ -229,33 +249,53 @@ impl Gateway {
             Url::parse(url).map_err(|_| Error::invalid("the address of the picture is not an address"))?;
         let runtime = self.image_host(&parsed)?;
         let key = parsed.to_string();
-        let known = image_row::Entity::find()
-            .filter(image_row::Column::Url.eq(&key))
-            .one(self.shared.db.conn())
-            .await?;
-        let now = mediarr_db::now();
-        let mut stale = false;
-        let row = match known {
-            Some(row) if row.expires_at > now && self.stored(&row, below(&row, height)).await.is_some() => {
-                row
+        let mut known = self.image_row(&key).await?;
+        // What was fetched for somebody else may not hold what this size is made from, and it can
+        // be cleared away before it is read: then it is fetched once more.
+        for fetches in 0..=3 {
+            if let Some(row) = known.as_ref().filter(|row| row.expires_at > mediarr_db::now())
+                && let Some(picture) = self.stored_picture(row, height, false).await?
+            {
+                return Ok(picture);
             }
-            known => match self.fetched(runtime, &parsed, &key, known.as_ref(), height).await {
-                Ok(row) => row,
+            if fetches == 3 {
+                break;
+            }
+            match self.fetched(runtime, &parsed, &key, known.as_ref(), height).await {
+                Ok(row) => known = Some(row),
                 Err(error) => {
                     let unanswered = matches!(
                         error,
                         Error::RateLimited { .. } | Error::Unreachable { .. } | Error::Unexpected { .. }
                     );
-                    match known {
-                        Some(row) if unanswered && self.stored(&row, below(&row, height)).await.is_some() => {
-                            stale = true;
-                            row
-                        }
-                        _ => return Err(error),
-                    }
+                    let Some(row) = known.filter(|_| unanswered) else { return Err(error) };
+                    return self.stored_picture(&row, height, true).await?.ok_or(error);
                 }
-            },
-        };
+            }
+        }
+        Err(Error::Internal("the picture was stored and is not there".into()))
+    }
+
+    async fn image_row(&self, key: &str) -> Result<Option<image_row::Model>> {
+        Ok(image_row::Entity::find()
+            .filter(image_row::Column::Url.eq(key))
+            .one(self.shared.db.conn())
+            .await?)
+    }
+
+    /// A stored picture at `height`, or at its own size when that is none. The copy of that
+    /// height is made when there is none yet. None when nothing is stored to make it from.
+    async fn stored_picture(
+        &self,
+        row: &image_row::Model,
+        height: Option<u32>,
+        stale: bool,
+    ) -> Result<Option<Picture>> {
+        let _turn = self.fetching.turn(&row.url).await;
+        let wanted = below(row, height);
+        let Some(stored) = self.stored(row, wanted).await else { return Ok(None) };
+        let bytes = self.fs.read(&stored.file).await?;
+        let now = mediarr_db::now();
         if now - row.last_used_at > chrono::Duration::hours(1) {
             image_row::Entity::update_many()
                 .col_expr(image_row::Column::LastUsedAt, Expr::value(now))
@@ -263,19 +303,14 @@ impl Gateway {
                 .exec(self.shared.db.conn())
                 .await?;
         }
-        let wanted = below(&row, height);
-        let lost = || Error::Internal("the picture was stored and is not there".into());
-        let stored = self.stored(&row, wanted).await.ok_or_else(lost)?;
-        let bytes = self.fs.read(&stored.file).await?;
         let Some(height) = wanted.filter(|_| !stored.exact) else {
-            return Ok(Picture { content_type: content_type(stored.extension), bytes, stale });
+            return Ok(Some(Picture { content_type: content_type(stored.extension), bytes, stale }));
         };
         let copy = smaller(bytes.into(), vec![height])
             .await
-            .map(|copies| copies.into_iter().next())
-            .map_err(|error| Error::Internal(format!("the picture could not be resized: {error}")))?
-            .ok_or_else(lost)?;
-        self.fs.write_atomic(&self.copy_file(&row, height, copy.extension), &copy.bytes).await?;
+            .and_then(|copies| copies.into_iter().next().ok_or_else(|| "nothing was made".to_string()))
+            .map_err(|error| Error::Internal(format!("the picture could not be resized: {error}")))?;
+        self.fs.write_atomic(&self.copy_file(row, height, copy.extension), &copy.bytes).await?;
         image_row::Entity::update_many()
             .col_expr(
                 image_row::Column::VariantSize,
@@ -287,13 +322,13 @@ impl Gateway {
             .filter(image_row::Column::Id.eq(row.id))
             .exec(self.shared.db.conn())
             .await?;
-        Ok(Picture { content_type: content_type(copy.extension), bytes: copy.bytes, stale })
+        Ok(Some(Picture { content_type: content_type(copy.extension), bytes: copy.bytes, stale }))
     }
 
     /// The picture as fetched now, by this caller or by one who was already at it.
     async fn fetched(
         &self,
-        runtime: &std::sync::Arc<Runtime>,
+        runtime: &Arc<Runtime>,
         url: &Url,
         key: &str,
         known: Option<&image_row::Model>,
@@ -303,12 +338,6 @@ impl Gateway {
             return Err(Error::not_found(format!("the picture at {}", runtime.provider.info().name)));
         }
         let question = self.fetch_image(runtime, url, key, known, height);
-        let row = self.fetching.asked.ask(key.to_string(), question).await?;
-        // What was fetched for somebody else may not hold what this size is made from.
-        if self.stored(&row, below(&row, height)).await.is_some() {
-            return Ok(row);
-        }
-        let question = self.fetch_image(runtime, url, key, Some(&row), height);
         self.fetching.asked.ask(key.to_string(), question).await
     }
 
@@ -316,7 +345,7 @@ impl Gateway {
     /// confirms the stored one.
     async fn fetch_image(
         &self,
-        runtime: &std::sync::Arc<Runtime>,
+        runtime: &Arc<Runtime>,
         url: &Url,
         key: &str,
         known: Option<&image_row::Model>,
@@ -425,8 +454,9 @@ impl Gateway {
             }
         }
         let original = copies.is_empty().then_some(bytes);
-        if let Some(row) = known {
-            self.remove_image_files(row).await;
+        let _turn = self.fetching.turn(key).await;
+        if let Some(row) = self.image_row(key).await? {
+            self.remove_image_files(&row).await;
         }
         let row = image_row::ActiveModel {
             url: Set(key.to_string()),
@@ -465,9 +495,8 @@ impl Gateway {
             )
             .exec(self.shared.db.conn())
             .await?;
-        let row = image_row::Entity::find()
-            .filter(image_row::Column::Url.eq(key))
-            .one(self.shared.db.conn())
+        let row = self
+            .image_row(key)
             .await?
             .ok_or_else(|| Error::Internal("the picture was stored and is not there".into()))?;
         self.fs.create_dir_all(&self.image_folder(&row)).await?;
@@ -501,11 +530,25 @@ impl Gateway {
     async fn remove_images(&self, rows: Vec<image_row::Model>) -> Result<u64> {
         let mut removed = 0;
         for row in rows {
-            self.remove_image_files(&row).await;
-            removed +=
-                image_row::Entity::delete_by_id(row.id).exec(self.shared.db.conn()).await?.rows_affected;
+            let _turn = self.fetching.turn(&row.url).await;
+            removed += self.remove_image(&row).await?;
         }
         Ok(removed)
+    }
+
+    /// Removes a picture with its files. The caller has its turn.
+    async fn remove_image(&self, row: &image_row::Model) -> Result<u64> {
+        self.remove_image_files(row).await;
+        Ok(image_row::Entity::delete_by_id(row.id).exec(self.shared.db.conn()).await?.rows_affected)
+    }
+
+    /// Whether the stored file of a picture is there, at the size it was stored at. A picture
+    /// without its original has the copy made in its place.
+    async fn is_whole(&self, row: &image_row::Model) -> bool {
+        match self.fs.metadata(&self.original_file(row)).await {
+            Ok(meta) => i64::try_from(meta.len()).is_ok_and(|len| len == row.size),
+            Err(_) => row.size == 0 && self.stored_copy(row, KEPT).await.is_some(),
+        }
     }
 
     /// How many pictures are kept and how many bytes they take, copies included.
@@ -530,7 +573,7 @@ impl Gateway {
 
     /// Removes the pictures whose stored file is gone or is not the size it was stored at:
     /// cut short or overwritten (upstream's `DeleteBadMediaCovers`). They are fetched again
-    /// when next asked for. A picture without its original has the copy made in its place.
+    /// when next asked for.
     pub(crate) async fn remove_bad_images(&self) -> Result<u64> {
         let mut removed = 0;
         let mut after = 0i64;
@@ -543,17 +586,18 @@ impl Gateway {
                 .await?;
             let Some(last) = rows.last() else { return Ok(removed) };
             after = last.id;
-            let mut bad = Vec::new();
             for row in rows {
-                let good = match self.fs.metadata(&self.original_file(&row)).await {
-                    Ok(meta) => i64::try_from(meta.len()).is_ok_and(|len| len == row.size),
-                    Err(_) => row.size == 0 && self.stored_copy(&row, KEPT).await.is_some(),
-                };
-                if !good {
-                    bad.push(row);
+                if self.is_whole(&row).await {
+                    continue;
+                }
+                // It may be on its way in, or stored anew since the row was read.
+                let _turn = self.fetching.turn(&row.url).await;
+                if let Some(row) = self.image_row(&row.url).await?
+                    && !self.is_whole(&row).await
+                {
+                    removed += self.remove_image(&row).await?;
                 }
             }
-            removed += self.remove_images(bad).await?;
         }
     }
 
@@ -577,7 +621,9 @@ impl Gateway {
 
     /// Removes the original of a picture that is higher than [`KEPT`] and leaves its copies,
     /// after making the one all others are made from. Says how many bytes that freed.
-    async fn drop_original(&self, row: &image_row::Model) -> Result<i64> {
+    async fn drop_original(&self, url: &str) -> Result<i64> {
+        let _turn = self.fetching.turn(url).await;
+        let Some(row) = &self.image_row(url).await? else { return Ok(0) };
         let mut added = 0;
         if self.stored_copy(row, KEPT).await.is_none() {
             let bytes = self.fs.read(&self.original_file(row)).await?;
@@ -609,9 +655,9 @@ impl Gateway {
         if total <= most {
             return Ok(());
         }
-        let candidates: Vec<i64> = image_row::Entity::find()
+        let candidates: Vec<String> = image_row::Entity::find()
             .select_only()
-            .column(image_row::Column::Id)
+            .column(image_row::Column::Url)
             .filter(image_row::Column::Size.gt(0))
             .filter(image_row::Column::VariantSize.gt(0))
             .filter(image_row::Column::Height.gt(KEPT))
@@ -620,16 +666,13 @@ impl Gateway {
             .into_tuple()
             .all(self.shared.db.conn())
             .await?;
-        for id in candidates {
+        for url in candidates {
             if total <= most {
                 break;
             }
-            let Some(row) = image_row::Entity::find_by_id(id).one(self.shared.db.conn()).await? else {
-                continue;
-            };
-            match self.drop_original(&row).await {
+            match self.drop_original(&url).await {
                 Ok(freed) => total -= freed,
-                Err(error) => tracing::debug!(url = row.url, %error, "the original of a picture stays"),
+                Err(error) => tracing::debug!(url, %error, "the original of a picture stays"),
             }
         }
         Ok(())
