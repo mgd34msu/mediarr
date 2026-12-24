@@ -31,6 +31,11 @@ pub(crate) const PIN_LIFETIME: Duration = Duration::from_secs(15 * 60);
 /// A session not remembered lasts this long without use.
 const SHORT_SESSION_HOURS: i64 = 12;
 
+/// Serialises first-owner creation within the process. Every first-run path checks that no
+/// account exists yet and then inserts an owner; without this lock two simultaneous first-run
+/// requests could each see an empty user table and each become an owner.
+static FIRST_OWNER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// What a request to the server carries that can say who sends it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Credentials {
@@ -262,6 +267,9 @@ impl Users {
             Some(row) => Self::usable(row)?,
             None if create => {
                 let permissions = self.auth_settings().default_permissions;
+                // Hold the lock across the count check and the insert so the first account made
+                // this way becomes the one owner even under simultaneous first-run requests.
+                let _first = FIRST_OWNER.lock().await;
                 let owner = self.user_count().await? == 0;
                 self.insert_user(NewUser {
                     username: name.to_string(),
@@ -439,19 +447,14 @@ impl Users {
 
     /// Makes the owner on first run and signs them in.
     pub async fn setup(&self, input: AuthSetup, client: &ClientInfo) -> Result<SignedIn> {
-        if self.user_count().await? > 0 {
-            return Err(Error::conflict("the owner was already set up"));
-        }
         crypto::check_password(&input.password)?;
         let hash = crypto::hash_password(&input.password)?;
         let user = self
-            .insert_user(NewUser {
+            .insert_first_owner(NewUser {
                 username: input.username,
                 email: input.email,
                 user_type: UserType::Local,
                 password_hash: Some(hash),
-                permissions: permissions::ADMIN,
-                owner: true,
                 ..NewUser::default()
             })
             .await?;
@@ -521,14 +524,12 @@ impl Users {
                 row
             }
             None if setup => {
-                self.insert_user(NewUser {
+                self.insert_first_owner(NewUser {
                     username: account.name.clone(),
                     email: account.email.clone(),
                     avatar: account.avatar.clone(),
                     user_type: UserType::Plex,
                     plex: Some((account.external_id.clone(), account.name.clone(), token.clone())),
-                    permissions: permissions::ADMIN,
-                    owner: true,
                     ..NewUser::default()
                 })
                 .await?
@@ -692,7 +693,7 @@ impl Users {
         permissions: i64,
         owner: bool,
     ) -> Result<user::Model> {
-        self.insert_user(NewUser {
+        let new = NewUser {
             username: account.name.clone(),
             email: account.email.clone(),
             avatar: account.avatar.clone(),
@@ -709,8 +710,8 @@ impl Users {
             permissions,
             owner,
             ..NewUser::default()
-        })
-        .await
+        };
+        if owner { self.insert_first_owner(new).await } else { self.insert_user(new).await }
     }
 
     /// Ends a session.
@@ -928,6 +929,18 @@ impl Users {
             &Self::view_with(&row, 0),
         );
         Ok(row)
+    }
+
+    /// Inserts the first owner under a lock, re-checking that no account exists yet, so two
+    /// simultaneous first-run requests cannot each create an owner. Fails with a conflict when
+    /// another account won the race; the caller may then sign in the ordinary way.
+    pub(crate) async fn insert_first_owner(&self, mut new: NewUser) -> Result<user::Model> {
+        let _first = FIRST_OWNER.lock().await;
+        if self.user_count().await? > 0 {
+            return Err(Error::conflict("the owner was already set up"));
+        }
+        new.owner = true;
+        self.insert_user(new).await
     }
 }
 
