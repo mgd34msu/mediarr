@@ -15,7 +15,7 @@ import {
   requestable,
   usersQuery,
 } from "@/lib/requests";
-import type { Album, Credit, DiscoverPartStatus, DiscoverTitle, ExternalRatings, MediaRequestPreview, Image, MediaAvailability, MediaRequestView, Season } from "@/lib/shapes";
+import type { Album, Credit, DiscoverPartStatus, DiscoverTitle, ExternalRatings, MediaRequestPreview, Image, MediaAvailability, MediaRequestView, Season, UserDetail } from "@/lib/shapes";
 import { useAction } from "@/lib/useAction";
 import { usePageTitle } from "@/lib/usePageTitle";
 import { Button } from "@/ui/Button";
@@ -154,6 +154,9 @@ function RequestDialog({ title, shown, fourK, onClose }: { title: DiscoverTitle;
   const can = useCan();
   const advanced = can("REQUEST_ADVANCED", "MANAGE_REQUESTS");
   const manage = can("MANAGE_REQUESTS");
+  const me = useMe();
+  // Read anew each time the dialog opens: what is used of a limit changes with every request.
+  const profile = useQuery({ queryKey: ["myProfile"], queryFn: ({ signal }) => apiGet<UserDetail>("/me/profile", signal), staleTime: 0 });
   const availabilityOf = (part: DiscoverPartStatus | undefined) => (part ? (fourK ? part.availability4k : part.availability) : "unknown");
   const open = (availability: MediaAvailability) => availability === "unknown";
   // One season that may not be requested makes the server refuse the whole request. Specials are
@@ -176,6 +179,12 @@ function RequestDialog({ title, shown, fourK, onClose }: { title: DiscoverTitle;
   const isArtist = title.artist !== null;
   const everySeason = seasons.every((season) => chosenSeasons.has(season.number));
   const nothing = (isSeries && chosenSeasons.size === 0) || (isArtist && chosenAlbums.size === 0);
+  // The server holds a request to the requester's limit only when it is for oneself: a request
+  // manager asking for someone else is not held to it.
+  const quota = userId === null || userId === me.user.id ? profile.data?.quotas.find((one) => one.mediaType === title.mediaType && one.limit > 0) : undefined;
+  const adding = isSeries ? chosenSeasons.size : isArtist ? chosenAlbums.size : 1;
+  const left = quota ? Math.max(0, quota.limit - quota.used) : 0;
+  const overQuota = quota !== undefined && Math.max(adding, 1) > left;
 
   const send = useAction(
     () =>
@@ -212,7 +221,7 @@ function RequestDialog({ title, shown, fourK, onClose }: { title: DiscoverTitle;
       footer={
         <>
           <Button onClick={onClose}>{t("Cancel")}</Button>
-          <Button variant="primary" icon="inbox" busy={send.isPending} disabled={nothing} onClick={() => send.mutate(undefined)}>
+          <Button variant="primary" icon="inbox" busy={send.isPending} disabled={nothing || overQuota} onClick={() => send.mutate(undefined)}>
             {t("Request")}
           </Button>
         </>
@@ -299,6 +308,19 @@ function RequestDialog({ title, shown, fourK, onClose }: { title: DiscoverTitle;
               </option>
             ))}
           </SelectField>
+        ) : null}
+        {quota ? (
+          <div className="text-sm">
+            <p className="text-ink-muted">
+              {t("{used} of {limit} in {days} days used.", { used: quota.used, limit: quota.limit, days: quota.days })}
+              {isSeries ? " " + t("Each season counts as one.") : isArtist ? " " + t("Each album counts as one.") : ""}
+            </p>
+            {overQuota ? (
+              <p className="mt-1 text-danger" role="alert">
+                {left === 0 ? t("The limit is reached: nothing more can be requested for now.") : t("{adding} are chosen, and only {left} are left.", { adding, left })}
+              </p>
+            ) : null}
+          </div>
         ) : null}
         {advanced ? (
           <details className="rounded-lg border border-line p-3">
