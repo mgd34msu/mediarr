@@ -41,7 +41,8 @@ pub struct DiscoverListQuery {
     pub id: Option<String>,
     /// The language, for `language`.
     pub code: Option<String>,
-    /// The region, for `watchProvider`, and the region release dates count in.
+    /// The region, for `watchProvider` (the user's streaming region when left out), and the
+    /// region release dates count in.
     pub region: Option<String>,
     /// The words, for `search`.
     pub term: Option<String>,
@@ -77,11 +78,8 @@ fn list_of(query: &DiscoverListQuery) -> Result<DiscoverList, ApiError> {
         },
         "watchProvider" => DiscoverList::WatchProvider {
             id: number(id, "streaming service")?,
-            region: query
-                .region
-                .clone()
-                .filter(|r| !r.is_empty())
-                .ok_or_else(|| ApiError::invalid("give the region"))?,
+            // Left empty, the user's streaming region is filled in.
+            region: query.region.clone().unwrap_or_default(),
         },
         "recommendations" => DiscoverList::Recommendations {
             id: id
@@ -128,7 +126,7 @@ pub async fn list(
 ) -> ApiResult<DiscoverResults> {
     let mut asked = DiscoverQuery::new(query.media, list_of(&query)?, query.page.clamp(1, 500));
     if query.list == "watchProvider" {
-        asked.region = query.region.clone();
+        asked.region = query.region.clone().filter(|region| !region.trim().is_empty());
     }
     Ok(Json(users(&core)?.discover(asked, &me).await?))
 }
