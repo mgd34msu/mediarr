@@ -43,6 +43,24 @@ pub(crate) fn identity(path: &Path) -> std::io::Result<Identity> {
     std::fs::canonicalize(path).map(Identity)
 }
 
+/// As [`identity`], but of a link itself, not of what it leads to: that can be on a share whose
+/// server is away, which would keep a question about the folder the link is in waiting.
+#[cfg(unix)]
+fn own_identity(path: &Path) -> std::io::Result<Identity> {
+    use std::os::unix::fs::MetadataExt as _;
+    let meta = std::fs::symlink_metadata(path)?;
+    Ok(Identity((meta.dev(), meta.ino())))
+}
+
+/// The operating system gives the path a link leads to and not its own, so a link has none.
+#[cfg(not(unix))]
+fn own_identity(path: &Path) -> std::io::Result<Identity> {
+    if std::fs::symlink_metadata(path)?.is_symlink() {
+        return Err(std::io::Error::other("a link"));
+    }
+    identity(path)
+}
+
 /// Whether names in `folder` that differ only in upper and lower case are one name. Asks for
 /// something that is in the folder by its name with the case turned around, or for the folder
 /// itself when it is empty. When there is nothing to ask for, the answer is what is usual on
@@ -74,9 +92,9 @@ fn ignores_case(folder: &Path) -> bool {
         if other == name {
             continue;
         }
-        // Links that lead nowhere have no identity; the next entry is asked instead.
-        if let Ok(own) = identity(&path) {
-            return identity(&path.with_file_name(other)).is_ok_and(|found| found == own);
+        // One that cannot be asked, or is gone by now, says nothing; the next one is asked.
+        if let Ok(own) = own_identity(&path) {
+            return own_identity(&path.with_file_name(other)).is_ok_and(|found| found == own);
         }
     }
     cfg!(any(windows, target_os = "macos"))
