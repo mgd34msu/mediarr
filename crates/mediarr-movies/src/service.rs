@@ -88,9 +88,11 @@ fn same_name(a: &str, b: &str) -> bool {
     mediarr_core::text::id_key(a) == mediarr_core::text::id_key(b)
 }
 
-fn meta_error(error: mediarr_metadata::Error) -> Error {
+pub(crate) fn meta_error(error: mediarr_metadata::Error) -> Error {
     match error {
         mediarr_metadata::Error::NotFound(what) => Error::not_found(what),
+        mediarr_metadata::Error::Invalid(what) => Error::Invalid(what),
+        mediarr_metadata::Error::Internal(what) => Error::Internal(what),
         other => Error::Conflict(other.to_string()),
     }
 }

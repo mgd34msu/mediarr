@@ -82,6 +82,8 @@ fn same_name(a: &str, b: &str) -> bool {
 fn meta_error(error: mediarr_metadata::Error) -> Error {
     match error {
         mediarr_metadata::Error::NotFound(what) => Error::not_found(what),
+        mediarr_metadata::Error::Invalid(what) => Error::Invalid(what),
+        mediarr_metadata::Error::Internal(what) => Error::Internal(what),
         other => Error::Conflict(other.to_string()),
     }
 }

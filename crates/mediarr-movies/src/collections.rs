@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use utoipa::ToSchema;
 
+use crate::service::meta_error;
 use crate::{MEDIA_TYPE, data};
 
 pub const COLLECTION_RESOURCE: &str = "collection";
@@ -245,13 +246,6 @@ fn view_of(row: entity::Model, links: &HashMap<String, i64>, stats: &HashMap<i64
         missing,
         added_at: row.added_at,
         last_info_sync: row.last_info_sync,
-    }
-}
-
-fn meta_error(error: mediarr_metadata::Error) -> Error {
-    match error {
-        mediarr_metadata::Error::NotFound(what) => Error::not_found(what),
-        other => Error::Conflict(other.to_string()),
     }
 }
 
