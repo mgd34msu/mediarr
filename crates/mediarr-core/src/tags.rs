@@ -424,8 +424,8 @@ fn named_tags(value: &serde_json::Value, under_tag_key: bool, out: &mut BTreeSet
         }
         serde_json::Value::Object(map) => {
             // A Tag condition keeps its tags under `value`, as every condition keeps its own.
-            let tag_condition = map.get("implementation").and_then(serde_json::Value::as_str)
-                == Some("TagSpecification");
+            let tag_condition =
+                map.get("implementation").and_then(serde_json::Value::as_str) == Some("TagSpecification");
             for (key, item) in map {
                 let key = key.to_ascii_lowercase();
                 let names_tags = under_tag_key
@@ -454,7 +454,11 @@ fn in_words(usage: &BTreeMap<String, Vec<i64>>) -> String {
     kinds.join(" and ")
 }
 
-fn detail(tag: Tag, links: Vec<tag_link::Model>, named: Option<BTreeMap<String, BTreeSet<i64>>>) -> TagDetail {
+fn detail(
+    tag: Tag,
+    links: Vec<tag_link::Model>,
+    named: Option<BTreeMap<String, BTreeSet<i64>>>,
+) -> TagDetail {
     // Something that both carries a tag and names it in a document is one use.
     let mut used = named.unwrap_or_default();
     for link in links {

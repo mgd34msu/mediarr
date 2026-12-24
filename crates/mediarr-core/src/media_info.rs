@@ -400,12 +400,8 @@ pub fn from_probe(probe: &Value) -> MediaInfo {
         let codec = text(video, "codec_name").unwrap_or_default();
         info.video_profile = text(video, "profile");
         info.video_codec_id = text(video, "codec_tag_string");
-        info.video_codec = Some(video_codec(
-            &codec,
-            info.video_profile.as_deref(),
-            info.video_codec_id.as_deref(),
-            "",
-        ));
+        info.video_codec =
+            Some(video_codec(&codec, info.video_profile.as_deref(), info.video_codec_id.as_deref(), ""));
         info.video_format = Some(codec);
         info.width = number(video, "width").map(|w| w as i32);
         info.height = number(video, "height").map(|h| h as i32);
