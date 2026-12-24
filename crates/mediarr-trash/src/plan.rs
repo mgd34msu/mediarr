@@ -427,12 +427,29 @@ pub fn plan(cx: &Context<'_>, problems: &mut Vec<String>) -> Vec<Planned> {
 
     // ----- custom formats ---------------------------------------------------------------------
     let mut wanted: BTreeSet<String> = BTreeSet::new();
+    // What the guide no longer has of what was picked. Which formats came with it is not
+    // known any more, so none counts as unused until the picks say what to use instead.
+    let mut gone: Vec<String> = Vec::new();
     for selection in &cx.selection.profiles {
-        if cx.guide.profile(&selection.trash_id).is_none() {
-            problems.push(format!("{}: the guide has no profile {}", cx.media_type, selection.trash_id));
+        let Some(profile) = cx.guide.profile(&selection.trash_id) else {
+            gone.push(format!("profile {}", selection.trash_id));
             continue;
-        }
+        };
+        let groups = selection.groups.iter().filter(|id| cx.guide.group(id).is_none());
+        gone.extend(groups.map(|id| format!("format group {id} (picked for {})", profile.name)));
+        let formats = selection.formats.iter().map(|id| id.to_ascii_lowercase());
+        let formats = formats.filter(|id| !cx.guide.formats.contains_key(id));
+        gone.extend(formats.map(|id| format!("custom format {id} (picked for {})", profile.name)));
         wanted.extend(formats_of(cx.guide, selection));
+    }
+    let incomplete = !gone.is_empty();
+    problems.extend(gone.into_iter().map(|what| format!("{}: the guide has no {what}", cx.media_type)));
+    if incomplete {
+        problems.push(format!(
+            "{}: no custom format is deleted and no score is taken away until the picks no longer name what \
+             the guide lacks",
+            cx.media_type
+        ));
     }
     // The local id of each wanted format: linked, else adopted by name, else none yet.
     let mut format_ids: HashMap<String, Option<i64>> = HashMap::new();
@@ -451,7 +468,7 @@ pub fn plan(cx: &Context<'_>, problems: &mut Vec<String>) -> Vec<Planned> {
             Err(error) => problems.push(format!("{}: {}: {error}", cx.media_type, guide_format.name)),
         }
     }
-    if cx.settings.delete_removed_formats {
+    if cx.settings.delete_removed_formats && !incomplete {
         for link in cx.links.iter().filter(|l| l.kind == FORMAT_LINK && !wanted.contains(&l.trash_id)) {
             let local = cx.formats.iter().find(|f| f.id == link.local_id);
             let name = local
@@ -485,6 +502,7 @@ pub fn plan(cx: &Context<'_>, problems: &mut Vec<String>) -> Vec<Planned> {
             guide_profile,
             link_of(PROFILE_LINK, &guide_profile.trash_id),
             &format_ids,
+            incomplete,
         ) {
             Ok(planned) => out.push(planned),
             Err(error) => problems.push(format!("{}: {}: {error}", cx.media_type, guide_profile.name)),
@@ -658,6 +676,7 @@ fn plan_profile(
     guide: &GuideProfile,
     link: Option<&link::Model>,
     format_ids: &HashMap<String, Option<i64>>,
+    incomplete: bool,
 ) -> Result<Planned, String> {
     let kind = cx.kind;
     let linked_local = link.and_then(|l| cx.profiles.iter().find(|p| p.id == l.local_id));
@@ -911,6 +930,11 @@ fn plan_profile(
     if let Some(previous) = snap("scores").and_then(Value::as_object) {
         for (trash_id, before) in previous {
             if wanted.contains(trash_id) {
+                continue;
+            }
+            if incomplete {
+                // Remembered as written, to be taken away once the picks are whole again.
+                snapshot_scores.insert(trash_id.clone(), before.clone());
                 continue;
             }
             let label = format!(
