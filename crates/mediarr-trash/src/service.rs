@@ -9,7 +9,7 @@ use mediarr_core::announce::Body;
 use mediarr_core::events::{Action, EventBus};
 use mediarr_core::paging::{Page, Paging};
 use mediarr_core::scheduler::Scheduler;
-use mediarr_core::settings::SettingsStore;
+use mediarr_core::settings::{Section, SettingsStore};
 use mediarr_core::{Error, Result};
 use mediarr_db::Db;
 use mediarr_db::sea_orm::ActiveValue::Set;
@@ -143,9 +143,12 @@ impl Trash {
             .interval_minutes
             .checked_mul(60)
             .ok_or_else(|| Error::invalid("that interval is too long"))?;
+        settings.validate().map_err(Error::invalid)?;
+        // The interval first: the task refuses one outside its limits, and then nothing of
+        // what was sent may be saved.
+        self.inner.parts.scheduler.set_interval(COMMAND, interval).await?;
         self.inner.parts.settings.set(&settings).await?;
         self.discard_preview().await?;
-        self.inner.parts.scheduler.set_interval(COMMAND, interval).await?;
         self.settings_view().await
     }
 
