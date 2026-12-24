@@ -240,6 +240,14 @@ fn most_common<T: Clone + Ord, F: Fn(&LocalTrack) -> Option<T>>(locals: &[LocalT
     counts.into_iter().max_by_key(|(_, n)| *n).map(|(v, _)| v)
 }
 
+/// The identifier the files that carry one all carry: files of two albums say nothing about
+/// which of the two the group is.
+fn agreed<F: Fn(&LocalTrack) -> &str>(locals: &[LocalTrack], get: F) -> Option<String> {
+    let mut named = locals.iter().filter_map(|l| nonempty(get(l))).map(|id| id.to_lowercase());
+    let first = named.next()?;
+    named.all(|id| id == first).then_some(first)
+}
+
 fn nonempty(text: &str) -> Option<String> {
     let text = text.trim();
     (!text.is_empty()).then(|| text.to_string())
@@ -362,8 +370,7 @@ pub fn candidates<'a>(
             .collect();
     }
     // By the release in the tags.
-    if let Some(release_mbid) =
-        most_common(locals, |l| nonempty(&l.tags.release_mbid).map(|s| s.to_lowercase()))
+    if let Some(release_mbid) = agreed(locals, |l| &l.tags.release_mbid)
         && let Some(release) = detail
             .items
             .iter()
@@ -373,8 +380,7 @@ pub fn candidates<'a>(
         return vec![Candidate { album, release, tracks: candidate_tracks(detail, release) }];
     }
     // By the release group in the tags.
-    if let Some(group) =
-        most_common(locals, |l| nonempty(&l.tags.release_group_mbid).map(|s| s.to_lowercase()))
+    if let Some(group) = agreed(locals, |l| &l.tags.release_group_mbid)
         && let Some(album) = all_albums.iter().find(|a| a.foreign_id.as_deref() == Some(group.as_str()))
     {
         let found = releases_of(album);
