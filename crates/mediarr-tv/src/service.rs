@@ -554,20 +554,21 @@ impl SeriesService {
         let missing = request.search
             || options.get("searchForMissingEpisodes").and_then(Value::as_bool).unwrap_or(false);
         let cutoff = options.get("searchForCutoffUnmetEpisodes").and_then(Value::as_bool).unwrap_or(false);
-        if request.monitored {
-            let mut queued = Vec::new();
-            if missing {
-                queued.push(commands::SERIES_SEARCH);
-            }
-            if cutoff {
-                queued.push(commands::CUTOFF_UNMET_EPISODE_SEARCH);
-            }
-            for name in queued {
-                self.core
-                    .commands()
-                    .push(name, json!({ "seriesId": title_id }), Priority::Normal, Trigger::System)
-                    .await?;
-            }
+        // Both together are every monitored season, searched once (upstream's
+        // `SeriesScannedHandler`).
+        let search = match (missing, cutoff) {
+            (true, true) => Some(commands::SERIES_SEARCH),
+            (true, false) => Some(commands::MISSING_EPISODE_SEARCH),
+            (false, true) => Some(commands::CUTOFF_UNMET_EPISODE_SEARCH),
+            (false, false) => None,
+        };
+        if request.monitored
+            && let Some(name) = search
+        {
+            self.core
+                .commands()
+                .push(name, json!({ "seriesId": title_id }), Priority::Normal, Trigger::System)
+                .await?;
         }
         self.core.library().get_title(title_id).await
     }
