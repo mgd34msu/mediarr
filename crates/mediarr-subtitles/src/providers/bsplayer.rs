@@ -150,6 +150,9 @@ impl Provider for BsPlayer {
             return Ok(Vec::new());
         };
         if child_text(result, "status") != "OK" {
+            // Also what a sign-in the service no longer knows gets: the next search signs in
+            // afresh.
+            cx.forget("token").await;
             return Ok(Vec::new());
         }
         let mut out = Vec::new();
