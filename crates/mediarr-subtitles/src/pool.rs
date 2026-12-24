@@ -321,7 +321,9 @@ impl Pool {
                 now + chrono::Duration::from_std(duration).unwrap_or_else(|_| chrono::Duration::hours(1));
             (end, describe(duration))
         });
-        let message = format!("{}: {}", error.kind.as_str(), error.message);
+        // A failed request is reported with its whole address, and some carry a key there.
+        let cause = mediarr_core::logs::cleanse(&error.message);
+        let message = format!("{}: {cause}", error.kind.as_str());
         let (message, set) = (&message, &pause);
         self.db
             .write(|txn| async move {
@@ -352,7 +354,7 @@ impl Pool {
             })
             .await?;
         if let Some((end, _)) = &pause {
-            tracing::warn!(provider = %error.provider, reason = error.kind.as_str(), until = %end, "subtitle provider throttled: {}", error.message);
+            tracing::warn!(provider = %error.provider, reason = error.kind.as_str(), until = %end, "subtitle provider throttled: {cause}");
             self.reset_context(&error.provider);
         }
         Ok(pause.map(|(end, _)| end))
