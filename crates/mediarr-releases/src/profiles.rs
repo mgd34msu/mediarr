@@ -253,9 +253,6 @@ impl QualityProfile {
         if self.min_upgrade_format_score < 1 {
             return Err("the minimum custom format score increment is at least 1".into());
         }
-        if self.upgrade_allowed && self.cutoff_format_score < self.min_format_score {
-            return Err("the upgrade-until score cannot be below the minimum score".into());
-        }
         match (kind, self.language) {
             (ReleaseKind::Movie, None) => {
                 return Err("a film profile needs a language: a language, Any or Original".into());
