@@ -645,6 +645,34 @@ fn plex_headers(request: Request, ctx: &Ctx, token: &str) -> Result<Request> {
     Ok(request)
 }
 
+/// The ways one connection of a server can be filled in. A secure one goes by the name in its
+/// address at plex.tv, which the server's certificate is issued for; its bare IP address is
+/// offered without SSL, for a network that does not resolve that name.
+fn plex_choices(name: &str, connection: &Value) -> Vec<Value> {
+    let (Some(address), Some(port), Some(protocol)) =
+        (connection["address"].as_str(), connection["port"].as_i64(), connection["protocol"].as_str())
+    else {
+        return Vec::new();
+    };
+    let choice = |host: &str, secure: bool| {
+        let scheme = if secure { "https" } else { "http" };
+        let marked = if secure { ", SSL" } else { "" };
+        json!({
+            "value": format!("{scheme}://{host}:{port}"),
+            "label": format!("{name} ({host}:{port}{marked})"),
+            "fields": { "host": host, "port": port, "useSsl": secure },
+        })
+    };
+    if protocol != "https" {
+        return vec![choice(address, false)];
+    }
+    let named = connection["uri"]
+        .as_str()
+        .and_then(|uri| url::Url::parse(uri).ok())
+        .and_then(|uri| uri.host_str().map(str::to_string));
+    vec![choice(named.as_deref().unwrap_or(address), true), choice(address, false)]
+}
+
 /// `path` with the start `from` replaced by `to`, when it starts with it.
 fn mapped(path: &str, from: &str, to: &str) -> String {
     if from.is_empty() || to.is_empty() {
@@ -821,18 +849,7 @@ impl Target for Plex {
                         .flatten()
                         .filter(|c| !c["relay"].as_bool().unwrap_or(false))
                     {
-                        let (Some(address), Some(port), Some(protocol)) = (
-                            connection["address"].as_str(),
-                            connection["port"].as_i64(),
-                            connection["protocol"].as_str(),
-                        ) else {
-                            continue;
-                        };
-                        options.push(json!({
-                            "value": format!("{protocol}://{address}:{port}"),
-                            "label": format!("{name} ({address}:{port})"),
-                            "fields": { "host": address, "port": port, "useSsl": protocol == "https" },
-                        }));
+                        options.extend(plex_choices(name, connection));
                     }
                 }
                 Ok(json!({ "options": options }))
