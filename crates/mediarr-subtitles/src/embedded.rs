@@ -291,6 +291,10 @@ pub async fn extract(
     Ok(output.stdout)
 }
 
+/// The containers whose times count from a clock of their own. ffmpeg takes for their start the
+/// first packet of the streams it is told to read.
+const CLOCKED: &[&str] = &["ts", "m2ts", "mts", "m2t", "tp", "trp", "mpg", "mpeg", "vob"];
+
 /// The loudness of a media file's speech band in 10 ms frames (decibels), from one audio
 /// track (`ordinal`: the n-th audio stream; the first when none is given).
 pub async fn speech_energy(
@@ -303,7 +307,7 @@ pub async fn speech_energy(
     const RATE: usize = 2000;
     const FRAME: usize = RATE / 100;
     let map = format!("0:a:{}", ordinal.unwrap_or(0));
-    let program = Program::new()
+    let mut program = Program::new()
         .args(["-nostdin", "-hide_banner", "-v", "error", "-i"])
         .arg(path.as_os_str())
         .args([
@@ -324,6 +328,12 @@ pub async fn speech_energy(
             "pipe:1",
         ])
         .timeout(timeout);
+    let extension = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if CLOCKED.contains(&extension.as_str()) {
+        // The video is read along and thrown away, so that the start is the video's when the
+        // audio comes later.
+        program = program.args(["-map", "0:v:0?", "-c", "copy", "-f", "null", "-"]);
+    }
     let output = fs.run_program(ffmpeg, program).await.map_err(|e| format!("ffmpeg did not run: {e}"))?;
     if !output.success() {
         return Err(format!("ffmpeg could not decode the audio: {}", output.stderr_text().trim()));
