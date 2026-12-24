@@ -224,8 +224,8 @@ impl BackupSettings {
     }
 
     /// The time of the settings' hour (and day, for whole weeks between backups) nearest to
-    /// the run the schedule has, not before now: a backup is made then instead
-    /// (Bazarr's backup day and hour).
+    /// the run the schedule has, after now and no further away than one interval: a backup
+    /// is made then instead (Bazarr's backup day and hour).
     fn aligned_run(&self, next: DateTime<Utc>, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
         use chrono::{Datelike, Local, TimeZone};
         let interval = self.interval();
@@ -233,22 +233,16 @@ impl BackupSettings {
             return None;
         }
         let weekly = interval.is_multiple_of(7);
-        let period_days: i64 = if weekly { 7 } else { 1 };
-        let from = (next - chrono::TimeDelta::hours(12 * period_days)).max(now);
-        let first = from.with_timezone(&Local).date_naive();
-        for offset in 0..=(period_days as u64 + 1) {
-            let date = first.checked_add_days(chrono::Days::new(offset))?;
-            if weekly && date.weekday().num_days_from_monday() != u32::from(self.weekday.min(6)) {
-                continue;
-            }
-            let Some(local) = date.and_hms_opt(u32::from(self.hour.min(23)), 0, 0) else { continue };
-            let Some(at) = Local.from_local_datetime(&local).earliest() else { continue };
-            let at = at.with_timezone(&Utc);
-            if at >= from {
-                return Some(at);
-            }
-        }
-        None
+        let latest = now.checked_add_signed(chrono::TimeDelta::try_days(i64::from(interval))?)?;
+        let today = now.with_timezone(&Local).date_naive();
+        (0..=u64::from(interval) + 1)
+            .filter_map(|offset| today.checked_add_days(chrono::Days::new(offset)))
+            .filter(|date| !weekly || date.weekday().num_days_from_monday() == u32::from(self.weekday.min(6)))
+            .filter_map(|date| date.and_hms_opt(u32::from(self.hour.min(23)), 0, 0))
+            .filter_map(|local| Local.from_local_datetime(&local).earliest())
+            .map(|at| at.with_timezone(&Utc))
+            .filter(|at| *at > now && *at <= latest)
+            .min_by_key(|at| (*at - next).abs())
     }
 }
 
@@ -1423,12 +1417,14 @@ impl Backups {
         if scheduler.get(BACKUP_COMMAND).await?.interval_secs != wanted {
             scheduler.set_interval(BACKUP_COMMAND, wanted).await?;
         }
-        // The next backup at the hour (and on the day) the settings ask for.
+        // The next backup at the hour (and on the day) the settings ask for. One that is due
+        // is left to be made: moving it would skip it, and the end of its run brings the one
+        // after it to the hour.
         let now = mediarr_db::now();
         if let Some(next) = scheduler.get(BACKUP_COMMAND).await?.next_execution
+            && next > now
             && let Some(aligned) = settings.aligned_run(next, now)
             && (aligned - next).num_seconds().abs() > 60
-            && aligned - chrono::TimeDelta::seconds(wanted) <= now
         {
             scheduler.set_next_run(BACKUP_COMMAND, aligned).await?;
         }

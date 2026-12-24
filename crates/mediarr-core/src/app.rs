@@ -507,8 +507,9 @@ impl Core {
         self.inner.commands.start().await?;
         self.inner.scheduler.start(background.scheduler_tick).await?;
         self.inner.health.start();
-        self.inner.backups.sync_schedule(&self.inner.scheduler).await?;
+        // Before the schedule is first set, so that a backup that ends meanwhile is heard of.
         self.follow_backup_settings();
+        self.inner.backups.sync_schedule(&self.inner.scheduler).await?;
         self.follow_root_folders();
         self.follow_host_settings();
         crate::host::note_version(&self.inner.settings, &self.inner.events).await?;
