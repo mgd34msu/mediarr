@@ -64,8 +64,10 @@
 //! A client can be given an HTTP, SOCKS4 or SOCKS5 proxy the user configured
 //! ([`HttpClient::via_proxy`]). Every hop is still judged by the policy on its own address
 //! before it is handed over; the proxy's own address is resolved through the policy like any
-//! other connection, and the target's name is resolved by the proxy (`socks4a`, `socks5h`), so
-//! no name is looked up behind the guard's back. In safe mode no proxy is used at all.
+//! other connection, and the target's name is resolved by the proxy (`socks4a`, `socks5h`). It
+//! is looked up on this machine as well only while destinations are restricted: in safe mode,
+//! while real services are protected, or with a guarded host. In safe mode no proxy is used at
+//! all.
 //!
 //! A refused request cannot be sent: the one place where a request is handed to the transport
 //! ([`HttpClient::hand_over`]) takes a value that only exists for a hop the policy let pass.
@@ -365,20 +367,32 @@ impl OutboundProxy {
         reqwest::NoProxy::from_string(&list.join(","))
     }
 
-    /// Whether `url` names a host of the local network that is to be reached directly: a name
-    /// without a dot, as containers and machines are called there, or one in a domain that is
-    /// used for local networks only. Local addresses are on the list of
-    /// [`OutboundProxy::no_proxy`], which cannot say "every name without a dot".
+    /// Whether `url` names a host of the local network that is to be reached directly. Local
+    /// addresses are on the list of [`OutboundProxy::no_proxy`], which cannot say "every name
+    /// without a dot".
     fn keeps_local_name(&self, url: &Url) -> bool {
-        let (true, Some(url::Host::Domain(name))) = (self.bypass_local, url.host()) else {
-            return false;
-        };
-        let name = name.trim_end_matches('.');
-        !name.contains('.')
-            || [".localhost", ".local", ".lan", ".home.arpa", ".internal"]
-                .iter()
-                .any(|end| name.ends_with(end))
+        matches!(url.host(), Some(url::Host::Domain(name)) if self.bypass_local && is_local_name(name))
     }
+
+    /// Whether `url` has a host name that the proxy is left to look up: one that is neither
+    /// kept local nor on the bypass list, matched as the transport matches it.
+    fn carries_name(&self, url: &Url) -> bool {
+        let Some(url::Host::Domain(name)) = url.host() else { return false };
+        let bypassed = self.bypass.iter().any(|entry| {
+            let entry = entry.trim().trim_start_matches('*').trim_start_matches('.').to_ascii_lowercase();
+            !entry.is_empty() && (name == entry || name.ends_with(&format!(".{entry}")))
+        });
+        !bypassed && !self.keeps_local_name(url)
+    }
+}
+
+/// Whether a host name is one of the local network by how it is written: a name without a dot,
+/// as containers and machines are called there, or one in a domain that is used for local
+/// networks only.
+fn is_local_name(name: &str) -> bool {
+    let name = name.trim_end_matches('.');
+    !name.contains('.')
+        || [".localhost", ".local", ".lan", ".home.arpa", ".internal"].iter().any(|end| name.ends_with(end))
 }
 
 static GENERAL_PROXY: std::sync::RwLock<Option<OutboundProxy>> = std::sync::RwLock::new(None);
@@ -725,12 +739,13 @@ impl HttpClient {
     /// The transport for a hop to `url`: the strict one, unless the application's
     /// certificate validation setting waives the check for this destination.
     async fn transport_for(&self, url: &Url) -> Result<reqwest::Client> {
-        let waived = self.waives_certificate(url).await;
         let general = match self.proxy {
             None if !self.policy.safe_mode() => general_proxy(),
             _ => None,
         };
-        let local = self.proxy.as_ref().or(general.as_ref()).is_some_and(|p| p.keeps_local_name(url));
+        let proxy = self.proxy.as_ref().or(general.as_ref());
+        let local = proxy.is_some_and(|p| p.keeps_local_name(url));
+        let waived = self.waives_certificate(url, proxy.is_some_and(|p| p.carries_name(url))).await;
         match general {
             Some(proxy) if !local => return self.general_transport(proxy, waived),
             // Otherwise the client's own transports have no proxy, unless it has one.
@@ -780,8 +795,9 @@ impl HttpClient {
     }
 
     /// Whether the application's certificate validation setting waives the check for a hop
-    /// to `url` on a transport that otherwise checks it.
-    async fn waives_certificate(&self, url: &Url) -> bool {
+    /// to `url` on a transport that otherwise checks it. `proxied` says that a proxy is left to
+    /// look the host name up, so where it leads is told by how it is written.
+    async fn waives_certificate(&self, url: &Url, proxied: bool) -> bool {
         if self.transport.accept_invalid_certs || url.scheme() != "https" {
             return false;
         }
@@ -791,6 +807,7 @@ impl HttpClient {
             CertificateValidation::DisabledForLocalAddresses => match url.host() {
                 Some(url::Host::Ipv4(ip)) => cert::is_local(std::net::IpAddr::V4(ip)),
                 Some(url::Host::Ipv6(ip)) => cert::is_local(std::net::IpAddr::V6(ip)),
+                Some(url::Host::Domain(name)) if proxied => is_local_name(name),
                 Some(url::Host::Domain(name)) => {
                     name.eq_ignore_ascii_case("localhost")
                         || match self.policy.connect_addresses(name).await {

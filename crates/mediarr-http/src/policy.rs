@@ -1124,7 +1124,9 @@ impl Policy {
             return Decision::Rejected { guard: SERVARR_GUARD.into(), reason: servarr_reason(domain) };
         }
         let safe = self.safe_mode();
-        if self.entries.is_empty() && !safe && !self.protects_live {
+        // Nothing to judge, so the name is not looked up here: a request that goes through a
+        // proxy leaves it to the proxy, and this machine's name server does not learn of it.
+        if !self.restricts() {
             return Decision::Unrestricted;
         }
         let Some(host) = host_spec(url) else {
