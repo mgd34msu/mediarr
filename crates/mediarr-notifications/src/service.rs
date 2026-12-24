@@ -60,11 +60,9 @@ impl std::fmt::Debug for Notifications {
     }
 }
 
-/// Whether `stored` is to be told about `announcement`.
-pub fn wanted(stored: &Stored, announcement: &Announcement) -> bool {
-    let t: Triggers = stored.triggers();
-    let kind = announcement.kind();
-    let on = match kind {
+/// Whether the triggers ask for announcements of this kind.
+fn chosen(t: &Triggers, kind: AnnouncementKind) -> bool {
+    match kind {
         AnnouncementKind::Grab => t.on_grab,
         AnnouncementKind::Download => t.on_download,
         AnnouncementKind::Upgrade => t.on_download && t.on_upgrade,
@@ -85,8 +83,14 @@ pub fn wanted(stored: &Stored, announcement: &Announcement) -> bool {
         AnnouncementKind::ImportFailure => t.on_import_failure,
         AnnouncementKind::Maintenance => t.on_maintenance,
         AnnouncementKind::Request => t.on_request,
-    };
-    if !on {
+    }
+}
+
+/// Whether `stored` is to be told about `announcement`.
+pub fn wanted(stored: &Stored, announcement: &Announcement) -> bool {
+    let t: Triggers = stored.triggers();
+    let kind = announcement.kind();
+    if !chosen(&t, kind) {
         return false;
     }
     let Some(implementation) = targets::find(&stored.row.implementation) else { return false };
@@ -257,6 +261,16 @@ impl Notifications {
             let said: Vec<String> =
                 problems.iter().map(|(key, problem)| format!("{key} {problem}")).collect();
             return Err(Error::Invalid(said.join("; ")));
+        }
+        // Request notices go to each user's own address; everything else has only the
+        // addresses of the settings to go to.
+        let needs_recipients = kind.id == "Email"
+            && ["to", "cc", "bcc"].iter().all(|key| fields::Cfg(settings.clone()).list(key).is_empty())
+            && kind.supports.iter().any(|k| *k != AnnouncementKind::Request && chosen(&input.triggers, *k));
+        if needs_recipients {
+            return Err(Error::invalid(
+                "to needs at least one address: only request notices go to the users' own addresses",
+            ));
         }
         let mut tags = input.tags.clone();
         tags.sort_unstable();
