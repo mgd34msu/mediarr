@@ -6,10 +6,10 @@
 //! that hangs has come back. Work that asks the same folder for every title would otherwise
 //! wait for each of them, and in the end use up the threads.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use mediarr_fs::{FolderState, Fs, Identity};
 use unicode_normalization::UnicodeNormalization as _;
@@ -73,6 +73,31 @@ pub struct Seen {
     pub part: bool,
 }
 
+/// The links directly in a folder.
+#[derive(Debug, Default)]
+pub struct Links {
+    /// Their names, each as its [`order_key`].
+    names: HashSet<String>,
+    /// Where they lead, with every further link followed.
+    targets: HashSet<PathBuf>,
+}
+
+impl Links {
+    /// Whether one of them may have this name; the disk decides whether upper and lower case
+    /// count.
+    pub fn may_have(&self, name: &str) -> bool {
+        !self.names.is_empty() && self.names.contains(&order_key(name))
+    }
+
+    /// Whether one of them leads to `real`, a path in which links were followed.
+    pub fn lead_to(&self, real: &Path) -> bool {
+        self.targets.contains(real)
+    }
+}
+
+/// The links of a folder, and the date the folder had when they were read.
+type KnownLinks = (SystemTime, Arc<Links>);
+
 /// Asks the disk about folders. Cheap to clone; all clones know which folders do not answer.
 #[derive(Debug, Clone)]
 pub struct Folders {
@@ -80,11 +105,13 @@ pub struct Folders {
     limit: Duration,
     /// Folders that did not answer in time, with the question that is still waiting.
     silent: Arc<Mutex<HashMap<PathBuf, tokio::task::AbortHandle>>>,
+    /// See [`Folders::links_in`].
+    links: Arc<Mutex<HashMap<PathBuf, KnownLinks>>>,
 }
 
 impl Folders {
     pub fn new(fs: Fs) -> Self {
-        Self { fs, limit: ANSWER_TIME_LIMIT, silent: Arc::default() }
+        Self { fs, limit: ANSWER_TIME_LIMIT, silent: Arc::default(), links: Arc::default() }
     }
 
     fn is_silent(&self, folder: &Path) -> bool {
@@ -140,9 +167,40 @@ impl Folders {
         self.ask(path, async move { fs.real_path(&asked).await }).await.unwrap_or_else(|| path.to_path_buf())
     }
 
-    /// Whether no other path leads to the folder at `path`, whether or not it is there yet: it
-    /// is no link, it is mounted once, and the disk tells its name from the same one in other
-    /// letters. Then only the same path is the same folder.
+    /// The links directly in `folder`; none when it cannot be read or does not answer. The
+    /// folder is read again only when its date has changed, which happens with every link that
+    /// is made or removed, so this can be asked for every title that is added.
+    pub async fn links_in(&self, folder: &Path) -> Arc<Links> {
+        let (fs, asked) = (self.fs.clone(), folder.to_path_buf());
+        let changed = self.ask(folder, async move { fs.metadata(&asked).await.ok()?.modified().ok() });
+        let Some(Some(changed)) = changed.await else { return Arc::default() };
+        {
+            let known = self.links.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((date, links)) = known.get(folder)
+                && *date == changed
+            {
+                return links.clone();
+            }
+        }
+        let (fs, asked) = (self.fs.clone(), folder.to_path_buf());
+        let Some(Ok(entries)) = self.ask(folder, async move { fs.read_dir(&asked).await }).await else {
+            return Arc::default();
+        };
+        let mut links = Links::default();
+        for entry in entries.into_iter().filter(|entry| entry.is_symlink) {
+            links.names.insert(order_key(&entry.file_name.to_string_lossy()));
+            links.targets.insert(self.real(&entry.path).await);
+        }
+        let links = Arc::new(links);
+        let mut known = self.links.lock().unwrap_or_else(|e| e.into_inner());
+        known.insert(folder.to_path_buf(), (changed, links.clone()));
+        links
+    }
+
+    /// Whether the path itself leaves no doubt which folder it is, whether or not the folder is
+    /// there yet: it is no link, it is mounted once, and the disk tells its name from the same
+    /// one in other letters. Then only a link can lead to it from another path (see
+    /// [`Folders::links_in`]).
     pub async fn has_one_path(&self, path: &Path) -> bool {
         let Some(name) = path.file_name().map(|name| name.to_string_lossy()) else { return false };
         if self.real(path).await != path || self.seen(path).await.len() > 1 {

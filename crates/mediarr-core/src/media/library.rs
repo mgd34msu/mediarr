@@ -797,12 +797,22 @@ impl Library {
         let path = join(&root.path, folder);
         // Asked first, because looking at every version for every title that is added would
         // take longer with each of them.
-        if self.folders.has_one_path(Path::new(&path)).await {
+        if self.folders.has_one_path(Path::new(&path)).await && !self.has_link_to(Path::new(&path)).await? {
             return Ok(());
         }
         let mut others = self.folders_related(Path::new(&path), |_, _| false).await?;
         others.retain(|other| other.relation == Relation::Is);
         if others.is_empty() { Ok(()) } else { Err(refusal(&path, &others, title_id.unwrap_or_default())) }
+    }
+
+    /// Whether a link in a root folder leads to the folder at `path`, a path without links.
+    async fn has_link_to(&self, path: &Path) -> Result<bool> {
+        for root in root_folder::Entity::find().all(self.db.conn()).await? {
+            if self.folders.links_in(Path::new(&root.path)).await.lead_to(path) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Changes a version: its name, where it lives, whether it is monitored, its settings and

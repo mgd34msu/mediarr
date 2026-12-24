@@ -20,7 +20,7 @@ use super::library::{
 };
 use crate::entity::{root_folder, title, title_version};
 use crate::error::{Error, Result};
-use crate::folders::{Relation, relation};
+use crate::folders::{Links, Relation, relation};
 use crate::text::{composed, order_key};
 
 /// The most bytes a folder name can have on the usual file systems.
@@ -296,7 +296,8 @@ impl Library {
     /// The versions whose folders are `folder`, lie inside it or contain it, leaving out those
     /// for which `leave_out` (given the title and the version) is true. The folders are compared
     /// as they are on disk (see [`Folders::relation`](crate::folders::Folders::relation)). A
-    /// version whose own folder is a link counts where the link is, not where it leads.
+    /// version whose own folder is a link counts where the link is and where it leads: its files
+    /// are there.
     pub(crate) async fn folders_related(
         &self,
         folder: &Path,
@@ -311,8 +312,10 @@ impl Library {
             .all(self.db.conn())
             .await?;
         // Links are followed in the folders that hold the versions' folders, of which there
-        // are few, and not in every version's folder.
+        // are few, and these say which of the versions' folders are links themselves. So the
+        // disk is not asked about every version's folder.
         let mut real_folders: HashMap<PathBuf, PathBuf> = HashMap::new();
+        let mut links_in: HashMap<PathBuf, Arc<Links>> = HashMap::new();
         let entry = self.real_entry(folder, &mut real_folders).await;
         let real = self.folders.real(folder).await;
         let mut seen = self.folders.seen(&entry).await;
@@ -325,7 +328,23 @@ impl Library {
                 continue;
             }
             let theirs = self.real_entry(Path::new(&path), &mut real_folders).await;
-            if let Some(relation) = self.folders.relation_of_seen(&seen, &theirs).await {
+            let mut relation = self.folders.relation_of_seen(&seen, &theirs).await;
+            if relation.is_none()
+                && let (Some(above), Some(name)) = (theirs.parent(), theirs.file_name())
+            {
+                let links = match links_in.get(above) {
+                    Some(links) => links,
+                    None => {
+                        let links = self.folders.links_in(above).await;
+                        links_in.entry(above.to_path_buf()).or_insert(links)
+                    }
+                };
+                if links.may_have(&name.to_string_lossy()) {
+                    let leads_to = self.folders.real(&theirs).await;
+                    relation = self.folders.relation_of_seen(&seen, &leads_to).await;
+                }
+            }
+            if let Some(relation) = relation {
                 found.insert(version_id, (title_id, path, relation));
             }
         }
