@@ -2957,6 +2957,7 @@ dependencies = [
  "cookie_store",
  "encoding_rs",
  "fancy-regex",
+ "futures-util",
  "mediarr-core",
  "mediarr-db",
  "mediarr-http",

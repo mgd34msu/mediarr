@@ -3657,11 +3657,16 @@ impl Indexers {
         }
         let mut out = SearchResults { releases: Vec::new(), indexers: Vec::new() };
         let library = LibrarySearch { categories: usage.categories.clone(), position: None };
-        for (categories, indexer_ids) in groups {
+        // The groups are asked at the same time: indexers that do not answer hold the search up
+        // for one timeout, not for one in each group.
+        let searches = groups.into_iter().map(|(categories, indexer_ids)| {
             let mut query = query.clone();
             query.categories = categories;
             let request = SearchRequest { query, indexer_ids, mode };
-            let found = self.run_search(request, source, Some(library.clone())).await?;
+            self.run_search(request, source, Some(library.clone()))
+        });
+        for found in futures_util::future::join_all(searches).await {
+            let found = found?;
             out.releases.extend(found.releases);
             out.indexers.extend(found.indexers);
         }
