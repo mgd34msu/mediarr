@@ -680,7 +680,13 @@ function Languages({ draft, edit }: { draft: SubtitleSettings; edit: Edit }) {
       </Group>
       {editing ? <ProfileEditor profile={editing === "new" ? null : editing} onClose={() => setEditing(null)} /> : null}
       <ConfirmDialog open={removing !== null} title={t("Remove this profile?")} confirmLabel={t("Remove")} destructive busy={remove.isPending} onConfirm={() => removing && remove.mutate(removing)} onClose={() => setRemoving(null)}>
-        {t("Titles that have it are left without a profile and want no subtitles.")}
+        {(removing?.titles ?? 0) > 0
+          ? tn(
+              "{count} title uses this profile. It is left without one: no subtitles are wanted for it until you choose another profile.",
+              "{count} titles use this profile. They are left without one: no subtitles are wanted for them until you choose another profile.",
+              removing?.titles ?? 0,
+            )
+          : t("No title uses it.")}
       </ConfirmDialog>
     </>
   );
