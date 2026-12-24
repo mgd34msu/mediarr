@@ -39,40 +39,56 @@ fn lists(ctx: &Ctx) -> Result<Arc<ImportLists>> {
     ctx.core.service::<ImportLists>().ok_or_else(|| Error::Internal("import lists are not running".into()))
 }
 
-/// The first of the switches that is set at the source.
-fn any(record: &Value, keys: &[&str]) -> bool {
-    keys.iter().any(|k| v::flag(record, k))
+/// Whether one of the switches is on at the source; `here` when the source has none of them.
+fn any(record: &Value, keys: &[&str], here: bool) -> bool {
+    let mut known = keys.iter().filter_map(|k| v::b(record, k)).peekable();
+    if known.peek().is_none() { here } else { known.any(|on| on) }
 }
 
-fn triggers_of(record: &Value) -> Triggers {
+/// What a source announces. What it has no switch for is as `here` has it.
+fn triggers_of(record: &Value, here: &Triggers) -> Triggers {
     Triggers {
-        on_grab: any(record, &["onGrab"]),
-        on_download: any(record, &["onDownload"]),
-        on_upgrade: any(record, &["onUpgrade"]),
-        on_rename: any(record, &["onRename"]),
+        on_grab: any(record, &["onGrab"], here.on_grab),
+        on_download: any(record, &["onDownload"], here.on_download),
+        on_upgrade: any(record, &["onUpgrade"], here.on_upgrade),
+        on_rename: any(record, &["onRename"], here.on_rename),
         on_title_added: any(
             record,
             &["onMovieAdded", "onSeriesAdd", "onSeriesAdded", "onArtistAdd", "onArtistAdded"],
+            here.on_title_added,
         ),
-        on_title_delete: any(record, &["onMovieDelete", "onSeriesDelete", "onArtistDelete"]),
-        on_file_delete: any(record, &["onMovieFileDelete", "onEpisodeFileDelete", "onTrackFileDelete"]),
+        on_title_delete: any(
+            record,
+            &["onMovieDelete", "onSeriesDelete", "onArtistDelete"],
+            here.on_title_delete,
+        ),
+        on_file_delete: any(
+            record,
+            &["onMovieFileDelete", "onEpisodeFileDelete", "onTrackFileDelete"],
+            here.on_file_delete,
+        ),
         on_file_delete_for_upgrade: any(
             record,
             &["onMovieFileDeleteForUpgrade", "onEpisodeFileDeleteForUpgrade", "onTrackFileDeleteForUpgrade"],
+            here.on_file_delete_for_upgrade,
         ),
-        on_health_issue: any(record, &["onHealthIssue"]),
-        include_health_warnings: any(record, &["includeHealthWarnings"]),
-        on_health_restored: any(record, &["onHealthRestored"]),
-        on_application_update: any(record, &["onApplicationUpdate"]),
-        on_manual_interaction_required: any(record, &["onManualInteractionRequired"]),
+        on_health_issue: any(record, &["onHealthIssue"], here.on_health_issue),
+        include_health_warnings: any(record, &["includeHealthWarnings"], here.include_health_warnings),
+        on_health_restored: any(record, &["onHealthRestored"], here.on_health_restored),
+        on_application_update: any(record, &["onApplicationUpdate"], here.on_application_update),
+        on_manual_interaction_required: any(
+            record,
+            &["onManualInteractionRequired"],
+            here.on_manual_interaction_required,
+        ),
         // Lidarr's On Release Import is told once for a whole download, not for each of its
         // files.
-        on_import_complete: any(record, &["onImportComplete", "onReleaseImport"]),
-        on_item_delete: any(record, &["onAlbumDelete"]),
-        on_retag: any(record, &["onTrackRetag"]),
-        on_download_failure: any(record, &["onDownloadFailure"]),
-        on_import_failure: any(record, &["onImportFailure"]),
-        ..Triggers::default()
+        on_import_complete: any(record, &["onImportComplete", "onReleaseImport"], here.on_import_complete),
+        on_item_delete: any(record, &["onAlbumDelete"], here.on_item_delete),
+        on_retag: any(record, &["onTrackRetag"], here.on_retag),
+        on_download_failure: any(record, &["onDownloadFailure"], here.on_download_failure),
+        on_import_failure: any(record, &["onImportFailure"], here.on_import_failure),
+        ..here.clone()
     }
 }
 
@@ -299,6 +315,9 @@ async fn save_unfinished_notification(
     Ok(view)
 }
 
+/// What is remembered of a record that joined a notification that was set up here by hand.
+const BY_HAND: &str = "notificationByHand";
+
 /// What is remembered of the sign-in of a notification or a list that is renewed by itself.
 const SIGN_IN: &str = "signIn";
 
@@ -361,7 +380,7 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     // The notifications that are taken by records of this install, those it has not changed first.
     let print_of = |record: &Value| {
         let what = [v::name_of(record), v::text(record, "implementation")];
-        let triggers = triggers_of(record);
+        let triggers = triggers_of(record, &Triggers::default());
         print::of(&json!([what, triggers, print::provider(src, record, &[])]))
     };
     let mut given: HashSet<i64> = records
@@ -426,7 +445,7 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 why.clone(),
             );
         }
-        let triggers = triggers_of(record);
+        let triggers = triggers_of(record, &Triggers::default());
         let tags = tags_for(ctx, src, record).await?;
         let tags = ctx.kept_tags(tags);
         let settings = Record { kind: &kind.id, source: &source, filled: &filled };
@@ -461,15 +480,21 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 "there is a notification of that name that goes elsewhere, so this one was added under this name",
             );
         }
+        // One that was set up here by hand before a record joined it keeps what is on here.
+        let mut by_hand = false;
+        let mut silenced = false;
         let input = match &current {
             Some(current) => {
-                let own = before == Some(current.id)
-                    && ctx.other_owners(src, "notification", current.id).is_empty();
+                let alone = ctx.other_owners(src, "notification", current.id).is_empty();
+                let own = alone && before == Some(current.id);
+                by_hand = alone && (!own || ctx.mapped(src, BY_HAND, &id) == Some(current.id));
                 let (settings, all_tags) = if own {
                     let mut settings = current.settings.as_object().cloned().unwrap_or_default();
                     settings.extend(filled.settings);
-                    let mut all_tags = current.tags.clone();
-                    all_tags.extend(tags);
+                    let mut all_tags = tags;
+                    if by_hand {
+                        all_tags.extend(&current.tags);
+                    }
                     all_tags.sort_unstable();
                     all_tags.dedup();
                     (settings, all_tags)
@@ -477,8 +502,16 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     join(ctx, src, current, filled.settings, &tags)
                 };
                 let was = current.triggers.clone();
-                let both = either(&was, &triggers);
-                if twice(&both) && !twice(&was) && !twice(&triggers) {
+                // One this install alone has announces what the install says, and no more.
+                let follows = own && !by_hand;
+                let (both, media_types) = if follows {
+                    (triggers_of(record, &was), media.clone())
+                } else {
+                    let media = media_of_both((&was, &current.media_types), (&triggers, &media));
+                    (either(&was, &triggers), media)
+                };
+                silenced = was.any() && !both.any();
+                if !follows && twice(&both) && !twice(&was) && !twice(&triggers) {
                     ctx.tally.unmapped(
                         &src.key,
                         format!("notification: {name}"),
@@ -492,7 +525,7 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     name: current.name.clone(),
                     implementation: kind.id.clone(),
                     settings: Value::Object(settings),
-                    media_types: Some(media_of_both((&was, &current.media_types), (&triggers, &media))),
+                    media_types: Some(media_types),
                     triggers: both,
                     tags: all_tags,
                 }
@@ -512,6 +545,7 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 }
             }
         };
+        let told = if silenced { format!("{name} (switched off)") } else { name.clone() };
         let target = current.as_ref().map(|n| n.id);
         let missing = match input.settings.as_object() {
             Some(settings) => {
@@ -556,7 +590,10 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 }
             };
             given.insert(stand_in);
-            ctx.remember_as(src, "notification", &id, stand_in, &name, &print).await?;
+            ctx.remember_as(src, "notification", &id, stand_in, &told, &print).await?;
+            if by_hand {
+                ctx.remember(src, BY_HAND, &id, stand_in).await?;
+            }
             existing.retain(|n| n.id != stand_in);
             existing.push(Here {
                 id: stand_in,
@@ -597,7 +634,10 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     }
                 }
                 given.insert(view.id);
-                ctx.remember_as(src, "notification", &id, view.id, &name, &print).await?;
+                ctx.remember_as(src, "notification", &id, view.id, &told, &print).await?;
+                if by_hand {
+                    ctx.remember(src, BY_HAND, &id, view.id).await?;
+                }
                 remember_sign_in(ctx, src, ("notification", &id), view.id, record).await?;
                 existing.retain(|n| n.id != view.id);
                 existing.push(service.store().get(view.id).await?.into());
