@@ -67,6 +67,13 @@ pub async fn translate(
             (lingarr(http, settings, secrets, &lines, from, to, context).await?, "Lingarr")
         }
     };
+    // A file with lines left in the old language would count as translated and end the search
+    // for that language.
+    let spoken = lines.iter().zip(&translated).filter(|(line, _)| !line.trim().is_empty());
+    let left = spoken.clone().filter(|(_, text)| text.as_ref().is_none_or(|t| t.trim().is_empty())).count();
+    if left > 0 {
+        return Err(format!("{name} left {left} of {} lines without a translation", spoken.count()));
+    }
     for (event, text) in doc.events.iter_mut().zip(translated) {
         if let Some(text) = text.filter(|t| !t.trim().is_empty()) {
             event.text = text.replace("\r\n", "\n");
@@ -139,6 +146,66 @@ async fn google(http: &HttpClient, lines: &[String], to: &Language) -> Result<Ve
     Ok(out)
 }
 
+/// The batches a model is still to translate. Models merge, drop and renumber lines of long
+/// batches: an answer that does not hold its whole batch is asked for once more, then the
+/// batch is halved.
+struct Batches<'a> {
+    /// The next one last.
+    todo: Vec<&'a [usize]>,
+    asked_again: bool,
+}
+
+impl<'a> Batches<'a> {
+    fn new(lines: &'a [usize], size: u32) -> Self {
+        Self { todo: lines.chunks(size.max(1) as usize).rev().collect(), asked_again: false }
+    }
+
+    fn next(&self) -> Option<&'a [usize]> {
+        self.todo.last().copied()
+    }
+
+    fn done(&mut self) {
+        self.todo.pop();
+        self.asked_again = false;
+    }
+
+    /// The answer for the next batch could not be used; `why` is the failure when a single
+    /// line still has none.
+    fn refused(&mut self, why: String) -> Result<(), String> {
+        if !self.asked_again {
+            self.asked_again = true;
+            return Ok(());
+        }
+        self.asked_again = false;
+        let Some(batch) = self.todo.pop() else { return Ok(()) };
+        if batch.len() < 2 {
+            return Err(why);
+        }
+        let (first, second) = batch.split_at(batch.len() / 2);
+        self.todo.extend([second, first]);
+        Ok(())
+    }
+}
+
+/// The translations in a model's answer for the lines numbered `ids`, in their order: every
+/// line once, none empty. Numbers written as text count.
+fn answered(items: &[Value], ids: &[usize], id_key: &str, text_key: &str) -> Result<Vec<String>, String> {
+    let mut out: Vec<Option<String>> = vec![None; ids.len()];
+    for item in items {
+        let id = item[id_key].as_u64().or_else(|| item[id_key].as_str()?.trim().parse().ok());
+        let Some(slot) = id.and_then(|id| ids.iter().position(|i| *i as u64 == id)) else {
+            return Err("the answer holds a line that was not asked for".into());
+        };
+        let Some(text) = item[text_key].as_str().filter(|t| !t.trim().is_empty()) else {
+            return Err("the answer holds a line without text".into());
+        };
+        if out[slot].replace(text.to_string()).is_some() {
+            return Err("the answer holds a line twice".into());
+        }
+    }
+    out.into_iter().collect::<Option<Vec<_>>>().ok_or_else(|| "the answer leaves lines out".into())
+}
+
 fn gemini_instruction(language: &str) -> String {
     format!(
         "You are an assistant that translates subtitles to {language}.\nYou will receive the following JSON type:\n\n\
@@ -168,63 +235,55 @@ async fn gemini(
         return Err("no Gemini API key is set".into());
     }
     let mut out: Vec<Option<String>> = vec![None; lines.len()];
-    let batch = settings.gemini_batch_size.max(1) as usize;
     let mut key = 0usize;
-    let indices: Vec<usize> = (0..lines.len()).collect();
-    for chunk in indices.chunks(batch) {
+    let mut limited = 0;
+    let indices: Vec<usize> = (0..lines.len()).filter(|i| !lines[*i].trim().is_empty()).collect();
+    let mut batches = Batches::new(&indices, settings.gemini_batch_size);
+    while let Some(chunk) = batches.next() {
         let items: Vec<Value> =
             chunk.iter().map(|&i| json!({"index": i.to_string(), "content": lines[i]})).collect();
         let payload = json!({
             "system_instruction": {"parts": [{"text": gemini_instruction(to.name)}]},
             "contents": [{"role": "user", "parts": [{"text": serde_json::to_string(&items).unwrap_or_default()}]}],
         });
-        let mut attempts = 0;
-        loop {
-            attempts += 1;
-            // The key goes in a header: a failed request is reported with its whole address.
-            let url = format!(
-                "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
-                settings.gemini_model.trim()
-            );
-            let request = Request::post(&url)
-                .and_then(|r| r.header("x-goog-api-key", keys[key % keys.len()].trim()))
-                .and_then(|r| r.json(&payload))
-                .map_err(|e| e.to_string())?
-                .timeout(Duration::from_secs(300));
-            let response = http.execute(request).await.map_err(|e| e.to_string())?;
-            let status = response.status().as_u16();
-            let body: Value = response.json().await.unwrap_or(Value::Null);
-            if status == 429 && attempts <= keys.len() * 2 {
-                key += 1;
-                tokio::time::sleep(Duration::from_secs(5)).await;
-                continue;
-            }
-            if status != 200 {
-                return Err(format!(
-                    "Gemini answered {status}: {}",
-                    body["error"]["message"].as_str().unwrap_or_default()
-                ));
-            }
-            let text: String = body["candidates"][0]["content"]["parts"]
-                .as_array()
-                .map(|parts| parts.iter().filter_map(|p| p["text"].as_str()).collect())
-                .unwrap_or_default();
-            let translated = json_array(&text)?;
-            if translated.len() != chunk.len() && attempts < 3 {
-                continue;
-            }
-            for item in translated {
-                let index = item["index"]
-                    .as_str()
-                    .and_then(|i| i.parse::<usize>().ok())
-                    .or_else(|| item["index"].as_u64().map(|i| i as usize));
-                if let (Some(i), Some(content)) = (index, item["content"].as_str())
-                    && i < out.len()
-                {
-                    out[i] = Some(content.to_string());
+        // The key goes in a header: a failed request is reported with its whole address.
+        let url = format!(
+            "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
+            settings.gemini_model.trim()
+        );
+        let request = Request::post(&url)
+            .and_then(|r| r.header("x-goog-api-key", keys[key % keys.len()].trim()))
+            .and_then(|r| r.json(&payload))
+            .map_err(|e| e.to_string())?
+            .timeout(Duration::from_secs(300));
+        let response = http.execute(request).await.map_err(|e| e.to_string())?;
+        let status = response.status().as_u16();
+        let body: Value = response.json().await.unwrap_or(Value::Null);
+        if status == 429 && limited < keys.len() * 2 {
+            limited += 1;
+            key += 1;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            continue;
+        }
+        if status != 200 {
+            return Err(format!(
+                "Gemini answered {status}: {}",
+                body["error"]["message"].as_str().unwrap_or_default()
+            ));
+        }
+        limited = 0;
+        let text: String = body["candidates"][0]["content"]["parts"]
+            .as_array()
+            .map(|parts| parts.iter().filter_map(|p| p["text"].as_str()).collect())
+            .unwrap_or_default();
+        match json_array(&text).and_then(|items| answered(&items, chunk, "index", "content")) {
+            Ok(texts) => {
+                for (&i, text) in chunk.iter().zip(texts) {
+                    out[i] = Some(text);
                 }
+                batches.done();
             }
-            break;
+            Err(why) => batches.refused(why)?,
         }
     }
     Ok(out)
@@ -256,7 +315,8 @@ async fn openai(
     let mut out: Vec<Option<String>> = vec![None; lines.len()];
     let indices: Vec<usize> = (0..lines.len()).filter(|i| !lines[*i].trim().is_empty()).collect();
     let mut template_kwargs = true;
-    for chunk in indices.chunks(settings.openai_batch_size.max(1) as usize) {
+    let mut batches = Batches::new(&indices, settings.openai_batch_size);
+    while let Some(chunk) = batches.next() {
         let count = chunk.len();
         let label = if count == 1 { "cue" } else { "cues" };
         let system = format!(
@@ -268,71 +328,57 @@ async fn openai(
         );
         let cues: Vec<Value> =
             chunk.iter().enumerate().map(|(n, &i)| json!({"id": n + 1, "text": lines[i]})).collect();
-        let mut attempt = 0;
-        loop {
-            attempt += 1;
-            let mut payload = json!({
-                "model": settings.openai_model.trim(),
-                "messages": [
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": serde_json::to_string(&cues).unwrap_or_default()},
-                ],
-                "temperature": 0.1,
-                "max_tokens": (count * 128).max(512),
-            });
-            if template_kwargs {
-                payload["chat_template_kwargs"] = json!({"enable_thinking": false});
-            }
-            let mut request = Request::post(&url)
-                .and_then(|r| r.json(&payload))
-                .map_err(|e| e.to_string())?
-                .timeout(Duration::from_secs(settings.openai_timeout.max(10)));
-            let key = secrets.openai_api_key.trim();
-            if !key.is_empty() {
-                request =
-                    request.header("Authorization", &format!("Bearer {key}")).map_err(|e| e.to_string())?;
-            }
-            let response = http.execute(request).await.map_err(|e| e.to_string())?;
-            let status = response.status().as_u16();
-            let text = response.text().await.map_err(|e| e.to_string())?;
-            if status == 400 && template_kwargs && text.contains("chat_template_kwargs") {
-                template_kwargs = false;
-                continue;
-            }
-            if !(200..300).contains(&status) {
-                return Err(format!(
-                    "the translator answered {status}: {}",
-                    text.chars().take(200).collect::<String>()
-                ));
-            }
-            let body: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-            let choice = &body["choices"][0];
-            let content = choice["message"]["content"].as_str().unwrap_or_default();
-            let complete = choice["finish_reason"].as_str() == Some("stop") && !content.is_empty();
-            let parsed = if complete {
-                json_array(content)
-            } else {
-                Err("the translator returned an incomplete answer".into())
-            };
-            match parsed {
-                Ok(items) => {
-                    let mut seen = 0;
-                    for item in items {
-                        if let (Some(id), Some(t)) = (item["id"].as_u64(), item["text"].as_str())
-                            && id >= 1
-                            && (id as usize) <= count
-                        {
-                            out[chunk[id as usize - 1]] = Some(t.to_string());
-                            seen += 1;
-                        }
-                    }
-                    if seen == count || attempt >= 3 {
-                        break;
-                    }
+        let mut payload = json!({
+            "model": settings.openai_model.trim(),
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": serde_json::to_string(&cues).unwrap_or_default()},
+            ],
+            "temperature": 0.1,
+            "max_tokens": (count * 128).max(512),
+        });
+        if template_kwargs {
+            payload["chat_template_kwargs"] = json!({"enable_thinking": false});
+        }
+        let mut request = Request::post(&url)
+            .and_then(|r| r.json(&payload))
+            .map_err(|e| e.to_string())?
+            .timeout(Duration::from_secs(settings.openai_timeout.max(10)));
+        let key = secrets.openai_api_key.trim();
+        if !key.is_empty() {
+            request = request.header("Authorization", &format!("Bearer {key}")).map_err(|e| e.to_string())?;
+        }
+        let response = http.execute(request).await.map_err(|e| e.to_string())?;
+        let status = response.status().as_u16();
+        let text = response.text().await.map_err(|e| e.to_string())?;
+        if status == 400 && template_kwargs && text.contains("chat_template_kwargs") {
+            template_kwargs = false;
+            continue;
+        }
+        if !(200..300).contains(&status) {
+            return Err(format!(
+                "the translator answered {status}: {}",
+                text.chars().take(200).collect::<String>()
+            ));
+        }
+        let body: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+        let choice = &body["choices"][0];
+        let content = choice["message"]["content"].as_str().unwrap_or_default();
+        let complete = choice["finish_reason"].as_str() == Some("stop") && !content.is_empty();
+        let parsed = if complete {
+            json_array(content)
+        } else {
+            Err("the translator returned an incomplete answer".into())
+        };
+        let ids: Vec<usize> = (1..=count).collect();
+        match parsed.and_then(|items| answered(&items, &ids, "id", "text")) {
+            Ok(texts) => {
+                for (&i, text) in chunk.iter().zip(texts) {
+                    out[i] = Some(text);
                 }
-                Err(error) if attempt >= 3 => return Err(error),
-                Err(_) => {}
+                batches.done();
             }
+            Err(why) => batches.refused(why)?,
         }
     }
     Ok(out)
