@@ -107,6 +107,10 @@ pub fn rule_for(method: &Method, path: &str) -> Rule {
         // Updating runs programs and replaces the program itself; choosing where the update
         // comes from decides what code runs. Both are for administrators.
         "system" if second == "update" => Rule::Any(&[p::ADMIN]),
+        // The single sign-on client secret is as sensitive as the sign-in settings it belongs
+        // to: a wrong or removed secret stops everyone signing in through the provider, so only
+        // an administrator may read or set it, matching /settings/auth and /settings/authSecrets.
+        "system" if second == "oidc" => Rule::Any(&[p::ADMIN]),
         "settings" if second == "updates" => Rule::Any(&[p::ADMIN]),
         // The sign-in settings decide who reaches the server and as whom: the method, whether
         // sign-in is waived, the trusted proxies, and the single sign-on secret. Turning
