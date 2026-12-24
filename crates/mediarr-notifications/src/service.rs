@@ -287,15 +287,17 @@ impl Notifications {
         let target = (kind.build)(&checked.settings)?;
         let notice = kind.supports(AnnouncementKind::Request)
             && (kind.id == crate::webpush::WEBPUSH.id || checked.triggers.on_request);
-        let outcome = if notice {
-            self.limited(self.test_notice(kind.id, &checked.settings, target.as_ref(), tester)).await
-        } else {
-            self.limited(target.test(&self.inner.ctx)).await
-        };
-        if let Some(id) = id {
-            self.keep_changes(id, target.as_ref()).await;
+        let tried = self.tried(kind.id, &checked.settings, target.as_ref(), notice, tester).await;
+        if let Some(stored) = &stored {
+            self.keep_changes(stored.row.id, target.as_ref()).await;
+            // Only a test of what is saved says how the saved notification does.
+            let saved =
+                fields::complete(&self.fields_of(&kind), &stored.row.settings, Some(&stored.row.settings));
+            if saved.is_ok_and(|saved| saved == checked.settings) {
+                self.record_test(stored.row.id, kind.id, &tried).await;
+            }
         }
-        Ok(result_of(id, checked.name, outcome))
+        Ok(result_of(id, checked.name, tried.and_then(|rest| rest)))
     }
 
     pub async fn test_saved(&self, id: i64, tester: Option<NoticeRecipient>) -> Result<TestResult> {
@@ -305,13 +307,10 @@ impl Notifications {
         let target = (kind.build)(&stored.row.settings)?;
         let notice = kind.supports(AnnouncementKind::Request)
             && (kind.id == crate::webpush::WEBPUSH.id || stored.triggers().on_request);
-        let outcome = if notice {
-            self.limited(self.test_notice(kind.id, &stored.row.settings, target.as_ref(), tester)).await
-        } else {
-            self.limited(target.test(&self.inner.ctx)).await
-        };
+        let tried = self.tried(kind.id, &stored.row.settings, target.as_ref(), notice, tester).await;
         self.keep_changes(id, target.as_ref()).await;
-        Ok(result_of(Some(id), stored.row.name, outcome))
+        self.record_test(id, kind.id, &tried).await;
+        Ok(result_of(Some(id), stored.row.name, tried.and_then(|rest| rest)))
     }
 
     pub async fn test_all(&self) -> Result<Vec<TestResult>> {
@@ -329,9 +328,12 @@ impl Notifications {
                 }
                 Ok(_) if stored.row.implementation == crate::webpush::WEBPUSH.id => Ok(()),
                 Ok(target) => {
-                    let outcome = self.limited(target.test(&self.inner.ctx)).await;
+                    let implementation = &stored.row.implementation;
+                    let tried =
+                        self.tried(implementation, &stored.row.settings, target.as_ref(), false, None).await;
                     self.keep_changes(stored.row.id, target.as_ref()).await;
-                    outcome
+                    self.record_test(stored.row.id, implementation, &tried).await;
+                    tried.and_then(|rest| rest)
                 }
                 Err(error) => Err(error),
             };
@@ -363,6 +365,46 @@ impl Notifications {
         Ok(())
     }
 
+    /// Tries a target, with the test notice where `notice` says so. The outer outcome is that
+    /// of the notification's own channel, the inner one that of the copy to whoever tries it.
+    async fn tried(
+        &self,
+        implementation: &str,
+        settings: &Value,
+        target: &dyn crate::model::Target,
+        notice: bool,
+        tester: Option<NoticeRecipient>,
+    ) -> Result<Result<()>> {
+        if notice {
+            self.limited(self.test_notice(implementation, settings, target, tester)).await
+        } else {
+            self.limited(target.test(&self.inner.ctx)).await.map(Ok)
+        }
+    }
+
+    /// Keeps the outcome of a test of saved settings: one that passed ends any leaving alone,
+    /// and a failure of the target counts against it as a failed delivery does.
+    async fn record_test(&self, id: i64, implementation: &str, tried: &Result<Result<()>>) {
+        let recorded = match tried {
+            Ok(Ok(())) => self.inner.store.clear_status(id).await,
+            // The browsers of whoever tried it are not the channel of the notification.
+            Err(error) if error.is_target_failure() && implementation != crate::webpush::WEBPUSH.id => self
+                .inner
+                .store
+                .record_failure(id, &error.to_string(), self.inner.started)
+                .await
+                .map(|()| true),
+            _ => Ok(false),
+        };
+        match recorded {
+            Ok(true) => self.publish_update(id).await,
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(%error, notification = id, "the outcome of a test could not be recorded")
+            }
+        }
+    }
+
     /// Sends the test notice of the request platform (upstream's `TEST_NOTIFICATION`): to the
     /// notification's own channel, and to whoever tries it the way they chose.
     async fn test_notice(
@@ -371,7 +413,7 @@ impl Notifications {
         settings: &Value,
         target: &dyn crate::model::Target,
         tester: Option<NoticeRecipient>,
-    ) -> Result<()> {
+    ) -> Result<Result<()>> {
         let ctx = &self.inner.ctx;
         let mut tester = tester;
         if implementation == crate::webpush::WEBPUSH.id {
@@ -392,9 +434,12 @@ impl Notifications {
             && let Some(kind) = targets::find(implementation)
         {
             let one = Announcement::new(Body::Request { notice: crate::request::for_one(&notice, &who) });
-            (kind.build)(&personal)?.send(ctx, &one).await?;
+            return Ok(match (kind.build)(&personal) {
+                Ok(target) => target.send(ctx, &one).await,
+                Err(error) => Err(error),
+            });
         }
-        Ok(())
+        Ok(Ok(()))
     }
 
     async fn limited<T>(&self, work: impl std::future::Future<Output = Result<T>>) -> Result<T> {

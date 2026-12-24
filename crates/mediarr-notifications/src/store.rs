@@ -227,6 +227,10 @@ impl Store {
                             checked.name
                         )));
                     }
+                    // How it did with other settings says nothing about these.
+                    if row.settings != checked.settings {
+                        status::Entity::delete_by_id(id).exec(&*txn).await?;
+                    }
                     let mut active: notification::ActiveModel = row.into();
                     active.name = Set(checked.name.clone());
                     active.name_key = Set(name_key);
@@ -261,6 +265,11 @@ impl Store {
                 Ok::<_, Error>(())
             })
             .await
+    }
+
+    /// Forgets how the notification has been failing; whether there was anything to forget.
+    pub async fn clear_status(&self, id: i64) -> Result<bool> {
+        Ok(status::Entity::delete_by_id(id).exec(self.db.conn()).await?.rows_affected > 0)
     }
 
     /// Records that the notification worked: one step back from being left alone.
