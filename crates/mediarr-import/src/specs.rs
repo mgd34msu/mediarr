@@ -272,9 +272,11 @@ async fn matches_folder(local: &LocalFile, ctx: &SpecContext<'_>) -> Option<Reje
     if folder.full_season || folder.episode_numbers.is_empty() || file.episode_numbers.is_empty() {
         return None;
     }
-    (folder.season_number != file.season_number || folder.episode_numbers != file.episode_numbers).then(
-        || Rejection::permanent("episodeMismatch", "File and folder name do not match the same episodes"),
-    )
+    // The folder of a batch names all its episodes and each file in it one.
+    let unexpected = file.episode_numbers.iter().any(|e| !folder.episode_numbers.contains(e));
+    (folder.season_number != file.season_number || unexpected).then(|| {
+        Rejection::permanent("episodeMismatch", "File and folder name do not match the same episodes")
+    })
 }
 
 /// The rejections of a file; empty when it may be imported.
