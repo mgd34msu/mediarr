@@ -4,7 +4,9 @@
 //! `ProcessDownloadDecisions`, shared by every kind. Also the re-search the download service
 //! runs after a failed download.
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Duration, NaiveDate, Utc};
@@ -299,17 +301,93 @@ async fn files_with_formats(
     .map_err(|e| Error::Internal(format!("the custom formats of the files could not be worked out: {e}")))
 }
 
+/// Every name releases of a title may carry, the way the parser compares names.
+#[derive(Debug, Default)]
+struct TitleNames {
+    /// What it is called here, at its source and in its original language.
+    own: Vec<String>,
+    /// Its alternate and translated names, and those its media type adds.
+    other: Vec<String>,
+}
+
+impl TitleNames {
+    fn new(kind: ReleaseKind, own: &[&str], other: &[Cow<'_, str>]) -> Self {
+        let mut seen = HashSet::new();
+        let mut clean = |name: &str| {
+            Some(clean_title_for(kind, name)).filter(|n| !n.is_empty() && seen.insert(n.clone()))
+        };
+        Self {
+            own: own.iter().filter_map(|n| clean(n)).collect(),
+            other: other.iter().filter_map(|n| clean(n)).collect(),
+        }
+    }
+
+    fn has(&self, kind: ReleaseKind, name: &str) -> bool {
+        let name = clean_title_for(kind, name);
+        self.own.contains(&name) || self.other.contains(&name)
+    }
+}
+
+/// The names of titles already looked at. A film has a name in dozens of languages, and making
+/// them comparable takes seconds for a large library, which every pushed release would wait for.
+#[derive(Debug, Default)]
+struct KnownNames(Mutex<HashMap<i64, (u64, Arc<TitleNames>)>>);
+
+impl KnownNames {
+    fn of(&self, kind: ReleaseKind, title: &Title, planner: Option<&dyn SearchPlanner>) -> Arc<TitleNames> {
+        let text = |key: &str| title.data.get(key).and_then(Value::as_str);
+        let listed = |key: &str| {
+            let list = title.data.get(key).and_then(Value::as_array);
+            list.into_iter()
+                .flatten()
+                .filter_map(|n| n.as_str().or_else(|| n.get("title").and_then(Value::as_str)))
+        };
+        let mut own = vec![title.name.as_str()];
+        // Where the information is shown in another language, the name is a translated one.
+        own.extend(["providerTitle", "originalTitle"].into_iter().filter_map(text));
+        let mut other: Vec<Cow<'_, str>> =
+            listed("alternateTitles").chain(listed("translations")).map(Cow::Borrowed).collect();
+        if let Some(planner) = planner {
+            other.extend(planner.release_names(title).into_iter().map(Cow::Owned));
+        }
+        let mut hasher = DefaultHasher::new();
+        (kind, &own, &other).hash(&mut hasher);
+        let state = hasher.finish();
+        let known = || self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, names)) = known().get(&title.id).filter(|(of, _)| *of == state) {
+            return names.clone();
+        }
+        let names = Arc::new(TitleNames::new(kind, &own, &other));
+        known().insert(title.id, (state, names.clone()));
+        names
+    }
+}
+
+/// A title that goes by a name.
+#[derive(Debug)]
+struct Named {
+    title_id: i64,
+    year: Option<i32>,
+    /// It is one of the title's own names.
+    own: bool,
+}
+
 /// The titles of a media type by their ids at the sources and their cleaned names, to tell
 /// which title a release from a feed is of.
 struct TitleIndex {
-    by_name: HashMap<String, Vec<(i64, Option<i32>)>>,
+    by_name: HashMap<String, Vec<Named>>,
     by_tmdb: HashMap<i64, i64>,
     by_imdb: HashMap<i64, i64>,
     by_tvdb: HashMap<i64, i64>,
 }
 
 impl TitleIndex {
-    fn new(kind: ReleaseKind, titles: &[Title], planner: Option<&dyn SearchPlanner>) -> Self {
+    fn new(
+        kind: ReleaseKind,
+        titles: &[Title],
+        planner: Option<&dyn SearchPlanner>,
+        known: &KnownNames,
+    ) -> Self {
         let mut index = Self {
             by_name: HashMap::new(),
             by_tmdb: HashMap::new(),
@@ -318,25 +396,14 @@ impl TitleIndex {
         };
         let imdb_number = |s: &str| s.trim().trim_start_matches("tt").parse::<i64>().ok().filter(|n| *n > 0);
         for title in titles {
-            let mut names = vec![title.name.clone()];
-            names.extend(text(&title.data, "originalTitle"));
-            if let Some(alternates) = title.data.get("alternateTitles").and_then(Value::as_array) {
-                names.extend(alternates.iter().filter_map(|a| {
-                    a.as_str()
-                        .map(str::to_string)
-                        .or_else(|| a.get("title").and_then(Value::as_str).map(str::to_string))
-                }));
-            }
-            if let Some(planner) = planner {
-                names.extend(planner.release_names(title));
-            }
-            for name in names {
-                let clean = clean_title_for(kind, &name);
-                if !clean.is_empty() {
-                    let entry = index.by_name.entry(clean).or_default();
-                    if !entry.iter().any(|(id, _)| *id == title.id) {
-                        entry.push((title.id, title.year));
-                    }
+            let names = known.of(kind, title, planner);
+            for (names, own) in [(&names.own, true), (&names.other, false)] {
+                for name in names {
+                    index.by_name.entry(name.clone()).or_default().push(Named {
+                        title_id: title.id,
+                        year: title.year,
+                        own,
+                    });
                 }
             }
             let link = |source: &str| title.links.get(source).cloned();
@@ -362,16 +429,24 @@ impl TitleIndex {
     fn by_names(&self, kind: ReleaseKind, names: &[String], year: Option<i32>) -> Option<i64> {
         for name in names {
             let Some(found) = self.by_name.get(&clean_title_for(kind, name)) else { continue };
-            let fitting: Vec<i64> = found
-                .iter()
-                .filter(|(_, y)| match (year, y) {
-                    (Some(a), Some(b)) if a > 0 => (a - b).abs() <= 1,
-                    _ => true,
-                })
-                .map(|(id, _)| *id)
-                .collect();
-            if fitting.len() == 1 {
-                return fitting.first().copied();
+            let fitting = |own: bool| -> Vec<i64> {
+                found
+                    .iter()
+                    .filter(|named| named.own == own)
+                    .filter(|named| match (year, named.year) {
+                        (Some(a), Some(b)) if a > 0 => (a - b).abs() <= 1,
+                        _ => true,
+                    })
+                    .map(|named| named.title_id)
+                    .collect()
+            };
+            // What a title is called counts before what another one is called elsewhere.
+            let mut titles = fitting(true);
+            if titles.is_empty() {
+                titles = fitting(false);
+            }
+            if let [id] = titles.as_slice() {
+                return Some(*id);
             }
         }
         None
@@ -421,6 +496,7 @@ pub struct ReleaseSearch {
     releases: Arc<Releases>,
     uses: Arc<HashMap<String, IndexerUse>>,
     cache: Arc<Mutex<HashMap<String, Cached>>>,
+    names: Arc<KnownNames>,
     planners: Planners,
     pending: PendingStore,
 }
@@ -433,6 +509,7 @@ impl ReleaseSearch {
             releases,
             uses: Arc::new(uses),
             cache: Arc::new(Mutex::new(HashMap::new())),
+            names: Arc::default(),
             planners: Planners::default(),
         }
     }
@@ -453,6 +530,15 @@ impl ReleaseSearch {
 
     fn planner(&self, media_type: &str) -> Option<Arc<dyn SearchPlanner>> {
         self.planners.read().unwrap_or_else(|e| e.into_inner()).get(media_type).cloned()
+    }
+
+    /// The titles of a media type, to find the ones releases are of.
+    async fn title_index(&self, kind: ReleaseKind, media_type: &str) -> Result<TitleIndex> {
+        let titles = self.core.library().all_titles(media_type).await?;
+        let (planner, names) = (self.planner(media_type), self.names.clone());
+        tokio::task::spawn_blocking(move || TitleIndex::new(kind, &titles, planner.as_deref(), &names))
+            .await
+            .map_err(|e| Error::Internal(format!("the names of the titles could not be read: {e}")))
     }
 
     /// The media types that search indexers for releases.
@@ -709,9 +795,8 @@ impl ReleaseSearch {
             total.found += results.releases.len();
             let known: HashMap<i64, IndexerResource> =
                 indexers.for_use(usage).await?.into_iter().map(|i| (i.id, i)).collect();
-            let titles = self.core.library().all_titles(media_type).await?;
             let planner = self.planner(media_type);
-            let index = TitleIndex::new(kind, &titles, planner.as_deref());
+            let index = self.title_index(kind, media_type).await?;
             let mut by_title: HashMap<i64, Vec<(ReleaseResource, ParsedRelease)>> = HashMap::new();
             for resource in results.releases {
                 let name = resource.release.title.clone().unwrap_or_default();
@@ -739,6 +824,7 @@ impl ReleaseSearch {
                         continue;
                     }
                 };
+                let names = self.names.of(kind, &detail.title, planner.as_deref());
                 for version in detail.title.versions.iter().filter(|v| v.monitored) {
                     let ctx = match self.context(kind, &detail, version, DecisionSource::Rss, None).await {
                         Ok(ctx) => ctx,
@@ -753,8 +839,10 @@ impl ReleaseSearch {
                             p.map_items(&detail, &SearchScope::Title, &[], parsed, &resource.release)
                         }) {
                             Some(mapped) => mapped,
-                            None => map_items(kind, &detail, &SearchScope::Title, &[], parsed, resource)
-                                .map(|items| (items, None)),
+                            None => {
+                                map_items(kind, &detail, &names, &SearchScope::Title, &[], parsed, resource)
+                                    .map(|items| (items, None))
+                            }
                         };
                         let Ok((items, scene_mapping)) = mapped else {
                             continue;
@@ -872,9 +960,8 @@ impl ReleaseSearch {
         for media_type in media_types {
             let kind = self.releases.kind_of(&media_type)?;
             let parsed = parser::parse(kind, &title);
-            let titles = self.core.library().all_titles(&media_type).await?;
             let planner = self.planner(&media_type);
-            let index = TitleIndex::new(kind, &titles, planner.as_deref());
+            let index = self.title_index(kind, &media_type).await?;
             let Some(title_id) = index.find(kind, &parsed, &resource) else {
                 unmatched.push(media_type.clone());
                 continue;
@@ -886,6 +973,7 @@ impl ReleaseSearch {
                 title_name: Some(detail.title.name.clone()),
                 ..Default::default()
             };
+            let names = self.names.of(kind, &detail.title, planner.as_deref());
             for version in detail.title.versions.iter().filter(|v| v.monitored) {
                 let ctx = self.context(kind, &detail, version, DecisionSource::ReleasePush, None).await?;
                 let mapped = match planner
@@ -893,7 +981,7 @@ impl ReleaseSearch {
                     .and_then(|p| p.map_items(&detail, &SearchScope::Title, &[], &parsed, &resource.release))
                 {
                     Some(mapped) => mapped,
-                    None => map_items(kind, &detail, &SearchScope::Title, &[], &parsed, &resource)
+                    None => map_items(kind, &detail, &names, &SearchScope::Title, &[], &parsed, &resource)
                         .map(|items| (items, None)),
                 };
                 let (items, scene_mapping) = match mapped {
@@ -1022,8 +1110,10 @@ impl ReleaseSearch {
             indexers.for_use(&usage).await?.into_iter().map(|i| (i.id, i)).collect();
         let mut candidates = Vec::with_capacity(found);
         let mut unmapped = Vec::new();
+        let names = self.names.of(kind, &detail.title, planner.as_deref());
         for resource in releases {
-            match self.candidate(&ctx, &detail, &scope, &asked, resource, &known, planner.as_deref()) {
+            match self.candidate(&ctx, &detail, &names, &scope, &asked, resource, &known, planner.as_deref())
+            {
                 Ok(candidate) => candidates.push(candidate),
                 Err(rejected) => unmapped.push(*rejected),
             }
@@ -1107,6 +1197,7 @@ impl ReleaseSearch {
         &self,
         ctx: &DecisionContext,
         detail: &TitleDetail,
+        names: &TitleNames,
         scope: &SearchScope,
         asked: &[i64],
         resource: ReleaseResource,
@@ -1120,7 +1211,8 @@ impl ReleaseSearch {
         let mapped = match planner.and_then(|p| p.map_items(detail, scope, asked, &parsed, &resource.release))
         {
             Some(mapped) => mapped,
-            None => map_items(ctx.kind, detail, scope, asked, &parsed, &resource).map(|items| (items, None)),
+            None => map_items(ctx.kind, detail, names, scope, asked, &parsed, &resource)
+                .map(|items| (items, None)),
         };
         let candidate =
             Candidate::new(ctx, resource.release, indexer, resource.protocol, parsed, languages, Vec::new());
@@ -1625,10 +1717,12 @@ fn same_title(kind: ReleaseKind, a: &str, b: &str) -> bool {
     !a.is_empty() && a == clean_title_for(kind, b)
 }
 
-/// The title's items the release holds; an error saying why it is not of the title.
+/// The title's items the release holds; an error saying why it is not of the title. `names` are
+/// those of the title.
 fn map_items(
     kind: ReleaseKind,
     detail: &TitleDetail,
+    names: &TitleNames,
     scope: &SearchScope,
     asked: &[i64],
     parsed: &ParsedRelease,
@@ -1644,9 +1738,7 @@ fn map_items(
                     let n: i64 = i.trim_start_matches("tt").parse().unwrap_or(0);
                     n != 0 && resource.release.imdb_id == n
                 });
-            let by_title = movie.titles.iter().any(|t| same_title(kind, t, &title.name))
-                || text(&title.data, "originalTitle")
-                    .is_some_and(|o| movie.titles.iter().any(|t| same_title(kind, t, &o)));
+            let by_title = movie.titles.iter().any(|t| names.has(kind, t));
             let year_ok = match (movie.year, title.year) {
                 (Some(y), Some(t)) if y > 0 => (y - t).abs() <= 1,
                 _ => true,
@@ -1663,7 +1755,7 @@ fn map_items(
         ReleaseKind::Episode => {
             let episode = parsed.episode.as_ref().ok_or("Unable to parse release")?;
             let by_id = ids.tvdb.is_some_and(|t| t != 0 && resource.release.tvdb_id == t);
-            if !by_id && !same_title(kind, &episode.series_title, &title.name) {
+            if !by_id && !names.has(kind, &episode.series_title) {
                 return Err(format!("Unknown Series: {}", episode.series_title));
             }
             let episodes: Vec<&Item> = detail.items.iter().filter(|i| i.kind == "episode").collect();
@@ -1729,7 +1821,7 @@ fn map_items(
         }
         ReleaseKind::Music => {
             let album = parsed.album.as_ref().ok_or("Unable to parse release")?;
-            if !same_title(kind, &album.artist_name, &title.name) {
+            if !names.has(kind, &album.artist_name) {
                 return Err(format!("Unknown Artist: {}", album.artist_name));
             }
             let albums: Vec<&Item> = detail.items.iter().filter(|i| i.kind == "album").collect();
