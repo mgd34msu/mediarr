@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use mediarr_core::Extension;
 use mediarr_core::commands::{CommandContext, CommandHandler, Exclusivity};
+use mediarr_core::housekeeping::HousekeepingJob;
 use mediarr_core::scheduler::TaskDefinition;
 use mediarr_db::sea_orm_migration::MigrationTrait;
 
@@ -54,6 +55,7 @@ impl Extension for MaintenanceExtension {
         core.settings().register::<clock::ClockCheckSettings>();
         core.health().register(Arc::new(clock::ClockCheck(core.clone())));
         let maintenance = Maintenance::new(core.clone());
+        core.housekeeping().register(Arc::new(OldRunsJob(maintenance.clone())));
         core.commands().register(Arc::new(RulesCommand(maintenance.clone())))?;
         core.scheduler().register(
             TaskDefinition::every(service::COMMAND, Duration::from_secs(5 * 60))
@@ -62,6 +64,22 @@ impl Extension for MaintenanceExtension {
         )?;
         core.provide(Arc::new(maintenance));
         Ok(())
+    }
+}
+
+/// Removes old reports of runs with the daily housekeeping.
+#[derive(Debug)]
+pub struct OldRunsJob(pub Maintenance);
+
+#[async_trait::async_trait]
+impl HousekeepingJob for OldRunsJob {
+    fn name(&self) -> &'static str {
+        "maintenance runs"
+    }
+
+    async fn run(&self) -> Result<String, String> {
+        let removed = self.0.trim_runs().await.map_err(|error| error.to_string())?;
+        Ok(format!("removed {removed} old runs"))
     }
 }
 

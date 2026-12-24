@@ -40,6 +40,11 @@ pub const COMMAND: &str = "MaintenanceRules";
 pub const RULE_RESOURCE: &str = "maintenanceRule";
 pub const RUN_RESOURCE: &str = "maintenanceRun";
 
+/// How many runs of each rule are kept.
+const KEPT_RUNS: usize = 30;
+/// How long a run that did something is kept beyond those: the record of what was deleted.
+const KEPT_ACTING_DAYS: i64 = 90;
+
 /// Media types whose titles cleanup rules can delete.
 const CLEANUP_TYPES: [&str; 2] = [mediarr_movies::MEDIA_TYPE, mediarr_tv::MEDIA_TYPE];
 
@@ -527,17 +532,62 @@ impl Maintenance {
         Ok(RunDetail { run: summary_of(row), items: items.into_iter().map(item_of).collect() })
     }
 
-    /// Deletes the stored runs of a rule, or every run.
-    pub async fn clear_runs(&self, rule_id: Option<i64>) -> Result<()> {
-        self.core().events().allow_change()?;
+    /// One page of what a run found, in the order it was found.
+    pub async fn run_items(&self, id: i64, paging: Paging) -> Result<Page<RunItem>> {
+        run::Entity::find_by_id(id)
+            .one(self.core().db().conn())
+            .await?
+            .ok_or_else(|| Error::not_found(format!("maintenance run {id}")))?;
+        let select = run_item::Entity::find().filter(run_item::Column::RunId.eq(id));
+        let total = select.clone().count(self.core().db().conn()).await?;
+        let rows = select
+            .order_by_asc(run_item::Column::Id)
+            .offset(paging.offset())
+            .limit(paging.page_size())
+            .all(self.core().db().conn())
+            .await?;
+        Ok(paging.page_of(total, rows.into_iter().map(item_of).collect()))
+    }
+
+    /// Removes old runs: of each rule the newest are kept, and for a while longer every real
+    /// run that did something. Says how many were removed.
+    pub(crate) async fn trim_runs(&self) -> Result<usize> {
+        let runs: Vec<(i64, i64, bool, i32, i32, DateTime<Utc>)> = run::Entity::find()
+            .select_only()
+            .column(run::Column::Id)
+            .column(run::Column::RuleId)
+            .column(run::Column::DryRun)
+            .column(run::Column::Acted)
+            .column(run::Column::Failed)
+            .column(run::Column::StartedAt)
+            .order_by_desc(run::Column::StartedAt)
+            .order_by_desc(run::Column::Id)
+            .into_tuple()
+            .all(self.core().db().conn())
+            .await?;
+        let since = mediarr_db::now() - Duration::days(KEPT_ACTING_DAYS);
+        let mut seen: HashMap<i64, usize> = HashMap::new();
+        let mut old = Vec::new();
+        for (id, rule_id, dry_run, acted, failed, started_at) in runs {
+            let newer = seen.entry(rule_id).or_default();
+            *newer += 1;
+            let did_something = !dry_run && (acted > 0 || failed > 0) && started_at > since;
+            if *newer > KEPT_RUNS && !did_something {
+                old.push(id);
+            }
+        }
+        // A few at a time: a run can have very many items, and others want to write too.
+        for chunk in old.chunks(20) {
+            self.delete_runs(chunk.to_vec()).await?;
+        }
+        Ok(old.len())
+    }
+
+    async fn delete_runs(&self, ids: Vec<i64>) -> Result<()> {
+        let ids = &ids;
         self.core()
             .db()
             .write(|txn| async move {
-                let mut runs = run::Entity::find().select_only().column(run::Column::Id);
-                if let Some(rule_id) = rule_id {
-                    runs = runs.filter(run::Column::RuleId.eq(rule_id));
-                }
-                let ids: Vec<i64> = runs.into_tuple().all(&*txn).await?;
                 for chunk in ids.chunks(500) {
                     run_item::Entity::delete_many()
                         .filter(run_item::Column::RunId.is_in(chunk.to_vec()))
@@ -550,7 +600,18 @@ impl Maintenance {
                 }
                 Ok::<_, Error>(())
             })
-            .await?;
+            .await
+    }
+
+    /// Deletes the stored runs of a rule, or every run.
+    pub async fn clear_runs(&self, rule_id: Option<i64>) -> Result<()> {
+        self.core().events().allow_change()?;
+        let mut runs = run::Entity::find().select_only().column(run::Column::Id);
+        if let Some(rule_id) = rule_id {
+            runs = runs.filter(run::Column::RuleId.eq(rule_id));
+        }
+        let ids: Vec<i64> = runs.into_tuple().all(self.core().db().conn()).await?;
+        self.delete_runs(ids).await?;
         self.core().events().publish(RUN_RESOURCE, EventAction::Sync, None, &Value::Null);
         Ok(())
     }
