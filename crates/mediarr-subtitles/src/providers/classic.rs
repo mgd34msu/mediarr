@@ -26,7 +26,6 @@ impl Provider for Shooter {
             .languages(&["en", "zh"])
             .kinds(BOTH)
             .hashes(&["shooter"])
-            .hash_verifiable()
             .read_posts(&["^/api/subapi\\.php$"])
     }
 

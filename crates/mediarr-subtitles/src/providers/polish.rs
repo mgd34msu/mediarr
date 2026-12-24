@@ -128,7 +128,6 @@ impl Provider for NapiProjekt {
             .languages(&["pl"])
             .kinds(BOTH)
             .hashes(&["napiprojekt"])
-            .hash_verifiable()
             .fields(vec![
                 F::switch("only_authors", "Skip subtitles without authors or possibly AI generated", false),
                 F::switch("only_real_names", "Download subtitles only from authors that have a real name", false)
@@ -299,7 +298,6 @@ impl Provider for Napisy24 {
             .languages(&["pl"])
             .kinds(BOTH)
             .hashes(&["opensubtitles"])
-            .hash_verifiable()
             .fields(vec![F::text("username", "Username"), F::password("password", "Password")])
             .read_posts(&["^/run/CheckSubAgent\\.php$"])
     }

@@ -115,7 +115,6 @@ impl Provider for AvistazNetwork {
                 F::text("user_agent", "User-Agent, e.g., Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:95.0) Gecko/20100101 Firefox/95.0"),
             ])
             .required(&["cookies"])
-            .hash_verifiable()
     }
 
     async fn search(&self, cx: &Cx, video: &Video, languages: &[SubLang]) -> PResult<Vec<Found>> {
@@ -209,7 +208,6 @@ impl Provider for AvistazNetwork {
                 .matched(&["hash"])
                 .data(json!({ "url": link, "filename": filename, "episode": video.episode, "seasonEpisodes": video.season_episodes, "rank": [likes - dislikes, downloads] }));
             f.own_matches = true;
-            f.hash_verifiable = true;
             found.push((if ext == "SRT" { 1 } else { 0 }, -(likes - dislikes), -downloads, f));
         }
         found.sort_by_key(|(a, b, c, _)| (*a, *b, *c));
