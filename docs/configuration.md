@@ -637,6 +637,9 @@ for their [local copies](#local-copies).
   fail on a network that only lets the proxy out:
   - mail: the connection to your mail server;
   - the clock check, which asks the time server over UDP;
+  - a repository for an in-place update reached with an `ssh://`, `git@host:path` or `git://`
+    address: `git` reaches those directly. Give its `https://` address to have it go through the
+    proxy;
   - your custom scripts. They read `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` from Mediarr's own
     environment, so set those for the service if they should use a proxy;
   - the reading of your existing installs during an [import](migration.md).
