@@ -184,10 +184,6 @@ struct Rule {
     convert: fn(&Value) -> Option<Value>,
 }
 
-fn same(v: &Value) -> Option<Value> {
-    (!v.is_null()).then(|| v.clone())
-}
-
 fn as_bool(value: &Value) -> Option<Value> {
     match value {
         Value::Bool(b) => Some(json!(b)),
@@ -203,6 +199,30 @@ fn as_bool(value: &Value) -> Option<Value> {
 
 fn as_number(value: &Value) -> Option<Value> {
     v::as_i64(value).map(|n| json!(n.max(0)))
+}
+
+/// A number that may be below zero, also when written as text.
+fn as_signed(value: &Value) -> Option<Value> {
+    v::as_i64(value).map(|n| json!(n))
+}
+
+/// One of `names`, in the spelling Mediarr has it: the databases write them in lower case. What
+/// is none of them is left as it is, for the section to refuse.
+fn one_of(value: &Value, names: &[&str]) -> Option<Value> {
+    let text = value.as_str()?;
+    Some(json!(names.iter().find(|n| n.eq_ignore_ascii_case(text)).copied().unwrap_or(text)))
+}
+
+fn title_required(value: &Value) -> Option<Value> {
+    one_of(value, &["always", "bulkSeasonReleases", "never"])
+}
+
+fn fingerprinting(value: &Value) -> Option<Value> {
+    one_of(value, &["never", "newFiles", "allFiles"])
+}
+
+fn audio_tags(value: &Value) -> Option<Value> {
+    one_of(value, &["no", "newFiles", "allFiles", "sync"])
 }
 
 fn as_text(value: &Value) -> Option<Value> {
@@ -349,7 +369,7 @@ const RULES: &[Rule] = &[
     Rule { from: &["retention"], section: DECISIONS, to: "retention", convert: as_number },
     Rule { from: &["maximumSize"], section: DECISIONS, to: "maximumSize", convert: as_number },
     Rule { from: &["preferIndexerFlags"], section: DECISIONS, to: "preferIndexerFlags", convert: as_bool },
-    Rule { from: &["availabilityDelay"], section: DECISIONS, to: "availabilityDelay", convert: same },
+    Rule { from: &["availabilityDelay"], section: DECISIONS, to: "availabilityDelay", convert: as_signed },
     Rule { from: &["allowHardcodedSubs"], section: DECISIONS, to: "allowHardcodedSubs", convert: as_bool },
     Rule {
         from: &["whitelistedHardcodedSubs"],
@@ -357,9 +377,19 @@ const RULES: &[Rule] = &[
         to: "whitelistedHardcodedSubs",
         convert: as_text,
     },
-    Rule { from: &["episodeTitleRequired"], section: "series", to: "episodeTitleRequired", convert: as_text },
-    Rule { from: &["allowFingerprinting"], section: "music", to: "allowFingerprinting", convert: as_text },
-    Rule { from: &["writeAudioTags"], section: "music", to: "writeAudioTags", convert: as_text },
+    Rule {
+        from: &["episodeTitleRequired"],
+        section: "series",
+        to: "episodeTitleRequired",
+        convert: title_required,
+    },
+    Rule {
+        from: &["allowFingerprinting"],
+        section: "music",
+        to: "allowFingerprinting",
+        convert: fingerprinting,
+    },
+    Rule { from: &["writeAudioTags"], section: "music", to: "writeAudioTags", convert: audio_tags },
     Rule { from: &["scrubAudioTags"], section: "music", to: "scrubAudioTags", convert: as_bool },
 ];
 
@@ -376,6 +406,54 @@ const ELSEWHERE: &[(&str, &str)] = &[
     ("removeFailedDownloads", "set on each download client in Mediarr"),
     ("userRejectedExtensions", "Mediarr does not use this setting"),
 ];
+
+/// Saves the changes to a settings section: all together, and one by one when that is
+/// refused, so that a value Mediarr does not take is reported alone and the rest is kept. What
+/// is refused is tried again once the others are in, as some settings need another beside them.
+async fn store(
+    ctx: &mut Ctx,
+    src: &SourceData,
+    section: &str,
+    mut doc: Map<String, Value>,
+    mut changes: Vec<(&'static str, Value)>,
+) -> Result<()> {
+    if changes.is_empty() {
+        return Ok(());
+    }
+    let mut all = doc.clone();
+    all.extend(changes.iter().map(|(key, value)| ((*key).to_string(), value.clone())));
+    match ctx.core.settings().set_named(section, Value::Object(all)).await {
+        Ok(_) => return Ok(()),
+        Err(Error::Invalid(_)) => {}
+        Err(e) => return Err(e),
+    }
+    loop {
+        let count = changes.len();
+        let mut refused = Vec::new();
+        for (key, value) in changes {
+            let mut one = doc.clone();
+            one.insert(key.to_string(), value.clone());
+            match ctx.core.settings().set_named(section, Value::Object(one.clone())).await {
+                Ok(_) => doc = one,
+                Err(Error::Invalid(why)) => refused.push((key, value, why)),
+                Err(e) => return Err(e),
+            }
+        }
+        if refused.is_empty() || refused.len() == count {
+            for (key, value, why) in refused {
+                ctx.tally.unmapped(
+                    &src.key,
+                    format!("settings: {section}"),
+                    key,
+                    v::shown(key, &value),
+                    format!("Mediarr does not take this value: {why}"),
+                );
+            }
+            return Ok(());
+        }
+        changes = refused.into_iter().map(|(key, value, _)| (key, value)).collect();
+    }
+}
 
 /// Takes a recycle bin out of what is to be stored when Mediarr cannot use it as one, and
 /// says when the folder named is not on this machine.
@@ -467,14 +545,13 @@ pub async fn configuration(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         };
         let mut doc: Map<String, Value> = stored.as_object().cloned().unwrap_or_default();
         let first = ctx.marks.insert(sort.clone());
-        let mut changed = false;
+        let mut changes = Vec::new();
         for (_, key, value) in wanted.iter().filter(|(s, _, _)| *s == section) {
             if doc.get(*key) == Some(value) {
                 continue;
             }
             if first {
-                doc.insert((*key).to_string(), value.clone());
-                changed = true;
+                changes.push((*key, value.clone()));
             } else {
                 ctx.tally.unmapped(
                     &src.key,
@@ -486,8 +563,9 @@ pub async fn configuration(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             }
         }
         if ctx.dry_run {
+            doc.extend(changes.into_iter().map(|(key, value)| (key.to_string(), value)));
             ctx.plan(sort, vec![Value::Object(doc)]);
-        } else if changed && let Err(e) = ctx.core.settings().set_named(section, Value::Object(doc)).await {
+        } else if let Err(e) = store(ctx, src, section, doc, changes).await {
             failed = true;
             ctx.tally.failed(&src.key, "mediaManagement", format!("settings: {section}"), e.to_string());
         }
