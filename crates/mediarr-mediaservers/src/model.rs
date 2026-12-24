@@ -112,7 +112,8 @@ pub struct MediaServerInput {
     /// Read what was watched, and how often.
     #[serde(default = "yes")]
     pub sync_watch_status: bool,
-    /// Ask the server to look at the folder of what was just imported.
+    /// Ask the server to look at the folder of what was just imported; where it has no library
+    /// with that path, at its libraries as a whole.
     #[serde(default = "yes")]
     pub scan_on_import: bool,
 }

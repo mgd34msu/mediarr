@@ -1237,11 +1237,24 @@ impl MediaServers {
             .await
     }
 
-    /// Asks every server that has one of the folders in a library it syncs to look at it:
-    /// what other parts of the application call after they put files into the library.
-    /// Servers set not to scan after imports, and every server in safe mode, are passed over
-    /// and named in the result with why.
+    /// Asks every server that scans after imports to look at these folders: what other parts
+    /// of the application call after they put files into the library. A server that has a
+    /// folder in a library it syncs is asked for that folder. One that has none of them,
+    /// which is how it is where the server sees the files under another path (another
+    /// machine, a container), is asked to look through its libraries. Servers set not to scan
+    /// after imports, and every server in safe mode, are passed over and named in the result
+    /// with why.
     pub async fn scan_paths(&self, paths: &[String]) -> MediaServerScanResult {
+        self.scan_paths_for(paths, None).await
+    }
+
+    /// [`Self::scan_paths`] for folders known to hold `kind`, so that a server that does not
+    /// have them by path is only asked to look through its libraries of that kind.
+    pub async fn scan_paths_for(
+        &self,
+        paths: &[String],
+        kind: Option<MediaServerLibraryKind>,
+    ) -> MediaServerScanResult {
         let mut result = MediaServerScanResult::default();
         let rows = match self.rows().await {
             Ok(rows) => rows,
@@ -1279,7 +1292,7 @@ impl MediaServers {
                     continue;
                 }
             };
-            let mut asked = false;
+            let (mut asked, mut found) = (false, false);
             for library in &libraries {
                 let locations: Vec<String> =
                     serde_json::from_value(library.locations.clone()).unwrap_or_default();
@@ -1287,7 +1300,34 @@ impl MediaServers {
                     if !locations.iter().any(|location| inside(path, location)) {
                         continue;
                     }
+                    found = true;
                     match api.scan(&library.key, Some(path)).await {
+                        Ok(()) => asked = true,
+                        Err(error) => {
+                            result.skipped.push(format!("{} ({}): {error}", row.name, library.name))
+                        }
+                    }
+                }
+            }
+            if !found && !paths.is_empty() {
+                let mut whole: Vec<&library::Model> = libraries
+                    .iter()
+                    .filter(|l| {
+                        let holds = MediaServerLibraryKind::parse(&l.kind);
+                        holds != MediaServerLibraryKind::Other && kind.is_none_or(|kind| kind == holds)
+                    })
+                    .collect();
+                // Jellyfin and Emby look through everything at once.
+                if row.kind != MediaServerKind::Plex.as_str() {
+                    whole.truncate(1);
+                }
+                if whole.is_empty() {
+                    result.skipped.push(format!("{}: none of its libraries has these folders", row.name));
+                } else {
+                    tracing::info!(server = %row.name, "no library has the imported folders under this path; asking for whole libraries");
+                }
+                for library in whole {
+                    match api.scan(&library.key, None).await {
                         Ok(()) => asked = true,
                         Err(error) => {
                             result.skipped.push(format!("{} ({}): {error}", row.name, library.name))
@@ -1297,8 +1337,6 @@ impl MediaServers {
             }
             if asked {
                 result.scanned.push(row.name.clone());
-            } else if !paths.is_empty() {
-                result.skipped.push(format!("{}: none of its libraries has these folders", row.name));
             }
         }
         result
