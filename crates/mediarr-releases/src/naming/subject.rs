@@ -150,6 +150,9 @@ pub struct NamingFile {
     pub edition: Option<String>,
     pub media_info: Option<NamingMediaInfo>,
     pub custom_formats: Vec<NamingCustomFormat>,
+    /// The preferred terms of the release profiles found in the name of its release, for the
+    /// profiles that ask for them in names.
+    pub preferred_words: Vec<String>,
 }
 
 /// Everything a file name is built from.

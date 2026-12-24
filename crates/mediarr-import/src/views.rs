@@ -641,6 +641,10 @@ impl Pipeline {
         }
         let mut searched = 0;
         let mut grabbed = 0;
+        // Those that could not be searched for, and why the first of them could not. When no
+        // indexer answers it is all of them, for one reason.
+        let mut failed = 0;
+        let mut why = None;
         for (name, request) in &requests {
             if let Some(command) = command {
                 if command.is_cancelled() {
@@ -653,12 +657,18 @@ impl Pipeline {
             match search.automatic(request, source).await {
                 Ok(result) => grabbed += result.grabbed.len(),
                 Err(error) => {
-                    tracing::warn!(title = %name, %error, "a wanted title could not be searched for")
+                    tracing::debug!(title = %name, %error, "a wanted title could not be searched for");
+                    failed += 1;
+                    why.get_or_insert_with(|| format!("{name}: {error}"));
                 }
             }
             searched += 1;
         }
-        Ok(format!("Searched for {searched}, grabbed {grabbed}"))
+        let done = format!("Searched for {}, grabbed {grabbed}", searched - failed);
+        let Some(why) = why else { return Ok(done) };
+        let message = format!("{done}. Not searched for: {failed}, first {why}");
+        tracing::warn!("{message}");
+        if failed == searched { Err(Error::conflict(message)) } else { Ok(message) }
     }
 
     /// What comes out between two days.

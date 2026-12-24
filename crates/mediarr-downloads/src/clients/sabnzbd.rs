@@ -481,9 +481,23 @@ impl DownloadClient for Sabnzbd {
     }
 
     async fn items(&self) -> Result<Vec<ClientItem>> {
+        self.items_and(&[]).await
+    }
+
+    /// SABnzbd files what is sent with a category it does not have under its default one.
+    async fn items_and(&self, sent: &[String]) -> Result<Vec<ClientItem>> {
         let mut all = self.queue().await?;
         all.extend(self.history().await?);
-        Ok(all.into_iter().filter(|item| self.takes(item.category.as_deref().unwrap_or(""))).collect())
+        let missing: Vec<&String> =
+            sent.iter().filter(|id| !all.iter().any(|item| item.download_id == **id)).collect();
+        if !missing.is_empty() {
+            let elsewhere = self.history_of(Some("*")).await?;
+            all.extend(elsewhere.into_iter().filter(|item| missing.contains(&&item.download_id)));
+        }
+        let ours = |item: &ClientItem| {
+            self.takes(item.category.as_deref().unwrap_or("")) || sent.contains(&item.download_id)
+        };
+        Ok(all.into_iter().filter(ours).collect())
     }
 
     async fn remove(&self, item: &ClientItem, delete_data: bool) -> Result<()> {

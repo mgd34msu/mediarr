@@ -527,7 +527,9 @@ impl mediarr_downloads::service::PendingQueue for PendingQueue {
         let names = mediarr_downloads::blocklist::title_names(self.core.db(), &ids).await?;
         let now = mediarr_db::now();
         let waits = self.waits(&shown).await;
-        Ok(shown.iter().map(|pending| Self::item(pending, &names, &waits, now)).collect())
+        // What waits for a title that was deleted is never sent, and goes with the housekeeping.
+        let of_a_title = shown.iter().filter(|p| names.contains_key(&p.title_id));
+        Ok(of_a_title.map(|pending| Self::item(pending, &names, &waits, now)).collect())
     }
 
     async fn remove(&self, queue_id: i64, blocklist: bool) -> mediarr_downloads::Result<bool> {

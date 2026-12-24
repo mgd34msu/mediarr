@@ -659,7 +659,7 @@ fn search(core: &Core) -> Result<Arc<ReleaseSearch>, ApiError> {
 #[utoipa::path(post, path = "/release/search", operation_id = "searchReleases", tag = "Releases",
     request_body = SearchRequest,
     responses((status = 200, description = "The releases found, best first", body = [SearchedRelease]),
-        answers::Invalid, answers::NotFound, answers::BodyTooLarge, answers::BodyNotJson, answers::BodyOfWrongShape,
+        answers::Invalid, answers::NotFound, answers::Conflict, answers::BodyTooLarge, answers::BodyNotJson, answers::BodyOfWrongShape,
         answers::OtherSite,
         answers::Internal))]
 pub async fn search_releases(
@@ -709,7 +709,7 @@ pub async fn grab_found_release(
 #[utoipa::path(post, path = "/release/search/automatic", operation_id = "searchAndGrab", tag = "Releases",
     request_body = SearchRequest,
     responses((status = 200, description = "What the search did", body = AutomaticSearchResult),
-        answers::Invalid, answers::NotFound, answers::BodyTooLarge, answers::BodyNotJson, answers::BodyOfWrongShape,
+        answers::Invalid, answers::NotFound, answers::Conflict, answers::BodyTooLarge, answers::BodyNotJson, answers::BodyOfWrongShape,
         answers::OtherSite,
         answers::Internal))]
 pub async fn search_and_grab(

@@ -28,9 +28,12 @@ pub enum Error {
     /// The client cannot do what was asked, for example add a magnet link.
     #[error("{0}")]
     Unsupported(String),
-    /// The release could not be fetched from where the indexer said it is, or is no more.
+    /// The release could not be fetched from where the indexer said it is; it may be later.
     #[error("the release could not be fetched: {0}")]
     ReleaseUnavailable(String),
+    /// The indexer has the release no more: asking again does not help.
+    #[error("the release could not be fetched: {0}")]
+    ReleaseGone(String),
     /// The release was refused before it reached a client, for example because it is blocklisted.
     #[error("{0}")]
     ReleaseRejected(String),

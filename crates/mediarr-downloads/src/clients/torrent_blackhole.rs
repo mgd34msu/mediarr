@@ -173,6 +173,10 @@ impl DownloadClient for TorrentBlackhole {
         folder::delete_data(&self.context, item, &shared).await
     }
 
+    fn is_ours_alone(&self) -> bool {
+        true
+    }
+
     async fn status(&self) -> Result<ClientStatus> {
         Ok(ClientStatus {
             is_localhost: true,

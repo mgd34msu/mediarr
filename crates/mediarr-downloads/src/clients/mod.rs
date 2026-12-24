@@ -102,6 +102,12 @@ pub trait DownloadClient: Send + Sync + 'static {
     /// for a client without categories.
     async fn items(&self) -> Result<Vec<ClientItem>>;
 
+    /// [`Self::items`], and those of `sent` that are not filed where they were sent. `sent` are
+    /// the ids of the downloads Mediarr waits for.
+    async fn items_and(&self, _sent: &[String]) -> Result<Vec<ClientItem>> {
+        self.items().await
+    }
+
     /// The download as it is to be imported. Some clients only say where a finished download
     /// is when asked about it alone.
     async fn import_item(&self, item: &ClientItem, _previous: Option<&ClientItem>) -> Result<ClientItem> {
@@ -132,6 +138,12 @@ pub trait DownloadClient: Send + Sync + 'static {
     /// The categories the client has, for clients that have them and can list them.
     async fn categories(&self) -> Result<Option<Vec<String>>> {
         Ok(None)
+    }
+
+    /// Whether everything the client lists is there for Mediarr, as in a folder it watches. Such
+    /// downloads need no category to be looked at.
+    fn is_ours_alone(&self) -> bool {
+        false
     }
 
     /// The categories Mediarr's downloads are filed under in this client, by scope.

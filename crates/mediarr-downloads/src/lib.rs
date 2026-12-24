@@ -18,6 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use mediarr_core::Extension;
+use mediarr_core::commands::Priority;
 use mediarr_core::scheduler::TaskDefinition;
 use mediarr_db::sea_orm_migration::MigrationTrait;
 
@@ -95,7 +96,9 @@ impl Extension for DownloadsExtension {
         core.scheduler().register(
             TaskDefinition::every(tasks::REFRESH, Duration::from_secs(60))
                 .min(Duration::from_secs(60))
-                .max(Duration::from_secs(2 * 3600)),
+                .max(Duration::from_secs(2 * 3600))
+                // Finished downloads wait for it, so it goes before searches that were queued earlier.
+                .priority(Priority::High),
         )?;
         for check in health::all(&downloads) {
             core.health().register(check);

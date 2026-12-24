@@ -6,14 +6,16 @@
 //! was taken over from another application.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::PoisonError;
 
 use chrono::{DateTime, Duration, Utc};
-use mediarr_core::entity::{history, item};
+use mediarr_core::entity::{history, item, title, title_version};
 use mediarr_core::history::{HistoryEventType, HistoryRecord};
 use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::sea_query::Expr;
 use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 
+use crate::clients::folder::bare_name;
 use crate::entity::grab;
 use crate::error::{Error, Result};
 use crate::model::{ClientItem, Protocol, Release, ReleaseSource};
@@ -36,13 +38,18 @@ const MUSIC: &str = "artist";
 /// only, and some clients count from one: there a later download can come with the id of an
 /// earlier one.
 fn names_one_download(stored: &Stored, download_id: &str) -> bool {
-    !matches!(stored.row.implementation.as_str(), "torrentBlackhole" | "usenetBlackhole" | "pneumatic")
+    !is_watch_folder(stored)
+        && stored.row.implementation != "pneumatic"
         && !download_id.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// Whether an id is the info hash of a torrent.
 fn is_hash(download_id: &str) -> bool {
     download_id.len() == 40 && download_id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn is_watch_folder(stored: &Stored) -> bool {
+    matches!(stored.row.implementation.as_str(), "torrentBlackhole" | "usenetBlackhole")
 }
 
 /// The ids as they may have been stored: clients do not agree on the case of a torrent's hash.
@@ -114,17 +121,140 @@ impl Downloads {
                 .exec(self.inner.db.conn())
                 .await?;
         }
-        let unknown: Vec<&ClientItem> = items
+        let mut unknown: Vec<&ClientItem> = items
             .iter()
             .filter(|item| {
                 let key = item.download_id.to_ascii_lowercase();
-                !found.contains_key(&key)
-                    && !elsewhere.contains(&key)
-                    && names_one_download(stored, &item.download_id)
+                !found.contains_key(&key) && !elsewhere.contains(&key)
             })
             .collect();
+        if is_watch_folder(stored) {
+            self.grabs_by_bare_name(stored, items, &unknown, since, &mut found).await?;
+        }
+        unknown.retain(|item| names_one_download(stored, &item.download_id));
         self.grabs_from_history(stored, &unknown, &mut found).await?;
+        self.release_from_the_deleted(stored, &mut found).await?;
         Ok(found)
+    }
+
+    /// The open grabs of the downloads in a watch folder that arrived under another name than
+    /// they were grabbed with, by the ending of a media file: a magnet link gives the name of the
+    /// release and the film comes as `<name>.mkv`, or the one file of a torrent is put into a
+    /// folder.
+    async fn grabs_by_bare_name(
+        &self,
+        stored: &Stored,
+        items: &[ClientItem],
+        unknown: &[&ClientItem],
+        since: DateTime<Utc>,
+        found: &mut HashMap<String, Vec<grab::Model>>,
+    ) -> Result<()> {
+        if unknown.is_empty() {
+            return Ok(());
+        }
+        let open = grab::Entity::find()
+            .filter(grab::Column::ClientId.eq(stored.row.id))
+            .filter(grab::Column::FinishedAt.is_null())
+            .filter(grab::Column::GrabbedAt.gt(since))
+            .all(self.inner.db.conn())
+            .await?;
+        for mut row in open {
+            let Some(id) = row.download_id.clone() else { continue };
+            if items.iter().any(|item| item.download_id.eq_ignore_ascii_case(&id)) {
+                continue;
+            }
+            let mut named = unknown
+                .iter()
+                .filter(|item| bare_name(&item.download_id).eq_ignore_ascii_case(bare_name(&id)));
+            let (Some(item), None) = (named.next(), named.next()) else { continue };
+            grab::Entity::update_many()
+                .col_expr(grab::Column::DownloadId, Expr::value(item.download_id.clone()))
+                .filter(grab::Column::Id.eq(row.id))
+                .exec(self.inner.db.conn())
+                .await?;
+            row.download_id = Some(item.download_id.clone());
+            found.entry(item.download_id.to_ascii_lowercase()).or_default().push(row);
+        }
+        Ok(())
+    }
+
+    /// Takes the title out of the open grabs whose title was deleted from the library, and the
+    /// version where only that was. A finished download is then found by its name again when the
+    /// title is added anew, which gets another number.
+    async fn release_from_the_deleted(
+        &self,
+        stored: &Stored,
+        found: &mut HashMap<String, Vec<grab::Model>>,
+    ) -> Result<()> {
+        // What is being worked on is left until that is over.
+        let busy: HashSet<String> = {
+            let busy = self.inner.busy.lock().unwrap_or_else(PoisonError::into_inner);
+            busy.iter().filter(|(client, _)| *client == stored.row.id).map(|(_, id)| id.clone()).collect()
+        };
+        let is_open = |id: &str, row: &grab::Model| row.finished_at.is_none() && !busy.contains(id);
+        let named: HashSet<i64> = found
+            .iter()
+            .flat_map(|(id, rows)| rows.iter().filter(|row| is_open(id, row)))
+            .filter_map(|row| row.title_id)
+            .collect();
+        let titles = self.still_there(named.into_iter().collect()).await?;
+        let versions = self.versions_of_titles(titles.iter().copied().collect()).await?;
+        for (id, rows) in found.iter_mut() {
+            for row in rows.iter_mut().filter(|row| is_open(id, row)) {
+                let Some(title_id) = row.title_id else { continue };
+                let there = titles.contains(&title_id);
+                if there && row.version_id.is_none_or(|version| versions.contains(&version)) {
+                    continue;
+                }
+                tracing::info!(download = %row.source_title, title_id, "what a download was grabbed for is no longer in the library");
+                row.version_id = None;
+                if !there {
+                    row.title_id = None;
+                    row.item_ids = serde_json::json!([]);
+                }
+                grab::ActiveModel {
+                    id: Set(row.id),
+                    title_id: Set(row.title_id),
+                    version_id: Set(None),
+                    item_ids: Set(row.item_ids.clone()),
+                    ..Default::default()
+                }
+                .update(self.inner.db.conn())
+                .await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Those of the titles that are in the library.
+    async fn still_there(&self, ids: Vec<i64>) -> Result<HashSet<i64>> {
+        let mut there = HashSet::new();
+        for chunk in ids.chunks(BATCH) {
+            let found = title::Entity::find()
+                .select_only()
+                .column(title::Column::Id)
+                .filter(title::Column::Id.is_in(chunk.iter().copied()))
+                .into_tuple::<i64>()
+                .all(self.inner.db.conn())
+                .await?;
+            there.extend(found);
+        }
+        Ok(there)
+    }
+
+    async fn versions_of_titles(&self, titles: Vec<i64>) -> Result<HashSet<i64>> {
+        let mut versions = HashSet::new();
+        for chunk in titles.chunks(BATCH) {
+            let found = title_version::Entity::find()
+                .select_only()
+                .column(title_version::Column::Id)
+                .filter(title_version::Column::TitleId.is_in(chunk.iter().copied()))
+                .into_tuple::<i64>()
+                .all(self.inner.db.conn())
+                .await?;
+            versions.extend(found);
+        }
+        Ok(versions)
     }
 
     /// Records a grab for each download the history of the library has one of, so that it is

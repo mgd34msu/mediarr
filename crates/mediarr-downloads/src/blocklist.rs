@@ -166,10 +166,16 @@ impl Blocklist {
             && let Some(hash) = release.info_hash.as_deref().filter(|h| !h.is_empty())
         {
             let found = query
+                .clone()
                 .filter(row::Column::TorrentInfoHash.eq(hash.to_uppercase()))
                 .count(self.db.conn())
                 .await?;
-            return Ok(found > 0);
+            if found > 0 {
+                return Ok(true);
+            }
+            // The other applications do not give the hash over their API, so an entry taken over
+            // from there has none. It is compared by what it does say.
+            query = query.filter(row::Column::TorrentInfoHash.is_null());
         }
         let candidates = query
             .filter(row::Column::SourceTitle.eq(release.title.clone()))

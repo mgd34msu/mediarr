@@ -166,6 +166,10 @@ fn sample_custom_formats() -> Vec<NamingCustomFormat> {
         .collect()
 }
 
+fn sample_preferred_words() -> Vec<String> {
+    vec!["iNTERNAL".to_string()]
+}
+
 fn proper(quality: crate::quality::Quality) -> Option<QualityModel> {
     Some(QualityModel::with_revision(quality, Revision { version: 2, ..Revision::default() }))
 }
@@ -208,6 +212,7 @@ fn sample_movie_subject() -> NamingSubject {
                 ..NamingMediaInfo::default()
             }),
             custom_formats: sample_custom_formats(),
+            preferred_words: sample_preferred_words(),
             ..NamingFile::default()
         },
         ..NamingSubject::default()
@@ -267,6 +272,7 @@ fn sample_episode_file(scene_name: &str, anime: bool) -> NamingFile {
         release_group: s("RlsGrp"),
         media_info: Some(sample_episode_media_info(anime)),
         custom_formats: sample_custom_formats(),
+        preferred_words: sample_preferred_words(),
         ..NamingFile::default()
     }
 }
@@ -353,6 +359,7 @@ fn sample_track_subject(multi_disc: bool) -> NamingSubject {
                 ..NamingMediaInfo::default()
             }),
             custom_formats: sample_custom_formats(),
+            preferred_words: sample_preferred_words(),
             ..NamingFile::default()
         },
         ..NamingSubject::default()

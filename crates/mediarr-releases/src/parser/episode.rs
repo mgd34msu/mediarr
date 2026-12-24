@@ -652,11 +652,8 @@ re!(
     I,
     r"^(?<title>.+?)[-_. ]+[\(\[]?(?<year>\d{4})(?!\d)[\]\)]?(?!.*[-_. ][\(\[]?\d{4}(?!\d))"
 );
-re!(
-    TITLE_COMPONENTS,
-    I,
-    r"^(?:(?<title>.+?) \((?<title>.+?)\)|(?<title>.+?) \| (?<title>.+?)|(?<title>.+?) AKA (?<title>.+?))$"
-);
+re!(TITLE_AND_BRACKETS, I, r"^(?<title>.+?) \((?<title>.+?)\)$");
+re!(TITLE_AKA, I, r"^(?<title>.+?) AKA (?<title>.+?)$");
 re!(PUNCTUATION, CS, r"[^\w\s]");
 re!(ARTICLE_WORD, I, r"^(a|an|the)\s");
 re!(DUPLICATE_SPACES, CS, r"\s{2,}");
@@ -972,6 +969,20 @@ fn parse_matches(matches: &[Caps<'_, '_>], release_title: &str) -> Outcome {
     Outcome::Parsed(Box::new(result))
 }
 
+/// The names a series title is made of when it gives several (`TitleComponentsRegex`):
+/// `One (Other)`, `One AKA Other`, or any number of them with ` | ` or ` / ` in between.
+fn title_components(title: &str) -> Option<Vec<String>> {
+    let both = |pattern: &NetRegex| {
+        let found = pattern.captures(title)?;
+        Some(found.all("title").into_iter().map(|c| c.text.to_string()).collect())
+    };
+    let listed = |separator: &str| {
+        let names: Vec<String> = title.split(separator).map(str::to_string).collect();
+        (names.len() > 1 && names.iter().all(|n| !n.trim().is_empty())).then_some(names)
+    };
+    both(&TITLE_AND_BRACKETS).or_else(|| listed(" | ")).or_else(|| both(&TITLE_AKA)).or_else(|| listed(" / "))
+}
+
 /// `GetSeriesTitleInfo`.
 fn series_title_info(title: &str, first_match: &Caps<'_, '_>) -> SeriesTitleInfo {
     let mut info = SeriesTitleInfo { title: title.to_string(), ..SeriesTitleInfo::default() };
@@ -982,8 +993,8 @@ fn series_title_info(title: &str, first_match: &Caps<'_, '_>) -> SeriesTitleInfo
         }
         None => info.title_without_year = title.to_string(),
     }
-    if let Some(components) = TITLE_COMPONENTS.captures(&info.title_without_year) {
-        info.all_titles = components.all("title").into_iter().map(|c| c.text.to_string()).collect();
+    if let Some(names) = title_components(&info.title_without_year) {
+        info.all_titles = names;
     } else {
         let titles = first_match.all("title");
         if titles.len() > 1 {

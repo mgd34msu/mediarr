@@ -24,6 +24,7 @@ use mediarr_indexers::model::IndexerFlag;
 
 use super::matching::{FormatInput, Prepared, indexer_flag_bits};
 use super::model::{CustomFormat, indexer_flags};
+use crate::decision::settled_languages;
 use crate::kind::ReleaseKind;
 use crate::language::Language;
 use crate::parser;
@@ -33,7 +34,8 @@ use crate::service::Releases;
 
 /// What is known of a file, in the library or about to be put there. The quality, languages,
 /// release group, edition, size and flags count as they are given; only what they do not cover
-/// is read from a name.
+/// is read from a name. A file without a known language counts as being in the title's original
+/// one, as a release does that names none.
 #[derive(Debug, Clone, Copy)]
 pub struct KnownFile<'a> {
     /// The name of the release it came from.
@@ -178,23 +180,20 @@ impl FileFormats {
         let original = file.original_name();
         let release = file.scene_name.map(str::trim).filter(|n| !n.is_empty()).or(original).unwrap_or(name);
         let flags = flag_bits_by_name(self.kind, file.indexer_flags);
+        // A file counts as being in the languages the release it came from counts as, or that
+        // release would look better than the file and be fetched again.
+        let languages = settled_languages(file.languages.to_vec(), original_language);
         let names = (release, original, name);
-        let known = (names, file.quality.id, file.languages, file.release_group, file.edition);
+        let known = (names, file.quality.id, &languages, file.release_group, file.edition);
         let key =
             (self.set, hash_of((known, file.size, flags, file.release_type, original_language, title_year)));
         if let Some(found) = remembered().get(&key) {
             return found.iter().filter_map(|place| self.formats.get(*place)).collect();
         }
         let parsed = parser::parse(self.kind, release);
-        let mut input = FormatInput::from_release(
-            &parsed,
-            file.size,
-            flags,
-            file.languages,
-            original_language,
-            title_year,
-        )
-        .with_filename(name);
+        let mut input =
+            FormatInput::from_release(&parsed, file.size, flags, &languages, original_language, title_year)
+                .with_filename(name);
         input.original_filename = original.map(str::to_string);
         input.quality = Some(file.quality);
         input.release_group = file.release_group.map(str::to_string);

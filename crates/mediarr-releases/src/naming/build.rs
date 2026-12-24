@@ -13,6 +13,10 @@ use crate::kind::ReleaseKind;
 
 /// The longest file or folder name (upstream's `LongPathSupport.MaxFileNameLength`).
 pub const MAX_FILE_NAME_LENGTH: usize = 255;
+/// The bytes the name of a file leaves free for the files that are named after it and have a
+/// longer ending, such as the subtitle `<name>.zh-Hant.forced.srt`: they could not be written
+/// beside it otherwise.
+pub const ROOM_FOR_LONGER_ENDINGS: usize = 24;
 /// The longest path (upstream's `LongPathSupport.MaxFilePathLength` on Linux).
 pub const MAX_PATH_LENGTH: usize = 4096;
 
@@ -385,6 +389,11 @@ fn release_group_handler(handlers: &mut Handlers<'_>, file: &NamingFile) {
     });
 }
 
+/// The preferred terms of the release profiles that the release of the file has in its name.
+fn preferred_words_handler(handlers: &mut Handlers<'_>, file: &NamingFile) {
+    handlers.text("{Preferred Words}", file.preferred_words.join(" "));
+}
+
 /// The file's name before renaming, from its relative path or its path.
 fn original_file_name(file: &NamingFile, allowed: bool) -> String {
     if !allowed {
@@ -410,7 +419,8 @@ fn unrenamed(name: String, extension: &str) -> Result<String, NamingError> {
             "the file has neither a release name nor a file name to keep".into(),
         ));
     }
-    Ok(within(name, MAX_FILE_NAME_LENGTH.saturating_sub(extension.len())) + extension)
+    let max = usize::try_from(segment_budget(MAX_PATH_LENGTH, true, extension)).unwrap_or(0);
+    Ok(within(name, max) + extension)
 }
 
 /// The titles of the episodes or tracks of a file, cut to the bytes left for them (upstream's
@@ -496,9 +506,14 @@ fn title_budget(left: i64, room: usize) -> i64 {
     if room == WHOLE { left } else { left.max(SHORTEST_TITLE as i64) }
 }
 
+/// The bytes a part of a name may have; for the last one, the name of the file, without the
+/// extension.
 fn segment_budget(max_path: usize, last: bool, extension: &str) -> i64 {
     let budget = MAX_FILE_NAME_LENGTH.min(max_path) as i64;
-    if last { budget - extension.len() as i64 } else { budget }
+    if !last {
+        return budget;
+    }
+    (budget - extension.len() as i64).min((MAX_FILE_NAME_LENGTH - ROOM_FOR_LONGER_ENDINGS) as i64)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -600,6 +615,7 @@ fn movie_file_name(
             handlers.text("{Original Title}", original_title(file, !multiple_tokens));
             handlers.text("{Original Filename}", original_file_name(file, !multiple_tokens));
             release_group_handler(&mut handlers, file);
+            preferred_words_handler(&mut handlers, file);
             if let Some(edition) = &edition {
                 handlers.value("{Edition Tags}", move |m| text::truncate(edition, m.format()));
             }
@@ -905,6 +921,7 @@ fn episode_file_name(
             handlers.text("{Original Title}", title_in(&original_title(file, fallback), None, room));
             handlers.text("{Original Filename}", title_in(&original_file_name(file, fallback), None, room));
             release_group_handler(&mut handlers, file);
+            preferred_words_handler(&mut handlers, file);
             handlers.text("{Release Hash}", opt(&file.release_hash).to_string());
             add_quality_tokens(&mut handlers, kind, file, anime);
             add_media_info_tokens(&mut handlers, kind, file);
@@ -1056,6 +1073,7 @@ fn track_file_name(
             handlers.text("{Original Title}", title_in(original, None, room));
             handlers.text("{Original Filename}", title_in(&original_file, None, room));
             release_group_handler(&mut handlers, file);
+            preferred_words_handler(&mut handlers, file);
             add_quality_tokens(&mut handlers, kind, file, false);
             add_media_info_tokens(&mut handlers, kind, file);
             add_custom_format_tokens(&mut handlers, kind, file);
