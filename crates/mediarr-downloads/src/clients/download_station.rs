@@ -1092,13 +1092,7 @@ impl DownloadClient for DownloadStation {
         })?;
         if delete_data && let Some(path) = &item.output_path {
             self.context.connection.may_change("deleting downloaded files")?;
-            let fs = &self.context.fs;
-            let target = std::path::Path::new(path);
-            match fs.metadata(target).await {
-                Ok(meta) if meta.is_dir() => fs.remove_dir_all(target).await?,
-                Ok(_) => fs.remove_file(target).await?,
-                Err(_) => tracing::debug!(%path, "the downloaded files are not there to delete"),
-            }
+            super::folder::delete_path(&self.context, std::path::Path::new(path)).await?;
         }
         self.delete_task(id).await
     }

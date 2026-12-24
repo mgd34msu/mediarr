@@ -95,12 +95,17 @@ pub async fn delete_data(context: &Context, item: &ClientItem) -> Result<()> {
         return Ok(());
     };
     context.connection.may_change("deleting downloaded files")?;
+    delete_path(context, Path::new(path)).await
+}
+
+/// Deletes a file or a folder with all in it. Of a link only the link goes, never what it
+/// leads to. Nothing is done when there is nothing.
+pub(crate) async fn delete_path(context: &Context, target: &Path) -> Result<()> {
     let fs = &context.fs;
-    let target = Path::new(path);
     match fs.symlink_metadata(target).await {
         Ok(meta) if meta.is_dir() => fs.remove_dir_all(target).await?,
         Ok(_) => fs.remove_file(target).await?,
-        Err(_) => tracing::debug!(%path, "the downloaded files are not there to delete"),
+        Err(_) => tracing::debug!(path = %target.display(), "the downloaded files are not there to delete"),
     }
     Ok(())
 }
