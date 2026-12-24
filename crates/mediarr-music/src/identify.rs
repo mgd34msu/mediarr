@@ -172,6 +172,15 @@ impl Distance {
         if max > 0.0 { self.raw_of(skip) / max } else { 0.0 }
     }
 
+    /// Whether anything in a file says that it is this track: its number, its recording or its
+    /// title. That it lasts about as long does not, since many tracks do.
+    pub fn points_at_track(&self) -> bool {
+        let least = |key| self.penalties.get(key).and_then(|v| v.iter().copied().reduce(f64::min));
+        least("track_index") == Some(0.0)
+            || least("recording_id") == Some(0.0)
+            || least("track_title").is_some_and(|penalty| penalty <= 0.5)
+    }
+
     /// What made the distance, as upstream lists it: `[album, track title]`.
     pub fn reasons(&self) -> String {
         let keys: Vec<String> = self
