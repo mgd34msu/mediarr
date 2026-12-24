@@ -163,6 +163,22 @@ async fn require_safe_mode_where_marked(fs: &Fs, database: &mediarr_db::DbConfig
     Ok(())
 }
 
+/// Says that safe mode would not open the database, when it would not: a SQLite file outside
+/// the data directory, or one that is a link. `what_to_do` ends the sentence.
+fn check_database_fits_safe_mode(fs: &Fs, database: &mediarr_db::DbConfig, what_to_do: &str) -> Result<()> {
+    if let mediarr_db::DbConfig::Sqlite { path } = database
+        && !fs.database_fits_safe_mode(path)?
+    {
+        return Err(Error::conflict(format!(
+            "the database {} is not a file of its own inside the data directory {}, and safe mode \
+             changes nothing outside that directory; {what_to_do}",
+            path.display(),
+            fs.app_data().display()
+        )));
+    }
+    Ok(())
+}
+
 /// The migrations of this build, the core's, then each module's, then each extension's, in
 /// the order they are applied.
 fn migration_set(registry: &MediaRegistry, extensions: &[Arc<dyn Extension>]) -> Result<MigrationSet> {
@@ -216,6 +232,21 @@ impl Core {
     ) -> Result<Self> {
         let registry = MediaRegistry::new(modules)?;
         let database = config.database.to_db_config();
+        if fs.safe_mode() {
+            // The filesystem gate would refuse it, too, but without saying what can be done.
+            check_database_fits_safe_mode(
+                &fs,
+                &database,
+                if fs.data_dir_marked() {
+                    "move the database into the data directory and start with its new path. (The data \
+                     directory carries the safe-mode mark, which only the lift-safe-mode command, run by \
+                     you on the stopped application, takes away.)"
+                } else {
+                    "move the database into the data directory and start with its new path, or start \
+                     without safe mode"
+                },
+            )?;
+        }
         // Before anything is read or changed: this process must be the only one working on
         // the data directory and on the database, and data that carries the safe-mode mark
         // is opened in safe mode or not at all.
@@ -448,20 +479,21 @@ impl Core {
     /// Refused, with nothing marked, when the database is a SQLite file that safe mode would
     /// not open: the application could not start again.
     pub async fn mark_safe_mode(&self) -> Result<()> {
-        if let mediarr_db::DbConfig::Sqlite { path } = self.inner.config.database.to_db_config()
-            && !self.inner.fs.database_fits_safe_mode(&path)?
-        {
-            return Err(Error::conflict(format!(
-                "the database {} is not a file of its own inside the data directory {}, and safe mode \
-                 changes nothing outside that directory; stop Mediarr, move the database into the data \
-                 directory, start Mediarr with the new path and try again",
-                path.display(),
-                self.inner.fs.app_data().display()
-            )));
-        }
+        self.check_safe_mode_can_be_marked()?;
         self.inner.fs.mark_safe_mode().await?;
         self.inner.db.mark_safe_mode().await?;
         Ok(())
+    }
+
+    /// Whether [`Core::mark_safe_mode`] would refuse because of where the database is, and why.
+    /// Changes nothing: for a dry run, and for whoever wants to know before the work begins.
+    pub fn check_safe_mode_can_be_marked(&self) -> Result<()> {
+        check_database_fits_safe_mode(
+            &self.inner.fs,
+            &self.inner.config.database.to_db_config(),
+            "stop Mediarr, move the database into the data directory, start Mediarr with the new path \
+             and try again",
+        )
     }
 
     /// Starts the command queue, the scheduler and the health checks.
