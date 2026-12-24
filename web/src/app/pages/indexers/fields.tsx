@@ -2,6 +2,7 @@ import { useId } from "react";
 import type { FieldDraftValue, SchemaField } from "@/lib/indexers";
 import { SelectField, Switch, TextField } from "@/ui/form";
 import { t } from "@/lib/i18n";
+import { maskedBox } from "../settings/inputs";
 
 /** Text of a definition's information block or help, which may carry markup; it is shown as text. */
 export function plain(text: string): string {
@@ -94,6 +95,7 @@ export function FieldInput({ field, value, error, onChange }: { field: SchemaFie
           type={secret ? "password" : field.type === "number" ? "number" : "text"}
           inputMode={field.type === "number" ? "numeric" : undefined}
           value={Array.isArray(value) ? value.join(",") : String(value)}
+          {...(secret ? maskedBox : {})}
           onChange={(event) => onChange(event.target.value)}
           autoComplete={secret ? "new-password" : "off"}
           autoCapitalize="none"

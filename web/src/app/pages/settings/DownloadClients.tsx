@@ -11,6 +11,7 @@ import { Badge, EmptyState } from "@/ui/feedback";
 import { SelectField, Switch, TextField } from "@/ui/form";
 import { LoadedSection } from "./General";
 import { t, tn } from "@/lib/i18n";
+import { maskedBox } from "./inputs";
 
 const REFRESH = ["downloadClient", "health"];
 const card = "rounded-xl border border-line bg-surface";
@@ -133,6 +134,7 @@ function Control({ field, label, value, error, onChange, categories }: { field: 
       inputMode={numeric ? "decimal" : undefined}
       value={String(value)}
       placeholder={field.placeholder ?? undefined}
+      {...(kind.type === "password" ? maskedBox : {})}
       onChange={(event) => onChange(event.target.value)}
       autoComplete={kind.type === "password" ? "new-password" : "off"}
       autoCapitalize="none"

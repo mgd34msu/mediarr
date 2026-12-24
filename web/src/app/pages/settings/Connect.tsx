@@ -11,7 +11,7 @@ import { Badge, EmptyState } from "@/ui/feedback";
 import { SelectField, Switch, TextAreaField, TextField } from "@/ui/form";
 import { NOTIFICATION_LABEL } from "@/lib/requests";
 import { t } from "@/lib/i18n";
-import { keepEnter, selectMask } from "./inputs";
+import { keepEnter, maskedBox } from "./inputs";
 
 const REFRESH = ["notification", "health"];
 const card = "rounded-xl border border-line bg-surface";
@@ -504,7 +504,7 @@ function FieldControl({
       inputMode={type === "number" ? "numeric" : undefined}
       value={String(value)}
       placeholder={field.placeholder ?? undefined}
-      onSelect={secret ? selectMask : undefined}
+      {...(secret ? maskedBox : {})}
       onChange={(event) => onChange(event.target.value)}
       autoComplete={secret ? "new-password" : "off"}
       autoCapitalize="none"

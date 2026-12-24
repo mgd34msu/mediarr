@@ -28,6 +28,7 @@ import { SelectField, Switch, TextField } from "@/ui/form";
 import { Pagination } from "@/ui/Pagination";
 import { SearchBox } from "@/ui/SearchBox";
 import { LoadedSection } from "./General";
+import { maskedBox } from "./inputs";
 import { useUnsaved } from "./unsaved";
 import { qualityProfilesQuery } from "./profiles/common";
 import { locale, t, tn } from "@/lib/i18n";
@@ -311,6 +312,7 @@ function SettingControl({ field, value, error, onChange }: { field: ListField; v
           inputMode={kind.type === "number" ? "numeric" : undefined}
           value={String(value ?? "")}
           placeholder={placeholder}
+          {...(kind.type === "password" ? maskedBox : {})}
           onChange={(event) => onChange(event.target.value)}
           autoComplete={kind.type === "password" ? "new-password" : "off"}
           autoCapitalize="none"

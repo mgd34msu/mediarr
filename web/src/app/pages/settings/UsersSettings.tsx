@@ -28,7 +28,7 @@ import { SelectField, Switch, TextField } from "@/ui/form";
 import { PermissionEditor } from "../users/Permissions";
 import { t, tn } from "@/lib/i18n";
 import { ChoiceList, type Option } from "./ChoiceList";
-import { selectMask } from "./inputs";
+import { maskedBox } from "./inputs";
 import { NumberField } from "./NumberField";
 import { useUnsaved } from "./unsaved";
 import { qualityProfilesQuery } from "./profiles/common";
@@ -876,7 +876,7 @@ function TautulliFields({ stored }: { stored: TautulliSettings }) {
       <TextField label={t("Host")} help={t("Empty turns Tautulli off.")} value={draft.hostname} onChange={(event) => set({ hostname: event.target.value.trim() })} autoComplete="off" />
       <TextField label={t("Port")} inputMode="numeric" value={String(draft.port)} onChange={(event) => set({ port: numberOrNull(event.target.value) ?? 0 })} />
       <TextField label={t("URL base")} help={t("Such as /tautulli, when it is served under a path.")} value={draft.urlBase} onChange={(event) => set({ urlBase: event.target.value.trim() })} autoComplete="off" />
-      <TextField label={t("API key")} type="password" value={draft.apiKey} onSelect={selectMask} onChange={(event) => set({ apiKey: event.target.value.trim() })} autoComplete="new-password" />
+      <TextField label={t("API key")} type="password" value={draft.apiKey} {...maskedBox} onChange={(event) => set({ apiKey: event.target.value.trim() })} autoComplete="new-password" />
       <TextField label={t("Address users open")} help={t("For links to Tautulli.")} value={draft.externalUrl} onChange={(event) => set({ externalUrl: event.target.value.trim() })} autoComplete="off" />
       <Switch label={t("Use SSL")} checked={draft.useSsl} onChange={(useSsl) => set({ useSsl })} />
       <div className="flex justify-end gap-2 sm:col-span-2">

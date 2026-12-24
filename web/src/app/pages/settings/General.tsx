@@ -14,7 +14,7 @@ import { Button } from "@/ui/Button";
 import { ConfirmDialog } from "@/ui/Dialog";
 import { SelectField, Switch, TextField } from "@/ui/form";
 import { languageOptions, t } from "@/lib/i18n";
-import { selectMask } from "./inputs";
+import { maskedBox } from "./inputs";
 import { useUnsaved } from "./unsaved";
 
 export type Document = Record<string, unknown>;
@@ -605,7 +605,7 @@ function Field({
       error={error}
       type={spec.secret ? "password" : "text"}
       value={typeof value === "string" ? value : ""}
-      onSelect={spec.secret ? selectMask : undefined}
+      {...(spec.secret ? maskedBox : {})}
       onChange={(event) => onChange(event.target.value)}
       autoComplete={spec.secret ? "new-password" : "off"}
     />
