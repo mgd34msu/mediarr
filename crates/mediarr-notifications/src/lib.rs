@@ -74,6 +74,7 @@ impl Extension for NotificationsExtension {
             version: env!("CARGO_PKG_VERSION").into(),
             application_url: format!("http://{host}:{}{}", config.port, config.url_base),
         };
+        pgp::clear_keyrings(core.fs()).await;
         let vapid = webpush::Vapid::load_or_make(core.settings()).await.map_err(mediarr_core::Error::from)?;
         let ctx = model::Ctx {
             http: core.http().clone(),
