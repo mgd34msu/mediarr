@@ -468,9 +468,13 @@ impl Users {
                         was_unmonitored = !version.monitored;
                         // A whole artist is followed from now on, also where an earlier
                         // request for some albums, or anybody else, had turned that off.
+                        // Turned on for some albums, a version gets no more than those: as
+                        // long as it was off, its choice for albums still to come had no say.
                         let none = version.data.get("monitorNewItems") == Some(&serde_json::json!("none"));
                         if summary.kind == Kind::Music && row.whole && none {
                             new_albums = Some("all");
+                        } else if named_albums && was_unmonitored {
+                            new_albums = Some("none");
                         }
                         (title_id, version.id, false)
                     }
