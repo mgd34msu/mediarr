@@ -10,10 +10,12 @@ pub mod import;
 pub mod service;
 pub mod settings;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use mediarr_core::Core;
+use mediarr_core::events::{Action, Received};
 use mediarr_core::extension::Extension;
 use mediarr_core::health::{HealthCheck, HealthIssue, Level};
 use mediarr_core::media::{DataField, DataKind, MediaModule, MediaTypeDescriptor, SettingField, SortKey};
@@ -210,7 +212,7 @@ impl Extension for MoviesExtension {
         let movies = Arc::new(service::MovieService::new(core.clone()));
         core.library().set_adder(MEDIA_TYPE, movies.clone());
         if let Some(pipeline) = core.service::<mediarr_import::Pipeline>() {
-            pipeline.register(MEDIA_TYPE, Arc::new(import::MovieImport));
+            pipeline.register(MEDIA_TYPE, Arc::new(import::MovieImport::new(core.clone())));
         }
         for command in commands::all(core, &movies) {
             core.commands().register(command)?;
@@ -224,6 +226,7 @@ impl Extension for MoviesExtension {
                 .min(Duration::from_secs(6 * 3600)),
         )?;
         follow_imports(core, movies.clone());
+        follow_deletions(core, movies.clone());
         core.health().register(Arc::new(RemovedMovieCheck(core.clone())));
         core.health().register(Arc::new(CollectionRootFolderCheck(movies.clone())));
         core.provide(movies);
@@ -237,7 +240,7 @@ fn follow_imports(core: &Core, movies: Arc<service::MovieService>) {
     tokio::spawn(async move {
         loop {
             match events.recv().await {
-                mediarr_core::events::Received::Event(event) if event.resource == "downloadImported" => {
+                Received::Event(event) if event.resource == "downloadImported" => {
                     let body = &event.body;
                     let (Some(title_id), Some(release)) = (
                         body.get("titleId").and_then(serde_json::Value::as_i64),
@@ -249,8 +252,34 @@ fn follow_imports(core: &Core, movies: Arc<service::MovieService>) {
                         tracing::debug!(title = title_id, %error, "the name of an imported release could not be learned");
                     }
                 }
-                mediarr_core::events::Received::Closed => return,
+                Received::Closed => return,
                 _ => {}
+            }
+        }
+    });
+}
+
+/// Follows the titles taken out of the library, by whatever way, for the collections that are
+/// left without a film.
+fn follow_deletions(core: &Core, movies: Arc<service::MovieService>) {
+    let mut events = core.events().subscribe();
+    tokio::spawn(async move {
+        loop {
+            match events.recv().await {
+                Received::Event(event) if event.resource == "title" && event.action == Action::Deleted => {}
+                Received::Skipped(_) => {}
+                Received::Closed => return,
+                _ => continue,
+            }
+            // Titles deleted one after another are looked after together.
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            while let Some(next) = events.try_recv() {
+                if matches!(next, Received::Closed) {
+                    return;
+                }
+            }
+            if let Err(error) = movies.collections.remove_orphaned().await {
+                tracing::warn!(%error, "collections without a film could not be removed");
             }
         }
     });
@@ -270,15 +299,7 @@ impl HealthCheck for RemovedMovieCheck {
     }
 
     async fn check(&self) -> Vec<HealthIssue> {
-        let Ok(titles) = self.0.library().all_titles(MEDIA_TYPE).await else { return Vec::new() };
-        let removed: Vec<String> = titles
-            .iter()
-            .filter(|t| t.data.get("status").and_then(serde_json::Value::as_str) == Some("deleted"))
-            .map(|t| match t.links.get("tmdb") {
-                Some(id) => format!("{} (tmdbid {id})", t.name),
-                None => t.name.clone(),
-            })
-            .collect();
+        let Ok(removed) = removed_films(&self.0).await else { return Vec::new() };
         match removed.as_slice() {
             [] => Vec::new(),
             [one] => vec![HealthIssue {
@@ -293,6 +314,28 @@ impl HealthCheck for RemovedMovieCheck {
             }],
         }
     }
+}
+
+/// The films marked as gone from TMDB, each with its id there.
+async fn removed_films(core: &Core) -> mediarr_core::Result<Vec<String>> {
+    let films = data::with_status(core, "deleted").await?;
+    if films.is_empty() {
+        return Ok(Vec::new());
+    }
+    let tmdb: HashMap<i64, String> = core
+        .library()
+        .links_of(MEDIA_TYPE, "tmdb")
+        .await?
+        .into_iter()
+        .map(|(tmdb, title)| (title, tmdb))
+        .collect();
+    Ok(films
+        .into_iter()
+        .map(|(id, name)| match tmdb.get(&id) {
+            Some(tmdb) => format!("{name} (tmdbid {tmdb})"),
+            None => name,
+        })
+        .collect())
 }
 
 /// Upstream's `MovieCollectionRootFolderCheck`: monitored collections whose root folder is
@@ -310,15 +353,25 @@ impl HealthCheck for CollectionRootFolderCheck {
     }
 
     async fn check(&self) -> Vec<HealthIssue> {
-        let Ok(collections) = self.0.collections.list().await else { return Vec::new() };
+        let Ok(collections) = self.0.collections.monitored_roots().await else { return Vec::new() };
         let mut missing = Vec::new();
-        for collection in collections.iter().filter(|c| c.monitored) {
-            let ok = match collection.root_folder_id {
-                Some(id) => self.0.core().root_folders().get(id).await.map(|r| r.accessible).unwrap_or(false),
+        // Many collections share a root folder, which is looked at once.
+        let mut reachable: HashMap<i64, bool> = HashMap::new();
+        for (title, root_folder_id) in collections {
+            let ok = match root_folder_id {
+                Some(id) => match reachable.get(&id) {
+                    Some(ok) => *ok,
+                    None => {
+                        let folder = self.0.core().root_folders().get(id).await;
+                        let ok = folder.map(|r| r.accessible).unwrap_or(false);
+                        reachable.insert(id, ok);
+                        ok
+                    }
+                },
                 None => false,
             };
             if !ok {
-                missing.push(collection.title.clone());
+                missing.push(title);
             }
         }
         if missing.is_empty() {

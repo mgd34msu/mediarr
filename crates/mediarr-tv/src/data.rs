@@ -2,18 +2,76 @@
 //! its identifiers, and how names are built from it (upstream Sonarr's `Series`, `Season`
 //! and `Episode`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use chrono::{DateTime, NaiveDate, Utc};
+use mediarr_core::Core;
+use mediarr_core::entity::title;
 use mediarr_core::media::library::{Item, NewItem, Title, TitleDetail};
-use mediarr_metadata::model::{CreditKind, Episode, ImageKind, Season, Series};
+use mediarr_db::sea_orm::sea_query::Expr;
+use mediarr_db::sea_orm::sea_query::extension::{postgres, sqlite};
+use mediarr_db::sea_orm::{ColumnTrait, DbBackend, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
+use mediarr_metadata::model::{CreditKind, Episode, Freshness, ImageKind, Outcome, Season, Series};
 use mediarr_releases::naming::{NamingEpisode, NamingTitle, SeriesType as NamingSeriesType};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use utoipa::ToSchema;
 
+/// TheTVDB among the metadata providers. Releases, TheXEM and Sonarr number series as it does.
+pub const TVDB: &str = "tvdb";
+
 /// Most cast members kept with a series.
 const CREDITS_KEPT: usize = 40;
+
+/// One field of a title's data, as the database reads it out of the JSON.
+fn field(core: &Core, key: &str) -> Expr {
+    let data = Expr::col(title::Column::Data);
+    match core.db().db_backend() {
+        DbBackend::Postgres => postgres::PgExpr::cast_json_field(data, key),
+        _ => sqlite::SqliteExpr::cast_json_field(data, key),
+    }
+}
+
+/// The ids of the series whose status is this one, in the order of their names.
+pub(crate) async fn with_status(core: &Core, status: &str) -> mediarr_core::Result<Vec<i64>> {
+    use mediarr_db::sea_orm::sea_query::ExprTrait;
+    Ok(title::Entity::find()
+        .select_only()
+        .column(title::Column::Id)
+        .filter(title::Column::MediaType.eq(crate::MEDIA_TYPE))
+        .filter(field(core, "status").eq(status))
+        .order_by_asc(title::Column::SortKey)
+        .into_tuple()
+        .all(core.db().conn())
+        .await?)
+}
+
+/// How many series have the season and episode numbers of TheTVDB (see [`numbered_by`]).
+/// Only the list of sources of each is read.
+pub(crate) async fn numbered_by_tvdb(core: &Core) -> mediarr_core::Result<usize> {
+    let rows: Vec<(i64, Option<String>)> = title::Entity::find()
+        .select_only()
+        .column(title::Column::Id)
+        .column_as(field(core, "sources"), "sources")
+        .filter(title::Column::MediaType.eq(crate::MEDIA_TYPE))
+        .into_tuple()
+        .all(core.db().conn())
+        .await?;
+    // A migrated series that was not read again yet has no sources, only its TVDB id.
+    let linked: HashSet<i64> = if rows.iter().any(|(_, sources)| sources.is_none()) {
+        core.library().links_of(crate::MEDIA_TYPE, TVDB).await?.into_values().collect()
+    } else {
+        HashSet::new()
+    };
+    Ok(rows
+        .into_iter()
+        .filter(|(id, sources)| match sources {
+            Some(sources) => serde_json::from_str::<Vec<String>>(sources)
+                .is_ok_and(|sources| sources.first().is_some_and(|first| first == TVDB)),
+            None => linked.contains(id),
+        })
+        .count())
+}
 
 /// How a series numbers its episodes (upstream's `SeriesTypes`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -204,6 +262,43 @@ pub fn title_data(series: &Series) -> Value {
     })
 }
 
+/// Where the data of a title says when it was last read from its providers.
+pub const LAST_SYNC: &str = "lastInfoSync";
+
+/// The value of [`LAST_SYNC`] for what has just been read.
+pub fn synced_now() -> Value {
+    json!(Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+}
+
+/// Whether no source failed to answer. One that was not asked, or does not know the series,
+/// has answered as far as it ever will.
+pub fn all_answered(freshness: &Freshness) -> bool {
+    !freshness
+        .sources
+        .iter()
+        .any(|r| matches!(r.outcome, Outcome::Unreachable | Outcome::RateLimited | Outcome::KeyRejected))
+}
+
+/// Keeps the identifiers the library had and an answer lacks because a source did not answer:
+/// without them media servers and requests no longer know the title until the next refresh.
+pub fn keep_identifiers(
+    links: &mut BTreeMap<String, String>,
+    old_links: &BTreeMap<String, String>,
+    data: &mut Value,
+    old_data: &Value,
+) {
+    for (scheme, id) in old_links {
+        links.entry(scheme.clone()).or_insert_with(|| id.clone());
+    }
+    for key in ["tvdbId", "tmdbId", "tvMazeId", "imdbId"] {
+        if data.get(key).is_none_or(Value::is_null)
+            && let Some(old) = old_data.get(key).filter(|v| !v.is_null())
+        {
+            data[key] = old.clone();
+        }
+    }
+}
+
 /// The identifiers a series is linked to its providers by.
 pub fn links_of(series: &Series) -> BTreeMap<String, String> {
     series
@@ -248,18 +343,46 @@ pub fn season_data(season: Option<&Season>, series: &Series) -> Value {
     })
 }
 
-/// The moment an episode aired: the provider's, else its day at the series' air time.
+/// The moment an episode aired: the provider's, else the one worked out from its day.
 fn air_moment(episode: &Episode, series: &Series) -> Option<DateTime<Utc>> {
-    if let Some(moment) = episode.air_date_utc {
-        return Some(moment);
-    }
-    let day = episode.air_date?;
-    let time = series
-        .air_time
-        .as_deref()
-        .and_then(|t| chrono::NaiveTime::parse_from_str(t.trim(), "%H:%M").ok())
-        .unwrap_or_default();
-    Some(day.and_time(time).and_utc())
+    episode.air_date_utc.or_else(|| broadcast_moment(series, episode.air_date?))
+}
+
+/// When an episode of a series shows on `day`. The series' air time is the broadcaster's own
+/// local time, so it gives a moment only when the country is known too; without both there is
+/// no moment, only a day.
+pub(crate) fn broadcast_moment(series: &Series, day: NaiveDate) -> Option<DateTime<Utc>> {
+    let time = chrono::NaiveTime::parse_from_str(series.air_time.as_deref()?.trim(), "%H:%M").ok()?;
+    let offset = utc_offset_minutes(series.original_country.as_deref()?)?;
+    Some(day.and_time(time).and_utc() - chrono::Duration::minutes(offset))
+}
+
+/// How far ahead of UTC broadcasters of a country are, in minutes, without summer time (so up
+/// to an hour late in summer). For a country with several time zones it is the one schedules
+/// are given in. Countries are named by two or three letters, as the providers do.
+fn utc_offset_minutes(country: &str) -> Option<i64> {
+    let hours = match country.trim().to_ascii_lowercase().as_str() {
+        "mx" | "mex" => -6,
+        "us" | "usa" | "ca" | "can" | "co" | "col" | "pe" | "per" => -5,
+        "cl" | "chl" => -4,
+        "ar" | "arg" | "br" | "bra" | "uy" | "ury" => -3,
+        "gb" | "gbr" | "ie" | "irl" | "pt" | "prt" | "is" | "isl" => 0,
+        "at" | "aut" | "be" | "bel" | "ch" | "che" | "cz" | "cze" | "de" | "deu" | "dk" | "dnk" | "es"
+        | "esp" | "fr" | "fra" | "hr" | "hrv" | "hu" | "hun" | "it" | "ita" | "lu" | "lux" | "nl" | "nld"
+        | "no" | "nor" | "pl" | "pol" | "rs" | "srb" | "se" | "swe" | "si" | "svn" | "sk" | "svk" => 1,
+        "bg" | "bgr" | "ee" | "est" | "eg" | "egy" | "fi" | "fin" | "gr" | "grc" | "il" | "isr" | "lt"
+        | "ltu" | "lv" | "lva" | "ro" | "rou" | "ua" | "ukr" | "za" | "zaf" => 2,
+        "ru" | "rus" | "sa" | "sau" | "tr" | "tur" => 3,
+        "ae" | "are" => 4,
+        "in" | "ind" => return Some(330),
+        "id" | "idn" | "th" | "tha" | "vn" | "vnm" => 7,
+        "cn" | "chn" | "hk" | "hkg" | "my" | "mys" | "ph" | "phl" | "sg" | "sgp" | "tw" | "twn" => 8,
+        "jp" | "jpn" | "kr" | "kor" => 9,
+        "au" | "aus" => 10,
+        "nz" | "nzl" => 12,
+        _ => return None,
+    };
+    Some(hours * 60)
 }
 
 /// The data of an episode item.
@@ -296,14 +419,14 @@ pub fn episode_foreign_id(episode: &Episode) -> Option<String> {
 /// The episodes of the provider, without two in one place (upstream drops repeats of a
 /// season and number, and for anime repeats of an absolute number, the later season first).
 pub fn distinct_episodes(series: &Series, anime: bool) -> Vec<Episode> {
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     let mut episodes: Vec<Episode> =
         series.episodes.iter().filter(|e| seen.insert((e.season, e.number))).cloned().collect();
     if anime {
         let mut with: Vec<Episode> =
             episodes.iter().filter(|e| e.absolute_number.is_some_and(|n| n > 0)).cloned().collect();
         with.sort_by_key(|a| std::cmp::Reverse(a.season));
-        let mut absolute = std::collections::HashSet::new();
+        let mut absolute = HashSet::new();
         with.retain(|e| absolute.insert(e.absolute_number));
         let without: Vec<Episode> =
             episodes.iter().filter(|e| !e.absolute_number.is_some_and(|n| n > 0)).cloned().collect();
@@ -376,9 +499,13 @@ pub fn moment(data: &Value, key: &str) -> Option<DateTime<Utc>> {
     NaiveDate::parse_from_str(raw.get(..10)?, "%Y-%m-%d").ok()?.and_hms_opt(0, 0, 0).map(|d| d.and_utc())
 }
 
-/// When an episode aired or airs.
+/// When an episode aired or airs. With only the day known it counts as aired once that day is
+/// over, so that nothing is searched for or missed before it can be out.
 pub fn air_date_utc(episode: &Item) -> Option<DateTime<Utc>> {
-    moment(&episode.data, "airDateUtc").or_else(|| moment(&episode.data, "airDate"))
+    moment(&episode.data, "airDateUtc").or_else(|| {
+        let start = moment(&episode.data, "airDate")?;
+        Some(start + chrono::Duration::days(1) - chrono::Duration::seconds(1))
+    })
 }
 
 /// An episode as the rest of this crate reads it.
@@ -534,6 +661,20 @@ pub fn naming_episodes(detail: &TitleDetail, items: &[i64]) -> Vec<NamingEpisode
             air_date: e.air_date(),
         })
         .collect()
+}
+
+/// The metadata provider whose season and episode numbers a series has: the first of those it
+/// was put together from. A migrated series that was not read again yet has Sonarr's, which
+/// are TheTVDB's.
+pub fn numbered_by(title: &Title) -> Option<String> {
+    title
+        .data
+        .get("sources")
+        .and_then(Value::as_array)
+        .and_then(|sources| sources.first())
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| tvdb_id(title).map(|_| TVDB.to_string()))
 }
 
 /// The TVDB id of a series in the library.

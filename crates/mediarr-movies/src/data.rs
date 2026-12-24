@@ -3,14 +3,58 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{NaiveDate, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
+use mediarr_core::Core;
+use mediarr_core::entity::title;
 use mediarr_core::media::library::{Title, TitleDetail};
-use mediarr_metadata::model::{CreditKind, ImageKind, Movie};
+use mediarr_db::sea_orm::sea_query::Expr;
+use mediarr_db::sea_orm::sea_query::extension::{postgres, sqlite};
+use mediarr_db::sea_orm::{ColumnTrait, DbBackend, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
+use mediarr_metadata::model::{CreditKind, Freshness, ImageKind, Movie, Outcome};
 use mediarr_releases::naming::{NamingTitle, NamingTranslation};
 use serde_json::{Value, json};
 
 /// Most cast and crew members kept with a movie.
 const CREDITS_KEPT: usize = 40;
+
+/// One field of a title's data, as the database reads it out of the JSON.
+fn field(core: &Core, key: &str) -> Expr {
+    let data = Expr::col(title::Column::Data);
+    match core.db().db_backend() {
+        DbBackend::Postgres => postgres::PgExpr::cast_json_field(data, key),
+        _ => sqlite::SqliteExpr::cast_json_field(data, key),
+    }
+}
+
+/// A text or object field of the data of every film that has it, by film. Nothing else of the
+/// films is loaded, which matters in a large library.
+pub(crate) async fn field_of_all(core: &Core, key: &str) -> mediarr_core::Result<Vec<(i64, String)>> {
+    use mediarr_db::sea_orm::sea_query::ExprTrait;
+    Ok(title::Entity::find()
+        .select_only()
+        .column(title::Column::Id)
+        .column_as(field(core, key), "value")
+        .filter(title::Column::MediaType.eq(crate::MEDIA_TYPE))
+        .filter(field(core, key).is_not_null())
+        .into_tuple()
+        .all(core.db().conn())
+        .await?)
+}
+
+/// The films whose status is this one, in the order of their names, without their data.
+pub(crate) async fn with_status(core: &Core, status: &str) -> mediarr_core::Result<Vec<(i64, String)>> {
+    use mediarr_db::sea_orm::sea_query::ExprTrait;
+    Ok(title::Entity::find()
+        .select_only()
+        .column(title::Column::Id)
+        .column(title::Column::Name)
+        .filter(title::Column::MediaType.eq(crate::MEDIA_TYPE))
+        .filter(field(core, "status").eq(status))
+        .order_by_asc(title::Column::SortKey)
+        .into_tuple()
+        .all(core.db().conn())
+        .await?)
+}
 
 fn image_kind(kind: ImageKind) -> &'static str {
     match kind {
@@ -47,9 +91,6 @@ fn rating_type(source: &str) -> &'static str {
 pub fn status_of(movie: &Movie) -> &'static str {
     let today = Utc::now().date_naive();
     let provider = movie.status.as_deref().unwrap_or("").to_ascii_lowercase();
-    if provider == "canceled" {
-        return "deleted";
-    }
     let out = [movie.digital_release, movie.physical_release].into_iter().flatten().any(|d| d <= today);
     if out
         || (provider == "released"
@@ -273,6 +314,49 @@ pub fn add_indexer_alternate(
     list.push(json!({ "title": name, "country": null, "language": null, "sourceType": "indexer" }));
     data["alternateTitles"] = Value::Array(list);
     true
+}
+
+/// Where the data of a title says when it was last read from its providers.
+pub const LAST_SYNC: &str = "lastInfoSync";
+
+/// The value of [`LAST_SYNC`] for what has just been read.
+pub fn synced_now() -> Value {
+    json!(Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+}
+
+/// When the data of a title was last read from its providers, if that is recorded.
+pub fn last_sync(data: &Value) -> Option<DateTime<Utc>> {
+    let raw = data.get(LAST_SYNC)?.as_str()?;
+    DateTime::parse_from_rfc3339(raw).ok().map(|d| d.with_timezone(&Utc))
+}
+
+/// Whether no source failed to answer. One that was not asked, or does not know the film, has
+/// answered as far as it ever will.
+pub fn all_answered(freshness: &Freshness) -> bool {
+    !freshness
+        .sources
+        .iter()
+        .any(|r| matches!(r.outcome, Outcome::Unreachable | Outcome::RateLimited | Outcome::KeyRejected))
+}
+
+/// Keeps the identifiers the library had and an answer lacks because a source did not answer:
+/// without them media servers and requests no longer know the title until the next refresh.
+pub fn keep_identifiers(
+    links: &mut BTreeMap<String, String>,
+    old_links: &BTreeMap<String, String>,
+    data: &mut Value,
+    old_data: &Value,
+) {
+    for (scheme, id) in old_links {
+        links.entry(scheme.clone()).or_insert_with(|| id.clone());
+    }
+    for key in ["tmdbId", "imdbId"] {
+        if data.get(key).is_none_or(Value::is_null)
+            && let Some(old) = old_data.get(key).filter(|v| !v.is_null())
+        {
+            data[key] = old.clone();
+        }
+    }
 }
 
 /// The identifiers a movie is linked to its providers by.

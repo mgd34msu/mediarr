@@ -2,12 +2,16 @@
 //! with their own settings so that the films of a monitored collection are added by
 //! themselves.
 
-use chrono::{DateTime, Utc};
+use std::collections::{HashMap, HashSet};
+
+use chrono::{DateTime, NaiveDate, Utc};
+use mediarr_core::commands::{CommandContext, Priority, Trigger};
+use mediarr_core::files::TitleStats;
 use mediarr_core::media::library::AddFromSource;
 use mediarr_core::{Core, Error, Result};
 use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::entity::prelude::*;
-use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
+use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 use mediarr_db::sea_orm_migration::prelude::*;
 use mediarr_db::sea_orm_migration::schema::*;
 use mediarr_metadata::Gateway;
@@ -16,7 +20,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use utoipa::ToSchema;
 
-use crate::MEDIA_TYPE;
+use crate::service::meta_error;
+use crate::{MEDIA_TYPE, data};
 
 pub const COLLECTION_RESOURCE: &str = "collection";
 const PICTURES: &str = "https://image.tmdb.org/t/p/original";
@@ -210,10 +215,38 @@ fn checked_availability(value: &str) -> Result<String> {
     }
 }
 
-fn meta_error(error: mediarr_metadata::Error) -> Error {
-    match error {
-        mediarr_metadata::Error::NotFound(what) => Error::not_found(what),
-        other => Error::Conflict(other.to_string()),
+/// The films of a collection, as last read from TMDB.
+fn parts(row: &entity::Model) -> Vec<CollectionMovie> {
+    serde_json::from_value(row.movies.clone()).unwrap_or_default()
+}
+
+/// A collection as it is shown, its films marked with what the library has of them.
+fn view_of(row: entity::Model, links: &HashMap<String, i64>, stats: &HashMap<i64, TitleStats>) -> Collection {
+    let mut movies = parts(&row);
+    for movie in &mut movies {
+        movie.title_id = links.get(&movie.tmdb_id.to_string()).copied();
+        movie.has_file = movie.title_id.is_some_and(|id| stats.get(&id).is_some_and(|s| s.file_count > 0));
+    }
+    movies.sort_by(|a, b| a.release_date.cmp(&b.release_date));
+    let missing = movies.iter().filter(|m| m.title_id.is_none()).count();
+    Collection {
+        id: row.id,
+        tmdb_id: row.tmdb_id,
+        title: row.title,
+        sort_title: row.sort_title,
+        overview: row.overview,
+        poster: image(&row.images, "poster"),
+        fanart: image(&row.images, "fanart"),
+        monitored: row.monitored,
+        root_folder_id: row.root_folder_id,
+        profile_id: row.profile_id,
+        minimum_availability: row.minimum_availability,
+        search_on_add: row.search_on_add,
+        tags: serde_json::from_value(row.tags).unwrap_or_default(),
+        movies,
+        missing,
+        added_at: row.added_at,
+        last_info_sync: row.last_info_sync,
     }
 }
 
@@ -228,48 +261,80 @@ impl Collections {
         Self { core }
     }
 
+    /// One collection, with only its own films looked up in the library.
     async fn view(&self, row: entity::Model) -> Result<Collection> {
-        let links = self.core.library().links_of(MEDIA_TYPE, "tmdb").await?;
-        let mut movies: Vec<CollectionMovie> = serde_json::from_value(row.movies.clone()).unwrap_or_default();
-        let ids: Vec<i64> =
-            movies.iter().filter_map(|m| links.get(&m.tmdb_id.to_string()).copied()).collect();
-        let stats = self.core.files().stats(&ids).await?;
-        for movie in &mut movies {
-            movie.title_id = links.get(&movie.tmdb_id.to_string()).copied();
-            movie.has_file =
-                movie.title_id.is_some_and(|id| stats.get(&id).is_some_and(|s| s.file_count > 0));
+        let mut links = HashMap::new();
+        for movie in parts(&row) {
+            let tmdb = movie.tmdb_id.to_string();
+            if let Some(title) = self.core.library().find_by_link(MEDIA_TYPE, "tmdb", &tmdb).await? {
+                links.insert(tmdb, title);
+            }
         }
-        movies.sort_by(|a, b| a.release_date.cmp(&b.release_date));
-        let missing = movies.iter().filter(|m| m.title_id.is_none()).count();
-        Ok(Collection {
-            id: row.id,
-            tmdb_id: row.tmdb_id,
-            title: row.title,
-            sort_title: row.sort_title,
-            overview: row.overview,
-            poster: image(&row.images, "poster"),
-            fanart: image(&row.images, "fanart"),
-            monitored: row.monitored,
-            root_folder_id: row.root_folder_id,
-            profile_id: row.profile_id,
-            minimum_availability: row.minimum_availability,
-            search_on_add: row.search_on_add,
-            tags: serde_json::from_value(row.tags).unwrap_or_default(),
-            movies,
-            missing,
-            added_at: row.added_at,
-            last_info_sync: row.last_info_sync,
-        })
+        let ids: Vec<i64> = links.values().copied().collect();
+        let stats = self.core.files().stats(&ids).await?;
+        Ok(view_of(row, &links, &stats))
     }
 
     pub async fn list(&self) -> Result<Vec<Collection>> {
         let rows =
             entity::Entity::find().order_by_asc(entity::Column::SortTitle).all(self.core.db().conn()).await?;
-        let mut out = Vec::with_capacity(rows.len());
-        for row in rows {
-            out.push(self.view(row).await?);
+        // What the library has is read once for all of them.
+        let links = self.core.library().links_of(MEDIA_TYPE, "tmdb").await?;
+        let ids: HashSet<i64> =
+            rows.iter().flat_map(parts).filter_map(|m| links.get(&m.tmdb_id.to_string()).copied()).collect();
+        let stats = self.core.files().stats(&ids.into_iter().collect::<Vec<_>>()).await?;
+        Ok(rows.into_iter().map(|row| view_of(row, &links, &stats)).collect())
+    }
+
+    /// The monitored collections, by their title and root folder alone.
+    pub(crate) async fn monitored_roots(&self) -> Result<Vec<(String, Option<i64>)>> {
+        Ok(entity::Entity::find()
+            .select_only()
+            .column(entity::Column::Title)
+            .column(entity::Column::RootFolderId)
+            .filter(entity::Column::Monitored.eq(true))
+            .order_by_asc(entity::Column::SortTitle)
+            .into_tuple()
+            .all(self.core.db().conn())
+            .await?)
+    }
+
+    /// The collections the films of the library say they belong to, by TMDB id, each with one
+    /// of those films.
+    async fn referred(&self) -> Result<HashMap<i64, i64>> {
+        Ok(data::field_of_all(&self.core, "collection")
+            .await?
+            .into_iter()
+            .filter_map(|(title_id, collection)| {
+                let collection: Value = serde_json::from_str(&collection).ok()?;
+                Some((collection.get("tmdbId")?.as_i64()?, title_id))
+            })
+            .collect())
+    }
+
+    /// Forgets the collections no film of the library belongs to any more, monitored or not:
+    /// a monitored one would add again the films that were just deleted (upstream removes a
+    /// collection with its last film). Says how many went.
+    pub async fn remove_orphaned(&self) -> Result<usize> {
+        // The collections are read first: one made for a film added from here on is not
+        // among them, and so is not taken for one that nothing refers to.
+        let rows = entity::Entity::find().all(self.core.db().conn()).await?;
+        if rows.is_empty() {
+            return Ok(0);
         }
-        Ok(out)
+        let referred = self.referred().await?;
+        let links = self.core.library().links_of(MEDIA_TYPE, "tmdb").await?;
+        let mut removed = 0;
+        for row in rows {
+            let has_a_film = referred.contains_key(&row.tmdb_id)
+                || parts(&row).iter().any(|m| links.contains_key(&m.tmdb_id.to_string()));
+            if !has_a_film {
+                entity::Entity::delete_by_id(row.id).exec(self.core.db().conn()).await?;
+                self.core.events().deleted(COLLECTION_RESOURCE, row.id);
+                removed += 1;
+            }
+        }
+        Ok(removed)
     }
 
     pub async fn get(&self, id: i64) -> Result<Collection> {
@@ -287,16 +352,41 @@ impl Collections {
             .await?)
     }
 
-    /// Makes sure the collection a film of the library belongs to is known, taking the film's
-    /// settings for it when it is new (upstream adds collections the same way).
+    /// Makes sure the collection a film of the library belongs to is known, and has a new one
+    /// read from TMDB right away (upstream's `MovieCollectionAddedHandler`).
     pub async fn ensure_for(&self, title_id: i64) -> Result<Option<i64>> {
+        let Some((id, new)) = self.record_for(title_id).await? else { return Ok(None) };
+        if new {
+            self.queue_refresh(id).await?;
+        }
+        Ok(Some(id))
+    }
+
+    /// Has a collection read from TMDB in the background, which also adds the films of a
+    /// monitored one.
+    pub(crate) async fn queue_refresh(&self, id: i64) -> Result<()> {
+        self.core
+            .commands()
+            .push(
+                crate::commands::REFRESH_COLLECTIONS,
+                json!({ "collectionIds": [id] }),
+                Priority::Normal,
+                Trigger::System,
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Records the collection of a film of the library, taking the film's settings for it when
+    /// it is new (upstream adds collections the same way). Says whether it was new.
+    pub(crate) async fn record_for(&self, title_id: i64) -> Result<Option<(i64, bool)>> {
         let detail = self.core.library().get_title(title_id).await?;
         let Some(collection) = detail.title.data.get("collection").filter(|c| !c.is_null()) else {
             return Ok(None);
         };
         let Some(tmdb_id) = collection.get("tmdbId").and_then(Value::as_i64) else { return Ok(None) };
         if let Some(row) = self.by_tmdb(tmdb_id).await? {
-            return Ok(Some(row.id));
+            return Ok(Some((row.id, false)));
         }
         let version = detail.title.versions.iter().min_by_key(|v| v.position);
         let title = collection.get("title").and_then(Value::as_str).unwrap_or("Collection").to_string();
@@ -328,7 +418,7 @@ impl Collections {
             Some(row.id),
             &json!({ "id": row.id }),
         );
-        Ok(Some(row.id))
+        Ok(Some((row.id, true)))
     }
 
     pub async fn update(&self, id: i64, change: CollectionChange) -> Result<Collection> {
@@ -370,7 +460,12 @@ impl Collections {
             &view,
         );
         if turned_on {
-            self.add_missing(id).await?;
+            // Which films there are is not known before the collection was read once.
+            if view.movies.is_empty() {
+                self.queue_refresh(id).await?;
+            } else {
+                self.add_missing(id).await?;
+            }
         }
         Ok(view)
     }
@@ -456,7 +551,6 @@ impl Collections {
         if let Some(fanart) = picture(&found["backdrop_path"]) {
             images.push(json!({ "kind": "fanart", "url": fanart }));
         }
-        let monitored = row.monitored;
         let mut active: entity::ActiveModel = row.into();
         if let Some(name) = found.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()) {
             active.title = Set(name.to_string());
@@ -477,9 +571,8 @@ impl Collections {
             Some(id),
             &view,
         );
-        if monitored {
-            self.add_missing(id).await?;
-        }
+        // Looks at the collection as it is now: it may have been monitored while TMDB answered.
+        self.add_missing(id).await?;
         Ok(view)
     }
 
@@ -494,7 +587,17 @@ impl Collections {
             return Ok(0);
         };
         let mut added = 0;
-        for movie in view.movies.iter().filter(|m| m.title_id.is_none()) {
+        // Only films that are in cinemas or out (upstream's `SyncCollectionMovies`): the daily
+        // run adds the others once they are, and some announced ones are never made.
+        let today = Utc::now().date_naive();
+        let out = |movie: &&CollectionMovie| {
+            movie
+                .release_date
+                .as_deref()
+                .and_then(|d| d.parse::<NaiveDate>().ok())
+                .is_some_and(|d| d <= today)
+        };
+        for movie in view.movies.iter().filter(|m| m.title_id.is_none()).filter(out) {
             if crate::service::is_excluded(&self.core, movie.tmdb_id).await {
                 continue;
             }
@@ -524,27 +627,30 @@ impl Collections {
 
     /// Refreshes every collection (upstream's `RefreshCollections`) and forgets those no film
     /// of the library belongs to any more (upstream's `CleanupOrphanedCollections`).
-    pub async fn refresh_all(&self) -> Result<String> {
-        let mut referenced = std::collections::HashSet::new();
-        for title in self.core.library().all_titles(MEDIA_TYPE).await? {
-            if let Some(tmdb) =
-                title.data.get("collection").and_then(|c| c.get("tmdbId")).and_then(Value::as_i64)
-            {
-                referenced.insert(tmdb);
-                if self.by_tmdb(tmdb).await?.is_none() {
-                    self.ensure_for(title.id).await?;
-                }
+    pub async fn refresh_all(&self, ctx: &CommandContext) -> Result<String> {
+        let removed = self.remove_orphaned().await?;
+        let known: HashSet<i64> = entity::Entity::find()
+            .select_only()
+            .column(entity::Column::TmdbId)
+            .into_tuple()
+            .all(self.core.db().conn())
+            .await?
+            .into_iter()
+            .collect();
+        for (tmdb_id, title_id) in self.referred().await? {
+            if !known.contains(&tmdb_id) {
+                // Read below with all the others.
+                self.record_for(title_id).await?;
             }
         }
         let rows = entity::Entity::find().all(self.core.db().conn()).await?;
         let mut refreshed = 0;
-        let mut removed = 0;
-        for row in rows {
-            if !referenced.contains(&row.tmdb_id) && !row.monitored {
-                entity::Entity::delete_by_id(row.id).exec(self.core.db().conn()).await?;
-                self.core.events().deleted(COLLECTION_RESOURCE, row.id);
-                removed += 1;
-                continue;
+        for (index, row) in rows.iter().enumerate() {
+            if ctx.is_cancelled() {
+                break;
+            }
+            if index > 0 && index.is_multiple_of(10) {
+                ctx.progress(format!("Refreshing collections, {index} of {} done", rows.len())).await;
             }
             match self.refresh(row.id).await {
                 Ok(_) => refreshed += 1,

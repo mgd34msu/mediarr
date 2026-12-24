@@ -1,10 +1,11 @@
 //! The series commands, by upstream Sonarr's names and bodies, so scripts and tools that
 //! queue them keep working.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
-use mediarr_core::Core;
 use mediarr_core::commands::{CommandContext, CommandHandler, Exclusivity, Trigger};
+use mediarr_core::{Core, Error};
 use mediarr_import::Pipeline;
 use mediarr_import::transfer::ImportMode;
 use mediarr_releases::decision::DecisionSource;
@@ -18,6 +19,7 @@ use crate::service::SeriesService;
 pub const REFRESH_SERIES: &str = "RefreshSeries";
 pub const RESCAN_SERIES: &str = "RescanSeries";
 pub const RENAME_SERIES: &str = "RenameSeries";
+pub const RENAME_SERIES_FOLDER: &str = "RenameSeriesFolder";
 pub const MOVE_SERIES: &str = "MoveSeries";
 pub const BULK_MOVE_SERIES: &str = "BulkMoveSeries";
 pub const SERIES_SEARCH: &str = "SeriesSearch";
@@ -56,12 +58,56 @@ fn source(ctx: &CommandContext) -> DecisionSource {
     if ctx.trigger == Trigger::Manual { DecisionSource::UserInvokedSearch } else { DecisionSource::Search }
 }
 
+/// How a command over several titles went: one that fails does not keep the others from
+/// being done.
+#[derive(Default)]
+struct Tally {
+    done: usize,
+    failed: Vec<String>,
+}
+
+impl Tally {
+    /// Notes a title that failed, by its name when the library still has it.
+    async fn failed(&mut self, core: &Core, id: i64, error: impl std::fmt::Display) {
+        let found = core.library().titles(&[id]).await.ok().and_then(|mut t| t.pop());
+        // Without a name the error has to say by itself which title it is about.
+        let said = found.map_or_else(|| error.to_string(), |title| format!("{}: {error}", title.name));
+        tracing::warn!(id, "Not done: {said}");
+        self.failed.push(said);
+    }
+
+    /// The closing message. With nothing done at all the command has failed.
+    fn report(mut self, done: String, not_done: &str) -> Outcome {
+        const NAMED: usize = 10;
+        if self.failed.is_empty() {
+            return Ok(Some(done));
+        }
+        if self.done == 0 && self.failed.len() == 1 {
+            return Err(self.failed.remove(0));
+        }
+        let mut named: Vec<String> = self.failed.iter().take(NAMED).cloned().collect();
+        if self.failed.len() > NAMED {
+            named.push(format!("and {} more", self.failed.len() - NAMED));
+        }
+        let message = format!("{done}. {not_done}: {}", named.join("; "));
+        if self.done == 0 { Err(message) } else { Ok(Some(message)) }
+    }
+}
+
+/// Shows how far a command over many titles is, every `every` of them.
+async fn progress(ctx: &CommandContext, doing: &str, done: usize, of: usize, every: usize) {
+    if done > 0 && done.is_multiple_of(every) {
+        ctx.progress(format!("{doing}, {done} of {of} done")).await;
+    }
+}
+
 /// Every command of the module.
 pub fn all(core: &Core, series: &Arc<SeriesService>) -> Vec<Arc<dyn CommandHandler>> {
     vec![
         Arc::new(RefreshSeries(series.clone())),
         Arc::new(RescanSeries(core.clone())),
         Arc::new(RenameSeries(core.clone())),
+        Arc::new(RenameSeriesFolder(core.clone())),
         Arc::new(MoveSeries(core.clone())),
         Arc::new(BulkMoveSeries(core.clone())),
         Arc::new(SeriesSearch(core.clone())),
@@ -91,12 +137,21 @@ impl CommandHandler for RefreshSeries {
         if wanted.is_empty() {
             let force = body.get("isNewSeries").and_then(Value::as_bool).unwrap_or(false)
                 || ctx.trigger == Trigger::Manual;
-            return self.0.refresh_due(force, ctx.trigger).await.map(Some).map_err(|e| e.to_string());
+            return self.0.refresh_due(force, ctx).await.map(Some).map_err(|e| e.to_string());
         }
-        for id in &wanted {
-            self.0.refresh(*id, ctx.trigger).await.map_err(|e| e.to_string())?;
+        let mut tally = Tally::default();
+        for (index, id) in wanted.iter().enumerate() {
+            if ctx.is_cancelled() {
+                break;
+            }
+            progress(ctx, "Refreshing series", index, wanted.len(), 10).await;
+            match self.0.refresh(*id, ctx.trigger).await {
+                Ok(_) => tally.done += 1,
+                Err(error) => tally.failed(self.0.core(), *id, error).await,
+            }
         }
-        Ok(Some(format!("Refreshed {} series", wanted.len())))
+        let message = format!("Refreshed {} series", tally.done);
+        tally.report(message, "Not refreshed")
     }
 }
 
@@ -112,31 +167,64 @@ impl CommandHandler for RescanSeries {
         true
     }
 
-    async fn run(&self, _ctx: &CommandContext, body: Value) -> Outcome {
+    async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
         let pipeline = pipeline(&self.0)?;
         let mut wanted = series_ids(&body);
-        let all = wanted.is_empty();
-        if all {
+        if wanted.is_empty() {
             wanted = self.0.library().title_ids(MEDIA_TYPE).await.map_err(|e| e.to_string())?;
         }
-        for id in &wanted {
+        let mut tally = Tally::default();
+        for (index, id) in wanted.iter().enumerate() {
+            if ctx.is_cancelled() {
+                break;
+            }
+            progress(ctx, "Scanning series", index, wanted.len(), 50).await;
             match pipeline.rescan_title(*id).await {
-                Ok(_) => {}
-                Err(error) if !all => return Err(error.to_string()),
-                Err(error) => tracing::warn!(id, %error, "a series could not be scanned"),
+                Ok(_) => tally.done += 1,
+                Err(error) => tally.failed(&self.0, *id, error).await,
             }
         }
-        Ok(Some(format!("Scanned {} series", wanted.len())))
+        let message = format!("Scanned {} series", tally.done);
+        tally.report(message, "Not scanned")
     }
 }
 
-/// Upstream's `RenameSeries`: the series' folders get the name the naming settings give.
+/// Upstream's `RenameSeries`: the series' files get the names the naming settings give.
 struct RenameSeries(Core);
 
 #[async_trait::async_trait]
 impl CommandHandler for RenameSeries {
     fn name(&self) -> &'static str {
         RENAME_SERIES
+    }
+
+    async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
+        let pipeline = pipeline(&self.0)?;
+        let mut count = 0;
+        let mut tally = Tally::default();
+        for id in series_ids(&body) {
+            if ctx.is_cancelled() {
+                break;
+            }
+            match pipeline.rename_files(id, &[]).await {
+                Ok(renamed) => {
+                    count += renamed;
+                    tally.done += 1;
+                }
+                Err(error) => tally.failed(&self.0, id, error).await,
+            }
+        }
+        tally.report(format!("Renamed {count} files"), "Not renamed")
+    }
+}
+
+/// The series' folders get the name the naming settings give.
+struct RenameSeriesFolder(Core);
+
+#[async_trait::async_trait]
+impl CommandHandler for RenameSeriesFolder {
+    fn name(&self) -> &'static str {
+        RENAME_SERIES_FOLDER
     }
 
     async fn run(&self, _ctx: &CommandContext, body: Value) -> Outcome {
@@ -197,7 +285,11 @@ impl CommandHandler for BulkMoveSeries {
         Exclusivity::Type
     }
 
-    async fn run(&self, _ctx: &CommandContext, body: Value) -> Outcome {
+    fn long_running(&self) -> bool {
+        true
+    }
+
+    async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
         let root = body
             .get("destinationRootFolder")
             .and_then(Value::as_str)
@@ -205,24 +297,53 @@ impl CommandHandler for BulkMoveSeries {
         let move_files = body.get("moveFiles").and_then(Value::as_bool).unwrap_or(true);
         let pipeline = pipeline(&self.0)?;
         let series = body.get("series").and_then(Value::as_array).cloned().unwrap_or_default();
-        let mut moved = 0;
-        for entry in series {
+        let mut moved = HashSet::new();
+        let mut left = Vec::new();
+        for (index, entry) in series.iter().enumerate() {
+            if ctx.is_cancelled() {
+                break;
+            }
             let Some(id) = entry.get("seriesId").and_then(Value::as_i64) else { continue };
-            let detail = self.0.library().get_title(id).await.map_err(|e| e.to_string())?;
-            for version in &detail.title.versions {
+            // A `versionId` moves that version alone.
+            let only = entry.get("versionId").and_then(Value::as_i64);
+            let detail = match self.0.library().get_title(id).await {
+                Ok(detail) => detail,
+                // Removed from the library since the move was asked for.
+                Err(Error::NotFound(_)) => continue,
+                Err(error) => return Err(error.to_string()),
+            };
+            let title = &detail.title.name;
+            ctx.progress(format!("Moving {title} ({} of {})", index + 1, series.len())).await;
+            for version in detail.title.versions.iter().filter(|v| only.is_none_or(|id| id == v.id)) {
                 let name = std::path::Path::new(&version.path)
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 let target = std::path::Path::new(root).join(name).display().to_string();
-                pipeline
-                    .move_version(id, version.id, &target, move_files)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                moved += 1;
+                match pipeline.move_version(id, version.id, &target, move_files).await {
+                    Ok(_) => {
+                        moved.insert(id);
+                    }
+                    // The trouble of this one alone, such as a folder another title uses.
+                    Err(error @ (Error::Invalid(_) | Error::Conflict(_) | Error::NotFound(_))) => {
+                        tracing::warn!(series = %title, %error, "a series could not be moved");
+                        left.push(format!("{title}: {error}"));
+                    }
+                    // A disk that is full or gone would stop each of the others half way too.
+                    Err(error) => {
+                        return Err(format!(
+                            "{title} could not be moved, and nothing after it was tried: {error}. Moved before it: {}",
+                            moved.len()
+                        ));
+                    }
+                }
             }
         }
-        Ok(Some(format!("Moved {moved} series")))
+        if left.is_empty() {
+            Ok(Some(format!("Moved {} series", moved.len())))
+        } else {
+            Err(format!("Moved {} series. Not moved: {}", moved.len(), left.join("; ")))
+        }
     }
 }
 
@@ -245,17 +366,26 @@ impl CommandHandler for SeriesSearch {
     async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
         let search = search(&self.0)?;
         let mut grabbed = 0;
+        let mut tally = Tally::default();
         let wanted = series_ids(&body);
-        for id in &wanted {
-            let detail = self.0.library().get_title(*id).await.map_err(|e| e.to_string())?;
+        for (index, id) in wanted.iter().enumerate() {
+            progress(ctx, "Searching for series", index, wanted.len(), 10).await;
+            let detail = match self.0.library().get_title(*id).await {
+                Ok(detail) => detail,
+                Err(error) => {
+                    tally.failed(&self.0, *id, error).await;
+                    continue;
+                }
+            };
             let now = chrono::Utc::now();
+            let mut failure = None;
             for version in &detail.title.versions {
                 // One search per monitored season with aired episodes, as upstream does.
                 for season in data::seasons(&detail).iter().filter(|s| s.monitored_in.contains(&version.id)) {
                     let aired = data::episodes(&detail).iter().any(|e| {
                         e.item.parent_id == Some(season.id) && e.monitored_in(version.id) && e.has_aired(now)
                     });
-                    if !aired {
+                    if !aired || ctx.is_cancelled() {
                         continue;
                     }
                     let request = SearchRequest {
@@ -266,13 +396,20 @@ impl CommandHandler for SeriesSearch {
                     };
                     match search.automatic(&request, source(ctx)).await {
                         Ok(result) => grabbed += result.grabbed.len(),
-                        Err(error) if wanted.len() == 1 => return Err(error.to_string()),
-                        Err(error) => tracing::warn!(id, %error, "a series could not be searched for"),
+                        Err(error) => failure = Some(error),
                     }
                 }
             }
+            if ctx.is_cancelled() {
+                break;
+            }
+            match failure {
+                None => tally.done += 1,
+                Some(error) => tally.failed(&self.0, *id, error).await,
+            }
         }
-        Ok(Some(format!("Searched for {} series, grabbed {grabbed}", wanted.len())))
+        let message = format!("Searched for {} series, grabbed {grabbed}", tally.done);
+        tally.report(message, "Not searched for")
     }
 }
 
@@ -309,6 +446,9 @@ impl CommandHandler for SeasonSearch {
         let mut grabbed = 0;
         for version in detail.title.versions.iter().filter(|v| v.monitored || ctx.trigger == Trigger::Manual)
         {
+            if ctx.is_cancelled() {
+                break;
+            }
             let request = SearchRequest {
                 title_id: id,
                 version_id: Some(version.id),
@@ -353,19 +493,53 @@ impl CommandHandler for EpisodeSearch {
             by_title.entry(*title_id).or_default().push(*id);
         }
         let mut grabbed = 0;
+        let mut searched = 0;
+        let mut tally = Tally::default();
         for (title_id, items) in by_title {
+            let detail = self.0.library().get_title(title_id).await.map_err(|e| e.to_string())?;
+            let versions = &detail.title.versions;
             // Upstream searches each episode on its own.
             for item in items {
-                let request =
-                    SearchRequest { title_id, version_id: None, item_ids: vec![item], protocol: None };
-                match search.automatic(&request, source(ctx)).await {
-                    Ok(result) => grabbed += result.grabbed.len(),
-                    Err(error) if wanted.len() == 1 => return Err(error.to_string()),
-                    Err(error) => tracing::warn!(item, %error, "an episode could not be searched for"),
+                if ctx.is_cancelled() {
+                    break;
+                }
+                progress(ctx, "Searching for episodes", searched, wanted.len(), 10).await;
+                searched += 1;
+                // Every version that monitors it; without one, the default version.
+                let monitored_in = data::episodes(&detail)
+                    .iter()
+                    .find(|e| e.item.id == item)
+                    .map(|e| e.item.monitored_in.clone())
+                    .unwrap_or_default();
+                let mut of: Vec<i64> = versions
+                    .iter()
+                    .filter(|v| v.monitored && monitored_in.contains(&v.id))
+                    .map(|v| v.id)
+                    .collect();
+                if of.is_empty() {
+                    of.extend(versions.iter().min_by_key(|v| v.position).map(|v| v.id));
+                }
+                let mut failure = None;
+                for version_id in of {
+                    let request = SearchRequest {
+                        title_id,
+                        version_id: Some(version_id),
+                        item_ids: vec![item],
+                        protocol: None,
+                    };
+                    match search.automatic(&request, source(ctx)).await {
+                        Ok(result) => grabbed += result.grabbed.len(),
+                        Err(error) => failure = Some(error),
+                    }
+                }
+                match failure {
+                    None => tally.done += 1,
+                    Some(error) => tally.failed(&self.0, title_id, error).await,
                 }
             }
         }
-        Ok(Some(format!("Searched for {} episodes, grabbed {grabbed}", wanted.len())))
+        let message = format!("Searched for {} episodes, grabbed {grabbed}", tally.done);
+        tally.report(message, "Not searched for")
     }
 }
 
@@ -440,14 +614,22 @@ impl CommandHandler for UpdateSceneMapping {
         true
     }
 
-    async fn run(&self, _ctx: &CommandContext, body: Value) -> Outcome {
+    async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
         let wanted = series_ids(&body);
         if wanted.is_empty() {
-            return crate::scene::update_all(&self.0).await.map(Some).map_err(|e| e.to_string());
+            return crate::scene::update_all(ctx, &self.0).await.map(Some).map_err(|e| e.to_string());
         }
+        let mut tally = Tally::default();
         for id in &wanted {
-            crate::scene::update_title(&self.0, *id).await.map_err(|e| e.to_string())?;
+            if ctx.is_cancelled() {
+                break;
+            }
+            match crate::scene::update_title(&self.0, *id).await {
+                Ok(_) => tally.done += 1,
+                Err(error) => tally.failed(&self.0, *id, error).await,
+            }
         }
-        Ok(Some(format!("Updated the scene mappings of {} series", wanted.len())))
+        let message = format!("Updated the scene mappings of {} series", tally.done);
+        tally.report(message, "Not updated")
     }
 }

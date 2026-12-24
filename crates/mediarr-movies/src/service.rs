@@ -2,25 +2,28 @@
 //! many at once and taking in folders already on disk (upstream's `AddMovieService`,
 //! `RefreshMovieService`, `MovieService`, `MovieEditorController` and `ImportExistingMovies`).
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
 use chrono::{Duration, Utc};
 use mediarr_core::announce::Body;
-use mediarr_core::commands::{Priority, Trigger};
+use mediarr_core::commands::{CommandContext, Priority, Trigger};
 use mediarr_core::media::library::{
     AddFromSource, NewTitle, NewVersion, Title, TitleAdder, TitleChange, TitleDetail, VersionChange,
 };
+use mediarr_core::root_folders::{RootFolder, UnmappedFolder};
 use mediarr_core::{Core, Error, Result};
-use mediarr_import::Pipeline;
+use mediarr_import::{Pipeline, Work};
 use mediarr_metadata::Gateway;
 use mediarr_metadata::fetch::Mode;
-use mediarr_metadata::model::{Hit, Movie};
+use mediarr_metadata::model::{Hit, Movie, Outcome};
 use mediarr_metadata::provider::{Query, Scope};
 use mediarr_releases::naming::build_folder_name;
 use mediarr_releases::service::Releases;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::task::JoinSet;
 use utoipa::ToSchema;
 
 use crate::collections::Collections;
@@ -36,6 +39,40 @@ pub async fn is_excluded(core: &Core, tmdb_id: i64) -> bool {
             .unwrap_or(false),
         None => false,
     }
+}
+
+/// Held while the stored data of a film is read and written back: the data is stored whole, so
+/// two who change it at once would otherwise each drop what the other added.
+static TITLE_DATA: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Films of a bulk change read from the library at a time.
+const CHANGED_AT_ONCE: usize = 100;
+
+/// Folders looked up side by side; the providers' rate limits hold them back further.
+const LOOKUPS_AT_ONCE: usize = 8;
+
+/// The films a folder's name fits, the likeliest first.
+async fn films_named(gateway: &Gateway, folder: &str) -> Vec<Hit> {
+    let parsed = mediarr_releases::parser::parse(mediarr_releases::ReleaseKind::Movie, folder);
+    let (term, year) = match &parsed.movie {
+        Some(movie) => (movie.primary_title().to_string(), movie.year),
+        None => (folder.to_string(), None),
+    };
+    // A folder named with its ids is looked up by them.
+    let by_id = parsed.movie.as_ref().and_then(|m| {
+        m.tmdb_id.map(|t| ("tmdb", t.to_string())).or_else(|| m.imdb_id.clone().map(|i| ("imdb", i)))
+    });
+    let matches = match by_id {
+        Some((scheme, id)) => gateway.lookup(MEDIA_TYPE, scheme, &id).await.map(|(h, _)| h),
+        None => gateway
+            .search(MEDIA_TYPE, &Query { term, year, scope: Scope::Title, artist: None, limit: 10 })
+            .await
+            .map(|(h, _)| h),
+    };
+    matches.unwrap_or_else(|error| {
+        tracing::debug!(%folder, %error, "no film could be looked up for a folder");
+        Vec::new()
+    })
 }
 
 /// Upstream's `MonitorTypes` when adding a film.
@@ -54,9 +91,16 @@ fn add_method(options: &Value) -> &'static str {
     }
 }
 
-fn meta_error(error: mediarr_metadata::Error) -> Error {
+/// Whether two names of versions are one, as the library compares them.
+fn same_name(a: &str, b: &str) -> bool {
+    mediarr_core::text::id_key(a) == mediarr_core::text::id_key(b)
+}
+
+pub(crate) fn meta_error(error: mediarr_metadata::Error) -> Error {
     match error {
         mediarr_metadata::Error::NotFound(what) => Error::not_found(what),
+        mediarr_metadata::Error::Invalid(what) => Error::Invalid(what),
+        mediarr_metadata::Error::Internal(what) => Error::Internal(what),
         other => Error::Conflict(other.to_string()),
     }
 }
@@ -88,13 +132,22 @@ pub struct EditorChange {
     /// Moves every version to this root folder, keeping its folder name.
     #[schema(required = false)]
     pub root_folder_id: Option<i64>,
-    /// With a new root folder: move the files along.
+    /// With a new root folder: move the files along. The command `BulkMoveMovie` does that once the
+    /// rest is saved, and each version has its new folder when its files are there.
     pub move_files: bool,
     #[schema(required = false)]
     pub tags: Option<Vec<i64>>,
     /// `add`, `remove` or `replace` (the default).
     #[schema(required = false)]
     pub apply_tags: Option<String>,
+    /// The version, by its name, that the quality profile, the monitored state, the minimum availability and the
+    /// root folder are for. Without a name they are for the default version of each movie, except
+    /// that turning monitoring off reaches every version.
+    #[schema(required = false)]
+    pub version: Option<String>,
+    /// Makes those changes to every version.
+    #[schema(required = false)]
+    pub all_versions: bool,
 }
 
 /// A folder of a root folder that no movie of the library uses, with what TMDB thinks it is.
@@ -238,9 +291,20 @@ impl MovieService {
                 movie.title
             )));
         }
+        // A name the program makes itself may be another title's; a second one of that name is
+        // told apart by its year. The folder stays reserved until the title is recorded.
+        let mut reserved = None;
         let folder = match &request.folder {
             Some(folder) if !folder.trim().is_empty() => folder.trim().to_string(),
-            _ => self.folder_name(&movie).await?,
+            _ => {
+                let wanted = self.folder_name(&movie).await?;
+                let year = movie.year.map(|year| year.to_string());
+                let free =
+                    self.core.library().free_folder(request.root_folder_id, &wanted, year.as_deref()).await?;
+                let name = free.name();
+                reserved = Some(free);
+                name
+            }
         };
         let descriptor = self.core.library().registry().require(MEDIA_TYPE)?.clone();
         let monitor = monitor_option(&request.options).to_string();
@@ -253,6 +317,7 @@ impl MovieService {
         // How the film came to the library (upstream's `AddMovieMethod`): by hand, from a
         // list, from a collection or from a folder already on disk.
         title_data["addMethod"] = json!(add_method(&request.options));
+        title_data[data::LAST_SYNC] = data::synced_now();
         let (shown_title, shown_overview) = data::shown_in(&movie, &self.info_language());
         let new = NewTitle {
             media_type: MEDIA_TYPE.into(),
@@ -277,14 +342,21 @@ impl MovieService {
             links: data::links_of(&movie),
         };
         let detail = self.core.library().add_title(new).await?;
+        drop(reserved);
         let title_id = detail.title.id;
         tracing::info!(movie = %movie.title, title_id, "added a movie");
-        match self.collections.ensure_for(title_id).await {
-            Ok(Some(collection)) if monitor == "movieAndCollection" => {
+        match self.collections.record_for(title_id).await {
+            // Turning it on reads a collection whose films are not known yet.
+            Ok(Some((collection, _))) if monitor == "movieAndCollection" => {
                 let change =
                     crate::collections::CollectionChange { monitored: Some(true), ..Default::default() };
                 if let Err(error) = self.collections.update(collection, change).await {
                     tracing::warn!(%error, "the collection of an added movie could not be monitored");
+                }
+            }
+            Ok(Some((collection, true))) => {
+                if let Err(error) = self.collections.queue_refresh(collection).await {
+                    tracing::warn!(%error, "the films of a new collection could not be read");
                 }
             }
             Ok(_) => {}
@@ -320,6 +392,7 @@ impl MovieService {
     /// titles of `SourceType.User`): they count when releases and files are matched to the
     /// film, and refreshes keep them. Those TMDB gives are left as they are.
     pub async fn set_user_alternate_titles(&self, title_id: i64, names: Vec<String>) -> Result<Title> {
+        let _writing = TITLE_DATA.lock().await;
         let detail = self.core.library().get_title(title_id).await?;
         if detail.title.media_type != MEDIA_TYPE {
             return Err(Error::invalid("that title is not a movie"));
@@ -360,6 +433,7 @@ impl MovieService {
     pub async fn learn_release_name(&self, title_id: i64, release_title: &str) -> Result<bool> {
         use mediarr_releases::ReleaseKind;
         use mediarr_releases::parser::{normalize_title_for, parse};
+        let _writing = TITLE_DATA.lock().await;
         let detail = self.core.library().get_title(title_id).await?;
         if detail.title.media_type != MEDIA_TYPE {
             return Ok(false);
@@ -389,13 +463,32 @@ impl MovieService {
         Ok(true)
     }
 
-    /// Reads a film's metadata again (upstream's `RefreshMovie`).
+    /// Reads a film's metadata again and looks at its files (upstream's `RefreshMovie`).
     pub async fn refresh(&self, title_id: i64, trigger: Trigger) -> Result<Title> {
         let detail = self.core.library().get_title(title_id).await?;
         if detail.title.media_type != MEDIA_TYPE {
             return Err(Error::invalid("that title is not a movie"));
         }
-        let (source, id) = match (detail.title.links.get("tmdb"), data::tmdb_id(&detail)) {
+        match self.read_again(&detail).await {
+            Ok(title) => {
+                self.look_at_files(title_id, trigger).await?;
+                Ok(title)
+            }
+            Err(error) => {
+                // No other regular task looks at the folder of a film, and TMDB may be without
+                // its key for good.
+                if let Err(error) = self.look_at_files(title_id, trigger).await {
+                    tracing::warn!(movie = %detail.title.name, %error, "a movie that was not refreshed was not scanned either");
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// Reads the metadata of a film again and stores it.
+    async fn read_again(&self, detail: &TitleDetail) -> Result<Title> {
+        let title_id = detail.title.id;
+        let (source, id) = match (detail.title.links.get("tmdb"), data::tmdb_id(detail)) {
             (Some(tmdb), _) => ("tmdb", tmdb.clone()),
             (None, Some(tmdb)) => ("tmdb", tmdb.to_string()),
             (None, None) => match detail.title.links.get("imdb") {
@@ -403,17 +496,26 @@ impl MovieService {
                 None => return Err(Error::invalid("the movie has no TMDB or IMDb id to refresh it by")),
             },
         };
-        let movie = self.fetch(source, &id, Mode::Refresh).await?;
+        let (movie, complete) = self.fetch_again(title_id, source, &id).await?;
         let mut new_data = data::title_data(&movie, &self.certification_country());
-        data::keep_own_alternates(&mut new_data, &detail.title.data);
+        let mut links = data::links_of(&movie);
+        let writing = TITLE_DATA.lock().await;
+        // Read again: what was stored while the metadata was fetched, such as a name given by
+        // hand, is kept.
+        let current = self.stored(title_id).await?;
+        data::keep_own_alternates(&mut new_data, &current.data);
         // Keep what is the library's own and not the provider's.
-        if let (Some(object), Some(old)) = (new_data.as_object_mut(), detail.title.data.as_object()) {
+        if let (Some(object), Some(old)) = (new_data.as_object_mut(), current.data.as_object()) {
             for (key, value) in old {
                 if !object.contains_key(key) {
                     object.insert(key.clone(), value.clone());
                 }
             }
         }
+        if !complete {
+            data::keep_identifiers(&mut links, &current.links, &mut new_data, &current.data);
+        }
+        new_data[data::LAST_SYNC] = data::synced_now();
         let (shown_title, shown_overview) = data::shown_in(&movie, &self.info_language());
         let change = TitleChange {
             name: Some(shown_title),
@@ -421,12 +523,19 @@ impl MovieService {
             year: Some(movie.year),
             overview: Some(shown_overview),
             data: Some(new_data),
-            links: Some(data::links_of(&movie)),
+            links: Some(links),
         };
         let title = self.core.library().update_title(title_id, change).await?;
+        drop(writing);
         if let Err(error) = self.collections.ensure_for(title_id).await {
             tracing::debug!(%error, "the collection of a refreshed movie could not be recorded");
         }
+        Ok(title)
+    }
+
+    /// What follows a refresh: the folder gets the name the settings give it and is scanned
+    /// when they say so, and the automatic tags are set.
+    async fn look_at_files(&self, title_id: i64, trigger: Trigger) -> Result<()> {
         let settings = self.core.settings().get::<mediarr_core::media_settings::MediaManagementSettings>();
         use mediarr_core::media_settings::RescanAfterRefresh;
         let rescan = match settings.rescan_after_refresh {
@@ -440,21 +549,101 @@ impl MovieService {
             tracing::warn!(%error, "the folder of a refreshed movie could not be renamed");
         }
         if rescan && let Some(pipeline) = self.pipeline() {
-            pipeline.rescan_title(title_id).await?;
+            match pipeline.rescan_title(title_id).await {
+                // The files are being worked on; the film itself is up to date.
+                Err(Error::Conflict(why)) => {
+                    tracing::warn!(title_id, %why, "a refreshed movie was not scanned")
+                }
+                scanned => {
+                    scanned?;
+                }
+            }
         } else if let Err(error) = self.core.apply_auto_tags(&[title_id]).await {
             tracing::debug!(%error, "auto tags could not be applied to a refreshed movie");
         }
-        Ok(title)
+        Ok(())
+    }
+
+    /// The title as it is stored now.
+    async fn stored(&self, title_id: i64) -> Result<Title> {
+        let found = self.core.library().titles(&[title_id]).await?.pop();
+        found.ok_or_else(|| Error::not_found(format!("title {title_id}")))
+    }
+
+    /// Why TMDB is not asked for films, if it is not: it has no key, refused the one it has, or
+    /// the user took it off the sources.
+    fn tmdb_out_of_reach(&self) -> Option<String> {
+        let gateway = self.gateway().ok()?;
+        let status = gateway.provider("tmdb").ok()?;
+        let sources = gateway.settings().sources.remove(MEDIA_TYPE).map(|order| order.lookup);
+        let why = if !sources.unwrap_or_default().iter().any(|provider| provider == "tmdb") {
+            "is not among the sources of movies"
+        } else if !status.configured {
+            "needs a key, and none is set"
+        } else if status.key_rejected {
+            "refused the key that is set"
+        } else {
+            return None;
+        };
+        Some(format!("{} {why}", status.name))
+    }
+
+    /// The film as TMDB has it now, and whether every source asked has answered. One TMDB no
+    /// longer has is marked as deleted, as upstream marks it, and the error is passed on.
+    async fn fetch_again(&self, title_id: i64, source: &str, id: &str) -> Result<(Movie, bool)> {
+        let found = self.gateway()?.title(MEDIA_TYPE, source, id, Mode::Refresh).await.map_err(meta_error);
+        let gone = match found {
+            Ok((found, freshness)) => {
+                // Another provider may still answer for a film TMDB has dropped.
+                let missing =
+                    freshness.sources.iter().any(|r| r.provider == "tmdb" && r.outcome == Outcome::Missing);
+                match found {
+                    mediarr_metadata::gateway::Title::Movie(movie) if !missing => {
+                        return Ok((*movie, data::all_answered(&freshness)));
+                    }
+                    mediarr_metadata::gateway::Title::Movie(_) => format!("{source}:{id} at TMDB"),
+                    _ => {
+                        return Err(Error::Internal(
+                            "the metadata service answered with something that is not a film".into(),
+                        ));
+                    }
+                }
+            }
+            // Only TMDB can say that a film is gone. That another provider does not know its
+            // number means nothing.
+            Err(Error::NotFound(what)) => match self.tmdb_out_of_reach() {
+                Some(reason) => return Err(Error::conflict(format!("the movie stays as it is: {reason}"))),
+                None => what,
+            },
+            Err(other) => return Err(other),
+        };
+        let _writing = TITLE_DATA.lock().await;
+        let data = self.stored(title_id).await?.data;
+        if data.get("status").and_then(Value::as_str) != Some("deleted") {
+            let mut kept = data.clone();
+            kept["status"] = json!("deleted");
+            let change = TitleChange { data: Some(kept), ..Default::default() };
+            self.core.library().update_title(title_id, change).await?;
+        }
+        Err(Error::NotFound(gone))
     }
 
     /// Refreshes the films that are due (upstream's `ShouldRefreshMovie`): recent and coming
     /// films every twelve hours, the rest once a week; all of them when `force` is set.
-    pub async fn refresh_due(&self, force: bool, trigger: Trigger) -> Result<String> {
+    pub async fn refresh_due(&self, force: bool, ctx: &CommandContext) -> Result<String> {
         let now = Utc::now();
         let mut refreshed = 0;
         let mut failed = 0;
-        for title in self.core.library().all_titles(MEDIA_TYPE).await? {
-            let age = now - title.updated_at;
+        let titles = self.core.library().all_titles(MEDIA_TYPE).await?;
+        for (index, title) in titles.iter().enumerate() {
+            if ctx.is_cancelled() {
+                break;
+            }
+            if index > 0 && index.is_multiple_of(10) {
+                ctx.progress(format!("Refreshing movies, {index} of {} looked at", titles.len())).await;
+            }
+            // Not when the title last changed: a tag or the monitored switch changes it too.
+            let age = now - data::last_sync(&title.data).unwrap_or(title.added_at);
             let recent =
                 title.year.is_none_or(|y| y >= now.format("%Y").to_string().parse::<i32>().unwrap_or(0) - 1)
                     || title.data.get("status").and_then(Value::as_str) != Some("released");
@@ -462,7 +651,7 @@ impl MovieService {
             if !due {
                 continue;
             }
-            match self.refresh(title.id, trigger).await {
+            match self.refresh(title.id, ctx.trigger).await {
                 Ok(_) => refreshed += 1,
                 Err(error) => {
                     failed += 1;
@@ -479,6 +668,21 @@ impl MovieService {
     /// Deletes a film from the library.
     pub async fn delete(&self, title_id: i64, options: &DeleteOptions) -> Result<()> {
         self.core.events().allow_change()?;
+        let (service, options) = (self.clone(), options.clone());
+        // A task of its own: moving a large folder into the recycle bin takes long, and a
+        // browser that gives up must not leave the film half deleted.
+        let deleted = tokio::spawn(async move {
+            let whole = service.delete_now(title_id, &options);
+            match service.pipeline() {
+                // Nothing is imported into the folder between its removal and the title's.
+                Some(pipeline) => pipeline.for_title(title_id, Work::Deleting, whole).await,
+                None => whole.await,
+            }
+        });
+        deleted.await.map_err(|e| Error::Internal(e.to_string()))?
+    }
+
+    async fn delete_now(&self, title_id: i64, options: &DeleteOptions) -> Result<()> {
         let detail = self.core.library().get_title(title_id).await?;
         if detail.title.media_type != MEDIA_TYPE {
             return Err(Error::invalid("that title is not a movie"));
@@ -513,144 +717,334 @@ impl MovieService {
         Ok(())
     }
 
-    /// Changes many films at once.
+    /// Refuses a version name that none of the titles has: it was mistyped.
+    pub async fn check_version(&self, title_ids: &[i64], name: &str) -> Result<()> {
+        let titles = self.core.library().titles(title_ids).await?;
+        if titles.iter().flat_map(|t| &t.versions).any(|v| same_name(&v.name, name)) {
+            return Ok(());
+        }
+        Err(Error::invalid(format!("no movie of the selection has a version named {name}")))
+    }
+
+    /// Changes many films at once. Everything that can be refused is refused before the first
+    /// film is changed; one that cannot be changed then does not keep the others from it.
     pub async fn edit(&self, change: EditorChange) -> Result<Vec<Title>> {
         self.core.events().allow_change()?;
+        let root = self.check_change(&change).await?;
+        let found = self.core.library().titles(&change.title_ids).await?;
+        let films: HashSet<i64> = found.iter().filter(|t| t.media_type == MEDIA_TYPE).map(|t| t.id).collect();
+        if let Some(id) = change.title_ids.iter().find(|id| !films.contains(id)) {
+            return Err(if found.iter().any(|t| t.id == *id) {
+                Error::invalid(format!("title {id} is not a movie"))
+            } else {
+                Error::not_found(format!("title {id}"))
+            });
+        }
+        // Asked for one title at a time, a title without the version keeps its versions as they
+        // are; whoever asks that way checks the name once, with check_version.
+        if let Some(name) = &change.version
+            && change.title_ids.len() > 1
+        {
+            self.check_version(&change.title_ids, name).await?;
+        }
+        // Moving the files may take hours, longer than anybody waits for an answer: a command
+        // does that once everything else is saved.
+        let mut to_move = Vec::new();
+        let mut changed = Vec::new();
+        let mut failed = Vec::new();
+        // Read a few at a time, shortly before each is changed: tags are added to and taken
+        // from what a title has at that moment.
+        for ids in change.title_ids.chunks(CHANGED_AT_ONCE) {
+            for title in self.core.library().titles(ids).await? {
+                match self.edit_title(&title, &change, root.as_ref(), &mut to_move).await {
+                    Ok(()) => changed.push(title.id),
+                    // The trouble of this one alone, such as a folder another title uses, or
+                    // files that are being moved.
+                    Err(error @ (Error::Invalid(_) | Error::Conflict(_) | Error::NotFound(_))) => {
+                        failed.push((title.name, error));
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        if let Some(root) = root.filter(|_| !to_move.is_empty()) {
+            let body = json!({ "destinationRootFolder": root.path, "moveFiles": true, "movies": to_move });
+            self.core
+                .commands()
+                .push(crate::commands::BULK_MOVE_MOVIE, body, Priority::Normal, Trigger::Manual)
+                .await?;
+        }
+        if let Some((_, error)) = failed.first()
+            && change.title_ids.len() == 1
+        {
+            return Err(match error {
+                Error::Invalid(why) => Error::Invalid(why.clone()),
+                Error::NotFound(what) => Error::NotFound(what.clone()),
+                other => Error::Conflict(other.to_string()),
+            });
+        }
+        if !failed.is_empty() {
+            const NAMED: usize = 10;
+            let mut reasons: Vec<String> =
+                failed.iter().take(NAMED).map(|(name, error)| format!("{name}: {error}")).collect();
+            if failed.len() > NAMED {
+                reasons.push(format!("and {} more", failed.len() - NAMED));
+            }
+            return Err(Error::Conflict(format!(
+                "Changed {} of {} movies. Not changed: {}",
+                changed.len(),
+                changed.len() + failed.len(),
+                reasons.join("; ")
+            )));
+        }
+        self.core.library().titles(&changed).await
+    }
+
+    /// Refuses a change that asks for something that does not exist or makes no sense, and
+    /// gives the root folder it names.
+    async fn check_change(&self, change: &EditorChange) -> Result<Option<RootFolder>> {
         if let Some(availability) = &change.minimum_availability
             && !matches!(availability.as_str(), "announced" | "inCinemas" | "released")
         {
             return Err(Error::invalid(format!("{availability:?} is not a minimum availability")));
         }
-        let pipeline = self.pipeline();
-        let mut out = Vec::new();
-        for title_id in &change.title_ids {
-            let detail = self.core.library().get_title(*title_id).await?;
-            if detail.title.media_type != MEDIA_TYPE {
-                return Err(Error::invalid(format!("title {title_id} is not a movie")));
-            }
-            for version in &detail.title.versions {
-                let mut version_change = VersionChange {
-                    monitored: change.monitored,
-                    profile_id: change.profile_id,
-                    data: change.minimum_availability.as_ref().map(|a| json!({ "minimumAvailability": a })),
-                    ..Default::default()
-                };
-                if let Some(root) = change.root_folder_id
-                    && version.root_folder_id != Some(root)
-                {
-                    let folder = self.core.root_folders().get(root).await?;
-                    let name = Path::new(&version.path)
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    let target = Path::new(&folder.path).join(&name).display().to_string();
-                    match (&pipeline, change.move_files) {
-                        (Some(pipeline), true) => {
-                            pipeline.move_version(*title_id, version.id, &target, true).await?;
-                        }
-                        _ => {
-                            version_change.root_folder_id = Some(root);
-                            version_change.folder = Some(name);
-                        }
+        if change.version.is_some() && change.all_versions {
+            return Err(Error::invalid("name one version or choose all of them, not both"));
+        }
+        if let Some(tags) = &change.tags {
+            match change.apply_tags.as_deref().unwrap_or("replace") {
+                "add" | "replace" => {
+                    let known = self.core.tags().list().await?;
+                    if let Some(id) = tags.iter().find(|id| !known.iter().any(|t| t.id == **id)) {
+                        return Err(Error::invalid(format!("tag {id} does not exist")));
                     }
                 }
+                "remove" => {}
+                other => {
+                    return Err(Error::invalid(format!(
+                        "{other:?} is not a way to apply tags (add, remove, replace)"
+                    )));
+                }
+            }
+        }
+        if let Some(id) = change.profile_id
+            && let Some(releases) = self.core.service::<Releases>()
+            && releases.quality_profile(id).await?.media_type != MEDIA_TYPE
+        {
+            return Err(Error::invalid("that quality profile is not for movies"));
+        }
+        let Some(id) = change.root_folder_id else { return Ok(None) };
+        let folder = self.core.root_folders().get(id).await?;
+        if folder.media_type != MEDIA_TYPE {
+            return Err(Error::invalid("that root folder is not for movies"));
+        }
+        Ok(Some(folder))
+    }
+
+    /// Changes one film of an [`EditorChange`] and notes the versions whose files are to move.
+    async fn edit_title(
+        &self,
+        title: &Title,
+        change: &EditorChange,
+        root: Option<&RootFolder>,
+        to_move: &mut Vec<Value>,
+    ) -> Result<()> {
+        // A new folder recorded without moving the files must not come between an import's
+        // choice of the folder and its record of the file.
+        if root.is_some()
+            && !change.move_files
+            && let Some(pipeline) = self.pipeline()
+        {
+            let in_turn = async {
+                let current = self.stored(title.id).await?;
+                self.save_change(&current, change, root, to_move).await
+            };
+            return pipeline.for_title(title.id, Work::Changing, in_turn).await;
+        }
+        self.save_change(title, change, root, to_move).await
+    }
+
+    async fn save_change(
+        &self,
+        title: &Title,
+        change: &EditorChange,
+        root: Option<&RootFolder>,
+        to_move: &mut Vec<Value>,
+    ) -> Result<()> {
+        let default = title.versions.iter().min_by_key(|v| v.position).map(|v| v.id);
+        for version in &title.versions {
+            // Each version has settings of its own, which a change for another one of the
+            // versions must not overwrite.
+            let chosen = change.all_versions
+                || match &change.version {
+                    Some(name) => same_name(&version.name, name),
+                    None => default == Some(version.id),
+                };
+            if !chosen {
+                if change.version.is_none() && change.monitored == Some(false) {
+                    let off = VersionChange { monitored: Some(false), ..Default::default() };
+                    self.core.library().update_version(version.id, off).await?;
+                }
+                continue;
+            }
+            let mut version_change = VersionChange {
+                monitored: change.monitored,
+                profile_id: change.profile_id,
+                data: change.minimum_availability.as_ref().map(|a| json!({ "minimumAvailability": a })),
+                ..Default::default()
+            };
+            if let Some(root) = root
+                && version.root_folder_id != Some(root.id)
+            {
+                if change.move_files {
+                    to_move.push(json!({ "movieId": title.id, "versionId": version.id }));
+                } else {
+                    version_change.root_folder_id = Some(root.id);
+                    version_change.folder =
+                        Path::new(&version.path).file_name().map(|n| n.to_string_lossy().into_owned());
+                }
+            }
+            if version_change != VersionChange::default() {
                 self.core.library().update_version(version.id, version_change).await?;
             }
-            if let Some(tags) = &change.tags {
-                let mut current = detail.title.tags.clone();
-                match change.apply_tags.as_deref().unwrap_or("replace") {
-                    "add" => current.extend(tags.iter().copied()),
-                    "remove" => current.retain(|t| !tags.contains(t)),
-                    "replace" => current = tags.clone(),
-                    other => {
-                        return Err(Error::invalid(format!(
-                            "{other:?} is not a way to apply tags (add, remove, replace)"
-                        )));
-                    }
-                }
-                current.sort_unstable();
-                current.dedup();
-                self.core.library().set_tags(*title_id, &current).await?;
-            }
-            out.push(self.core.library().get_title(*title_id).await?.title);
         }
-        Ok(out)
+        if let Some(tags) = &change.tags {
+            let mut current = title.tags.clone();
+            match change.apply_tags.as_deref() {
+                Some("add") => current.extend(tags.iter().copied()),
+                Some("remove") => current.retain(|t| !tags.contains(t)),
+                _ => current = tags.clone(),
+            }
+            current.sort_unstable();
+            current.dedup();
+            self.core.library().set_tags(title.id, &current).await?;
+        }
+        Ok(())
     }
 
     /// The folders of a root folder no film uses, each with the films its name fits.
     pub async fn import_candidates(&self, root_folder_id: i64) -> Result<Vec<ImportCandidate>> {
+        let folders = self.import_folders(root_folder_id).await?;
+        self.look_up_folders(folders).await
+    }
+
+    /// The folders of a root folder no film uses, not yet looked up.
+    pub async fn import_folders(&self, root_folder_id: i64) -> Result<Vec<UnmappedFolder>> {
         let root = self.core.root_folders().get(root_folder_id).await?;
         if root.media_type != MEDIA_TYPE {
             return Err(Error::invalid("that root folder is not for movies"));
         }
         let listed = self.core.root_folders().list_with(Some(MEDIA_TYPE), true).await?;
-        let folders = listed
+        Ok(listed
             .into_iter()
             .find(|r| r.id == root_folder_id)
             .map(|r| r.unmapped_folders)
-            .unwrap_or_default();
-        let gateway = self.gateway()?;
-        let links = self.core.library().links_of(MEDIA_TYPE, "tmdb").await?;
-        let mut out = Vec::new();
-        for folder in folders {
-            let parsed = mediarr_releases::parser::parse(mediarr_releases::ReleaseKind::Movie, &folder.name);
-            let (term, year) = match &parsed.movie {
-                Some(movie) => (movie.primary_title().to_string(), movie.year),
-                None => (folder.name.clone(), None),
-            };
-            // A folder named with its ids is looked up by them.
-            let by_id = parsed.movie.as_ref().and_then(|m| {
-                m.tmdb_id.map(|t| ("tmdb", t.to_string())).or_else(|| m.imdb_id.clone().map(|i| ("imdb", i)))
-            });
-            let matches = match by_id {
-                Some((scheme, id)) => gateway.lookup(MEDIA_TYPE, scheme, &id).await.map(|(h, _)| h),
-                None => gateway
-                    .search(MEDIA_TYPE, &Query { term, year, scope: Scope::Title, artist: None, limit: 10 })
-                    .await
-                    .map(|(h, _)| h),
-            };
-            let matches = matches.unwrap_or_else(|error| {
-                tracing::debug!(folder = %folder.name, %error, "no film could be looked up for a folder");
-                Vec::new()
-            });
-            let existing_title_id =
-                matches.first().and_then(|h| h.ids.get("tmdb")).and_then(|t| links.get(t)).copied();
-            out.push(ImportCandidate { name: folder.name, path: folder.path, matches, existing_title_id });
-        }
-        Ok(out)
+            .unwrap_or_default())
     }
 
-    /// Takes in folders already on disk as films of the library.
-    pub async fn import_existing(&self, folders: Vec<ImportExisting>) -> Result<Vec<TitleDetail>> {
-        let mut out = Vec::new();
-        for folder in folders {
-            let (source, id) = match (folder.tmdb_id, &folder.source, &folder.id) {
-                (Some(tmdb), _, _) => ("tmdb".to_string(), tmdb.to_string()),
-                (None, Some(source), Some(id)) => (source.clone(), id.clone()),
-                _ => {
-                    return Err(Error::invalid(format!(
-                        "the folder {} needs a tmdbId, or a source and an id",
-                        folder.folder
-                    )));
-                }
-            };
-            let request = AddFromSource {
-                media_type: MEDIA_TYPE.into(),
-                source,
-                id,
-                root_folder_id: folder.root_folder_id,
-                profile_id: folder.profile_id,
-                monitored: folder.monitored,
-                version_data: json!({ "minimumAvailability": folder.minimum_availability }),
-                version_name: None,
-                folder: Some(folder.folder.clone()),
-                tags: folder.tags.clone(),
-                search: folder.search,
-                options: json!({ "monitor": folder.monitor.clone().unwrap_or_else(|| "movieOnly".into()), "addMethod": "import" }),
-            };
-            out.push(self.add_movie(request).await?);
+    /// Asks the providers which films the names of folders fit, several folders at a time:
+    /// one after another, a large collection would keep the person waiting for many minutes.
+    pub async fn look_up_folders(&self, folders: Vec<UnmappedFolder>) -> Result<Vec<ImportCandidate>> {
+        let gateway = self.gateway()?;
+        let links = self.core.library().links_of(MEDIA_TYPE, "tmdb").await?;
+        let mut waiting = folders.into_iter().enumerate();
+        let mut running = JoinSet::new();
+        let mut found = Vec::new();
+        loop {
+            while running.len() < LOOKUPS_AT_ONCE
+                && let Some((place, folder)) = waiting.next()
+            {
+                let gateway = gateway.clone();
+                running.spawn(async move {
+                    let matches = films_named(&gateway, &folder.name).await;
+                    (place, folder, matches)
+                });
+            }
+            match running.join_next().await {
+                Some(done) => found.push(done.map_err(|e| Error::Internal(e.to_string()))?),
+                None => break,
+            }
         }
-        Ok(out)
+        found.sort_by_key(|(place, ..)| *place);
+        Ok(found
+            .into_iter()
+            .map(|(_, folder, matches)| {
+                let existing_title_id =
+                    matches.first().and_then(|h| h.ids.get("tmdb")).and_then(|t| links.get(t)).copied();
+                ImportCandidate { name: folder.name, path: folder.path, matches, existing_title_id }
+            })
+            .collect())
+    }
+
+    /// Takes in folders already on disk as films of the library. One that fails does not stop
+    /// the others; the error then says how many were added and why the rest were not.
+    pub async fn import_existing(&self, folders: Vec<ImportExisting>) -> Result<Vec<TitleDetail>> {
+        self.core.events().allow_change()?;
+        let total = folders.len();
+        let mut added = Vec::new();
+        let mut failed = Vec::new();
+        for (folder, result) in self.import_each(folders).await {
+            match result {
+                Ok(detail) => added.push(detail),
+                Err(error) => failed.push((folder, error)),
+            }
+        }
+        match failed.pop() {
+            None => Ok(added),
+            Some((_, error)) if total == 1 => Err(error),
+            Some(last) => {
+                failed.push(last);
+                const NAMED: usize = 10;
+                let mut reasons: Vec<String> =
+                    failed.iter().take(NAMED).map(|(folder, error)| format!("{folder}: {error}")).collect();
+                if failed.len() > NAMED {
+                    reasons.push(format!("and {} more", failed.len() - NAMED));
+                }
+                Err(Error::Conflict(format!(
+                    "Added {} of {total} folders. Not added: {}",
+                    added.len(),
+                    reasons.join("; ")
+                )))
+            }
+        }
+    }
+
+    /// Takes in folders one after another, with what became of each, by its name.
+    pub async fn import_each(&self, folders: Vec<ImportExisting>) -> Vec<(String, Result<TitleDetail>)> {
+        let mut out = Vec::with_capacity(folders.len());
+        for folder in folders {
+            let name = folder.folder.clone();
+            out.push((name, self.import_folder(folder).await));
+        }
+        out
+    }
+
+    async fn import_folder(&self, folder: ImportExisting) -> Result<TitleDetail> {
+        let (source, id) = match (folder.tmdb_id, &folder.source, &folder.id) {
+            (Some(tmdb), _, _) => ("tmdb".to_string(), tmdb.to_string()),
+            (None, Some(source), Some(id)) => (source.clone(), id.clone()),
+            _ => {
+                return Err(Error::invalid(format!(
+                    "the folder {} needs a tmdbId, or a source and an id",
+                    folder.folder
+                )));
+            }
+        };
+        let request = AddFromSource {
+            media_type: MEDIA_TYPE.into(),
+            source,
+            id,
+            root_folder_id: folder.root_folder_id,
+            profile_id: folder.profile_id,
+            monitored: folder.monitored,
+            version_data: json!({ "minimumAvailability": folder.minimum_availability }),
+            version_name: None,
+            folder: Some(folder.folder.clone()),
+            tags: folder.tags.clone(),
+            search: folder.search,
+            options: json!({ "monitor": folder.monitor.clone().unwrap_or_else(|| "movieOnly".into()), "addMethod": "import" }),
+        };
+        self.add_movie(request).await
     }
 }
 

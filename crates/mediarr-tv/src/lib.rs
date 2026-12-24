@@ -12,6 +12,7 @@ pub mod service;
 pub mod settings;
 pub mod stats;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -25,6 +26,10 @@ use mediarr_core::scheduler::TaskDefinition;
 
 /// Identifier stored with every title of this media type.
 pub const MEDIA_TYPE: &str = "series";
+
+/// Held while the stored data of a series is read and written back: the data is stored whole,
+/// so two who change it at once would otherwise each drop what the other added.
+static TITLE_DATA: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Tv;
@@ -276,14 +281,15 @@ impl Extension for TvExtension {
             TaskDefinition::every(commands::UPDATE_SCENE_MAPPING, Duration::from_secs(3 * 3600))
                 .min(Duration::from_secs(3600)),
         )?;
-        core.health().register(Arc::new(RemovedSeriesCheck(core.clone())));
+        core.health().register(Arc::new(RemovedSeriesCheck(series.clone())));
+        core.health().register(Arc::new(SeriesNumberingCheck(series.clone())));
         core.provide(series);
         Ok(())
     }
 }
 
-/// Upstream's `RemovedSeriesCheck`: series TheTVDB no longer knows.
-struct RemovedSeriesCheck(Core);
+/// Upstream's `RemovedSeriesCheck`: series the provider they come from no longer knows.
+struct RemovedSeriesCheck(Arc<service::SeriesService>);
 
 #[async_trait::async_trait]
 impl HealthCheck for RemovedSeriesCheck {
@@ -296,27 +302,63 @@ impl HealthCheck for RemovedSeriesCheck {
     }
 
     async fn check(&self) -> Vec<HealthIssue> {
-        let Ok(titles) = self.0.library().all_titles(MEDIA_TYPE).await else { return Vec::new() };
-        let removed: Vec<String> = titles
-            .iter()
-            .filter(|t| t.data.get("status").and_then(serde_json::Value::as_str) == Some("deleted"))
-            .map(|t| match t.links.get("tvdb") {
-                Some(id) => format!("{} (tvdbid {id})", t.name),
-                None => t.name.clone(),
+        let Ok(removed) = removed_series(self.0.core()).await else { return Vec::new() };
+        removed
+            .into_iter()
+            .map(|(provider, series)| HealthIssue {
+                source: self.name().into(),
+                level: Level::Error,
+                message: format!(
+                    "Series {} {} removed from {}",
+                    series.join(", "),
+                    if series.len() == 1 { "was" } else { "were" },
+                    self.0.provider_name(&provider)
+                ),
             })
-            .collect();
-        match removed.as_slice() {
-            [] => Vec::new(),
-            [one] => vec![HealthIssue {
-                source: self.name().into(),
-                level: Level::Error,
-                message: format!("Series {one} was removed from TheTVDB"),
-            }],
-            many => vec![HealthIssue {
-                source: self.name().into(),
-                level: Level::Error,
-                message: format!("Series {} were removed from TheTVDB", many.join(", ")),
-            }],
+            .collect()
+    }
+}
+
+/// The series marked as gone, each with its TVDB id, by the metadata provider they come from.
+async fn removed_series(core: &Core) -> mediarr_core::Result<BTreeMap<String, Vec<String>>> {
+    let ids = data::with_status(core, "deleted").await?;
+    let mut removed: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for title in core.library().titles(&ids).await? {
+        let provider = data::numbered_by(&title).unwrap_or_else(|| data::TVDB.to_string());
+        removed.entry(provider).or_default().push(match data::tvdb_id(&title) {
+            Some(tvdb) => format!("{} (tvdbid {tvdb})", title.name),
+            None => title.name,
+        });
+    }
+    Ok(removed)
+}
+
+/// Series that are not refreshed because TheTVDB, which their episodes are numbered by, does
+/// not answer without the user: it has no key, or refused the one it has.
+struct SeriesNumberingCheck(Arc<service::SeriesService>);
+
+#[async_trait::async_trait]
+impl HealthCheck for SeriesNumberingCheck {
+    fn name(&self) -> &'static str {
+        "SeriesNumberingCheck"
+    }
+
+    fn triggers(&self) -> Vec<&'static str> {
+        vec![mediarr_metadata::fetch::PROVIDER_EVENT, "settings/metadata", "title"]
+    }
+
+    async fn check(&self) -> Vec<HealthIssue> {
+        let Some(reason) = self.0.out_of_reach(data::TVDB) else { return Vec::new() };
+        let Ok(count) = data::numbered_by_tvdb(self.0.core()).await else { return Vec::new() };
+        if count == 0 {
+            return Vec::new();
         }
+        vec![HealthIssue {
+            source: self.name().into(),
+            level: Level::Warning,
+            message: format!(
+                "{reason}. Series with the season and episode numbers of TheTVDB: {count}. They stay as they are until it answers again, because another source may number them differently. Change this in the metadata settings."
+            ),
+        }]
     }
 }

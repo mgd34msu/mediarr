@@ -3,10 +3,11 @@
 //! episodes), the season folder it goes into, how it is named, and the import decisions only
 //! episodes have.
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, Local, NaiveDate, NaiveTime, TimeZone, Utc};
 use mediarr_core::Core;
 use mediarr_core::files::MediaFile;
 use mediarr_core::media::library::{Title, TitleDetail, Version};
+use mediarr_core::media_settings::{FileDate, MediaManagementSettings};
 use mediarr_import::MediaImport;
 use mediarr_import::local::{LocalFile, Rejection};
 use mediarr_releases::ReleaseKind;
@@ -18,7 +19,7 @@ use mediarr_releases::parser::model::{ParsedEpisode, ParsedRelease};
 use serde_json::Value;
 
 use crate::data::{self, SeriesType};
-use crate::planner::{episodes_of, named_season};
+use crate::planner::{episodes_of, is_name_of};
 use crate::settings::{EpisodeTitleRequired, TvSettings};
 
 #[derive(Debug, Clone)]
@@ -51,21 +52,23 @@ impl MediaImport for SeriesImport {
     }
 
     /// Upstream's `ParsingService.GetSeries`: by any name of the series, the scene's
-    /// included; when two series share the name, the year in the release decides.
+    /// included. A year in the release has to be the series' own unless the name that fits
+    /// spells it out: without that, a namesake of another year would take the file.
     fn find_title(&self, titles: &[Title], parsed: &ParsedRelease) -> Option<i64> {
         let episode = parsed.episode.as_ref()?;
+        let year = episode.series_title_info.year;
         let mut names = vec![episode.series_title.clone()];
         names.extend(episode.series_title_info.all_titles.iter().cloned());
         names.push(episode.series_title_info.title_without_year.clone());
         for name in names.iter().filter(|n| !n.trim().is_empty()) {
-            let fitting: Vec<&Title> = titles.iter().filter(|t| named_season(t, name).is_some()).collect();
+            let spelled_out = year.is_none_or(|year| name.contains(&year.to_string()));
+            let fitting: Vec<&Title> =
+                titles.iter().filter(|t| (spelled_out || t.year == year) && is_name_of(t, name)).collect();
             match fitting.as_slice() {
                 [one] => return Some(one.id),
                 [] => continue,
                 many => {
-                    if let Some(year) = episode.series_title_info.year
-                        && let Some(exact) = many.iter().find(|t| t.year == Some(year))
-                    {
+                    if let Some(exact) = year.and_then(|year| many.iter().find(|t| t.year == Some(year))) {
                         return Some(exact.id);
                     }
                 }
@@ -142,11 +145,23 @@ impl MediaImport for SeriesImport {
     }
 
     /// Upstream's file date for episodes: when the first of them aired.
+    /// Upstream's `ChangeFileDate`: the moment the episode aired, or, when the setting asks
+    /// for the local air date, the broadcaster's day and air time read as this computer's time.
     fn release_date(&self, detail: &TitleDetail, items: &[i64]) -> Option<DateTime<Utc>> {
+        let local = self.core.settings().get::<MediaManagementSettings>().file_date == FileDate::LocalAirDate;
+        let air_time = data::text(&detail.title.data, "airTime")
+            .and_then(|t| NaiveTime::parse_from_str(&t, "%H:%M").ok())
+            .unwrap_or_default();
         data::episodes(detail)
             .iter()
             .filter(|e| items.contains(&e.item.id))
-            .filter_map(|e| e.air_date_utc())
+            .filter_map(|e| {
+                if local && let Some(day) = e.air_date().and_then(|d| d.parse::<NaiveDate>().ok()) {
+                    let there = Local.from_local_datetime(&day.and_time(air_time)).earliest();
+                    return there.map(|d| d.with_timezone(&Utc));
+                }
+                e.air_date_utc()
+            })
             .min()
     }
 
