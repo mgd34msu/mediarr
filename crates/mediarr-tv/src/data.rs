@@ -307,18 +307,47 @@ pub fn season_data(season: Option<&Season>, series: &Series) -> Value {
     })
 }
 
-/// The moment an episode aired: the provider's, else its day at the series' air time.
+/// The moment an episode aired: the provider's, else the one worked out from its day.
 fn air_moment(episode: &Episode, series: &Series) -> Option<DateTime<Utc>> {
-    if let Some(moment) = episode.air_date_utc {
-        return Some(moment);
-    }
-    let day = episode.air_date?;
-    let time = series
-        .air_time
-        .as_deref()
-        .and_then(|t| chrono::NaiveTime::parse_from_str(t.trim(), "%H:%M").ok())
-        .unwrap_or_default();
-    Some(day.and_time(time).and_utc())
+    episode.air_date_utc.or_else(|| broadcast_moment(series, episode.air_date?))
+}
+
+/// When an episode of a series shows on `day`. The series' air time is the broadcaster's own
+/// local time, so it gives a moment only when the country is known too; without both there is
+/// no moment, only a day.
+pub(crate) fn broadcast_moment(series: &Series, day: NaiveDate) -> Option<DateTime<Utc>> {
+    let time = chrono::NaiveTime::parse_from_str(series.air_time.as_deref()?.trim(), "%H:%M").ok()?;
+    let offset = utc_offset_minutes(series.original_country.as_deref()?)?;
+    Some(day.and_time(time).and_utc() - chrono::Duration::minutes(offset))
+}
+
+/// How far ahead of UTC broadcasters of a country are, in minutes, without summer time (so up
+/// to an hour late in summer). For a country with several time zones it is the one schedules
+/// are given in. Countries are named by two or three letters, as the providers do.
+fn utc_offset_minutes(country: &str) -> Option<i64> {
+    let hours = match country.trim().to_ascii_lowercase().as_str() {
+        "mx" | "mex" => -6,
+        "us" | "usa" | "ca" | "can" | "co" | "col" | "pe" | "per" => -5,
+        "cl" | "chl" => -4,
+        "ar" | "arg" | "br" | "bra" | "uy" | "ury" => -3,
+        "gb" | "gbr" | "ie" | "irl" | "pt" | "prt" | "is" | "isl" => 0,
+        "at" | "aut" | "be" | "bel" | "ch" | "che" | "cz" | "cze" | "de" | "deu" | "dk" | "dnk" | "es"
+        | "esp" | "fr" | "fra" | "hr" | "hrv" | "hu" | "hun" | "it" | "ita" | "lu" | "lux" | "nl"
+        | "nld" | "no" | "nor" | "pl" | "pol" | "rs" | "srb" | "se" | "swe" | "si" | "svn" | "sk"
+        | "svk" => 1,
+        "bg" | "bgr" | "ee" | "est" | "eg" | "egy" | "fi" | "fin" | "gr" | "grc" | "il" | "isr" | "lt"
+        | "ltu" | "lv" | "lva" | "ro" | "rou" | "ua" | "ukr" | "za" | "zaf" => 2,
+        "ru" | "rus" | "sa" | "sau" | "tr" | "tur" => 3,
+        "ae" | "are" => 4,
+        "in" | "ind" => return Some(330),
+        "id" | "idn" | "th" | "tha" | "vn" | "vnm" => 7,
+        "cn" | "chn" | "hk" | "hkg" | "my" | "mys" | "ph" | "phl" | "sg" | "sgp" | "tw" | "twn" => 8,
+        "jp" | "jpn" | "kr" | "kor" => 9,
+        "au" | "aus" => 10,
+        "nz" | "nzl" => 12,
+        _ => return None,
+    };
+    Some(hours * 60)
 }
 
 /// The data of an episode item.
@@ -435,9 +464,13 @@ pub fn moment(data: &Value, key: &str) -> Option<DateTime<Utc>> {
     NaiveDate::parse_from_str(raw.get(..10)?, "%Y-%m-%d").ok()?.and_hms_opt(0, 0, 0).map(|d| d.and_utc())
 }
 
-/// When an episode aired or airs.
+/// When an episode aired or airs. With only the day known it counts as aired once that day is
+/// over, so that nothing is searched for or missed before it can be out.
 pub fn air_date_utc(episode: &Item) -> Option<DateTime<Utc>> {
-    moment(&episode.data, "airDateUtc").or_else(|| moment(&episode.data, "airDate"))
+    moment(&episode.data, "airDateUtc").or_else(|| {
+        let start = moment(&episode.data, "airDate")?;
+        Some(start + chrono::Duration::days(1) - chrono::Duration::seconds(1))
+    })
 }
 
 /// An episode as the rest of this crate reads it.

@@ -1436,14 +1436,11 @@ fn adjust_air_times(series: &Series, status: &str, episodes: &mut [Episode]) {
         ordered.sort_by_key(|i| episodes[*i].number);
         for (n, index) in ordered.into_iter().enumerate() {
             let episode = &mut episodes[index];
-            if let Some(start) = episode.air_date_utc.or_else(|| {
-                let time = series
-                    .air_time
-                    .as_deref()
-                    .and_then(|t| chrono::NaiveTime::parse_from_str(t.trim(), "%H:%M").ok())
-                    .unwrap_or_default();
-                episode.air_date.map(|d| d.and_time(time).and_utc())
-            }) {
+            // With no known time there is nothing to count the running time from.
+            if let Some(start) = episode
+                .air_date_utc
+                .or_else(|| episode.air_date.and_then(|day| data::broadcast_moment(series, day)))
+            {
                 episode.air_date_utc = Some(start + Duration::minutes(runtime * n as i64));
             }
         }
