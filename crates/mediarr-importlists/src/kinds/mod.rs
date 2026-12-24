@@ -152,7 +152,16 @@ impl Context {
     /// not told of; with this one what is at the address is read there too, and that is all.
     pub fn typed(&self, url: &str) -> Result<HttpClient> {
         let allow = ReadAllowlist::builder("list").get("list", ".*").build();
-        self.http.for_service("import list", url, allow).map_err(|e| self.failed(&host_of(url), e))
+        let register = |http: &HttpClient, address: &str| {
+            http.for_service("import list", address, allow.clone()).map_err(|e| self.failed(&host_of(url), e))
+        };
+        let http = register(&self.http, url)?;
+        // The address can lead on to another place on its host. It is registered by itself all
+        // the same: so its own path is taken as it was typed, where others have to be plain.
+        match url::Url::parse(url).and_then(|address| address.join("/")) {
+            Ok(host) if self.safe_mode => register(&http, host.as_str()),
+            _ => Ok(http),
+        }
     }
 
     /// A GET, answered with the body as text.
