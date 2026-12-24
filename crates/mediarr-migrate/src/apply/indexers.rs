@@ -201,6 +201,35 @@ fn fields_for(schema: Option<&IndexerSchema>, settings: &Map<String, Value>) -> 
     out
 }
 
+/// Prowlarr keeps a choice of a Cardigann setting as its place among the options in the order
+/// of their keys; here the key itself is kept. Returns the choices no option is at the place
+/// of, which are left out.
+fn chosen_options(schema: &IndexerSchema, values: &mut Vec<FieldValue>) -> Vec<(String, Value)> {
+    let mut none = Vec::new();
+    if schema.implementation != "Cardigann" {
+        return none;
+    }
+    values.retain_mut(|field| {
+        let Some(known) = schema.fields.iter().find(|f| f.name == field.name && f.kind == "select") else {
+            return true;
+        };
+        let Some(place) = field.value.as_i64() else { return true };
+        let mut keys: Vec<&str> = known.options.iter().map(|o| o.value.as_str()).collect();
+        keys.sort_by_key(|k| (k.to_lowercase(), k.to_string()));
+        match usize::try_from(place).ok().and_then(|p| keys.get(p)) {
+            Some(key) => {
+                field.value = Value::from(*key);
+                true
+            }
+            None => {
+                none.push((field.name.clone(), field.value.clone()));
+                false
+            }
+        }
+    });
+    none
+}
+
 pub async fn app_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     let records = src.list("appProfile");
     ctx.tally.found(&src.key, "appProfile", records.len());
@@ -660,7 +689,16 @@ pub async fn indexers_of(ctx: &mut Ctx, src: &SourceData, prowlarr: &ProwlarrSee
             ctx.tally.skipped(&src.key, "indexer", &name, format!("Mediarr has no {what}"));
             continue;
         };
-        let fields = fields_for(Some(schema), &settings);
+        let mut fields = fields_for(Some(schema), &settings);
+        for (field, value) in chosen_options(schema, &mut fields.values) {
+            ctx.tally.unmapped(
+                &src.key,
+                format!("indexer: {name}"),
+                field.clone(),
+                v::shown(&field, &value),
+                "Mediarr's definition of this indexer has no option at this place; it uses its default",
+            );
+        }
         for field in &fields.masked {
             ctx.tally.masked(&src.key, format!("indexer: {name}"), field.clone());
         }
