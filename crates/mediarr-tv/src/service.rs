@@ -848,17 +848,19 @@ impl SeriesService {
             let numbers: Vec<i32> = new_seasons.iter().filter_map(|s| s.number).collect();
             let ids = library.add_items(title_id, None, new_seasons).await?;
             // New seasons follow each version's choice for them; specials never start monitored.
+            // Whether the version itself is monitored does not count: nothing of an unmonitored
+            // one is searched for, and once monitored again it must not have lost a season.
             for version in &detail.title.versions {
                 let off: Vec<i64> = numbers
                     .iter()
                     .zip(&ids)
-                    .filter(|(n, _)| **n == 0 || !monitors_new_seasons(&version.data) || !version.monitored)
+                    .filter(|(n, _)| **n == 0 || !monitors_new_seasons(&version.data))
                     .map(|(_, id)| *id)
                     .collect();
                 let on: Vec<i64> = numbers
                     .iter()
                     .zip(&ids)
-                    .filter(|(n, _)| **n != 0 && monitors_new_seasons(&version.data) && version.monitored)
+                    .filter(|(n, _)| **n != 0 && monitors_new_seasons(&version.data))
                     .map(|(_, id)| *id)
                     .collect();
                 if !off.is_empty() {
