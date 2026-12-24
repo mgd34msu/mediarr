@@ -1093,6 +1093,7 @@
   "It is never shown again. Without it an encrypted key file cannot be opened, so HTTPS fails at the next restart until it is entered anew.": "It is never shown again. Without it an encrypted key file cannot be opened, so HTTPS fails at the next restart until it is entered anew.",
   "It is not grabbed again.": "It is not grabbed again.",
   "It may have been removed.": "It may have been removed.",
+  "It must not wait for Mediarr to scan or rename the same title: that is only possible when the import is over.": "It must not wait for Mediarr to scan or rename the same title: that is only possible when the import is over.",
   "It stays in safe mode after the import, so that what was imported cannot change real files or programs until you have looked at it and lifted safe mode yourself.": "It stays in safe mode after the import, so that what was imported cannot change real files or programs until you have looked at it and lifted safe mode yourself.",
   "It was not cleared.": "It was not cleared.",
   "It was not marked as failed.": "It was not marked as failed.",

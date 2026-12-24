@@ -94,7 +94,13 @@ function Form({ stored }: { stored: MediaManagementSettings }) {
         />
         <Switch label={t("Import using a script")} help={t("A script of yours moves, copies or links the file instead of Mediarr.")} checked={draft.useScriptImport} onChange={(value) => set("useScriptImport", value)} />
         {draft.useScriptImport ? (
-          <TextField label={t("Script path")} help={t("The whole path of the script.")} value={draft.scriptImportPath} onChange={(event) => set("scriptImportPath", event.target.value)} autoComplete="off" />
+          <TextField
+            label={t("Script path")}
+            help={[t("The whole path of the script."), t("It must not wait for Mediarr to scan or rename the same title: that is only possible when the import is over.")].join(" ")}
+            value={draft.scriptImportPath}
+            onChange={(event) => set("scriptImportPath", event.target.value)}
+            autoComplete="off"
+          />
         ) : null}
       </Group>
 
