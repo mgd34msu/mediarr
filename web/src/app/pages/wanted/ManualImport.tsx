@@ -146,6 +146,8 @@ export function ManualImportPage() {
   // whether they are moved or left there is for the person to say.
   const mode = view.downloadId !== "" ? (pickedMode ?? "auto") : pickedMode === "auto" ? null : pickedMode;
   const [results, setResults] = useState<ImportFileResult[] | null>(null);
+  /** The files imported since the folder was read, by all the imports together. */
+  const [imported, setImported] = useState<ReadonlySet<string>>(() => new Set());
 
   const rows = fileRows(candidates.data ?? []);
   const choiceOf = (row: FileRow): Choice =>
@@ -292,6 +294,7 @@ export function ManualImportPage() {
       failed: t("The files were not imported."),
       onDone: (list) => {
         setResults(list);
+        setImported((old) => new Set([...old, ...list.flatMap((result) => (result.imported ? [result.path] : []))]));
         setSelected(new Set());
       },
     },
@@ -442,7 +445,10 @@ export function ManualImportPage() {
         // Never narrower than this; with many columns the table scrolls sideways instead.
         <span className="block min-w-48">
           <span className="block wrap-anywhere">{file.relativePath}</span>
-          {file.changed ? (
+          {/* What the library has of it is now this very file, until it is chosen once more. */}
+          {imported.has(file.path) && !selected.has(file.path) ? (
+            <Badge tone="ok">{t("Imported")}</Badge>
+          ) : file.changed ? (
             <>
               {file.rejections.length > 0 ? <span className="block text-sm text-ink-muted">{t("What was said against it before does not count any more.")}</span> : null}
               {givingWay(file)}
@@ -477,6 +483,7 @@ export function ManualImportPage() {
   const submit = (event: FormEvent) => {
     event.preventDefault();
     setResults(null);
+    setImported(new Set());
     void navigate({ search: { folder: folder.trim(), downloadId: "" } });
   };
 
