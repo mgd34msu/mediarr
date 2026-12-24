@@ -690,11 +690,68 @@ impl SeriesService {
         Ok(())
     }
 
-    /// Reads a series from its providers again, with its seasons and episodes (upstream's
-    /// `RefreshSeriesService` and `RefreshEpisodeService`).
+    /// Reads a series from its providers again, with its seasons and episodes, and looks at
+    /// its files (upstream's `RefreshSeriesService` and `RefreshEpisodeService`).
     pub async fn refresh(&self, title_id: i64, trigger: Trigger) -> Result<Title> {
         let detail = self.detail(title_id).await?;
+        let listed_now = match self.read_again(&detail).await {
+            Ok(listed_now) => listed_now,
+            Err(error) => {
+                self.look_at_files_anyway(&detail.title, trigger).await;
+                return Err(error);
+            }
+        };
+        self.look_at_files(title_id, trigger).await?;
+        if let Err(error) = self.search_late(title_id, &listed_now).await {
+            tracing::warn!(%error, "the new episodes of a series could not be searched for");
+        }
+        Ok(self.core.library().get_title(title_id).await?.title)
+    }
+
+    /// What follows a refresh: the folder gets the name the settings give it and is scanned
+    /// when they say so, and the automatic tags are set.
+    async fn look_at_files(&self, title_id: i64, trigger: Trigger) -> Result<()> {
+        let settings = self.core.settings().get::<mediarr_core::media_settings::MediaManagementSettings>();
+        use mediarr_core::media_settings::RescanAfterRefresh;
+        let rescan = match settings.rescan_after_refresh {
+            RescanAfterRefresh::Always => true,
+            RescanAfterRefresh::AfterManual => trigger == Trigger::Manual,
+            RescanAfterRefresh::Never => false,
+        };
+        if let Some(pipeline) = self.pipeline()
+            && let Err(error) = pipeline.follow_folder_names(title_id).await
+        {
+            tracing::warn!(%error, "the folder of a refreshed series could not be renamed");
+        }
+        if rescan && let Some(pipeline) = self.pipeline() {
+            match pipeline.rescan_title(title_id).await {
+                // The files are being worked on; the series itself is up to date.
+                Err(Error::Conflict(why)) => {
+                    tracing::warn!(title_id, %why, "a refreshed series was not scanned")
+                }
+                scanned => {
+                    scanned?;
+                }
+            }
+        } else if let Err(error) = self.core.apply_auto_tags(&[title_id]).await {
+            tracing::debug!(%error, "auto tags could not be applied to a refreshed series");
+        }
+        Ok(())
+    }
+
+    /// [`SeriesService::look_at_files`] for a series whose metadata was not read. No other
+    /// regular task looks at its folder, and a source may be without its key for good.
+    async fn look_at_files_anyway(&self, title: &Title, trigger: Trigger) {
+        if let Err(error) = self.look_at_files(title.id, trigger).await {
+            tracing::warn!(series = %title.name, %error, "a series that was not refreshed was not scanned either");
+        }
+    }
+
+    /// Reads the metadata of a series again and stores it. Gives the episodes to search for
+    /// now, see [`SeriesService::bring_episodes`].
+    async fn read_again(&self, detail: &TitleDetail) -> Result<Vec<i64>> {
         let title = &detail.title;
+        let title_id = title.id;
         let (source, id) = ["tvdb", "tmdb", "tvmaze", "imdb"]
             .iter()
             .find_map(|scheme| title.links.get(*scheme).map(|id| (*scheme, id.clone())))
@@ -723,7 +780,7 @@ impl SeriesService {
             }
             Err(other) => return Err(other),
         };
-        if let Err(error) = self.check_numbering(&detail, &series) {
+        if let Err(error) = self.check_numbering(detail, &series) {
             let Some(provider) = numbered_by.as_deref() else { return Err(error) };
             let report = freshness.sources.iter().find(|r| r.provider == provider);
             if report.is_some_and(|r| r.outcome == Outcome::Missing) {
@@ -775,35 +832,7 @@ impl SeriesService {
         if let Err(error) = crate::scene::update_title(&self.core, title_id).await {
             tracing::debug!(%error, "the scene mappings of a refreshed series could not be read");
         }
-        let settings = self.core.settings().get::<mediarr_core::media_settings::MediaManagementSettings>();
-        use mediarr_core::media_settings::RescanAfterRefresh;
-        let rescan = match settings.rescan_after_refresh {
-            RescanAfterRefresh::Always => true,
-            RescanAfterRefresh::AfterManual => trigger == Trigger::Manual,
-            RescanAfterRefresh::Never => false,
-        };
-        if let Some(pipeline) = self.pipeline()
-            && let Err(error) = pipeline.follow_folder_names(title_id).await
-        {
-            tracing::warn!(%error, "the folder of a refreshed series could not be renamed");
-        }
-        if rescan && let Some(pipeline) = self.pipeline() {
-            match pipeline.rescan_title(title_id).await {
-                // The files are being worked on; the series itself is up to date.
-                Err(Error::Conflict(why)) => {
-                    tracing::warn!(series = %series.title, %why, "a refreshed series was not scanned")
-                }
-                scanned => {
-                    scanned?;
-                }
-            }
-        } else if let Err(error) = self.core.apply_auto_tags(&[title_id]).await {
-            tracing::debug!(%error, "auto tags could not be applied to a refreshed series");
-        }
-        if let Err(error) = self.search_late(title_id, &listed_now).await {
-            tracing::warn!(%error, "the new episodes of a series could not be searched for");
-        }
-        Ok(self.core.library().get_title(title_id).await?.title)
+        Ok(listed_now)
     }
 
     /// Marks a series its provider no longer has as deleted, as upstream does.
@@ -1127,6 +1156,7 @@ impl SeriesService {
                 if let Some(reason) = reason {
                     kept += 1;
                     kept_because = reason;
+                    self.look_at_files_anyway(title, ctx.trigger).await;
                     continue;
                 }
                 tvdb_tried = true;

@@ -463,13 +463,32 @@ impl MovieService {
         Ok(true)
     }
 
-    /// Reads a film's metadata again (upstream's `RefreshMovie`).
+    /// Reads a film's metadata again and looks at its files (upstream's `RefreshMovie`).
     pub async fn refresh(&self, title_id: i64, trigger: Trigger) -> Result<Title> {
         let detail = self.core.library().get_title(title_id).await?;
         if detail.title.media_type != MEDIA_TYPE {
             return Err(Error::invalid("that title is not a movie"));
         }
-        let (source, id) = match (detail.title.links.get("tmdb"), data::tmdb_id(&detail)) {
+        match self.read_again(&detail).await {
+            Ok(title) => {
+                self.look_at_files(title_id, trigger).await?;
+                Ok(title)
+            }
+            Err(error) => {
+                // No other regular task looks at the folder of a film, and TMDB may be without
+                // its key for good.
+                if let Err(error) = self.look_at_files(title_id, trigger).await {
+                    tracing::warn!(movie = %detail.title.name, %error, "a movie that was not refreshed was not scanned either");
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// Reads the metadata of a film again and stores it.
+    async fn read_again(&self, detail: &TitleDetail) -> Result<Title> {
+        let title_id = detail.title.id;
+        let (source, id) = match (detail.title.links.get("tmdb"), data::tmdb_id(detail)) {
             (Some(tmdb), _) => ("tmdb", tmdb.clone()),
             (None, Some(tmdb)) => ("tmdb", tmdb.to_string()),
             (None, None) => match detail.title.links.get("imdb") {
@@ -511,6 +530,12 @@ impl MovieService {
         if let Err(error) = self.collections.ensure_for(title_id).await {
             tracing::debug!(%error, "the collection of a refreshed movie could not be recorded");
         }
+        Ok(title)
+    }
+
+    /// What follows a refresh: the folder gets the name the settings give it and is scanned
+    /// when they say so, and the automatic tags are set.
+    async fn look_at_files(&self, title_id: i64, trigger: Trigger) -> Result<()> {
         let settings = self.core.settings().get::<mediarr_core::media_settings::MediaManagementSettings>();
         use mediarr_core::media_settings::RescanAfterRefresh;
         let rescan = match settings.rescan_after_refresh {
@@ -527,7 +552,7 @@ impl MovieService {
             match pipeline.rescan_title(title_id).await {
                 // The files are being worked on; the film itself is up to date.
                 Err(Error::Conflict(why)) => {
-                    tracing::warn!(movie = %title.name, %why, "a refreshed movie was not scanned")
+                    tracing::warn!(title_id, %why, "a refreshed movie was not scanned")
                 }
                 scanned => {
                     scanned?;
@@ -536,7 +561,7 @@ impl MovieService {
         } else if let Err(error) = self.core.apply_auto_tags(&[title_id]).await {
             tracing::debug!(%error, "auto tags could not be applied to a refreshed movie");
         }
-        Ok(title)
+        Ok(())
     }
 
     /// The title as it is stored now.
