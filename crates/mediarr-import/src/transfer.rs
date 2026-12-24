@@ -203,7 +203,8 @@ pub async fn stage_within(
         match fs.rename(from, to).await {
             Ok(()) => {}
             Err(error) if error.is_safe_mode() => return Err(error.to_string()),
-            Err(_) => {
+            Err(error) => {
+                note_no_link(fs, from, to, &error).await;
                 fs.copy(from, to).await.map_err(|e| e.to_string())?;
                 original_left = true;
             }
@@ -225,13 +226,29 @@ async fn link_or_copy(fs: &Fs, from: &Path, to: &Path, link: bool) -> Result<Tra
             Err(error) if error.is_safe_mode() || error.io_kind() == Some(ErrorKind::AlreadyExists) => {
                 return Err(error.to_string());
             }
-            Err(error) => {
-                tracing::debug!(%error, "a hard link could not be made; the file is copied");
-            }
+            Err(error) => note_no_link(fs, from, to, &error).await,
         }
     }
     fs.copy(from, to).await.map_err(|e| e.to_string())?;
     Ok(Transferred::Copied)
+}
+
+/// Logs why a file is copied instead of linked or renamed. Where both places are on one disk
+/// all the same, they are reached through two mounts, which whoever set them up can put right.
+async fn note_no_link(fs: &Fs, from: &Path, to: &Path, error: &mediarr_fs::FsError) {
+    if error.io_kind() == Some(ErrorKind::CrossesDevices)
+        && let Ok(source) = fs.disk_space(from).await
+        && let Ok(target) = fs.disk_space(to.parent().unwrap_or(to)).await
+        && source.volume == target.volume
+    {
+        tracing::warn!(
+            from = %from.display(), to = %to.display(),
+            "the file is copied: it and the library are on one disk but on two mounts (such as two \
+             Docker volumes, or two ReadWritePaths of a systemd unit); mount the folder that holds both"
+        );
+    } else {
+        tracing::debug!(%error, "a file could not be linked or renamed; it is copied");
+    }
 }
 
 impl Staged {
