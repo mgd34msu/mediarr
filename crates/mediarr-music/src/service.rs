@@ -504,6 +504,12 @@ impl ArtistService {
     /// releases and tracks follow in the refresh queued right after, when the albums are
     /// monitored as the options say and missing ones searched for.
     pub async fn add_artist(&self, request: AddFromSource) -> Result<TitleDetail> {
+        self.add_with_albums(request, &[]).await
+    }
+
+    /// [`Self::add_artist`] with albums that are kept, whatever the metadata profile says of
+    /// them, without being monitored for that.
+    async fn add_with_albums(&self, request: AddFromSource, by_hand: &[String]) -> Result<TitleDetail> {
         self.core.events().allow_change()?;
         if request.media_type != MEDIA_TYPE {
             return Err(Error::invalid(format!("this adds artists, not {}", request.media_type)));
@@ -586,12 +592,13 @@ impl ArtistService {
         if let Some(method) = options.get("addMethod").and_then(Value::as_str) {
             title_data["addMethod"] = json!(method);
         }
-        let albums = Self::kept_albums(&artist, &profile, &albums_to_monitor);
+        let named: Vec<String> = albums_to_monitor.iter().chain(by_hand).cloned().collect();
+        let albums = Self::kept_albums(&artist, &profile, &named);
         let items = albums
             .iter()
             .map(|album| {
                 let mut item = data::new_album(album, &[]);
-                if albums_to_monitor.iter().any(|id| Some(id) == item.foreign_id.as_ref()) {
+                if named.iter().any(|id| Some(id) == item.foreign_id.as_ref()) {
                     item.data["addedManually"] = json!(true);
                 }
                 item
@@ -647,7 +654,7 @@ impl ArtistService {
     }
 
     /// Adds one album: to its artist when the artist is in the library, else with the
-    /// artist, monitoring only that album.
+    /// artist, monitoring at most that album.
     pub async fn add_album(&self, request: AddAlbum) -> Result<TitleDetail> {
         self.core.events().allow_change()?;
         let album = self.fetch_album(&request.album_mbid, Mode::Normal).await?;
@@ -695,7 +702,9 @@ impl ArtistService {
             .root_folder_id
             .ok_or_else(|| Error::invalid("the artist is not in the library yet: a root folder is needed"))?;
         let none = self.profiles.none_profile().await?;
-        self.add_artist(AddFromSource {
+        let search = request.search && request.monitored;
+        let to_monitor = if request.monitored { vec![album_mbid.clone()] } else { Vec::new() };
+        let artist = AddFromSource {
             media_type: MEDIA_TYPE.into(),
             source: "musicbrainz".into(),
             id: artist_mbid,
@@ -706,15 +715,15 @@ impl ArtistService {
             version_name: None,
             folder: None,
             tags: request.tags,
-            search: request.search,
+            search,
             options: json!({
                 "monitor": "none",
-                "albumsToMonitor": [album_mbid],
+                "albumsToMonitor": to_monitor,
                 "metadataProfileId": request.metadata_profile_id.unwrap_or(none.id),
-                "searchForMissingAlbums": request.search,
+                "searchForMissingAlbums": search,
             }),
-        })
-        .await
+        };
+        self.add_with_albums(artist, &[album_mbid]).await
     }
 
     /// The tracks that have a file in a version.
