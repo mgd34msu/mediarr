@@ -23,7 +23,9 @@ For each value, the first of these that gives it is used:
 
 The database is the exception to mixing: the most specific place that names a database
 (a PostgreSQL URL or a SQLite path) decides it as a whole, so a PostgreSQL URL in the
-environment is never combined with a SQLite path from the file.
+environment is never combined with a SQLite path from the file. A PostgreSQL schema given on the
+command line or in the environment also goes with a URL from the file. A database variable or key
+left empty counts as not set.
 
 ## Options and environment variables
 
@@ -67,6 +69,7 @@ The container image also reads `PUID`, `PGID`, `UMASK` and `EXTRA_GIDS`; see
 |---|---|
 | `mediarr` | Run the application. |
 | `mediarr migrate --from SOURCE … [--sqlite [NAME=]PATH …] [--map-folder THEIRS=HERE …] [--dry-run] [--markdown]` | Import existing installs while Mediarr is stopped. See [migration.md](migration.md). |
+| `mediarr restore [BACKUP]` | Restore a backup while Mediarr is stopped, by its name in the backup folder or by the path of a backup file. Without one, list the backups. Works on a database that a newer version has upgraded. See [Going back to an older version](install.md#going-back-to-an-older-version). |
 | `mediarr lift-safe-mode --real-data-may-change` | Take the safe-mode mark off the data while Mediarr is stopped. See [Safe mode](#safe-mode). |
 
 The subcommands use the same options as the application (`--data-dir`, `--postgres-url`,
