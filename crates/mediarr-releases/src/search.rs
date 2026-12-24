@@ -21,6 +21,8 @@ use mediarr_indexers::search::{SearchQuery, SearchType};
 use mediarr_indexers::service::{IndexerResource, IndexerUse, Indexers, ReleaseResource, SearchMode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::char::is_combining_mark;
 use utoipa::ToSchema;
 
 use crate::criteria::read_album;
@@ -1193,6 +1195,9 @@ impl ReleaseSearch {
                 .filter(|q| !q.is_empty())
                 .unwrap_or_else(|| vec![query_of(kind, detail, &scope, &asked, interactive)]);
             for mut query in wanted {
+                for text in [&mut query.term, &mut query.artist, &mut query.album] {
+                    *text = text.take().map(|t| search_words(kind, &t));
+                }
                 query.protocol = request.protocol;
                 if !queries.contains(&query) {
                     queries.push(query);
@@ -1818,6 +1823,41 @@ fn query_of(
         }
     }
     query
+}
+
+/// A name as it is typed into an indexer's search (upstream's `GetCleanSceneTitle` and
+/// `GetQueryTitle`): releases are named without accents, apostrophes or punctuation, and
+/// indexers look for the words as they stand.
+fn search_words(kind: ReleaseKind, name: &str) -> String {
+    let mut text = name.trim();
+    if kind == ReleaseKind::Music && text == "Various Artists" {
+        return "VA".to_string();
+    }
+    if text.get(..4).is_some_and(|start| start.eq_ignore_ascii_case("the ")) {
+        text = &text[4..];
+    }
+    // Releases of films and series spell the sign out; those of music leave it out.
+    let text =
+        if kind == ReleaseKind::Music { Cow::Borrowed(text) } else { Cow::Owned(text.replace('&', "and")) };
+    let mut out = String::new();
+    let mut latin = false;
+    for c in text.nfd() {
+        if is_combining_mark(c) {
+            // Accents of Latin letters only: elsewhere a mark makes another letter.
+            if !latin {
+                out.push(c);
+            }
+            continue;
+        }
+        latin = c.is_ascii_alphabetic();
+        match c {
+            '\'' | '.' | '`' | '\u{b4}' | '\u{2018}' | '\u{2019}' if kind != ReleaseKind::Music => {}
+            c if c.is_alphanumeric() || c == '_' => out.push(c),
+            _ => out.push(' '),
+        }
+    }
+    let words: String = out.split_whitespace().collect::<Vec<_>>().join(" ").nfc().collect();
+    if words.is_empty() { name.to_string() } else { words }
 }
 
 fn field_i64(indexer: Option<&IndexerResource>, names: &[&str]) -> Option<i64> {
