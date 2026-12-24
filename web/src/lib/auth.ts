@@ -3,7 +3,7 @@
 
 import { queryOptions } from "@tanstack/react-query";
 import { createContext, useContext } from "react";
-import { apiGet } from "./api";
+import { apiGet, urlBase } from "./api";
 import type { AuthMe, AuthStatus } from "./shapes";
 
 export const PERMISSION = {
@@ -78,4 +78,12 @@ export function useMe(): AuthMe {
 export function useCan(): (...wanted: PermissionName[]) => boolean {
   const me = useMe();
   return (...wanted) => hasAny(me.user.permissions, ...wanted);
+}
+
+/** The secret of a reset link when the page is one, from `/reset-password/<secret>`. */
+export function resetToken(): string | null {
+  const base = urlBase();
+  const path = window.location.pathname.startsWith(base) ? window.location.pathname.slice(base.length) : window.location.pathname;
+  const found = /^\/reset-password\/([A-Za-z0-9_-]+)\/?$/.exec(path);
+  return found?.[1] ?? null;
 }

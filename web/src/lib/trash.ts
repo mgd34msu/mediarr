@@ -16,9 +16,11 @@ import type {
   TrashSyncPlan,
   TrashSyncRecord,
 } from "./shapes";
+import { pageRows } from "./uiSettings";
 import { t } from "@/lib/i18n";
 
-export const HISTORY_PAGE_SIZE = 20;
+// Rows on a page of the sync history.
+export { pageRows as HISTORY_PAGE_SIZE };
 
 export const trashSettingsQuery = () =>
   queryOptions({ queryKey: ["trashSettings"], queryFn: ({ signal }) => apiGet<TrashSettingsView>("/trash/settings", signal) });
@@ -37,8 +39,8 @@ export const trashPreviewQuery = () =>
 
 export const trashHistoryQuery = (page: number) =>
   queryOptions({
-    queryKey: ["trashHistory", page],
-    queryFn: ({ signal }) => apiGet<Page<TrashSyncRecord>>(withQuery("/trash/history", { page, pageSize: HISTORY_PAGE_SIZE }), signal),
+    queryKey: ["trashHistory", page, pageRows],
+    queryFn: ({ signal }) => apiGet<Page<TrashSyncRecord>>(withQuery("/trash/history", { page, pageSize: pageRows }), signal),
     placeholderData: keepPreviousData,
   });
 

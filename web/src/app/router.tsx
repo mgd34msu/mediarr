@@ -1,5 +1,7 @@
-import { createRootRoute, createRoute, createRouter, lazyRouteComponent, redirect, type SearchSchemaInput, stripSearchParams } from "@tanstack/react-router";
+import { type AnyRoute, createRootRoute, createRoute, createRouter, lazyRouteComponent, redirect, type SearchSchemaInput, stripSearchParams } from "@tanstack/react-router";
+import type { ComponentType } from "react";
 import { urlBase } from "@/lib/api";
+import { useUiSettings } from "@/lib/uiSettings";
 import type { LogLevel } from "@/lib/shapes";
 import { useCan } from "@/lib/auth";
 import { t } from "@/lib/i18n";
@@ -340,6 +342,26 @@ const routeTree = root.addChildren([
   found,
   album,
 ]);
+
+/**
+ * Has each page drawn again when the date and time settings arrive or are changed. The
+ * formatters read them as a page is drawn, and nothing else would draw it again. The page
+ * stays the one it was, with what was typed into it.
+ */
+function followSettings(route: AnyRoute): void {
+  const Component = route.options.component as (ComponentType & { preload?: () => Promise<void> }) | undefined;
+  if (Component) {
+    const Page = () => {
+      useUiSettings();
+      return <Component />;
+    };
+    // A page fetched on first visit says how to fetch it ahead of time.
+    route.options.component = Component.preload ? Object.assign(Page, { preload: Component.preload }) : Page;
+  }
+  for (const child of Object.values(route.children ?? {})) followSettings(child as AnyRoute);
+}
+
+followSettings(routeTree);
 
 export function makeRouter(basepath: string = urlBase()) {
   return createRouter({

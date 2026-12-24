@@ -56,7 +56,7 @@ export function ArtworkRow({ title, action, children, className }: { title: stri
         onFocus={(event) => {
           if (event.target !== strip.current && typeof event.target.scrollIntoView === "function") event.target.scrollIntoView({ block: "nearest", inline: "nearest" });
         }}
-        className="-mx-4 flex snap-x snap-mandatory scroll-px-4 gap-3 overflow-x-auto overscroll-x-contain px-4 pb-3 sm:-mx-6 sm:scroll-px-6 sm:gap-4 sm:px-6 [&>li]:snap-start"
+        className="relative -mx-4 flex snap-x snap-mandatory scroll-px-4 gap-3 overflow-x-auto overscroll-x-contain px-4 pb-3 sm:-mx-6 sm:scroll-px-6 sm:gap-4 sm:px-6 [&>li]:snap-start"
       >
         {children}
       </ul>

@@ -237,13 +237,31 @@ export function searchRequestOf(view: SearchView): SearchRequest {
   return { query, indexerIds: view.indexers, mode: "interactive" };
 }
 
+// Which asking a view belongs to. Each asking makes a view of its own, so that the same words
+// asked for again are a new search and not the answer kept from before.
+const askings = new WeakMap<SearchView, number>();
+let lastAsking = 0;
+
+function askingOf(view: SearchView): number {
+  let asking = askings.get(view);
+  if (asking === undefined) {
+    asking = ++lastAsking;
+    askings.set(view, asking);
+  }
+  return asking;
+}
+
 export const searchQuery = (view: SearchView) =>
   queryOptions({
-    queryKey: ["search", view],
+    queryKey: ["search", view, askingOf(view)],
     queryFn: ({ signal }) =>
       apiPost<SearchResults>("/search", searchRequestOf(view), signal),
-    // A search reaches out to the indexers: it is made again only when asked for.
-    staleTime: 5 * 60_000,
+    // A search reaches out to the indexers, whose daily requests are counted: it is made when
+    // asked for and at no other time, not when the page is come back to or the connection is.
+    staleTime: Number.POSITIVE_INFINITY,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    meta: { onlyOnRequest: true },
     retry: false,
   });
 
@@ -358,7 +376,8 @@ export function inputOf(
     implementation: source.implementation,
     definition: source.definition ?? null,
     enable: draft.enable,
-    redirect: false,
+    // The form does not offer it: what an indexer has stays.
+    redirect: "id" in source && source.redirect,
     priority: draft.priority,
     appProfileId: draft.appProfileId,
     fields,
@@ -414,7 +433,7 @@ export function categoryNames(release: ReleaseResource): string {
   const names = release.categories
     .filter((c) => c.id < 100_000)
     .map((c) => c.name);
-  return names.length > 0 ? [...new Set(names)].join(", ") : "Other";
+  return names.length > 0 ? [...new Set(names)].join(", ") : t("Other");
 }
 
 /** Narrows the schema list to what a search finds in names, descriptions and languages. */

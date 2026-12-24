@@ -19,9 +19,11 @@ import type {
   MaintenanceStatus,
   Page,
 } from "./shapes";
+import { pageRows } from "./uiSettings";
 import { t } from "@/lib/i18n";
 
-export const RUN_PAGE_SIZE = 20;
+// Rows on a page of the runs.
+export { pageRows as RUN_PAGE_SIZE };
 
 export interface RunView {
   page: number;
@@ -38,9 +40,9 @@ export const maintenanceRulesQuery = () =>
 
 export const maintenanceRunsQuery = (view: RunView) =>
   queryOptions({
-    queryKey: ["maintenanceRun", "list", view],
+    queryKey: ["maintenanceRun", "list", view, pageRows],
     queryFn: ({ signal }) =>
-      apiGet<Page<MaintenanceRunSummary>>(withQuery("/maintenance/run", { page: view.page, pageSize: RUN_PAGE_SIZE, ruleId: view.ruleId, dryRun: view.dryRun }), signal),
+      apiGet<Page<MaintenanceRunSummary>>(withQuery("/maintenance/run", { page: view.page, pageSize: pageRows, ruleId: view.ruleId, dryRun: view.dryRun }), signal),
     placeholderData: keepPreviousData,
   });
 
@@ -145,7 +147,7 @@ export function newRule(kind: MaintenanceRuleKind): RuleDraft {
       tags: [],
     },
     filters: { mediaTypes: [], includeTags: [], excludeTags: [], rootFolders: [], profiles: [], monitored: null, downloadClients: [] },
-    exclusions: { titleIds: [], tagIds: [], activeRequests: true, requestedWithinDays: null },
+    exclusions: { titleIds: [], tagIds: [], activeRequests: kind === "cleanup", requestedWithinDays: null },
     actions: ["notify"],
     addImportExclusion: false,
   };

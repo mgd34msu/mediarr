@@ -1,4 +1,5 @@
 import { Outlet, useLocation } from "@tanstack/react-router";
+import { useCan } from "@/lib/auth";
 import { usePageTitle } from "@/lib/usePageTitle";
 import { PageHeader } from "@/ui/PageHeader";
 import { type SectionTab, SectionTabs } from "./Shell";
@@ -105,9 +106,12 @@ function Section({
   );
 }
 
-export const SystemSection = () => (
-  <Section title={t("System")} icon="system" tabs={SYSTEM} />
-);
+export function SystemSection() {
+  const can = useCan();
+  // The server answers only administrators about updates, not everyone who manages settings.
+  const tabs = can("ADMIN") ? SYSTEM : SYSTEM.filter((tab) => tab.to !== "/system/updates");
+  return <Section title={t("System")} icon="system" tabs={tabs} />;
+}
 export const IndexersSection = () => (
   <Section title={t("Indexers")} icon="indexer" tabs={INDEXERS} />
 );

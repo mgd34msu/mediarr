@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useId, useRef } from "react";
 import { Button, IconButton } from "./Button";
+import { dialogShown } from "./topDialog";
 import { t } from "@/lib/i18n";
 
 // What the keyboard can reach and use.
@@ -33,6 +34,7 @@ export function Dialog({ open, title, onClose, children, footer }: DialogProps) 
     if (!dialog || !open) return;
     const opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
     if (!dialog.open) dialog.showModal();
+    const gone = dialogShown(dialog);
     const first =
       dialog.querySelector<HTMLElement>(`[data-dialog-body] ${USABLE}`) ??
       dialog.querySelector<HTMLElement>(`[data-dialog-footer] ${USABLE}`) ??
@@ -40,6 +42,7 @@ export function Dialog({ open, title, onClose, children, footer }: DialogProps) 
     first?.focus();
     // Runs when the dialog closes and when it is taken off the page while open.
     return () => {
+      gone();
       if (dialog.open) dialog.close();
       const back = opener?.isConnected && !opener.matches(":disabled") ? opener : document.querySelector<HTMLElement>("main");
       back?.focus();
@@ -48,14 +51,29 @@ export function Dialog({ open, title, onClose, children, footer }: DialogProps) 
 
   // A press outside the panel closes the dialog; it lands on the dialog element itself, whose
   // backdrop it is. The keyboard's way to do the same is Escape, which the browser provides.
+  // It has to begin and end out there: a drag that selects a field's text and ends beyond the
+  // panel is also a click on the dialog element, the nearest one holding both its ends.
+  const pressed = useRef<{ down: EventTarget | null; up: EventTarget | null }>({ down: null, up: null });
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
-    const onPress = (event: MouseEvent) => {
-      if (event.target === dialog) onClose();
+    const onDown = (event: MouseEvent) => {
+      pressed.current = { down: event.target, up: null };
     };
+    const onUp = (event: MouseEvent) => {
+      pressed.current.up = event.target;
+    };
+    const onPress = (event: MouseEvent) => {
+      if (event.target === dialog && pressed.current.down === dialog && pressed.current.up === dialog) onClose();
+    };
+    dialog.addEventListener("mousedown", onDown);
+    dialog.addEventListener("mouseup", onUp);
     dialog.addEventListener("click", onPress);
-    return () => dialog.removeEventListener("click", onPress);
+    return () => {
+      dialog.removeEventListener("mousedown", onDown);
+      dialog.removeEventListener("mouseup", onUp);
+      dialog.removeEventListener("click", onPress);
+    };
   }, [onClose]);
 
   return (
@@ -63,8 +81,12 @@ export function Dialog({ open, title, onClose, children, footer }: DialogProps) 
       ref={ref}
       aria-labelledby={titleId}
       // Escape and the dialog's own close both end here, so the owner's state stays the truth.
-      onClose={onClose}
+      // React hands both on to the dialogs this one is nested in; they are not theirs.
+      onClose={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
       onCancel={(event) => {
+        if (event.target !== event.currentTarget) return;
         event.preventDefault();
         onClose();
       }}

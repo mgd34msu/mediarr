@@ -38,8 +38,11 @@ export interface Selection<Row> {
 
 const box = "size-5 shrink-0 cursor-pointer accent-(--color-accent)";
 
-/** The box that chooses every row, or none; it shows a dash while some are chosen. */
-function SelectAll<Row>({ id, rows, rowKey, selection }: { id?: string; rows: Row[]; rowKey: (row: Row) => string | number; selection: Selection<Row> }) {
+/**
+ * The box that chooses every row shown, or none of them; it shows a dash while some are
+ * chosen. Rows chosen elsewhere, on another page of the list, stay chosen.
+ */
+export function SelectAll<Row>({ id, label, rows, rowKey, selection }: { id?: string | undefined; label: string; rows: Row[]; rowKey: (row: Row) => string | number; selection: Selection<Row> }) {
   const keys = rows.map(rowKey);
   const chosen = keys.filter((key) => selection.selected.has(key)).length;
   return (
@@ -47,17 +50,24 @@ function SelectAll<Row>({ id, rows, rowKey, selection }: { id?: string; rows: Ro
       id={id}
       type="checkbox"
       className={box}
-      aria-label={t("Select all")}
+      aria-label={label}
       checked={keys.length > 0 && chosen === keys.length}
       ref={(element) => {
         if (element) element.indeterminate = chosen > 0 && chosen < keys.length;
       }}
-      onChange={(event) => selection.onChange(event.target.checked ? new Set(keys) : new Set())}
+      onChange={(event) => {
+        const next = new Set(selection.selected);
+        for (const key of keys) {
+          if (event.target.checked) next.add(key);
+          else next.delete(key);
+        }
+        selection.onChange(next);
+      }}
     />
   );
 }
 
-function SelectRow<Row>({ row, rowKey, selection }: { row: Row; rowKey: (row: Row) => string | number; selection: Selection<Row> }) {
+export function SelectRow<Row>({ row, rowKey, selection }: { row: Row; rowKey: (row: Row) => string | number; selection: Selection<Row> }) {
   const key = rowKey(row);
   return (
     <input
@@ -90,13 +100,13 @@ export function DataList<Row>({ label, columns, rows, rowKey, actions, selection
 
   return (
     <>
-      <div className="hidden overflow-x-auto rounded-xl border border-line bg-surface md:block">
+      <div className="relative hidden overflow-x-auto rounded-xl border border-line bg-surface md:block">
         <table className="w-full text-start text-sm wrap-break-word" aria-label={label}>
           <thead className="border-b border-line text-ink-muted">
             <tr>
               {selection ? (
                 <th scope="col" className="w-11 py-3 pe-0 ps-4">
-                  <SelectAll rows={rows} rowKey={rowKey} selection={selection} />
+                  <SelectAll label={t("Select all")} rows={rows} rowKey={rowKey} selection={selection} />
                 </th>
               ) : null}
               {columns.map((column) => (
@@ -137,7 +147,7 @@ export function DataList<Row>({ label, columns, rows, rowKey, actions, selection
 
       {selection && rows.length > 0 ? (
         <div className="mb-2 flex min-h-11 items-center gap-3 px-4 text-sm md:hidden">
-          <SelectAll id={`${allId}-cards`} rows={rows} rowKey={rowKey} selection={selection} />
+          <SelectAll id={`${allId}-cards`} label={t("Select all")} rows={rows} rowKey={rowKey} selection={selection} />
           <label htmlFor={`${allId}-cards`} aria-hidden="true" className="cursor-pointer">
             {t("Select all")}
           </label>

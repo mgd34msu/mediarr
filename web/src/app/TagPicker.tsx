@@ -16,7 +16,7 @@ const control =
  * which is chosen as soon as it is made. It sits inside other forms, so Enter in the new
  * tag's box makes the tag and does not send the form around it.
  */
-export function TagPicker({ label = "Tags", help, value, onChange }: { label?: string; help?: ReactNode; value: number[]; onChange: (tags: number[]) => void }) {
+export function TagPicker({ label = t("Tags"), help, value, onChange }: { label?: string; help?: ReactNode; value: number[]; onChange: (tags: number[]) => void }) {
   const tags = useQuery(tagListQuery());
   const [text, setText] = useState("");
   const id = useId();

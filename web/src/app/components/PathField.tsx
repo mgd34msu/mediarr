@@ -4,11 +4,23 @@ import { apiGet } from "@/lib/api";
 import type { FileSystemListing } from "@/lib/api-types";
 import { TextField, type TextFieldProps } from "@/ui/form";
 
-/** The folder whose subfolders are offered for what is typed: everything up to the last slash. */
+// How a Windows path begins: a drive letter, or the two backslashes of a share.
+const WINDOWS = /^(?:[A-Za-z]:|\\\\)/;
+
+/**
+ * The folder whose subfolders are offered for what is typed: everything up to the last slash,
+ * or "" while there is no folder to look into. A backslash ends a folder in Windows paths
+ * only; elsewhere it is part of a name.
+ */
 function folderOf(text: string): string {
-  const cut = text.lastIndexOf("/");
-  if (cut < 0) return "";
-  return cut === 0 ? "/" : text.slice(0, cut);
+  const windows = WINDOWS.test(text);
+  const cut = windows ? Math.max(text.lastIndexOf("/"), text.lastIndexOf("\\")) : text.lastIndexOf("/");
+  if (cut < 0 || (!windows && !text.startsWith("/"))) return "";
+  const folder = text.slice(0, cut);
+  // The root of a drive, and of everything, keeps its slash.
+  if (folder === "" || /^[A-Za-z]:$/.test(folder)) return text.slice(0, cut + 1);
+  // A share is listed by its own name, not by the server's alone.
+  return folder === "\\" ? "" : folder;
 }
 
 export const fileSystemQuery = (path: string) =>
@@ -23,7 +35,7 @@ export const fileSystemQuery = (path: string) =>
 export function PathField({ value, ...rest }: Omit<TextFieldProps, "value" | "list"> & { value: string }) {
   const listId = useId();
   const folder = folderOf(value);
-  const listing = useQuery({ ...fileSystemQuery(folder), enabled: folder.startsWith("/"), placeholderData: keepPreviousData });
+  const listing = useQuery({ ...fileSystemQuery(folder), enabled: folder !== "", placeholderData: keepPreviousData });
   const folders = (listing.data?.directories ?? []).filter((entry) => entry.type === "folder");
   return (
     <>

@@ -23,41 +23,41 @@ export interface FilterField {
 
 type Unit = "days" | "weeks" | "months";
 const UNITS: [Unit, string][] = [
-  ["days", "days"],
-  ["weeks", "weeks"],
-  ["months", "months"],
+  ["days", t("days")],
+  ["weeks", t("weeks")],
+  ["months", t("months")],
 ];
 
 const COMPARISONS: Record<FilterFieldType, [string, string][]> = {
   text: [
-    ["contains", "contains"],
-    ["notContains", "does not contain"],
-    ["equal", "is"],
-    ["notEqual", "is not"],
+    ["contains", t("contains")],
+    ["notContains", t("does not contain")],
+    ["equal", t("is")],
+    ["notEqual", t("is not")],
   ],
   number: [
-    ["equal", "is"],
-    ["notEqual", "is not"],
-    ["greaterThan", "is more than"],
-    ["greaterThanOrEqual", "is at least"],
-    ["lessThan", "is less than"],
-    ["lessThanOrEqual", "is at most"],
+    ["equal", t("is")],
+    ["notEqual", t("is not")],
+    ["greaterThan", t("is more than")],
+    ["greaterThanOrEqual", t("is at least")],
+    ["lessThan", t("is less than")],
+    ["lessThanOrEqual", t("is at most")],
   ],
   boolean: [
-    ["equal", "is"],
-    ["notEqual", "is not"],
+    ["equal", t("is")],
+    ["notEqual", t("is not")],
   ],
   date: [
-    ["inLast", "is in the last"],
-    ["notInLast", "is not in the last"],
-    ["inNext", "is in the next"],
-    ["notInNext", "is not in the next"],
-    ["greaterThan", "is after"],
-    ["lessThan", "is before"],
+    ["inLast", t("is in the last")],
+    ["notInLast", t("is not in the last")],
+    ["inNext", t("is in the next")],
+    ["notInNext", t("is not in the next")],
+    ["greaterThan", t("is after")],
+    ["lessThan", t("is before")],
   ],
   select: [
-    ["equal", "is"],
-    ["notEqual", "is not"],
+    ["equal", t("is")],
+    ["notEqual", t("is not")],
   ],
 };
 

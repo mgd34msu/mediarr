@@ -138,6 +138,47 @@ body {
   }
 }
 
+/*
+ * A language written right to left gets a page laid out that way, while much of its text is
+ * still English, and paths and names are written left to right in any language. Each piece of
+ * text takes its direction from its own words, so that a sentence keeps its full stop at its
+ * end and a path its first slash at its start. Where the lines begin stays the page's to
+ * say, so that they still line up with what is around them.
+ */
+:root[dir="rtl"] {
+  text-align: right;
+}
+
+:root[dir="rtl"] * {
+  unicode-bidi: plaintext;
+}
+
+/*
+ * "Start" and "end" follow the words there as well: an English name would stand at one side
+ * of its column and the translated heading at the other. These classes mean the page's sides.
+ */
+@utility text-start {
+  :root[dir="rtl"] & {
+    text-align: right;
+  }
+}
+
+@utility text-end {
+  :root[dir="rtl"] & {
+    text-align: left;
+  }
+}
+
+/*
+ * A column's heading stands where its cells stand. The browser centres headings of its own
+ * accord; a class that says otherwise still has the last word.
+ */
+@layer base {
+  th {
+    text-align: inherit;
+  }
+}
+
 /* One focus ring everywhere, only for keyboard use. */
 :focus-visible {
   outline: 2px solid var(--accent);

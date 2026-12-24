@@ -1,7 +1,7 @@
-import { type CSSProperties, type ReactNode, useEffect, useId } from "react";
+import { type CSSProperties, type ReactNode, useEffect, useId, useMemo } from "react";
 import { t } from "@/lib/i18n";
 import { cn } from "./cn";
-import type { Column, Selection } from "./DataList";
+import { type Column, SelectAll, type Selection, SelectRow } from "./DataList";
 import { useMediaQuery, useWindowVirtual } from "./virtual";
 
 export interface VirtualDataListProps<Row> {
@@ -25,10 +25,23 @@ export interface VirtualDataListProps<Row> {
   resetKey?: string;
 }
 
-const box = "size-5 shrink-0 cursor-pointer accent-(--color-accent)";
-
 function Placeholder({ className }: { className?: string }) {
   return <span aria-hidden="true" className={cn("block h-4 animate-pulse rounded bg-surface-raised motion-reduce:animate-none", className)} />;
+}
+
+/**
+ * Reads the row at an index and keeps it in `seen`, from where it is read once `rowAt` no
+ * longer has it. The pages of a list are forgotten a while after they were last in sight, and
+ * rows a filter leaves out are never in sight: nothing would ask for them again, although the
+ * next filter may show them.
+ */
+function remembering<Row>(rowAt: (index: number) => Row | undefined, seen: Map<number, Row>) {
+  return (index: number): Row | undefined => {
+    const row = rowAt(index);
+    if (row === undefined) return seen.get(index);
+    seen.set(index, row);
+    return row;
+  };
 }
 
 /**
@@ -41,15 +54,29 @@ export function VirtualDataList<Row>({ label, columns, count, rowAt, rowKey, onR
   const allId = useId();
   const primary = columns.find((column) => column.primary) ?? columns[0];
   const details = columns.filter((column) => column !== primary && column.wideOnly !== true);
-  const { attach, items, before, after, measure, range } = useWindowVirtual({ count, estimate: wide ? 49 : 56 + details.length * 26, overscan: 8, resetKey: `${resetKey ?? ""}|${wide ? "table" : "cards"}` });
+  // Other rows, and a filter chosen where there was none, begin with nothing seen.
+  const filtering = hidden !== undefined;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const seen = useMemo(() => new Map<number, Row>(), [resetKey, filtering]);
+  const seenAt = remembering(rowAt, seen);
+  // A row is left out by what it holds, so one not loaded yet keeps its room until it is.
+  const hiddenAt = hidden
+    ? (index: number) => {
+        const row = seenAt(index);
+        return row !== undefined && hidden(row);
+      }
+    : undefined;
+  const { attach, items, before, after, measure, range } = useWindowVirtual({ count, estimate: wide ? 49 : 56 + details.length * 26, overscan: 8, resetKey: `${resetKey ?? ""}|${wide ? "table" : "cards"}`, hiddenAt });
   const [start, end] = range;
   useEffect(() => {
     onRange?.([start, end]);
   }, [onRange, start, end]);
 
   const drawn = items.map((item) => rowAt(item.index)).filter((row): row is Row => row !== undefined);
+  // Every row is here and left out: an empty table would not say why.
+  const noneShown = count > 0 && items.length === 0 && before === 0 && after === 0 && hidden !== undefined;
   const selectAll = selection ? (
-    <SelectShown id={wide ? undefined : `${allId}-cards`} rows={drawn} rowKey={rowKey} selection={selection} />
+    <SelectAll id={wide ? undefined : `${allId}-cards`} label={t("Select the rows shown")} rows={drawn} rowKey={rowKey} selection={selection} />
   ) : null;
 
   if (wide) {
@@ -57,7 +84,7 @@ export function VirtualDataList<Row>({ label, columns, count, rowAt, rowKey, onR
     const minWidth = `calc(14rem + ${[...fixed, selection ? "2.75rem" : "0rem", actions ? actionsWidth : "0rem"].join(" + ")})`;
     const span = columns.length + (selection ? 1 : 0) + (actions ? 1 : 0);
     return (
-      <div className="overflow-x-auto rounded-xl border border-line bg-surface">
+      <div className="relative overflow-x-auto rounded-xl border border-line bg-surface">
         <table className="w-full table-fixed text-start text-sm wrap-break-word" style={{ minWidth } as CSSProperties} aria-label={label} aria-rowcount={count + 1}>
           <colgroup>
             {selection ? <col style={{ width: "2.75rem" }} /> : null}
@@ -91,9 +118,15 @@ export function VirtualDataList<Row>({ label, columns, count, rowAt, rowKey, onR
                 <td colSpan={span} />
               </tr>
             ) : null}
+            {noneShown ? (
+              <tr>
+                <td colSpan={span} className="px-4 py-4 text-ink-muted">
+                  {t("The filter leaves nothing to show.")}
+                </td>
+              </tr>
+            ) : null}
             {items.map(({ index }) => {
               const row = rowAt(index);
-              if (row !== undefined && hidden?.(row)) return <tr key={`h${index}`} data-index={index} ref={measure} hidden />;
               return (
                 <tr key={row === undefined ? `p${index}` : rowKey(row)} data-index={index} ref={measure} aria-rowindex={index + 2} className="border-b border-line last:border-b-0">
                   {row === undefined ? (
@@ -145,9 +178,9 @@ export function VirtualDataList<Row>({ label, columns, count, rowAt, rowKey, onR
         </div>
       ) : null}
       <ul ref={attach} aria-label={label} style={{ paddingTop: before, paddingBottom: after }}>
+        {noneShown ? <li className="rounded-xl border border-line bg-surface p-4 text-sm text-ink-muted">{t("The filter leaves nothing to show.")}</li> : null}
         {items.map(({ index }) => {
           const row = rowAt(index);
-          if (row !== undefined && hidden?.(row)) return <li key={`h${index}`} data-index={index} ref={measure} hidden />;
           return (
             // The gap between cards is inside each row, so that it is measured with it.
             <li key={row === undefined ? `p${index}` : rowKey(row)} data-index={index} ref={measure} aria-setsize={count} aria-posinset={index + 1} className="pb-2">
@@ -187,49 +220,5 @@ export function VirtualDataList<Row>({ label, columns, count, rowAt, rowKey, onR
         })}
       </ul>
     </>
-  );
-}
-
-/** Chooses every row drawn, or none; a dash while some are chosen. */
-function SelectShown<Row>({ id, rows, rowKey, selection }: { id?: string | undefined; rows: Row[]; rowKey: (row: Row) => string | number; selection: Selection<Row> }) {
-  const keys = rows.map(rowKey);
-  const chosen = keys.filter((key) => selection.selected.has(key)).length;
-  return (
-    <input
-      id={id}
-      type="checkbox"
-      className={box}
-      aria-label={t("Select the rows shown")}
-      checked={keys.length > 0 && chosen === keys.length}
-      ref={(element) => {
-        if (element) element.indeterminate = chosen > 0 && chosen < keys.length;
-      }}
-      onChange={(event) => {
-        const next = new Set(selection.selected);
-        for (const key of keys) {
-          if (event.target.checked) next.add(key);
-          else next.delete(key);
-        }
-        selection.onChange(next);
-      }}
-    />
-  );
-}
-
-function SelectRow<Row>({ row, rowKey, selection }: { row: Row; rowKey: (row: Row) => string | number; selection: Selection<Row> }) {
-  const key = rowKey(row);
-  return (
-    <input
-      type="checkbox"
-      className={box}
-      aria-label={selection.label(row)}
-      checked={selection.selected.has(key)}
-      onChange={(event) => {
-        const next = new Set(selection.selected);
-        if (event.target.checked) next.add(key);
-        else next.delete(key);
-        selection.onChange(next);
-      }}
-    />
   );
 }

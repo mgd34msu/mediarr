@@ -33,8 +33,10 @@ export interface WindowVirtualOptions {
   estimate: number;
   /** Rows drawn beyond what is in sight on either side, so that scrolling does not show gaps. */
   overscan?: number;
-  /** When it changes, what was measured is forgotten: the rows are other rows now. */
+  /** When it changes, the rows are other rows now, and what was measured of them is their own. */
   resetKey?: unknown;
+  /** Whether the row at an index is left out, when some are: it takes no room and is not drawn. */
+  hiddenAt?: ((index: number) => boolean) | undefined;
 }
 
 /** Binary search: the first index whose end lies below `y`. */
@@ -49,37 +51,51 @@ function firstEndingAfter(offsets: Float64Array, count: number, y: number): numb
   return low;
 }
 
-/** What was measured of the rows, by index; kept outside React, which is told when it changes. */
-class Sizes {
-  readonly map = new Map<number, number>();
-  private key: unknown;
-  constructor(key: unknown) {
-    this.key = key;
+/**
+ * What was measured of the rows of the lists seen lately, by address and by what the rows are;
+ * kept outside React, which is told when it changes. A list come back to, as by the Back
+ * button, is laid out as it was left, so that the scroll position still means the same row.
+ */
+const remembered = new Map<string, Map<number, number>>();
+const REMEMBERED_LISTS = 8;
+
+function measuredOf(key: string): Map<number, number> {
+  const sizes = remembered.get(key) ?? new Map<number, number>();
+  // The one asked for goes to the end: the first is the one not looked at the longest.
+  remembered.delete(key);
+  remembered.set(key, sizes);
+  const oldest = remembered.keys().next().value;
+  if (remembered.size > REMEMBERED_LISTS && oldest !== undefined) remembered.delete(oldest);
+  return sizes;
+}
+
+/** What scrolls a list: the dialog or panel it is in, or else the window (null). */
+function scrollerOf(element: Element): Element | null {
+  for (let at = element.parentElement; at && at !== document.body && at !== document.documentElement; at = at.parentElement) {
+    if (at.scrollHeight > at.clientHeight && /auto|scroll/.test(getComputedStyle(at).overflowY)) return at;
   }
-  /** Forgets what was measured when the rows are other rows now. */
-  keep(key: unknown): void {
-    if (key === this.key) return;
-    this.key = key;
-    this.map.clear();
-  }
+  return null;
 }
 
 /** A list virtualized against the window's scrolling. */
-export function useWindowVirtual({ count, estimate, overscan = 6, resetKey }: WindowVirtualOptions): WindowVirtual {
+export function useWindowVirtual({ count, estimate, overscan = 6, resetKey, hiddenAt }: WindowVirtualOptions): WindowVirtual {
   const element = useRef<HTMLElement | null>(null);
-  const [sizes] = useState(() => new Sizes(resetKey));
+  const key = `${typeof window === "undefined" ? "" : window.location.pathname}|${String(resetKey)}`;
+  const sizes = useMemo(() => measuredOf(key), [key]);
   const [version, setVersion] = useState(0);
   const [view, setView] = useState<{ top: number; bottom: number }>(() => ({ top: 0, bottom: typeof window === "undefined" ? 800 : window.innerHeight }));
 
-  sizes.keep(resetKey);
-
   const offsets = useMemo(() => {
     const out = new Float64Array(count + 1);
-    for (let index = 0; index < count; index++) out[index + 1] = (out[index] ?? 0) + (sizes.map.get(index) ?? estimate);
+    for (let index = 0; index < count; index++) {
+      // What is left out is not kept with what was measured: the next filter leaves out others.
+      const size = hiddenAt?.(index) ? 0 : (sizes.get(index) ?? estimate);
+      out[index + 1] = (out[index] ?? 0) + size;
+    }
     return out;
     // `version` stands for what was measured, which lives outside React.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [count, estimate, version, resetKey, sizes]);
+  }, [count, estimate, version, sizes, hiddenAt]);
 
   // Where the list is in sight, measured from its own top, read at most once a frame.
   const frame = useRef(0);
@@ -121,42 +137,53 @@ export function useWindowVirtual({ count, estimate, overscan = 6, resetKey }: Wi
     [],
   );
 
+  // Notes the height of a row; when that changes where rows are, they are laid out anew.
+  const note = useCallback(
+    (row: Element, height: number) => {
+      const index = Number((row as HTMLElement).dataset.index);
+      // A row that is not being shown has no height to go by.
+      if (!Number.isInteger(index) || height <= 0 || sizes.get(index) === height) return;
+      const grown = height - (sizes.get(index) ?? estimate);
+      sizes.set(index, height);
+      if (grown === 0) return;
+      // A row that begins above what is in sight pushes what is in sight along by as much as
+      // it differs from what was taken for it: the scroll position follows, so that nothing
+      // moves under the eye.
+      const scroller = scrollerOf(row);
+      if (row.getBoundingClientRect().top < (scroller?.getBoundingClientRect().top ?? 0)) (scroller ?? window).scrollBy(0, grown);
+      if (pending.current === 0) {
+        pending.current = window.requestAnimationFrame(() => {
+          pending.current = 0;
+          setVersion((value) => value + 1);
+          schedule();
+        });
+      }
+    },
+    [estimate, schedule, sizes],
+  );
+
   const measure = useCallback(
     (row: Element | null) => {
       if (!row) return undefined;
-      const index = Number((row as HTMLElement).dataset.index);
-      if (Number.isInteger(index) && !sizes.map.has(index)) sizes.map.set(index, row.getBoundingClientRect().height);
+      note(row, row.getBoundingClientRect().height);
       if (typeof ResizeObserver === "undefined") return undefined;
       observer.current ??= new ResizeObserver((entries) => {
-        let changed = false;
-        for (const entry of entries) {
-          const at = Number((entry.target as HTMLElement).dataset.index);
-          if (!Number.isInteger(at)) continue;
-          const height = entry.borderBoxSize?.[0]?.blockSize ?? (entry.target as HTMLElement).getBoundingClientRect().height;
-          if (sizes.map.get(at) !== height) {
-            sizes.map.set(at, height);
-            changed = true;
-          }
-        }
-        if (changed && pending.current === 0) {
-          pending.current = window.requestAnimationFrame(() => {
-            pending.current = 0;
-            setVersion((value) => value + 1);
-            schedule();
-          });
-        }
+        for (const entry of entries) note(entry.target, entry.borderBoxSize?.[0]?.blockSize ?? entry.target.getBoundingClientRect().height);
       });
       const watching = observer.current;
       watching.observe(row);
       return () => watching.unobserve(row);
     },
-    [schedule, sizes],
+    [note],
   );
 
   const attach = useCallback(
     (list: HTMLElement | null) => {
       element.current = list;
-      if (list) schedule();
+      if (!list) return;
+      // The browser's own way of holding the view still would correct the same move again.
+      list.style.overflowAnchor = "none";
+      schedule();
     },
     [schedule],
   );
@@ -171,7 +198,8 @@ export function useWindowVirtual({ count, estimate, overscan = 6, resetKey }: Wi
   const start = Math.max(0, visibleStart - overscan);
   const end = Math.min(count, Math.max(visibleEnd, start) + overscan);
   const items: VirtualItem[] = [];
-  for (let index = start; index < end; index++) items.push({ index, start: offsets[index] ?? 0 });
+  // A row without room is one left out: it is not drawn.
+  for (let index = start; index < end; index++) if (offsets[index + 1] !== offsets[index]) items.push({ index, start: offsets[index] ?? 0 });
   const total = offsets[count] ?? 0;
   const before = offsets[start] ?? 0;
   const after = Math.max(0, total - (offsets[end] ?? total));

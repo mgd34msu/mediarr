@@ -30,17 +30,26 @@ function withQuery(path: string, values: Record<string, string | number | boolea
 export const titleFilesQuery = (titleId: number) =>
   queryOptions({ queryKey: ["mediaFile", "title", titleId], queryFn: ({ signal }) => apiGet<MediaFile[]>(`/title/${titleId}/files`, signal) });
 
+/** Everything that happened to a title, newest first: the history of any of its items is in it, however long ago. */
 export const titleHistoryQuery = (titleId: number) =>
   queryOptions({
     queryKey: ["history", "title", titleId],
-    queryFn: ({ signal }) => apiGet<Page<MediaHistoryRecord>>(withQuery("/media-history", { titleId, page: 1, pageSize: 50 }), signal),
+    queryFn: async ({ signal }): Promise<Page<MediaHistoryRecord>> => {
+      const records = await apiGet<MediaHistoryRecord[]>(`/media-history/title/${titleId}`, signal);
+      return { page: 1, pageSize: records.length, total: records.length, records };
+    },
   });
 
 export const renamePreviewQuery = (titleId: number) =>
   queryOptions({ queryKey: ["mediaFile", "rename", titleId], queryFn: ({ signal }) => apiGet<RenamePreview[]>(`/title/${titleId}/rename`, signal) });
 
 export const statsQuery = (mediaType: string) =>
-  queryOptions({ queryKey: ["mediaFile", "stats", mediaType], queryFn: ({ signal }) => apiGet<TitleStats[]>(`/stats/${encodeURIComponent(mediaType)}`, signal) });
+  queryOptions({
+    queryKey: ["mediaFile", "stats", mediaType],
+    queryFn: ({ signal }) => apiGet<TitleStats[]>(`/stats/${encodeURIComponent(mediaType)}`, signal),
+    // The figures of every title at once: announced changes do not have them counted again and again.
+    meta: { everyMs: 10_000 },
+  });
 
 export interface CalendarView {
   start: string;
@@ -55,9 +64,9 @@ export const calendarQuery = (view: CalendarView) =>
     placeholderData: keepPreviousData,
   });
 
-/** The address of the calendar feed, for calendar applications. */
-export function calendarFeedUrl(unmonitored: boolean): string {
-  const path = withQuery("/calendar/feed.ics", { unmonitored: unmonitored || undefined });
+/** The address of the calendar feed, for calendar applications; they cannot sign in, so `apikey` is what lets them read it. */
+export function calendarFeedUrl(unmonitored: boolean, apikey?: string): string {
+  const path = withQuery("/calendar/feed.ics", { unmonitored: unmonitored || undefined, apikey });
   return `${window.location.origin}${urlBase()}/api/v1${path}`;
 }
 

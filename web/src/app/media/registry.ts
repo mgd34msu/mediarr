@@ -32,6 +32,7 @@ const MODULES: Record<string, Partial<MediaModuleUi>> = {
     pages: [{ to: "/$area/collections", label: () => t("Collections"), icon: "library" }],
     ownRemoval: true,
   },
+  series: { ownRemoval: true },
   artist: { artwork: "square", ownRemoval: true },
 };
 

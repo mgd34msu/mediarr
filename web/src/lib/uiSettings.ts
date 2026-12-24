@@ -46,6 +46,13 @@ export const DEFAULT_UI_SETTINGS: UiSettings = {
 };
 
 let current: UiSettings = DEFAULT_UI_SETTINGS;
+
+/**
+ * Rows on a page of a list with page buttons, as the settings say, within what the server
+ * gives at once. A binding that follows them, so that a list is asked for and its pages are
+ * counted by the same number.
+ */
+export let pageRows = DEFAULT_UI_SETTINGS.pageSize;
 let instanceName = "Mediarr";
 const listeners = new Set<() => void>();
 
@@ -71,6 +78,7 @@ export function uiLocale(): string {
 /** Puts settings read from the server into effect. */
 export function setUiSettings(settings: Partial<UiSettings>): void {
   current = { ...DEFAULT_UI_SETTINGS, ...settings };
+  pageRows = Math.min(1000, Math.max(1, Math.round(current.pageSize) || DEFAULT_UI_SETTINGS.pageSize));
   document.documentElement.dataset.colorImpaired = current.enableColorImpairedMode ? "true" : "false";
   notify();
 }

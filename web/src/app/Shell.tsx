@@ -5,7 +5,6 @@ import { authStatusQuery, hasAny, useMe } from "@/lib/auth";
 import { healthQuery, mediaTypesQuery, queueStatusQuery, settingsQuery, statusQuery } from "@/lib/queries";
 import { setInstanceName, setUiSettings, type UiSettings, useInstanceName, useUiSettings } from "@/lib/uiSettings";
 import { applyDefaultTheme } from "@/lib/theme";
-import { localSrc } from "@/lib/requests";
 import type { ConnectionState } from "@/lib/realtime";
 import type { HealthIssue, MediaTypeDescriptor } from "@/lib/shapes";
 import { keepKeyboard } from "@/lib/keepKeyboard";
@@ -16,8 +15,9 @@ import { cn } from "@/ui/cn";
 import { Dialog } from "@/ui/Dialog";
 import { Icon } from "@/ui/Icon";
 import { useArrowKeys } from "@/ui/keys";
+import { UserPicture } from "./components/UserPicture";
 import { CommandActivity, Shortcuts } from "./ShellExtras";
-import { t, tn } from "@/lib/i18n";
+import { locale, t, tn } from "@/lib/i18n";
 
 // The phone's bottom bar has room for this many media areas between Home and More.
 const AREAS_IN_BAR = 3;
@@ -75,7 +75,8 @@ function AreaLink({ type, className, onClick, children }: { type: MediaTypeDescr
 export function ThemeButton() {
   const theme = useTheme();
   const other: Theme = theme === "dark" ? "light" : "dark";
-  return <IconButton icon={theme === "dark" ? "sun" : "moon"} label={t("Switch to the {other} theme", { other })} onClick={() => chooseTheme(other)} />;
+  const label = other === "dark" ? t("Switch to the dark theme") : t("Switch to the light theme");
+  return <IconButton icon={theme === "dark" ? "sun" : "moon"} label={label} onClick={() => chooseTheme(other)} />;
 }
 
 /** Says that updates arrive as they happen, when the UI settings ask for it. */
@@ -96,6 +97,19 @@ function Connection({ state }: { state: ConnectionState }) {
     <p role="status" className="flex items-center justify-center gap-2 bg-warn/15 px-4 py-2 text-sm" data-testid="offline-notice">
       <Icon name="offline" className="size-4 shrink-0 text-warn" />
       {t("The connection to the server was lost. Trying again")}
+    </p>
+  );
+}
+
+/** The server was updated under this page: what it runs is the old interface. Reloading is left to the person, who may be in the middle of something. */
+function Updated({ version }: { version: string | undefined }) {
+  if (version === undefined) return null;
+  return (
+    <p role="status" className="flex flex-wrap items-center justify-center gap-3 bg-accent/15 px-4 py-2 text-center text-sm" data-testid="updated-notice">
+      <span>{t("Mediarr is now version {version}. Reload the page to use it.", { version })}</span>
+      <Button icon="refresh" onClick={() => window.location.reload()}>
+        {t("Reload")}
+      </Button>
     </p>
   );
 }
@@ -128,7 +142,7 @@ function NavCount({ count }: { count: number | undefined }) {
 }
 
 /** What the signed-in user may reach: requesting for everyone, the rest by permission. */
-function useNav(): { requesting: NavLink[]; managing: NavLink[]; library: boolean; admin: boolean } {
+function useNav(): { requesting: NavLink[]; managing: NavLink[]; admin: boolean } {
   const me = useMe();
   const permissions = me.user.permissions;
   const admin = hasAny(permissions, "MANAGE_SETTINGS");
@@ -146,16 +160,17 @@ function useNav(): { requesting: NavLink[]; managing: NavLink[]; library: boolea
     managing.push({ to: "/activity", label: t("Activity"), icon: "download", ...(queue.data ? { count: queue.data.total } : {}) });
     managing.push({ to: "/indexers", label: t("Indexers"), icon: "indexer" });
   }
-  return { requesting, managing, library: hasAny(permissions, "MANAGE_SETTINGS", "MANAGE_REQUESTS"), admin };
+  return { requesting, managing, admin };
 }
 
 /** The signed-in user, leading to their account. */
 function Me({ compact = false, onClick }: { compact?: boolean; onClick?: () => void }) {
   const me = useMe();
-  const avatar = localSrc(me.user.avatar);
   return (
     <Link to="/profile" className={compact ? sideItem : sheetItem} {...(onClick ? { onClick } : {})}>
-      {avatar ? <img src={avatar} alt="" className="size-6 shrink-0 rounded-full object-cover" /> : <Icon name="user" />}
+      <UserPicture src={me.user.avatar} className="size-6">
+        <Icon name="user" />
+      </UserPicture>
       <span className="max-w-full truncate">{me.user.displayName}</span>
     </Link>
   );
@@ -192,7 +207,7 @@ function ShellLoading({ what }: { what: string[] }) {
   return (
     <span role="status" data-loading="" className="inline-flex size-11 shrink-0 items-center justify-center text-ink-muted" data-testid="shell-loading">
       <Spinner />
-      <span className="sr-only">{t("Loading {what}", { what: what.join(" and ") })}</span>
+      <span className="sr-only">{t("Loading {what}", { what: new Intl.ListFormat(locale()).format(what) })}</span>
     </span>
   );
 }
@@ -200,7 +215,8 @@ function ShellLoading({ what }: { what: string[] }) {
 function Sidebar({ areas, issues, version, loading }: { areas: Areas; issues: Health; version: string | undefined; loading: string[] }) {
   const nav = useNav();
   const instanceName = useInstanceName();
-  const types = nav.library ? areas.types : [];
+  // The library is for those who manage it: its figures and every action in it are theirs alone.
+  const types = nav.admin ? areas.types : [];
   const arrows = useArrowKeys("vertical");
   return (
     <nav ref={arrows} aria-label={t("Main")} className="sticky top-0 hidden h-dvh shrink-0 flex-col border-e border-line bg-surface md:flex md:w-24 lg:w-60">
@@ -215,14 +231,14 @@ function Sidebar({ areas, issues, version, loading }: { areas: Areas; issues: He
             {link.label}
           </Link>
         ))}
-        {types.length > 0 || (nav.library && areas.state !== "known") ? <div className="my-2 border-t border-line" /> : null}
+        {types.length > 0 || (nav.admin && areas.state !== "known") ? <div className="my-2 border-t border-line" /> : null}
         {types.map((type) => (
           <AreaLink key={type.id} type={type} className={sideItem}>
             <Icon name={type.icon} />
             <span className="max-w-full truncate">{type.plural}</span>
           </AreaLink>
         ))}
-        {nav.library && areas.state !== "known" ? <AreasUnknown state={areas.state} className={cn(sideItem, "hover:bg-transparent hover:text-ink-muted")} /> : null}
+        {nav.admin && areas.state !== "known" ? <AreasUnknown state={areas.state} className={cn(sideItem, "hover:bg-transparent hover:text-ink-muted")} /> : null}
         {nav.managing.length > 0 || nav.admin ? <div className="my-2 border-t border-line" /> : null}
         {nav.managing.map((link) => (
           <Link key={link.label} to={link.to} className={sideItem}>
@@ -283,7 +299,7 @@ function Sidebar({ areas, issues, version, loading }: { areas: Areas; issues: He
 function BottomBar({ areas, issues }: { areas: Areas; issues: Health }) {
   const [open, setOpen] = useState(false);
   const nav = useNav();
-  const types = nav.library ? areas.types : [];
+  const types = nav.admin ? areas.types : [];
   // Room for four between the edges, More included.
   const inBar = nav.requesting.slice(0, 3);
   const rest = nav.requesting.slice(3);
@@ -307,7 +323,7 @@ function BottomBar({ areas, issues }: { areas: Areas; issues: Health }) {
             <span className="max-w-full truncate">{type.plural}</span>
           </AreaLink>
         ))}
-        {nav.library && areas.state !== "known" && inBar.length < AREAS_IN_BAR ? <AreasUnknown state={areas.state} className={barItem} /> : null}
+        {nav.admin && areas.state !== "known" && inBar.length < AREAS_IN_BAR ? <AreasUnknown state={areas.state} className={barItem} /> : null}
         <button type="button" className={barItem} aria-haspopup="dialog" onClick={() => setOpen(true)}>
           <span className="relative">
             <Icon name="menu" />
@@ -402,13 +418,15 @@ function ShellProblems({ reads }: { reads: ShellRead[] }) {
 
 /** The frame around every page: navigation, and what is true wherever one is. */
 export function Shell() {
-  const connection = useRealtimeSync();
+  const { state: connection, updatedTo } = useRealtimeSync();
   const me = useMe();
   const admin = hasAny(me.user.permissions, "MANAGE_SETTINGS");
   const status = useQuery(statusQuery());
   const auth = useQuery(authStatusQuery());
   const ui = useQuery(settingsQuery<UiSettings>("ui"));
   const instanceName = useInstanceName();
+  // The frame writes times too, such as when a running command started.
+  useUiSettings();
   const emailMissing = auth.data?.userEmailRequired === true && !me.user.email;
   useEffect(() => {
     if (ui.data) {
@@ -502,13 +520,14 @@ export function Shell() {
             </p>
           ) : null}
           <Connection state={connection} />
+          <Updated version={updatedTo} />
           <div className="mx-auto w-full max-w-6xl px-4 pt-6 pb-28 sm:px-6 md:pb-10" data-testid="page">
             <Outlet />
           </div>
         </main>
       </div>
       <BottomBar areas={areas} issues={issues} />
-      <Shortcuts admin={admin} areas={hasAny(me.user.permissions, "MANAGE_SETTINGS", "MANAGE_REQUESTS") ? areas.types : []} />
+      <Shortcuts admin={admin} areas={admin ? areas.types : []} />
     </div>
   );
 }

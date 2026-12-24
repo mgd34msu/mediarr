@@ -4,6 +4,7 @@
 
 import { keepPreviousData, queryOptions } from "@tanstack/react-query";
 import { apiGet } from "./api";
+import { pageRows } from "./uiSettings";
 import type {
   BackupInfo,
   DownloadClientKind,
@@ -145,8 +146,13 @@ export interface ExclusionView {
 
 export const importListExclusionsQuery = (view: ExclusionView) =>
   queryOptions({
-    queryKey: ["importListExclusion", view],
-    queryFn: ({ signal }) => apiGet<Page<ImportListExclusionResource>>(withQuery("/exclusions", { page: view.page, pageSize: PAGE_SIZE, search: view.search }), signal),
+    queryKey: ["importListExclusion", view, pageRows],
+    queryFn: async ({ signal }) => {
+      const ask = (page: number) => apiGet<Page<ImportListExclusionResource>>(withQuery("/exclusions", { page, pageSize: pageRows, search: view.search }), signal);
+      const found = await ask(view.page);
+      // Removing all that was on a later page leaves it empty: the last page there is stands in.
+      return found.records.length === 0 && found.page > 1 && found.total > 0 ? ask(Math.ceil(found.total / found.pageSize)) : found;
+    },
     placeholderData: keepPreviousData,
   });
 
@@ -159,6 +165,9 @@ export const queueStatusQuery = () => queryOptions({ queryKey: ["queue", "status
 const ALSO: Record<string, string[]> = {
   // A finished command is how tasks, backups and health checks get done.
   command: ["task", "backup", "metadataCache", "queue"],
+  // The reading of a release title is scored with these.
+  customFormat: ["parse"],
+  qualityProfile: ["parse"],
   // Titles carry tags and live in root folders; their counts are part of both.
   title: ["tag", "rootFolder", "discover"],
   tag: ["title", "autoTag"],
@@ -193,7 +202,10 @@ const ALSO: Record<string, string[]> = {
   issue: ["discover"],
   // What a media file has decides what it misses; what is done is recorded.
   subtitle: ["subtitleWanted", "subtitleHistory"],
-  mediaFile: ["subtitle", "subtitleWanted"],
+  // Wanted, the calendar and the library say what is on disk; deleting a file announces no title.
+  mediaFile: ["title", "subtitle", "subtitleWanted"],
+  logFile: ["log"],
+  mediaStatusMark: ["discover"],
   subtitleProfile: ["subtitle", "subtitleWanted"],
   subtitleHistory: ["subtitle"],
   subtitleBlacklist: ["subtitleHistory"],

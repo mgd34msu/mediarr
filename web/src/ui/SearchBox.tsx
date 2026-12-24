@@ -39,7 +39,6 @@ export function SearchBox({
       <label htmlFor={id} className="sr-only">
         {label}
       </label>
-      <Icon name="search" className="pointer-events-none absolute start-3 top-1/2 size-5 -translate-y-1/2 text-ink-muted" />
       <input
         id={id}
         type="search"
@@ -55,6 +54,8 @@ export function SearchBox({
           large ? "min-h-12 pe-12 sm:text-base" : "min-h-11 pe-3 sm:text-sm",
         )}
       />
+      {/* After the field: its blurred backdrop paints over what comes before it. */}
+      <Icon name="search" className="pointer-events-none absolute start-3 top-1/2 size-5 -translate-y-1/2 text-ink-muted" />
       {shortcut && large ? (
         <kbd aria-hidden="true" className="pointer-events-none absolute end-3 top-1/2 hidden -translate-y-1/2 rounded border border-line px-1.5 text-xs text-ink-muted sm:block">
           /

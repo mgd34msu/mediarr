@@ -10,6 +10,7 @@ import type {
   DiscoverMediaStatus,
   DiscoverNamed,
   DiscoverOption,
+  DiscoverPartStatus,
   DiscoverRecent,
   DiscoverResults,
   DiscoverSlider,
@@ -39,6 +40,7 @@ import type {
   UserRole,
   UserWatchlistEntry,
 } from "./shapes";
+import { pageRows } from "./uiSettings";
 import type { Tone } from "@/ui/feedback";
 import { t } from "@/lib/i18n";
 
@@ -73,7 +75,8 @@ export function pictureOf(images: readonly Image[], height: number | undefined, 
 
 // ---- users ----
 
-export const PAGE = 25;
+// Rows on a page of the lists of users, requests and issues.
+export { pageRows as PAGE };
 
 export interface UserListView {
   page: number;
@@ -83,8 +86,8 @@ export interface UserListView {
 
 export const usersQuery = (view: UserListView) =>
   queryOptions({
-    queryKey: ["user", "list", view],
-    queryFn: ({ signal }) => apiGet<UserPage>(withQuery("/user", { page: view.page, pageSize: PAGE, search: view.search, sort: view.sort }), signal),
+    queryKey: ["user", "list", view, pageRows],
+    queryFn: ({ signal }) => apiGet<UserPage>(withQuery("/user", { page: view.page, pageSize: pageRows, search: view.search, sort: view.sort }), signal),
     placeholderData: keepPreviousData,
   });
 
@@ -136,10 +139,10 @@ export interface RequestListView {
 
 export const requestsQuery = (view: RequestListView, me: number) =>
   queryOptions({
-    queryKey: ["mediaRequest", "list", view],
+    queryKey: ["mediaRequest", "list", view, pageRows],
     queryFn: ({ signal }) =>
       apiGet<MediaRequestPage>(
-        withQuery("/request", { page: view.page, pageSize: PAGE, filter: view.filter, sort: view.sort, requestedBy: view.mine ? me : view.userId }),
+        withQuery("/request", { page: view.page, pageSize: pageRows, filter: view.filter, sort: view.sort, requestedBy: view.mine ? me : view.userId }),
         signal,
       ),
     placeholderData: keepPreviousData,
@@ -190,8 +193,8 @@ export interface IssueListView {
 
 export const issuesQuery = (view: IssueListView) =>
   queryOptions({
-    queryKey: ["issue", "list", view],
-    queryFn: ({ signal }) => apiGet<IssuePage>(withQuery("/issue", { page: view.page, pageSize: PAGE, filter: view.filter, sort: view.sort }), signal),
+    queryKey: ["issue", "list", view, pageRows],
+    queryFn: ({ signal }) => apiGet<IssuePage>(withQuery("/issue", { page: view.page, pageSize: pageRows, filter: view.filter, sort: view.sort }), signal),
     placeholderData: keepPreviousData,
   });
 
@@ -279,10 +282,20 @@ export const AVAILABILITY_TONE: Record<MediaAvailability, Tone> = {
   deleted: "neutral",
 };
 
-/** Whether a title can still be asked for: nothing of it, or only some of it, is there or on its way. */
-export function requestable(status: DiscoverMediaStatus, fourK = false): boolean {
+/**
+ * Whether a title can still be asked for. With `parts`, the seasons or albums of the title,
+ * they decide: one that is there or on its way says nothing of the others, and with none left
+ * there is nothing to choose. When only the specials are left, the status of the title decides
+ * as it does without parts: the server takes requests for them only where the settings say so.
+ */
+export function requestable(status: DiscoverMediaStatus, fourK = false, parts: readonly DiscoverPartStatus[] = []): boolean {
   const availability = fourK ? status.availability4k : status.availability;
-  return availability === "unknown" || availability === "partiallyAvailable";
+  if (parts.length > 0 && availability !== "blocklisted") {
+    const left = parts.filter((part) => (fourK ? part.availability4k : part.availability) === "unknown");
+    if (left.length === 0) return false;
+    if (left.some((part) => part.number !== 0)) return true;
+  }
+  return availability === "unknown" || availability === "partiallyAvailable" || availability === "deleted";
 }
 
 /** The media type a Discover entry is requested as, from the kind of entry. */
