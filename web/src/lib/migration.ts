@@ -160,10 +160,10 @@ export function draftProblem(draft: SourceDraft): string {
 /** How a run's counts read in one line. */
 export function runLine(run: MigrationRunSummary): string {
   const parts = [
-    `${run.imported} imported`,
-    `${run.merged} merged`,
-    `${run.skipped} skipped`,
+    t("{count} imported", { count: run.imported }),
+    t("{count} merged", { count: run.merged }),
+    t("{count} skipped", { count: run.skipped }),
   ];
-  if (run.failed > 0) parts.push(`${run.failed} failed`);
+  if (run.failed > 0) parts.push(t("{count} failed", { count: run.failed }));
   return parts.join(", ");
 }

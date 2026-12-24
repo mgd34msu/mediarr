@@ -432,7 +432,7 @@ export function categoryNames(release: ReleaseResource): string {
   const names = release.categories
     .filter((c) => c.id < 100_000)
     .map((c) => c.name);
-  return names.length > 0 ? [...new Set(names)].join(", ") : "Other";
+  return names.length > 0 ? [...new Set(names)].join(", ") : t("Other");
 }
 
 /** Narrows the schema list to what a search finds in names, descriptions and languages. */

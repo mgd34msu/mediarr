@@ -17,7 +17,7 @@ import { Dialog } from "@/ui/Dialog";
 import { Icon } from "@/ui/Icon";
 import { useArrowKeys } from "@/ui/keys";
 import { CommandActivity, Shortcuts } from "./ShellExtras";
-import { t, tn } from "@/lib/i18n";
+import { locale, t, tn } from "@/lib/i18n";
 
 // The phone's bottom bar has room for this many media areas between Home and More.
 const AREAS_IN_BAR = 3;
@@ -75,7 +75,8 @@ function AreaLink({ type, className, onClick, children }: { type: MediaTypeDescr
 export function ThemeButton() {
   const theme = useTheme();
   const other: Theme = theme === "dark" ? "light" : "dark";
-  return <IconButton icon={theme === "dark" ? "sun" : "moon"} label={t("Switch to the {other} theme", { other })} onClick={() => chooseTheme(other)} />;
+  const label = other === "dark" ? t("Switch to the dark theme") : t("Switch to the light theme");
+  return <IconButton icon={theme === "dark" ? "sun" : "moon"} label={label} onClick={() => chooseTheme(other)} />;
 }
 
 /** Says that updates arrive as they happen, when the UI settings ask for it. */
@@ -205,7 +206,7 @@ function ShellLoading({ what }: { what: string[] }) {
   return (
     <span role="status" data-loading="" className="inline-flex size-11 shrink-0 items-center justify-center text-ink-muted" data-testid="shell-loading">
       <Spinner />
-      <span className="sr-only">{t("Loading {what}", { what: what.join(" and ") })}</span>
+      <span className="sr-only">{t("Loading {what}", { what: new Intl.ListFormat(locale()).format(what) })}</span>
     </span>
   );
 }
