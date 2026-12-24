@@ -205,6 +205,8 @@ impl Provider for Jimaku {
         let offset = video.anidb_season_offset.filter(|_| video.is_episode());
         let mut only_archives = false;
         let mut files = None;
+        // The number the entry files the episode under, when it is not the library's.
+        let mut entry_number = None;
         for retry in 0..2 {
             let mut adjusted = None;
             if episodic
@@ -222,6 +224,7 @@ impl Provider for Jimaku {
             if files.is_some() {
                 if adjusted.is_some() {
                     episode = adjusted;
+                    entry_number = adjusted;
                 }
                 break;
             }
@@ -293,7 +296,7 @@ impl Provider for Jimaku {
                 .release(filename.clone())
                 .link(url.clone())
                 .matched(&matches)
-                .data(json!({ "url": url, "episode": episode }));
+                .data(json!({ "url": url, "episode": episode, "entryNumber": entry_number }));
             found.own_matches = true;
             found.machine = whisper.is_match(&filename);
             out.push(found);
@@ -306,7 +309,17 @@ impl Provider for Jimaku {
             .get(&found.data_str("url"))?
             .header("Authorization", &self.key(cx)?)
             .timeout(Duration::from_secs(10));
-        cx.bytes_of(req).await
+        let bytes = cx.bytes_of(req).await?;
+        // A season pack numbers its files as the entry does.
+        if let Some(number) = found.data.get("entryNumber").and_then(|n| n.as_i64())
+            && crate::archive::kind(&bytes).is_some()
+        {
+            let members = crate::archive::members(&bytes).map_err(|e| cx.parse_error(e))?;
+            if let Some(member) = crate::archive::numbered(&members, number as i32, found.forced) {
+                return Ok(member.data.clone());
+            }
+        }
+        Ok(bytes)
     }
 
     async fn test(&self, cx: &Cx) -> PResult<String> {

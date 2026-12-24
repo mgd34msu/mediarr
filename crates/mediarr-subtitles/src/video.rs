@@ -299,7 +299,10 @@ impl Guess {
                 guess.titles.push(episode.series_title_info.title_without_year.clone());
             }
             guess.year = episode.series_title_info.year;
-            guess.season = Some(episode.season_number);
+            // A name numbered by the series' count states no season.
+            let absolute_only =
+                episode.episode_numbers.is_empty() && !episode.absolute_episode_numbers.is_empty();
+            guess.season = (!absolute_only).then_some(episode.season_number);
             guess.episodes = episode.episode_numbers.clone();
             if guess.episodes.is_empty() && !episode.absolute_episode_numbers.is_empty() {
                 guess.episodes = episode.absolute_episode_numbers.clone();

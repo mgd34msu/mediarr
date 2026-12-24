@@ -3,10 +3,13 @@
 //! `get_subtitle_from_archive` picks it.
 
 use std::io::{Cursor, Read};
+use std::sync::LazyLock;
 
 use mediarr_releases::ReleaseKind;
+use regex::Regex;
 
 use crate::format::SubFormat;
+use crate::language::Language;
 use crate::video::{Guess, Video};
 
 /// The most an archive member may unpack to.
@@ -119,9 +122,12 @@ impl Budget {
     }
 }
 
-/// Whether a member is worth unpacking: a subtitle, or an archive that may hold some.
+/// Whether a member is worth unpacking: a subtitle, or an archive that may hold some. The
+/// `._` files and the `__MACOSX` folder a Mac adds to a ZIP carry the same names and no text.
 fn wanted(name: &str) -> bool {
-    is_subtitle_name(name) || kind_of_name(name)
+    let mac = name.split(['/', '\\']).any(|part| part == "__MACOSX")
+        || name.rsplit(['/', '\\']).next().is_some_and(|base| base.starts_with("._"));
+    !mac && (is_subtitle_name(name) || kind_of_name(name))
 }
 
 fn collect(
@@ -317,28 +323,114 @@ fn matched_chars(a: &[char], b: &[char]) -> usize {
     best + matched_chars(&a[..best_a], &b[..best_b]) + matched_chars(&a[best_a + best..], &b[best_b + best..])
 }
 
+/// Whether a file name says it holds only the forced lines: `forced` at its end, with nothing
+/// but the language and other marks after it.
+fn says_forced(name: &str) -> bool {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or(name).to_lowercase();
+    let stem = base.rsplit_once('.').map(|(s, _)| s).unwrap_or(&base);
+    words(stem).rev().find(|w| w.len() > 3 && *w != "default" && Language::parse(w).is_none()) == Some("forced")
+}
+
+fn words(text: &str) -> impl DoubleEndedIterator<Item = &str> {
+    text.split([' ', '.', '_', '-', '[', ']', '(', ')']).filter(|w| !w.is_empty())
+}
+
+/// The season a file or folder name states by itself (`S2`, `Season 2`), when it states one.
+fn stated_season(name: &str) -> Option<i32> {
+    let lower = name.to_lowercase();
+    let mut stated = Vec::new();
+    let mut after_word = false;
+    for word in words(&lower) {
+        let number = match word.strip_prefix("season").or_else(|| word.strip_prefix('s')) {
+            Some("") => None,
+            Some(rest) => Some(rest),
+            None => after_word.then_some(word),
+        };
+        if let Some(n) = number.filter(|n| n.len() <= 2).and_then(|n| n.parse().ok()) {
+            stated.push(n);
+        }
+        after_word = word == "season" || word == "s";
+    }
+    match stated[..] {
+        [season] => Some(season),
+        _ => None,
+    }
+}
+
+/// A file named by its number alone (`05`, `E05`, `Ep 05`) or ending in ` - 05`.
+static BARE_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:^| - )(?:e|ep|episode)?[ ._-]?([0-9]{1,4})(?:v[0-9])?(?:[ ._-](?:[a-z]{2,3}|sdh|forced))*$")
+        .unwrap_or_else(|e| panic!("{e}"))
+});
+/// An episode mark without a season's (`Show.E05`).
+static EPISODE_ONLY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:^|[ ._-])ep?[0-9]{1,4}(?:v[0-9])?(?:$|[ ._-])").unwrap_or_else(|e| panic!("{e}"))
+});
+
+/// The season a member's name or folder states, if one does, and its episode numbers.
+fn numbering(name: &str) -> (Option<i32>, Vec<i32>) {
+    let mut folders = name.rsplit(['/', '\\']);
+    let base = folders.next().unwrap_or(name);
+    let stem = base.rsplit_once('.').map(|(s, _)| s).unwrap_or(base);
+    let guess = Guess::parse(ReleaseKind::Episode, base);
+    let mut episodes = guess.episodes;
+    if episodes.is_empty()
+        && let Some(n) = BARE_NUMBER.captures(stem).and_then(|c| c[1].parse().ok())
+    {
+        episodes.push(n);
+    }
+    let own = stated_season(stem);
+    // The release parser counts `E05` as the first season's.
+    let parsed = guess.season.filter(|_| own.is_some() || !EPISODE_ONLY.is_match(stem));
+    let season = parsed.or(own).or_else(|| folders.find_map(stated_season));
+    (season, episodes)
+}
+
+/// The file without a stated season that has this number, for a provider that knows under
+/// which number an episode is filed.
+pub fn numbered(members: &[Member], episode: i32, forced: bool) -> Option<&Member> {
+    let mut fitting = members.iter().filter(|m| {
+        let (season, episodes) = numbering(&m.name);
+        season.is_none() && episodes.contains(&episode) && (forced || !says_forced(&m.name))
+    });
+    let first = fitting.next()?;
+    if forced && !says_forced(&first.name) {
+        return fitting.find(|m| says_forced(&m.name)).or(Some(first));
+    }
+    Some(first)
+}
+
 /// Picks the subtitle for the video from the archive's subtitle files: for a film the first
-/// one, for an episode the one whose name carries its episode number or its title.
+/// one, for an episode the one whose name carries its episode number or its title. When a
+/// forced subtitle is wanted, only files that say they are forced are looked at, if any does.
 pub fn pick<'a>(members: &'a [Member], video: &Video, forced: bool) -> Option<&'a Member> {
-    let usable: Vec<&Member> = members
+    let all: Vec<&Member> = members
         .iter()
-        .filter(|m| {
-            let stem = m.name.rsplit_once('.').map(|(s, _)| s).unwrap_or(&m.name).to_lowercase();
-            forced || !stem.ends_with("forced")
-        })
+        .filter(|m| forced || !says_forced(&m.name))
         .filter(|m| !m.name.to_lowercase().ends_with(".txt") || members.len() == 1)
         .collect();
-    if usable.len() <= 1 || video.is_movie() {
-        return usable.into_iter().next();
+    let marked: Vec<&Member> =
+        all.iter().copied().filter(|m| forced && says_forced(&m.name)).collect();
+    let usable = if marked.is_empty() { &all } else { &marked };
+    if all.len() <= 1 || video.is_movie() {
+        return usable.first().copied();
     }
+    let numbers: Vec<(Option<i32>, Vec<i32>)> = usable.iter().map(|m| numbering(&m.name)).collect();
+    let unstated = || numbers.iter().filter(|(season, _)| season.is_none()).flat_map(|(_, e)| e.iter().copied());
+    // Numbers without a season count from the start of the season, or, as anime packs often
+    // do, from the start of the series: then they pass the season's end or begin after the
+    // episode's own number.
+    let absolute = video.absolute_episode.filter(|_| {
+        video.season_episodes.is_some_and(|count| unstated().max() > Some(count))
+            || unstated().min() > video.episode
+    });
+    let unstated_number = absolute.or(video.episode);
     let mut best: Option<(&Member, u8)> = None;
-    for member in usable {
+    for (member, (season, episodes)) in usable.iter().zip(&numbers) {
         let base = member.name.rsplit('/').next().unwrap_or(&member.name);
         let mut priority = 0;
-        let guess = Guess::parse(ReleaseKind::Episode, base);
-        if video.episode.is_some_and(|e| guess.episodes.contains(&e))
-            && (guess.season.is_none() || guess.season == video.season)
-        {
+        let number = if season.is_none() { unstated_number } else { video.episode };
+        if (season.is_none() || *season == video.season) && number.is_some_and(|n| episodes.contains(&n)) {
             priority = 2;
         }
         if let Some(title) = video.episode_title.as_deref().filter(|t| !t.is_empty()) {
@@ -354,7 +446,12 @@ pub fn pick<'a>(members: &'a [Member], video: &Video, forced: bool) -> Option<&'
             best = Some((member, priority));
         }
     }
-    best.map(|(m, _)| m)
+    // A single forced file beside the episode's own subtitle need not carry a number.
+    let lone = || match marked[..] {
+        [only] if numbering(&only.name).1.is_empty() => Some(only),
+        _ => None,
+    };
+    best.map(|(m, _)| m).or_else(lone)
 }
 
 /// The subtitle in the downloaded bytes: the bytes themselves, or the right file of the
