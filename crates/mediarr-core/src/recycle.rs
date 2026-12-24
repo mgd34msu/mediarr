@@ -160,10 +160,11 @@ impl RecycleBin {
     }
 
     /// The recycle bin, if one is set, before anything in it is deleted for good. Fails also
-    /// when a title has its folder in there.
+    /// when a title has its folder in there or the bin lies in the folder of one: what is in a
+    /// season's folder is not what was deleted.
     async fn bin_to_clear(&self) -> Result<Option<PathBuf>> {
         let Some(bin) = self.bin().await? else { return Ok(None) };
-        if let Some(other) = self.library.versions_inside(&bin, None).await?.first() {
+        if let Some(other) = self.library.folders_related(&bin, |_, _| false).await?.first() {
             return Err(Error::conflict(format!(
                 "nothing was removed from the recycle bin {}: it {} {}, the folder of {}",
                 bin.display(),
