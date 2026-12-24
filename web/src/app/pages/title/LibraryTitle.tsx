@@ -21,6 +21,7 @@ import {
   titleFilesQuery,
   titleHistoryQuery,
 } from "@/lib/library";
+import { useCan } from "@/lib/auth";
 import { useAction } from "@/lib/useAction";
 import { Button, IconButton } from "@/ui/Button";
 import { type Column, DataList } from "@/ui/DataList";
@@ -87,6 +88,7 @@ export function TitleHero({ title, type, actions, children }: { title: Title; ty
 /** What the media type's descriptor says a title has, as the title has it. */
 export function TitleFacts({ title, type, area }: { title: Title; type: MediaTypeDescriptor; area: string }) {
   const collection = dataCollection(title);
+  const manages = useCan()("MANAGE_SETTINGS");
   const rows: [string, ReactNode][] = type.titleFields
     .map((field): [string, ReactNode] => [field.label, dataText(title, field.key) ?? null])
     .filter(([, value]) => value !== null);
@@ -97,9 +99,14 @@ export function TitleFacts({ title, type, area }: { title: Title; type: MediaTyp
   if (collection) {
     rows.push([
       t("Collection"),
-      <Link key="collection" to="/$area/collections" params={{ area }} className="text-accent underline-offset-4 hover:underline">
-        {collection.title}
-      </Link>,
+      // Only those who manage the library may see its collections.
+      manages ? (
+        <Link key="collection" to="/$area/collections" params={{ area }} className="text-accent underline-offset-4 hover:underline">
+          {collection.title}
+        </Link>
+      ) : (
+        collection.title
+      ),
     ]);
   }
   const ids = Object.entries(title.links);
