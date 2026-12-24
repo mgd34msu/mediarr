@@ -145,7 +145,7 @@ impl Ktuvit {
         let body = response.text().await.map_err(|e| cx.transport_error(e))?;
         let identifier = jstr(&d_field(cx, &body, "DownloadIdentifier")?, "DownloadIdentifier");
         if identifier.is_empty() {
-            return Err(cx.parse_error("Missing DownloadIdentifier"));
+            return Err(cx.err(ProviderErrorKind::SubtitleUnavailable, "Missing DownloadIdentifier"));
         }
         Ok(identifier)
     }

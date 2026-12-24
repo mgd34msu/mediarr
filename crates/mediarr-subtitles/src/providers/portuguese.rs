@@ -354,7 +354,10 @@ impl Provider for LegendasDivx {
                     "Legendasdivx.pt :: Daily download limit reached!",
                 ));
             }
-            return Err(cx.parse_error("Legendasdivx.pt :: the download is not an archive"));
+            return Err(cx.err(
+                ProviderErrorKind::SubtitleUnavailable,
+                "Legendasdivx.pt :: the download is not an archive",
+            ));
         }
         Ok(bytes)
     }

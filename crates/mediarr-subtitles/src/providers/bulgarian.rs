@@ -699,7 +699,7 @@ impl Provider for Bayflix {
         })
         .await?;
         if archive::kind(&bytes).is_none() {
-            return Err(cx.parse_error("the download is not an archive"));
+            return Err(cx.err(ProviderErrorKind::SubtitleUnavailable, "the download is not an archive"));
         }
         Ok(bytes)
     }
@@ -812,7 +812,7 @@ impl Provider for VladoonMooo {
         })
         .await?;
         if archive::kind(&bytes).is_none() {
-            return Err(cx.parse_error("the download is not an archive"));
+            return Err(cx.err(ProviderErrorKind::SubtitleUnavailable, "the download is not an archive"));
         }
         Ok(bytes)
     }

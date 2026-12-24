@@ -442,7 +442,7 @@ impl Provider for YifySubtitles {
         let url = url::Url::parse(YIFY).and_then(|b| b.join(&button)).map_err(|e| cx.parse_error(e))?;
         let bytes = cx.bytes_of(cx.get(url.as_str())?.browser().header("Referer", &page_link)).await?;
         if !matches!(archive::kind(&bytes), Some(archive::Kind::Zip)) {
-            return Err(cx.parse_error("the download is not a zip archive"));
+            return Err(cx.err(ProviderErrorKind::SubtitleUnavailable, "the download is not a zip archive"));
         }
         let members =
             archive::members(&bytes).map_err(|e| cx.err(ProviderErrorKind::SubtitleUnavailable, e))?;

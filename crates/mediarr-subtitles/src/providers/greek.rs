@@ -177,7 +177,9 @@ impl Provider for GreekSubs {
                 _ => None,
             }
         };
-        let Some(form) = form else { return Err(cx.parse_error("the download form is missing")) };
+        let Some(form) = form else {
+            return Err(cx.err(ProviderErrorKind::SubtitleUnavailable, "the download form is missing"));
+        };
         let bytes = cx
             .bytes_of(
                 cx.post(&url)?.browser().header("Referer", &url).form(&form).timeout(Duration::from_secs(10)),
