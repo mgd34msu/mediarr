@@ -5,18 +5,21 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use mediarr_core::files::MediaFile;
+use mediarr_core::media::library::Title;
 use mediarr_core::paging::{MAX_PAGE_SIZE, Paging};
-use mediarr_core::{Error, Result};
+use mediarr_core::{Core, Error, Result};
 use mediarr_downloads::Downloads;
 use mediarr_downloads::model::Protocol;
 use mediarr_downloads::tracking::QueueItem;
 use mediarr_releases::ReleaseKind;
 use mediarr_releases::custom_formats::original_language_of;
+use mediarr_releases::parser::model::ParsedAlbum;
 use mediarr_releases::quality::StoredQuality;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::group::source_folder_name;
+use crate::group::{artists_of, source_folder_name};
+use crate::kind::MediaImport;
 use crate::local::{LocalFile, Rejection};
 use crate::pipeline::{ImportItem, ImportRequest, ImportResult, Pipeline, version_said};
 use crate::transfer::ImportMode;
@@ -116,6 +119,32 @@ pub struct ManualImportItem {
     #[schema(required = true)]
     pub download_id: Option<String>,
     pub rejections: Vec<Rejection>,
+}
+
+/// The artist of the library a file is of when neither its own name nor that of its folder says
+/// so: by its tags, or else by the folders above, of music that is laid out as
+/// `Artist/Album/Track`. `root` is the folder a person named.
+async fn artist_of(
+    core: &Core,
+    handler: &dyn MediaImport,
+    titles: &[Title],
+    root: &Path,
+    local: &LocalFile,
+) -> Option<i64> {
+    let find = |name: &str| {
+        let mut parsed = local.file_info.clone();
+        parsed.album = Some(ParsedAlbum { artist_name: name.to_string(), ..Default::default() });
+        handler.find_title(titles, &parsed)
+    };
+    if let Some(found) = artists_of(core, &local.path).await.iter().find_map(|name| find(name)) {
+        return Some(found);
+    }
+    // The folder of the artist is above those of the albums; `root` can be that itself.
+    let mut folders: Vec<&Path> =
+        local.path.ancestors().skip(1).take_while(|folder| folder.starts_with(root)).collect();
+    let top = folders.pop();
+    let names = folders.into_iter().rev().chain(top).filter_map(Path::file_name);
+    names.map(|name| name.to_string_lossy()).find_map(|name| find(&name))
 }
 
 /// Every file once. A video can be listed for films and for series; the reading that knows the
@@ -306,6 +335,12 @@ impl Pipeline {
                     .or(grabbed)
                     .or_else(|| handler.find_title(&titles, &local.file_info))
                     .or_else(|| local.folder_info.as_ref().and_then(|f| handler.find_title(&titles, f)));
+                let title_id = match title_id {
+                    None if group.is_some() => {
+                        artist_of(self.core(), handler.as_ref(), &titles, &root, &local).await
+                    }
+                    title_id => title_id,
+                };
                 let mut item = ManualImportItem {
                     path: path.display().to_string(),
                     relative_path: path

@@ -90,6 +90,10 @@ static DISC_IN_TITLE: LazyLock<Option<Regex>> =
 /// What the tags of an audio file say of the album it is of; empty where they say nothing.
 #[derive(Debug, Clone, Default)]
 struct AlbumTags {
+    /// Whose album it is.
+    album_artist: Option<String>,
+    /// Who plays on the track.
+    artist: Option<String>,
     /// The title as it is compared: letters and digits in lower case, without a disc number.
     album: String,
     release_group: String,
@@ -116,6 +120,8 @@ fn album_tags(probe: &Value) -> AlbumTags {
             }
             "musicbrainzreleasegroupid" => out.release_group = value.to_lowercase(),
             "musicbrainzalbumid" => out.release = value.to_lowercase(),
+            "albumartist" => out.album_artist = Some(value.to_string()),
+            "artist" => out.artist = Some(value.to_string()),
             _ => {}
         }
     }
@@ -204,31 +210,35 @@ impl ByAlbum {
     pub(crate) fn new(core: Core, inner: Arc<dyn GroupImport>) -> Self {
         Self { core, inner }
     }
+}
 
-    /// What the tags of each file say, as ffprobe reads them. Without it nothing is known, and
-    /// the folder alone says what belongs together.
-    async fn tags_of(&self, files: &[LocalFile]) -> Vec<AlbumTags> {
-        let settings = self.core.settings().get::<MediaManagementSettings>();
-        let Some(ffprobe) = MediaAnalyzer::locate(&settings.ffprobe_path) else { return Vec::new() };
-        let mut out = Vec::with_capacity(files.len());
-        for file in files {
-            let asked = Program::new()
-                .args(["-v", "error", "-print_format", "json", "-show_entries", "format_tags:stream_tags"])
-                .arg(file.path.as_os_str())
-                .timeout(Duration::from_secs(60));
-            let tags = match self.core.fs().run_reader(&ffprobe, asked).await {
-                Ok(answer) => {
-                    serde_json::from_slice(&answer.stdout).map(|p| album_tags(&p)).unwrap_or_default()
-                }
-                Err(error) => {
-                    tracing::debug!(file = %file.path.display(), %error, "the tags could not be read");
-                    AlbumTags::default()
-                }
-            };
-            out.push(tags);
-        }
-        out
+/// What the tags of each file say, as ffprobe reads them. Without it nothing is known, and the
+/// folder alone says what belongs together.
+async fn tags_of(core: &Core, files: impl Iterator<Item = &Path>) -> Vec<AlbumTags> {
+    let settings = core.settings().get::<MediaManagementSettings>();
+    let Some(ffprobe) = MediaAnalyzer::locate(&settings.ffprobe_path) else { return Vec::new() };
+    let mut out = Vec::new();
+    for file in files {
+        let asked = Program::new()
+            .args(["-v", "error", "-print_format", "json", "-show_entries", "format_tags:stream_tags"])
+            .arg(file.as_os_str())
+            .timeout(Duration::from_secs(60));
+        let tags = match core.fs().run_reader(&ffprobe, asked).await {
+            Ok(answer) => serde_json::from_slice(&answer.stdout).map(|p| album_tags(&p)).unwrap_or_default(),
+            Err(error) => {
+                tracing::debug!(file = %file.display(), %error, "the tags could not be read");
+                AlbumTags::default()
+            }
+        };
+        out.push(tags);
     }
+    out
+}
+
+/// Whom the tags of a file name as its artist, whose album it is before who plays on the track.
+pub(crate) async fn artists_of(core: &Core, file: &Path) -> Vec<String> {
+    let tags = tags_of(core, std::iter::once(file)).await.pop().unwrap_or_default();
+    tags.album_artist.into_iter().chain(tags.artist).collect()
 }
 
 #[async_trait::async_trait]
@@ -254,7 +264,7 @@ impl GroupImport for ByAlbum {
         let parts = if named.len() == 1 || files.len() < 2 {
             Vec::new()
         } else {
-            albums_apart(&self.tags_of(files).await)
+            albums_apart(&tags_of(&self.core, files.iter().map(|file| file.path.as_path())).await)
         };
         if parts.len() < 2 {
             return self.inner.identify(detail, version, files, items_given, context).await;
