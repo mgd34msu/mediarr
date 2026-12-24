@@ -95,6 +95,76 @@ pub(crate) fn part_status(
     }
 }
 
+/// What there is of a title in one form: on the media servers, and in the files of the
+/// library. With no media server set up, the library is what says what is available.
+pub(crate) struct Holding {
+    kind: Kind,
+    form: Form,
+    by_servers: bool,
+    presence: Vec<MediaServerPresence>,
+    versions: Vec<Held>,
+}
+
+impl Holding {
+    fn in_library(&self) -> bool {
+        self.versions.iter().any(|version| version.newest_file.is_some())
+    }
+
+    /// Whether the film is there.
+    pub(crate) fn film(&self) -> bool {
+        if self.by_servers {
+            self.presence.iter().any(|server| self.form.on(self.kind, server))
+        } else {
+            self.in_library()
+        }
+    }
+
+    /// What the library has of a season or album, and whether a request for the whole title
+    /// counts it: not a season without episodes, nor an album that is neither followed nor
+    /// begun.
+    fn library_part(
+        &self,
+        number: Option<i32>,
+        foreign_id: Option<&str>,
+    ) -> Option<(MediaRequestStatus, bool)> {
+        let parts: Vec<&HeldPart> = self
+            .versions
+            .iter()
+            .flat_map(|version| version.parts.iter())
+            .filter(|part| part.is(number, foreign_id))
+            .collect();
+        if parts.is_empty() {
+            return None;
+        }
+        let status = if parts.iter().any(|part| part.full()) {
+            MediaRequestStatus::Available
+        } else if parts.iter().any(|part| part.have > 0) {
+            MediaRequestStatus::PartiallyAvailable
+        } else {
+            MediaRequestStatus::Approved
+        };
+        let counted = parts.iter().any(|part| match self.kind {
+            Kind::Music => part.followed || part.have > 0,
+            _ => part.of > 0,
+        });
+        Some((status, counted))
+    }
+
+    /// Where a season or album that is asked for stands.
+    pub(crate) fn part(
+        &self,
+        number: Option<i32>,
+        foreign_id: Option<&str>,
+        expected: i32,
+    ) -> MediaRequestStatus {
+        if self.by_servers {
+            part_status(self.kind, self.form, number, foreign_id, expected, &self.presence)
+        } else {
+            self.library_part(number, foreign_id).map_or(MediaRequestStatus::Approved, |(status, _)| status)
+        }
+    }
+}
+
 /// The status of the whole from the status of its parts.
 fn overall(parts: &[MediaRequestStatus]) -> MediaRequestStatus {
     if !parts.is_empty() && parts.iter().all(|s| *s == MediaRequestStatus::Available) {
@@ -124,6 +194,33 @@ impl Users {
     /// copy in 4K also fulfils a normal request.
     pub(crate) fn form(&self, media_type: &str, four_k: bool) -> Form {
         Form { four_k, four_k_counts: !self.request_settings().of(media_type).four_k_enabled }
+    }
+
+    /// What there is of a title, for a request of the standard or the 4K form that goes to
+    /// `version`.
+    pub(crate) async fn holding(
+        &self,
+        media_type: &str,
+        kind: Kind,
+        ids: &BTreeMap<String, String>,
+        four_k: bool,
+        version: &str,
+    ) -> Result<Holding> {
+        let by_servers = match self.servers() {
+            Ok(servers) => servers.rows().await?.iter().any(|row| row.enabled),
+            Err(_) => false,
+        };
+        let form = self.form(media_type, four_k);
+        let four_k_name = self.request_settings().of(media_type).four_k_version_name;
+        let mut versions = match library_title_by_ids(self, media_type, kind, ids).await? {
+            Some(id) => held(self, kind, &[id]).await?.remove(&id).unwrap_or_default(),
+            None => Vec::new(),
+        };
+        versions.retain(|held| {
+            in_form(&held.version, &four_k_name, form) || held.version.eq_ignore_ascii_case(version)
+        });
+        let presence = self.presence_of(kind, ids).await?;
+        Ok(Holding { kind, form, by_servers, presence, versions })
     }
 
     /// Whether a film is on a media server already.
@@ -416,7 +513,8 @@ impl Users {
         library_title_by_ids(self, media_type, summary.kind, &summary.ids).await
     }
 
-    /// Sets the status of an approved request from what the media servers have.
+    /// Sets the status of an approved request from what the media servers have, or without
+    /// one from the files of the library.
     pub(crate) async fn refresh_request(&self, id: i64) -> Result<()> {
         let row = self.request_row(id).await?;
         let status = MediaRequestStatus::parse(&row.status);
@@ -429,30 +527,24 @@ impl Users {
         if over(&row, &self.hand_set(&row.media_type, &ids).await?) {
             return Ok(());
         }
-        let presence = self.presence_of(kind, &ids).await?;
-        let form = self.form(&row.media_type, row.is_4k);
+        let holding = self.holding(&row.media_type, kind, &ids, row.is_4k, &row.version_name).await?;
         let items = request_item::Entity::find()
             .filter(request_item::Column::RequestId.eq(id))
             .all(self.conn())
             .await?;
         let next = if kind == Kind::Movie {
-            if presence.iter().any(|server| form.on(kind, server)) {
-                MediaRequestStatus::Available
-            } else {
-                MediaRequestStatus::Approved
-            }
+            if holding.film() { MediaRequestStatus::Available } else { MediaRequestStatus::Approved }
         } else {
             let mut statuses = Vec::new();
             for item in &items {
-                let part = part_status(
-                    kind,
-                    form,
-                    item.number,
-                    item.foreign_id.as_deref(),
-                    item.expected,
-                    &presence,
-                );
-                statuses.push(part);
+                let foreign_id = item.foreign_id.as_deref();
+                let part = holding.part(item.number, foreign_id, item.expected);
+                if holding.by_servers
+                    || !row.whole
+                    || holding.library_part(item.number, foreign_id).is_some_and(|(_, counted)| counted)
+                {
+                    statuses.push(part);
+                }
                 if MediaRequestStatus::parse(&item.status) != part {
                     let mut active: request_item::ActiveModel = item.clone().into();
                     active.status = Set(part.as_str().into());
@@ -474,9 +566,6 @@ impl Users {
         active.status = Set(next.as_str().into());
         active.updated_at = Set(mediarr_db::now());
         active.update(self.conn()).await?;
-        if next == MediaRequestStatus::Available {
-            self.set_item_status(id, MediaRequestStatus::Available).await?;
-        }
         let view = self.request_view(id).await?;
         self.core().events().publish("mediaRequest", Action::Updated, Some(id), &view);
         if next == MediaRequestStatus::Available {
@@ -506,33 +595,15 @@ impl Users {
         Ok(changed)
     }
 
-    /// Files of a library title were imported. Without a media server to tell what is
-    /// available, the import itself counts: a film is available, a series or an artist
-    /// partly.
+    /// Files of a library title were imported: its requests are looked at again at once.
     pub(crate) async fn imported(&self, title_id: i64) -> Result<()> {
-        let servers_set_up = match self.servers() {
-            Ok(servers) => servers.rows().await?.iter().any(|row| row.enabled),
-            Err(_) => false,
-        };
         let rows = request::Entity::find()
             .filter(request::Column::TitleId.eq(title_id))
             .filter(request::Column::Status.is_in(["approved", "partiallyAvailable"]))
             .all(self.conn())
             .await?;
         for row in rows {
-            let ids: BTreeMap<String, String> = serde_json::from_value(row.ids.clone()).unwrap_or_default();
-            if over(&row, &self.hand_set(&row.media_type, &ids).await?) {
-                continue;
-            }
-            if servers_set_up {
-                self.refresh_request(row.id).await?;
-                continue;
-            }
-            let next = match self.kind_of(&row.media_type)? {
-                Kind::Movie => MediaRequestStatus::Available,
-                _ => MediaRequestStatus::PartiallyAvailable,
-            };
-            self.move_to(row, next).await?;
+            self.refresh_request(row.id).await?;
         }
         Ok(())
     }
@@ -654,6 +725,14 @@ pub(crate) struct HeldPart {
 }
 
 impl HeldPart {
+    /// Whether this is the season of a number, or the album of a MusicBrainz id.
+    pub(crate) fn is(&self, number: Option<i32>, foreign_id: Option<&str>) -> bool {
+        match number {
+            Some(number) => self.kind == "season" && self.number == Some(number),
+            None => self.kind == "album" && same_album(self.foreign_id.as_deref(), foreign_id),
+        }
+    }
+
     fn full(&self) -> bool {
         self.have > 0 && self.have >= self.of
     }

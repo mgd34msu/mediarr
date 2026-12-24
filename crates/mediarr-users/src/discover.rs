@@ -26,9 +26,7 @@ use crate::model::{
     DiscoverTitle, MediaAvailability, MediaRequestStatus,
 };
 use crate::permissions as p;
-use crate::placement::{
-    Held, HeldPart, held, in_form, library_title_by_ids, library_titles, part_status, same_album,
-};
+use crate::placement::{Held, HeldPart, held, in_form, library_title_by_ids, library_titles, part_status};
 use crate::service::{Identity, Users};
 
 /// What is known of one title for its marks.
@@ -525,7 +523,7 @@ impl Users {
             .filter(request_item::Column::RequestId.is_in(counting().map(|r| r.id).collect::<Vec<_>>()))
             .all(self.conn())
             .await?;
-        let four_k_of: HashMap<i64, bool> = all_rows.iter().map(|r| (r.id, r.is_4k)).collect();
+        let request_of: HashMap<i64, &request::Model> = all_rows.iter().map(|r| (r.id, r)).collect();
         let mut parts = Vec::new();
         for part in &summary.parts {
             let mut status = DiscoverPartStatus {
@@ -538,20 +536,22 @@ impl Users {
                 items.iter().filter(|item| item.number == part.number && item.foreign_id == part.foreign_id)
             {
                 let availability = from_request(MediaRequestStatus::parse(&item.status));
-                if four_k_of.get(&item.request_id).copied().unwrap_or(false) {
+                let request = request_of.get(&item.request_id);
+                // A fulfilled request for a whole artist leaves the albums nobody follows:
+                // they are not on their way.
+                if availability == MediaAvailability::Processing
+                    && request.is_some_and(|r| r.status == MediaRequestStatus::Available.as_str())
+                {
+                    continue;
+                }
+                if request.is_some_and(|r| r.is_4k) {
                     raise(&mut status.availability_4k, availability);
                 } else {
                     raise(&mut status.availability, availability);
                 }
             }
             for version in &library {
-                let same = |held: &&HeldPart| match part.number {
-                    Some(number) => held.kind == "season" && held.number == Some(number),
-                    None => {
-                        held.kind == "album"
-                            && same_album(held.foreign_id.as_deref(), part.foreign_id.as_deref())
-                    }
-                };
+                let same = |held: &&HeldPart| held.is(part.number, part.foreign_id.as_deref());
                 let Some(have) = version.parts.iter().find(same).map(HeldPart::availability) else {
                     continue;
                 };
