@@ -1192,23 +1192,32 @@ impl Indexers {
         Ok(built)
     }
 
-    /// The proxy an indexer's requests go through: the first proxy that shares a tag with it.
-    async fn proxy_for(&self, indexer_id: i64) -> Result<Option<ProxyChoice>> {
+    /// The proxies of an indexer: the first FlareSolverr and the first other proxy that share a
+    /// tag with it.
+    async fn proxies_for(&self, indexer_id: i64) -> Result<(Option<FlareSolverr>, Option<OutboundProxy>)> {
+        let (mut solver, mut outbound) = (None, None);
         let tags = self.tags.of(RESOURCE, indexer_id).await?;
         if tags.is_empty() {
-            return Ok(None);
+            return Ok((solver, outbound));
         }
         for proxy in
             indexer_proxy::Entity::find().order_by_asc(indexer_proxy::Column::Id).all(self.db.conn()).await?
         {
             let proxy_tags = self.tags.of(PROXY_RESOURCE, proxy.id).await?;
-            if proxy_tags.iter().any(|t| tags.contains(t))
-                && let Some(choice) = proxy_choice(&proxy.implementation, &fields_from_json(&proxy.settings))
-            {
-                return Ok(Some(choice));
+            if !proxy_tags.iter().any(|t| tags.contains(t)) {
+                continue;
+            }
+            match proxy_choice(&proxy.implementation, &fields_from_json(&proxy.settings)) {
+                Some(ProxyChoice::FlareSolverr(found)) => {
+                    solver.get_or_insert(found);
+                }
+                Some(ProxyChoice::Outbound(found)) => {
+                    outbound.get_or_insert(found);
+                }
+                None => {}
             }
         }
-        Ok(None)
+        Ok((solver, outbound))
     }
 
     /// The indexer client sending through a proxy, built once per proxy setting.
@@ -1231,14 +1240,15 @@ impl Indexers {
         let status = indexer_status::Entity::find_by_id(row.id).one(self.db.conn()).await?;
         let now = Utc::now();
         let cookies = status.and_then(|s| s.cookies.filter(|_| s.cookies_expire.is_none_or(|e| e > now)));
-        let http = match self.proxy_for(row.id).await? {
-            Some(ProxyChoice::FlareSolverr(proxy)) => self.http.with_flaresolverr(proxy),
-            Some(ProxyChoice::Outbound(proxy)) => self.via(&proxy)?,
-            None => match self.settings.get::<mediarr_core::proxy::ProxySettings>().outbound() {
-                Some(global) => self.via(&global)?,
-                None => self.http.clone(),
-            },
+        let (solver, own) = self.proxies_for(row.id).await?;
+        let proxy = own.or_else(|| self.settings.get::<mediarr_core::proxy::ProxySettings>().outbound());
+        let mut http = match &proxy {
+            Some(proxy) => self.via(proxy)?,
+            None => self.http.clone(),
         };
+        if let Some(solver) = solver {
+            http = http.with_flaresolverr(FlareSolverr { proxy, ..solver });
+        }
         Ok(Session {
             http,
             now,
@@ -3066,6 +3076,7 @@ fn proxy_choice(implementation: &str, fields: &[FieldValue]) -> Option<ProxyChoi
             return Some(ProxyChoice::FlareSolverr(FlareSolverr {
                 host,
                 timeout: Duration::from_secs(timeout),
+                proxy: None,
             }));
         }
         "Http" => ProxyKind::Http,

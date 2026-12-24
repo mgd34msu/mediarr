@@ -3,11 +3,13 @@
 //! encoding of the site.
 
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
-use mediarr_http::{HttpClient, Method, Request, Url};
+use cookie_store::CookieStore;
+use mediarr_http::{HttpClient, Method, OutboundProxy, ProxyKind, Request, Url};
 use tokio::time::Instant;
 
 use crate::cardigann::encoding::{self, Encoding};
@@ -220,91 +222,230 @@ impl Pace {
     }
 }
 
-/// A FlareSolverr service requests are sent through, to get past Cloudflare challenges.
+/// A FlareSolverr service, which gets past Cloudflare challenges with a browser of its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlareSolverr {
     pub host: String,
     pub timeout: Duration,
+    /// The proxy the indexer's own requests go through. The browser has to use it too: a site
+    /// gives its clearance to the address it sees.
+    pub proxy: Option<OutboundProxy>,
 }
 
 impl FlareSolverr {
-    /// The request FlareSolverr is sent to fetch `req` for us.
+    /// The request that has FlareSolverr open the address of `req`.
     pub fn wrap(&self, req: &HttpRequest) -> Result<HttpRequest, HttpError> {
         let endpoint = Url::parse(self.host.trim())
             .and_then(|u| u.join("v1"))
             .map_err(|_| HttpError::Invalid(format!("{:?} is not the address of FlareSolverr", self.host)))?;
         let max_timeout = self.timeout.as_millis().min(u128::from(u32::MAX)) as u64;
-        let body = if req.method == Method::POST {
-            let post_data = match &req.body {
-                Some((ct, body)) if ct.starts_with("application/x-www-form-urlencoded") => {
-                    String::from_utf8_lossy(body).into_owned()
-                }
-                Some(_) => return Err(HttpError::Invalid("FlareSolverr can only send form posts".into())),
-                None => String::new(),
-            };
-            serde_json::json!({ "cmd": "request.post", "url": req.url, "postData": post_data, "maxTimeout": max_timeout })
-        } else {
-            serde_json::json!({ "cmd": "request.get", "url": req.url, "maxTimeout": max_timeout })
-        };
+        let mut body = serde_json::json!({ "cmd": "request.get", "url": req.url, "maxTimeout": max_timeout });
+        if req.method == Method::POST
+            && let Some((_, form)) =
+                req.body.as_ref().filter(|(ct, _)| ct.starts_with("application/x-www-form-urlencoded"))
+        {
+            body["cmd"] = "request.post".into();
+            body["postData"] = String::from_utf8_lossy(form).into_owned().into();
+        }
+        let site = Url::parse(&req.url).ok();
+        let site = site.as_ref().and_then(Url::host_str).unwrap_or("");
+        if let Some(proxy) = self.proxy.as_ref().filter(|p| !bypasses(p, site)) {
+            body["proxy"] = proxy_json(proxy);
+        }
         let mut out =
             HttpRequest::post(endpoint.as_str()).body("application/json", body.to_string().into_bytes());
         out.timeout = Some(self.timeout + Duration::from_secs(10));
         Ok(out)
     }
 
-    /// The site's answer from FlareSolverr's.
-    pub fn unwrap(&self, request_url: Url, answer: &HttpResponse) -> Result<HttpResponse, HttpError> {
-        let parsed: serde_json::Value = serde_json::from_slice(&answer.body).map_err(|e| {
+    /// The solution in FlareSolverr's answer.
+    pub fn unwrap(&self, answer: &HttpResponse) -> Result<serde_json::Value, HttpError> {
+        let mut parsed: serde_json::Value = serde_json::from_slice(&answer.body).map_err(|e| {
             HttpError::Transport(format!("FlareSolverr answered with something that is not JSON: {e}"))
         })?;
         if parsed["status"].as_str() != Some("ok") {
             let message = parsed["message"].as_str().unwrap_or("no reason given");
             return Err(HttpError::Transport(format!("FlareSolverr could not fetch the page: {message}")));
         }
-        let solution = &parsed["solution"];
-        let url =
-            solution["url"].as_str().and_then(|u| Url::parse(u).ok()).unwrap_or_else(|| request_url.clone());
-        let status = solution["status"].as_u64().and_then(|s| u16::try_from(s).ok()).unwrap_or(200);
-        let mut headers: Vec<(String, String)> = solution["headers"]
-            .as_object()
-            .map(|h| h.iter().filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_string()))).collect())
-            .unwrap_or_default();
-        headers.retain(|(k, _)| {
-            !k.eq_ignore_ascii_case("content-encoding") && !k.eq_ignore_ascii_case("content-length")
-        });
-        if let Some(cookies) = solution["cookies"].as_array() {
-            for c in cookies {
-                if let (Some(n), Some(v)) = (c["name"].as_str(), c["value"].as_str()) {
-                    headers.push(("Set-Cookie".into(), format!("{n}={v}")));
-                }
+        Ok(parsed["solution"].take())
+    }
+
+    /// The way the browser and the indexer's requests reach a site, to tell clearances apart.
+    fn way(&self) -> String {
+        self.proxy.as_ref().map(|p| format!("{:?} {}:{}", p.kind, p.host.trim(), p.port)).unwrap_or_default()
+    }
+}
+
+/// Whether a proxy's own settings send requests to a host around it.
+fn bypasses(proxy: &OutboundProxy, host: &str) -> bool {
+    let local = match host.trim_matches(['[', ']']).parse() {
+        Ok(IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+        Ok(IpAddr::V6(ip)) => ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
+        Err(_) => host == "localhost",
+    };
+    if local && proxy.bypass_local {
+        return true;
+    }
+    proxy
+        .bypass
+        .iter()
+        .map(|b| b.trim().trim_start_matches('*').trim_start_matches('.'))
+        .any(|b| !b.is_empty() && (host == b || host.ends_with(&format!(".{b}"))))
+}
+
+/// A proxy as FlareSolverr takes it.
+fn proxy_json(proxy: &OutboundProxy) -> serde_json::Value {
+    let scheme = match proxy.kind {
+        ProxyKind::Http if proxy.use_ssl => "https",
+        ProxyKind::Http => "http",
+        ProxyKind::Socks4 => "socks4",
+        ProxyKind::Socks5 => "socks5",
+    };
+    let host = proxy.host.trim();
+    let host =
+        if host.contains(':') && !host.starts_with('[') { format!("[{host}]") } else { host.to_string() };
+    let mut out = serde_json::json!({ "url": format!("{scheme}://{host}:{}", proxy.port) });
+    if let Some(user) = proxy.username.as_deref().filter(|u| !u.is_empty()) {
+        out["username"] = user.into();
+        out["password"] = proxy.password.as_deref().unwrap_or("").into();
+    }
+    out
+}
+
+/// What sites gave the browser of FlareSolverr and set since: their cookies, and the browser's
+/// name, which a clearance is only good with.
+#[derive(Debug, Default)]
+struct Clearances {
+    cookies: CookieStore,
+    user_agents: HashMap<String, String>,
+}
+
+/// Whether a cookie is one Cloudflare or DDoS-Guard gives a browser that passed.
+fn is_clearance(name: &str) -> bool {
+    ["cf_", "__cf", "__ddg"].iter().any(|prefix| name.starts_with(prefix))
+}
+
+impl Clearances {
+    /// Keeps a solution: its cookies, and the browser's name for the hosts it was asked at.
+    fn solved(&mut self, solution: &serde_json::Value, asked: &HttpResponse) {
+        let opened = solution["url"].as_str().and_then(|u| Url::parse(u).ok());
+        let opened = opened.as_ref().unwrap_or(&asked.url);
+        for cookie in solution["cookies"].as_array().into_iter().flatten() {
+            let (Some(name), Some(value)) = (cookie["name"].as_str(), cookie["value"].as_str()) else {
+                continue;
+            };
+            // The browser is a visitor without a login: a session the site has given Mediarr
+            // is not replaced by the browser's.
+            if !is_clearance(name) && self.cookies.get_request_values(opened).any(|(known, _)| known == name)
+            {
+                continue;
+            }
+            let mut set = format!("{name}={value}; Path={}", cookie["path"].as_str().unwrap_or("/"));
+            if let Some(domain) = cookie["domain"].as_str().filter(|d| d.starts_with('.')) {
+                set.push_str("; Domain=");
+                set.push_str(domain);
+            }
+            self.keep(&set, opened);
+        }
+        if let Some(agent) = solution["userAgent"].as_str().filter(|a| !a.trim().is_empty()) {
+            for host in [opened, &asked.url, &asked.request_url].into_iter().filter_map(Url::host_str) {
+                self.user_agents.insert(host.to_string(), agent.to_string());
             }
         }
-        let body = Bytes::from(solution["response"].as_str().unwrap_or("").as_bytes().to_vec());
-        Ok(HttpResponse { status, request_url, url, headers, body, elapsed: answer.elapsed })
     }
+
+    /// Keeps a cookie as a site sets it; one it takes back is dropped.
+    fn keep(&mut self, set_cookie: &str, url: &Url) {
+        if let Err(error) = self.cookies.parse(set_cookie, url) {
+            tracing::debug!(host = url.host_str().unwrap_or(""), %error, "a cookie was not kept");
+        }
+    }
+
+    /// The request with what is kept for its address. The cookies the indexer sends of its own
+    /// accord stay as they are, but for an old clearance among them.
+    fn applied(&self, req: &HttpRequest, url: &Url) -> HttpRequest {
+        let mut cookies: Vec<(String, String)> = req
+            .cookies
+            .as_deref()
+            .unwrap_or("")
+            .split(';')
+            .filter_map(|pair| pair.split_once('='))
+            .map(|(name, value)| (name.trim().to_string(), value.trim().to_string()))
+            .collect();
+        for (name, value) in self.cookies.get_request_values(url) {
+            match cookies.iter_mut().find(|(given, _)| given == name) {
+                Some(given) if is_clearance(name) => given.1 = value.to_string(),
+                Some(_) => {}
+                None => cookies.push((name.to_string(), value.to_string())),
+            }
+        }
+        let mut out = req.clone();
+        if !cookies.is_empty() {
+            out.cookies =
+                Some(cookies.iter().map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join("; "));
+        }
+        if let Some(agent) = url.host_str().and_then(|host| self.user_agents.get(host)) {
+            out.set_header("User-Agent", agent);
+        }
+        out
+    }
+}
+
+/// The request a redirect asks for, as the HTTP client makes it; `None` for any other answer.
+fn redirect(req: &HttpRequest, url: &Url, response: &HttpResponse) -> Option<HttpRequest> {
+    if !(300..400).contains(&response.status) {
+        return None;
+    }
+    let next = url.join(response.header("location")?).ok()?;
+    if !matches!(next.scheme(), "http" | "https") {
+        return None;
+    }
+    let mut out = HttpRequest { url: next.to_string(), rate_limit: Duration::ZERO, ..req.clone() };
+    let read_only = matches!(req.method, Method::GET | Method::HEAD);
+    if response.status == 303 || (matches!(response.status, 301 | 302) && !read_only) {
+        out.method = Method::GET;
+        out.body = None;
+    }
+    if next.origin() != url.origin() {
+        let harmless = ["accept", "accept-encoding", "accept-language", "user-agent"];
+        out.cookies = None;
+        out.headers.retain(|(name, _)| harmless.iter().any(|h| name.eq_ignore_ascii_case(h)));
+    }
+    Some(out)
+}
+
+const MAX_REDIRECTS: usize = 10;
+
+/// What the clients of all indexers share.
+#[derive(Debug, Default)]
+struct Shared {
+    pace: Pace,
+    clearances: Mutex<HashMap<String, Clearances>>,
 }
 
 /// Sends indexer requests.
 #[derive(Debug, Clone)]
 pub struct IndexerHttp {
     client: HttpClient,
-    pace: Arc<Pace>,
+    /// The client without a proxy of its own; FlareSolverr is asked with it.
+    plain: HttpClient,
+    shared: Arc<Shared>,
     via: Option<FlareSolverr>,
 }
 
 impl IndexerHttp {
     pub fn new(client: HttpClient) -> Self {
-        Self { client, pace: Arc::new(Pace::default()), via: None }
+        Self { plain: client.clone(), client, shared: Arc::default(), via: None }
     }
 
-    /// The same client, sending requests through FlareSolverr.
-    pub fn with_flaresolverr(&self, proxy: FlareSolverr) -> Self {
-        Self { client: self.client.clone(), pace: self.pace.clone(), via: Some(proxy) }
+    /// The same client, asking FlareSolverr to get past a site's challenge.
+    pub fn with_flaresolverr(&self, solver: FlareSolverr) -> Self {
+        Self { via: Some(solver), ..self.clone() }
     }
 
     /// The same pacing over another client (one that sends through a proxy).
     pub fn with_client(&self, client: HttpClient) -> Self {
-        Self { client, pace: self.pace.clone(), via: self.via.clone() }
+        Self { client, ..self.clone() }
     }
 
     pub fn client(&self) -> &HttpClient {
@@ -337,28 +478,80 @@ impl IndexerHttp {
         Ok(out)
     }
 
-    /// Sends a request and reads the whole answer.
+    /// Sends a request and reads the whole answer. A site that answers with a challenge is
+    /// opened by FlareSolverr, when the indexer has one, and asked again with the clearance it
+    /// got, which is kept for the requests that follow.
     pub async fn send(&self, req: &HttpRequest) -> Result<HttpResponse, HttpError> {
-        if let Some(proxy) = &self.via {
-            // The checks a direct request passes are made on the site's address first.
-            self.prepare(req)?;
-            let target = Url::parse(&req.url)
-                .map_err(|_| HttpError::Invalid(format!("{:?} is not an address", req.url)))?;
-            self.pace.wait(target.host_str().unwrap_or(""), req.rate_limit).await;
-            let wrapped = proxy.wrap(req)?;
-            let answer = self.direct(&wrapped).await?;
-            return proxy.unwrap(target, &answer);
+        let Some(solver) = &self.via else {
+            return self.transmit(&self.client, self.prepare(req)?, req.rate_limit).await;
+        };
+        let way = solver.way();
+        let first = self.follow(&way, req).await?;
+        if !first.is_cloudflare_challenge() {
+            return Ok(first);
         }
-        self.direct(req).await
+        let wrapped = self.prepare(&solver.wrap(req)?)?;
+        let answer = self.transmit(&self.plain, wrapped, Duration::ZERO).await.map_err(|e| match e {
+            // A request that ran out of time is sent once more; this one took long enough.
+            HttpError::Timeout(e) => HttpError::Transport(format!("FlareSolverr did not answer: {e}")),
+            HttpError::Connect(e) => HttpError::Connect(format!("FlareSolverr does not answer: {e}")),
+            other => other,
+        })?;
+        let solution = solver.unwrap(&answer)?;
+        self.with_clearances(&way, |kept| kept.solved(&solution, &first));
+        let second = self.follow(&way, req).await?;
+        if second.is_cloudflare_challenge() {
+            return Err(HttpError::Transport(
+                "the site still asks for a browser after FlareSolverr passed its challenge; FlareSolverr has to reach the site from the same address as Mediarr"
+                    .into(),
+            ));
+        }
+        Ok(second)
     }
 
-    async fn direct(&self, req: &HttpRequest) -> Result<HttpResponse, HttpError> {
-        let prepared = self.prepare(req)?;
+    fn with_clearances<T>(&self, way: &str, act: impl FnOnce(&mut Clearances) -> T) -> T {
+        let mut kept = self.shared.clearances.lock().unwrap_or_else(|e| e.into_inner());
+        act(kept.entry(way.to_string()).or_default())
+    }
+
+    /// Sends a request with the cookies kept here, and keeps those the site sets. The client
+    /// sends none of its own next to given ones, and does not show the ones set on the way of
+    /// a redirect, so redirects are followed here.
+    async fn follow(&self, way: &str, req: &HttpRequest) -> Result<HttpResponse, HttpError> {
+        let mut hop = req.clone();
+        let mut asked: Option<Url> = None;
+        let mut elapsed = Duration::ZERO;
+        for _ in 0..=MAX_REDIRECTS {
+            let url = self.prepare(&hop)?.url;
+            let sent = self.prepare(&self.with_clearances(way, |kept| kept.applied(&hop, &url)))?;
+            let response = self.transmit(&self.client, sent.without_redirects(), hop.rate_limit).await?;
+            self.with_clearances(way, |kept| {
+                for (_, set) in response.headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case("set-cookie"))
+                {
+                    kept.keep(set, &url);
+                }
+            });
+            elapsed += response.elapsed;
+            let request_url = asked.get_or_insert_with(|| url.clone()).clone();
+            match redirect(&hop, &url, &response) {
+                Some(next) => hop = next,
+                None => return Ok(HttpResponse { request_url, elapsed, ..response }),
+            }
+        }
+        Err(HttpError::Transport(format!("too many redirects from {}", req.url)))
+    }
+
+    async fn transmit(
+        &self,
+        client: &HttpClient,
+        prepared: Request,
+        rate_limit: Duration,
+    ) -> Result<HttpResponse, HttpError> {
         let request_url = prepared.url.clone();
         let host = request_url.host_str().unwrap_or("").to_string();
-        self.pace.wait(&host, req.rate_limit).await;
+        self.shared.pace.wait(&host, rate_limit).await;
         let started = Instant::now();
-        let response = self.client.execute(prepared).await.map_err(classify)?;
+        let response = client.execute(prepared).await.map_err(classify)?;
         let status = response.status().as_u16();
         let url = response.url().clone();
         if is_servarr_host(url.host_str().unwrap_or("")) {
