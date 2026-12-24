@@ -150,7 +150,18 @@ impl MediaManagementSettings {
             return None;
         }
         let folder = u32::from_str_radix(&self.chmod_folder, 8).ok()?;
-        // Files get the folder's mode without the execute bits.
-        Some((folder, folder & !0o111))
+        // Files get the folder's mode without the execute bits, and without the bits above the
+        // access bits, such as set-group-id, which say something of folders.
+        Some((folder, folder & 0o666))
+    }
+
+    /// The mode to give a folder or a file that has the mode `current` now, when permissions
+    /// are to be set. A mode of up to three digits says nothing of the bits above the access
+    /// bits, so those stay: a folder made inside a set-group-id folder keeps handing on its
+    /// group (upstream's `DiskProvider.SetPermissions`). With four digits they are as set.
+    pub fn mode_for(&self, current: u32, is_folder: bool) -> Option<u32> {
+        let (folder, file) = self.modes()?;
+        let mode = if is_folder { folder } else { file };
+        Some(if self.chmod_folder.len() < 4 { mode | (current & 0o7000) } else { mode })
     }
 }
