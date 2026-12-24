@@ -25,6 +25,10 @@ pub trait Section: serde::Serialize + serde::de::DeserializeOwned + Default + Se
     fn validate(&self) -> std::result::Result<(), String> {
         Ok(())
     }
+
+    /// Fills in what this section leaves to another one, when it is read by its type. What
+    /// is stored, and so what the API shows and saves by name, stays as it is.
+    fn complete(&mut self, _settings: &SettingsStore) {}
 }
 
 /// Turns a document into the section's full, validated form.
@@ -62,8 +66,16 @@ impl SettingsStore {
         })
     }
 
-    /// The section as saved, with defaults for anything missing.
+    /// The section as saved, with defaults for anything missing and with what it leaves to
+    /// another section ([`Section::complete`]).
     pub fn get<S: Section>(&self) -> S {
+        let mut section: S = self.stored();
+        section.complete(self);
+        section
+    }
+
+    /// The section as saved, with defaults for anything missing, and nothing else.
+    pub(crate) fn stored<S: Section>(&self) -> S {
         let cache = self.cache.read().unwrap_or_else(|e| e.into_inner());
         match cache.get(S::KEY) {
             // A stored document that no longer fits the section falls back to defaults rather

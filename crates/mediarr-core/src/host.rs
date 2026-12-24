@@ -90,6 +90,24 @@ impl HostSettings {
     }
 }
 
+/// The address this installation is reached at and the name it goes by can each be given
+/// under Host and under Interface. Whoever reads either section gets the same answer: what
+/// Host says, and where Host says nothing, what Interface says. `None`: neither says.
+fn address_and_name(settings: &SettingsStore) -> (Option<String>, Option<String>) {
+    let host: HostSettings = settings.stored();
+    let ui: UiSettings = settings.stored();
+    let url = host.application_url().map(str::to_string).or_else(|| {
+        let url = ui.application_url.trim().trim_end_matches('/');
+        (!url.is_empty()).then(|| url.to_string())
+    });
+    // The name under Host is filled in from the start; only another one says something.
+    let name = [host.instance_name.trim(), ui.application_title.trim()]
+        .into_iter()
+        .find(|name| !name.is_empty() && *name != HostSettings::default().instance_name)
+        .map(str::to_string);
+    (url, name)
+}
+
 /// The password of an encrypted private key (upstream's `SslCertPassword`). Kept apart from
 /// [`HostSettings`] and never given out: the API only says whether one is set.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -111,6 +129,16 @@ impl Section for HostSecrets {
 
 impl Section for HostSettings {
     const KEY: &'static str = "host";
+
+    fn complete(&mut self, settings: &SettingsStore) {
+        let (url, name) = address_and_name(settings);
+        if let Some(url) = url {
+            self.application_url = url;
+        }
+        if let Some(name) = name {
+            self.instance_name = name;
+        }
+    }
 
     fn validate(&self) -> std::result::Result<(), String> {
         let name = self.instance_name.trim();
@@ -244,6 +272,16 @@ pub const WEEK_COLUMN_HEADERS: [&str; 4] = ["ddd M/D", "ddd MM/DD", "ddd D/M", "
 
 impl Section for UiSettings {
     const KEY: &'static str = "ui";
+
+    fn complete(&mut self, settings: &SettingsStore) {
+        let (url, name) = address_and_name(settings);
+        if let Some(url) = url {
+            self.application_url = url;
+        }
+        if let Some(name) = name {
+            self.application_title = name;
+        }
+    }
 
     fn validate(&self) -> std::result::Result<(), String> {
         let one_of = |what: &str, value: &str, known: &[&str]| {
