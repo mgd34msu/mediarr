@@ -419,6 +419,12 @@ const LAYOUTS: [Layout, () => string, string][] = [
 /** The library of one media type. What it is called and how it reads comes from the type's own description. */
 export function LibraryPage() {
   const { area } = useParams({ from: "/$area" });
+  // The router keeps one page for every area. Keyed by the area, so that the layout, the sort,
+  // the filters and the ticked titles of one library do not stay on in the next.
+  return <AreaLibrary key={area} area={area} />;
+}
+
+function AreaLibrary({ area }: { area: string }) {
   const view = useSearch({ from: "/$area" });
   const navigate = useNavigate({ from: "/$area" });
   const { type, known, types } = useArea(area);
@@ -463,13 +469,14 @@ export function LibraryPage() {
 
   const resetKey = JSON.stringify(listView);
   const total = rows.total;
+  const narrowed = look.monitored !== "" || filter !== "";
 
   return (
     <>
       <AreaHero
         type={type}
         featured={view.q === "" ? featured : undefined}
-        total={view.q === "" ? total : undefined}
+        total={view.q === "" && !narrowed ? total : undefined}
         q={view.q}
         onSearch={(q) => void navigate({ search: { q } })}
         hasMetadata={sources !== undefined}
@@ -541,7 +548,15 @@ export function LibraryPage() {
         <QueryView query={rows.first} loading={t("Loading {plural}", { plural: type.plural.toLowerCase() })} failure={t("{plural} could not be loaded.", { plural: type.plural })}>
           {() =>
             total === 0 ? (
-              view.q ? (
+              narrowed ? (
+                <EmptyState
+                  icon="search"
+                  title={t("Nothing matches the filter")}
+                  action={<Button onClick={() => setLook({ monitored: "", filter: "" })}>{t("Show all")}</Button>}
+                >
+                  {view.q ? t("Nothing that matches “{q}” passes the filter.", { q: view.q }) : t("No {titleLabel} in the library passes the filter.", { titleLabel: type.titleLabel.toLowerCase() })}
+                </EmptyState>
+              ) : view.q ? (
                 <EmptyState icon="search" title={t("Nothing matches “{q}”", { q: view.q })}>
                   {t("Check the spelling, or search for less.")}
                 </EmptyState>
