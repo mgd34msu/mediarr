@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use mediarr_core::announce::{Body, DeleteReason, FileInfo, TitleInfo};
@@ -347,7 +347,8 @@ impl Pipeline {
     pub fn register(self: &Arc<Self>, media_type: &str, handler: Arc<dyn MediaImport>) {
         self.handlers.write().unwrap_or_else(|e| e.into_inner()).insert(media_type.to_string(), handler);
         if let Some(downloads) = self.core.service::<Downloads>() {
-            downloads.set_importer(media_type, Arc::new(DownloadImporter(self.clone())));
+            let importer = DownloadImporter { pipeline: self.clone(), told: Mutex::default() };
+            downloads.set_importer(media_type, Arc::new(importer));
         }
     }
 
@@ -1419,7 +1420,7 @@ impl Pipeline {
         &self,
         job: &ImportJob,
         title_id: i64,
-        results: &[ImportResult],
+        messages: Vec<String>,
         grab: Option<&GrabInfo>,
     ) {
         let detail = self.core.library().get_title(title_id).await.ok();
@@ -1435,22 +1436,6 @@ impl Pipeline {
             (Some(detail), Some(grab)) => item_infos(&detail.items, &grab.item_ids),
             _ => Vec::new(),
         };
-        let messages: Vec<String> = results
-            .iter()
-            .filter(|r| !r.imported)
-            .map(|r| {
-                let why: Vec<String> =
-                    r.errors.iter().cloned().chain(r.rejections.iter().map(|x| x.message.clone())).collect();
-                let name = Path::new(&r.path)
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                format!("{name}: {}", why.join(", "))
-            })
-            .collect();
-        if messages.is_empty() {
-            return;
-        }
         self.core.events().announce(Body::ImportFailure {
             title,
             items,
@@ -1690,13 +1675,44 @@ fn told_of(result: ImportResult) -> ImportedFile {
     }
 }
 
+/// What kept each file of a download from being imported.
+fn reasons(results: &[ImportResult]) -> Vec<String> {
+    let left = results.iter().filter(|r| !r.imported);
+    left.map(|r| {
+        let why: Vec<&str> =
+            r.errors.iter().chain(r.rejections.iter().map(|x| &x.message)).map(String::as_str).collect();
+        let name =
+            Path::new(&r.path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        format!("{name}: {}", why.join(", "))
+    })
+    .collect()
+}
+
 /// The import of finished downloads for the media types that registered.
-struct DownloadImporter(Arc<Pipeline>);
+struct DownloadImporter {
+    pipeline: Arc<Pipeline>,
+    /// What was announced last of each download that waits, by its grab. Those are tried again
+    /// at every check of the downloads, and that is told once (upstream's
+    /// `HasNotifiedManualInteractionRequired`).
+    told: Mutex<HashMap<i64, Vec<String>>>,
+}
+
+impl DownloadImporter {
+    /// Notes what keeps a download waiting; whether that is news.
+    fn is_news(&self, grab_id: i64, reasons: &[String]) -> bool {
+        let mut told = self.told.lock().unwrap_or_else(|e| e.into_inner());
+        if reasons.is_empty() {
+            told.remove(&grab_id);
+            return false;
+        }
+        told.insert(grab_id, reasons.to_vec()).is_none_or(|before| before != reasons)
+    }
+}
 
 #[async_trait::async_trait]
 impl Importer for DownloadImporter {
     async fn import(&self, job: &ImportJob) -> ImportOutcome {
-        let pipeline = &self.0;
+        let pipeline = &self.pipeline;
         let fail = |message: String| ImportOutcome {
             files: vec![ImportedFile {
                 path: job.output_path.clone(),
@@ -1778,6 +1794,7 @@ impl Importer for DownloadImporter {
         let imported_any = results.iter().any(|r| r.imported);
         // Grabs of music name albums and not the tracks, so there every file counts.
         if kind == ReleaseKind::Episode && pipeline.all_episodes_are_in(job).await {
+            self.is_news(job.grab_id, &[]);
             if imported_any {
                 pipeline.announce_complete(job, title_id, &results, announced_grab.as_ref()).await;
             }
@@ -1801,8 +1818,10 @@ impl Importer for DownloadImporter {
             // An earlier check imported them. What is told is what keeps the download waiting.
             results.retain(|r| !is_in(r));
         }
-        if !complete && !already {
-            pipeline.announce_incomplete(job, title_id, &results, announced_grab.as_ref()).await;
+        let reasons = if complete || already { Vec::new() } else { reasons(&results) };
+        let is_news = self.is_news(job.grab_id, &reasons);
+        if is_news {
+            pipeline.announce_incomplete(job, title_id, reasons, announced_grab.as_ref()).await;
         }
         let files: Vec<ImportedFile> = results
             .into_iter()
@@ -1816,7 +1835,7 @@ impl Importer for DownloadImporter {
             .collect();
         // Nothing of the download could be taken in: a person has to decide (upstream's
         // `ManualInteractionRequiredEvent`).
-        if !imported_any && !already && !files.is_empty() {
+        if is_news && !imported_any {
             let messages: Vec<String> = files.iter().flat_map(|f| f.errors.iter().cloned()).collect();
             let title = match pipeline.core().library().get_title(title_id).await {
                 Ok(detail) => {
