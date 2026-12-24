@@ -20,6 +20,8 @@ pub mod subtitles;
 
 use std::collections::HashSet;
 
+use serde_json::Value;
+
 use crate::ctx::Ctx;
 use crate::model::SourceApp;
 use crate::source::SourceData;
@@ -59,6 +61,31 @@ fn free_name(taken: impl Fn(&str) -> bool, name: &str, key: &str) -> String {
         return first;
     }
     (2..).map(|n| format!("{name} ({key} {n})")).find(|name| !taken(name)).unwrap_or(first)
+}
+
+/// Puts each change into a settings document when the section still takes it, so that one
+/// value it refuses does not take the others with it. What it refuses is tried again once the
+/// rest is in, as some settings need another beside them. Returns the refused ones, with why.
+fn one_by_one<T>(
+    doc: &mut Value,
+    mut changes: Vec<T>,
+    put: impl Fn(&mut Value, &T) -> Result<(), String>,
+) -> Vec<(T, String)> {
+    loop {
+        let count = changes.len();
+        let mut refused = Vec::new();
+        for change in changes {
+            let mut candidate = doc.clone();
+            match put(&mut candidate, &change) {
+                Ok(()) => *doc = candidate,
+                Err(why) => refused.push((change, why)),
+            }
+        }
+        if refused.is_empty() || refused.len() == count {
+            return refused;
+        }
+        changes = refused.into_iter().map(|(change, _)| change).collect();
+    }
 }
 
 fn is(src: &SourceData, apps: &[SourceApp]) -> bool {
