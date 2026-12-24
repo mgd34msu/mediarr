@@ -444,8 +444,8 @@ async fn index_waiting(subtitles: Subtitles, waiting: Arc<Waiting>) {
 /// What of a title has a say in its subtitles, as it was last announced: a title is announced
 /// far more often than any of it changes.
 struct Announced {
-    /// The tags and the type, which can decide what it is missing.
-    marks: [Value; 2],
+    /// Its tags, those of each version, and its type, which can decide what it is missing.
+    marks: [Value; 3],
     /// The folder of each version.
     folders: Value,
 }
@@ -453,9 +453,10 @@ struct Announced {
 impl Announced {
     fn of(title: &Value) -> Self {
         let versions = title["versions"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let of_each = |key: &str| versions.iter().map(|version| version[key].clone()).collect();
         Self {
-            marks: [title["tags"].clone(), title["data"]["seriesType"].clone()],
-            folders: versions.iter().map(|version| version["path"].clone()).collect(),
+            marks: [title["tags"].clone(), of_each("tags"), title["data"]["seriesType"].clone()],
+            folders: of_each("path"),
         }
     }
 }
