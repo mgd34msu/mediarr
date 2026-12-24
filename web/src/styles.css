@@ -246,11 +246,14 @@ dialog::backdrop {
   animation: dims-late 150ms 300ms both;
 }
 
+/* Something that turns or pulses without end stands still: one round in no time is not seen. */
 @media (prefers-reduced-motion: reduce) {
   *,
   ::before,
   ::after {
     animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }

@@ -6,6 +6,7 @@ import type { DiscoverEntry, DiscoverHit, DiscoverMediaStatus, DiscoverResults }
 import { IconButton, Spinner } from "@/ui/Button";
 import { cn } from "@/ui/cn";
 import { Icon } from "@/ui/Icon";
+import { scrollRow } from "@/ui/scrollRow";
 import { t } from "@/lib/i18n";
 
 const AVAILABILITY_DOT: Record<string, string> = {
@@ -84,8 +85,7 @@ export function PosterCard({ entry, className }: { entry: DiscoverEntry; classNa
 export function Shelf({ title, link, children, busy = false }: { title: string; link?: ReactNode; children: ReactNode; busy?: boolean }) {
   const strip = useRef<HTMLDivElement>(null);
   const page = (direction: 1 | -1) => {
-    const element = strip.current;
-    if (element) element.scrollBy({ left: direction * element.clientWidth * 0.85, behavior: "smooth" });
+    if (strip.current) scrollRow(strip.current, direction);
   };
   return (
     <section className="flex flex-col gap-3" aria-label={title}>
@@ -97,8 +97,8 @@ export function Shelf({ title, link, children, busy = false }: { title: string; 
         <div className="flex items-center gap-1">
           {link}
           <span className="hidden sm:inline-flex">
-            <IconButton icon="back" label={t("Back in {title}", { title })} onClick={() => page(-1)} />
-            <IconButton icon="forward" label={t("On in {title}", { title })} onClick={() => page(1)} />
+            <IconButton icon="chevronLeft" label={t("Back in {title}", { title })} onClick={() => page(-1)} />
+            <IconButton icon="chevronRight" label={t("On in {title}", { title })} onClick={() => page(1)} />
           </span>
         </div>
       </div>
