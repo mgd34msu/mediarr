@@ -33,7 +33,7 @@ use utoipa::ToSchema;
 use crate::announce::{file_info, item_infos, release_info, title_info};
 use crate::group::{ByAlbum, GroupContext, GroupImport, Identified};
 use crate::kind::MediaImport;
-use crate::local::{GrabInfo, LocalFile, Rejection, is_media};
+use crate::local::{GrabInfo, LocalFile, Rejection, is_media, three_letter_code};
 use crate::specs::{self, SpecContext};
 use crate::transfer::{self, ImportMode};
 use crate::turns::{BUSY, Turns};
@@ -1787,7 +1787,8 @@ impl Pipeline {
         of_title("Title", title.name.clone());
         of_title("Year", title.year.map(|y| y.to_string()).unwrap_or_default());
         of_title("Path", version.path.clone());
-        of_title("OriginalLanguage", info.original_language.clone().unwrap_or_default());
+        let original = info.original_language.as_deref().and_then(Language::by_name);
+        of_title("OriginalLanguage", original.map(three_letter_code).unwrap_or_default().to_string());
         of_title("Genres", info.genres.join("|"));
         of_title("Tags", info.tags.join("|"));
         for (source_name, value) in &title.links {

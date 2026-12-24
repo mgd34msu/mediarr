@@ -336,6 +336,69 @@ pub fn language_of_code(code: &str) -> Option<Language> {
     Language::by_name(name)
 }
 
+/// The three-letter code of a language, as scripts written for Sonarr and Radarr know it; nothing
+/// for a language that is not known.
+pub(crate) fn three_letter_code(language: Language) -> &'static str {
+    match language {
+        Language::ENGLISH => "eng",
+        Language::FRENCH => "fra",
+        Language::SPANISH | Language::SPANISH_LATINO => "spa",
+        Language::GERMAN => "deu",
+        Language::ITALIAN => "ita",
+        Language::DANISH => "dan",
+        Language::DUTCH | Language::FLEMISH => "nld",
+        Language::JAPANESE => "jpn",
+        Language::ICELANDIC => "isl",
+        Language::CHINESE => "zho",
+        Language::RUSSIAN => "rus",
+        Language::POLISH => "pol",
+        Language::VIETNAMESE => "vie",
+        Language::SWEDISH => "swe",
+        Language::NORWEGIAN => "nor",
+        Language::FINNISH => "fin",
+        Language::TURKISH => "tur",
+        Language::PORTUGUESE | Language::PORTUGUESE_BR => "por",
+        Language::GREEK => "ell",
+        Language::KOREAN => "kor",
+        Language::HUNGARIAN => "hun",
+        Language::HEBREW => "heb",
+        Language::LITHUANIAN => "lit",
+        Language::CZECH => "ces",
+        Language::HINDI => "hin",
+        Language::ROMANIAN => "ron",
+        Language::THAI => "tha",
+        Language::BULGARIAN => "bul",
+        Language::ARABIC => "ara",
+        Language::UKRAINIAN => "ukr",
+        Language::PERSIAN => "fas",
+        Language::BENGALI => "ben",
+        Language::SLOVAK => "slk",
+        Language::LATVIAN => "lav",
+        Language::CATALAN => "cat",
+        Language::CROATIAN => "hrv",
+        Language::SERBIAN => "srp",
+        Language::BOSNIAN => "bos",
+        Language::ESTONIAN => "est",
+        Language::TAMIL => "tam",
+        Language::INDONESIAN => "ind",
+        Language::TELUGU => "tel",
+        Language::MACEDONIAN => "mkd",
+        Language::SLOVENIAN => "slv",
+        Language::MALAYALAM => "mal",
+        Language::KANNADA => "kan",
+        Language::ALBANIAN => "sqi",
+        Language::AFRIKAANS => "afr",
+        Language::MARATHI => "mar",
+        Language::TAGALOG => "tgl",
+        Language::URDU => "urd",
+        Language::ROMANSH => "roh",
+        Language::MONGOLIAN => "mon",
+        Language::GEORGIAN => "kat",
+        Language::IRISH => "gle",
+        _ => "",
+    }
+}
+
 /// A release title without the extension of a file, which some indexers leave in it.
 fn without_extension(title: &str) -> &str {
     let Some((stem, ext)) = title.rsplit_once('.') else { return title };
