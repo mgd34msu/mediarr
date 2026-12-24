@@ -643,7 +643,12 @@ impl Trash {
         let mut all = Vec::new();
         for (media, app) in self.media_types() {
             let (selection, _) = self.selection_of(&media.media_type).await?;
-            if selection == TrashMediaSelection::default() {
+            let links = link::Entity::find()
+                .filter(link::Column::MediaType.eq(media.media_type.clone()))
+                .all(self.db().conn())
+                .await?;
+            // With nothing picked any more there can still be formats of the sync to delete.
+            if selection == TrashMediaSelection::default() && !to_delete(&settings, &links) {
                 continue;
             }
             let Some(half) = guide.app(app) else {
@@ -655,10 +660,6 @@ impl Trash {
             let profiles = releases.quality_profiles(&media.media_type).await?;
             let definitions = releases.definitions(&media.media_type).await?;
             let naming = releases.naming(&media.media_type).await?;
-            let links = link::Entity::find()
-                .filter(link::Column::MediaType.eq(media.media_type.clone()))
-                .all(self.db().conn())
-                .await?;
             let pins = pin::Entity::find()
                 .filter(pin::Column::MediaType.eq(media.media_type.clone()))
                 .all(self.db().conn())
@@ -1120,6 +1121,11 @@ impl Trash {
         }
         Ok(format!("{} changes waiting for review ({})", plan.pending, guide_label(&plan.guide)))
     }
+}
+
+/// Whether formats the sync linked may be waiting to be deleted as unused.
+fn to_delete(settings: &TrashSettings, links: &[link::Model]) -> bool {
+    settings.delete_removed_formats && links.iter().any(|l| l.kind == FORMAT_LINK)
 }
 
 /// What a preview has waiting, to tell one preview from the next.
