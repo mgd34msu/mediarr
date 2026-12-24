@@ -7,8 +7,8 @@ use chrono::{NaiveDate, Utc};
 use mediarr_core::Core;
 use mediarr_core::entity::title;
 use mediarr_core::media::library::{Title, TitleDetail};
-use mediarr_db::sea_orm::sea_query::Expr;
 use mediarr_db::sea_orm::sea_query::extension::{postgres, sqlite};
+use mediarr_db::sea_orm::sea_query::Expr;
 use mediarr_db::sea_orm::{ColumnTrait, DbBackend, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 use mediarr_metadata::model::{CreditKind, ImageKind, Movie};
 use mediarr_releases::naming::{NamingTitle, NamingTranslation};
@@ -24,6 +24,21 @@ fn field(core: &Core, key: &str) -> Expr {
         DbBackend::Postgres => postgres::PgExpr::cast_json_field(data, key),
         _ => sqlite::SqliteExpr::cast_json_field(data, key),
     }
+}
+
+/// A text or object field of the data of every film that has it, by film. Nothing else of the
+/// films is loaded, which matters in a large library.
+pub(crate) async fn field_of_all(core: &Core, key: &str) -> mediarr_core::Result<Vec<(i64, String)>> {
+    use mediarr_db::sea_orm::sea_query::ExprTrait;
+    Ok(title::Entity::find()
+        .select_only()
+        .column(title::Column::Id)
+        .column_as(field(core, key), "value")
+        .filter(title::Column::MediaType.eq(crate::MEDIA_TYPE))
+        .filter(field(core, key).is_not_null())
+        .into_tuple()
+        .all(core.db().conn())
+        .await?)
 }
 
 /// The films whose status is this one, in the order of their names, without their data.

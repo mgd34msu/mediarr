@@ -15,6 +15,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use mediarr_core::Core;
+use mediarr_core::events::{Action, Received};
 use mediarr_core::extension::Extension;
 use mediarr_core::health::{HealthCheck, HealthIssue, Level};
 use mediarr_core::media::{DataField, DataKind, MediaModule, MediaTypeDescriptor, SettingField, SortKey};
@@ -225,6 +226,7 @@ impl Extension for MoviesExtension {
                 .min(Duration::from_secs(6 * 3600)),
         )?;
         follow_imports(core, movies.clone());
+        follow_deletions(core, movies.clone());
         core.health().register(Arc::new(RemovedMovieCheck(core.clone())));
         core.health().register(Arc::new(CollectionRootFolderCheck(movies.clone())));
         core.provide(movies);
@@ -238,7 +240,7 @@ fn follow_imports(core: &Core, movies: Arc<service::MovieService>) {
     tokio::spawn(async move {
         loop {
             match events.recv().await {
-                mediarr_core::events::Received::Event(event) if event.resource == "downloadImported" => {
+                Received::Event(event) if event.resource == "downloadImported" => {
                     let body = &event.body;
                     let (Some(title_id), Some(release)) = (
                         body.get("titleId").and_then(serde_json::Value::as_i64),
@@ -250,8 +252,34 @@ fn follow_imports(core: &Core, movies: Arc<service::MovieService>) {
                         tracing::debug!(title = title_id, %error, "the name of an imported release could not be learned");
                     }
                 }
-                mediarr_core::events::Received::Closed => return,
+                Received::Closed => return,
                 _ => {}
+            }
+        }
+    });
+}
+
+/// Follows the titles taken out of the library, by whatever way, for the collections that are
+/// left without a film.
+fn follow_deletions(core: &Core, movies: Arc<service::MovieService>) {
+    let mut events = core.events().subscribe();
+    tokio::spawn(async move {
+        loop {
+            match events.recv().await {
+                Received::Event(event) if event.resource == "title" && event.action == Action::Deleted => {}
+                Received::Skipped(_) => {}
+                Received::Closed => return,
+                _ => continue,
+            }
+            // Titles deleted one after another are looked after together.
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            while let Some(next) = events.try_recv() {
+                if matches!(next, Received::Closed) {
+                    return;
+                }
+            }
+            if let Err(error) = movies.collections.remove_orphaned().await {
+                tracing::warn!(%error, "collections without a film could not be removed");
             }
         }
     });

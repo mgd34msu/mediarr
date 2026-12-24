@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use utoipa::ToSchema;
 
-use crate::MEDIA_TYPE;
+use crate::{MEDIA_TYPE, data};
 
 pub const COLLECTION_RESOURCE: &str = "collection";
 const PICTURES: &str = "https://image.tmdb.org/t/p/original";
@@ -311,6 +311,44 @@ impl Collections {
             .await?)
     }
 
+    /// The collections the films of the library say they belong to, by TMDB id, each with one
+    /// of those films.
+    async fn referred(&self) -> Result<HashMap<i64, i64>> {
+        Ok(data::field_of_all(&self.core, "collection")
+            .await?
+            .into_iter()
+            .filter_map(|(title_id, collection)| {
+                let collection: Value = serde_json::from_str(&collection).ok()?;
+                Some((collection.get("tmdbId")?.as_i64()?, title_id))
+            })
+            .collect())
+    }
+
+    /// Forgets the collections no film of the library belongs to any more, monitored or not:
+    /// a monitored one would add again the films that were just deleted (upstream removes a
+    /// collection with its last film). Says how many went.
+    pub async fn remove_orphaned(&self) -> Result<usize> {
+        // The collections are read first: one made for a film added from here on is not
+        // among them, and so is not taken for one that nothing refers to.
+        let rows = entity::Entity::find().all(self.core.db().conn()).await?;
+        if rows.is_empty() {
+            return Ok(0);
+        }
+        let referred = self.referred().await?;
+        let links = self.core.library().links_of(MEDIA_TYPE, "tmdb").await?;
+        let mut removed = 0;
+        for row in rows {
+            let has_a_film = referred.contains_key(&row.tmdb_id)
+                || parts(&row).iter().any(|m| links.contains_key(&m.tmdb_id.to_string()));
+            if !has_a_film {
+                entity::Entity::delete_by_id(row.id).exec(self.core.db().conn()).await?;
+                self.core.events().deleted(COLLECTION_RESOURCE, row.id);
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+
     pub async fn get(&self, id: i64) -> Result<Collection> {
         let row = entity::Entity::find_by_id(id)
             .one(self.core.db().conn())
@@ -564,27 +602,23 @@ impl Collections {
     /// Refreshes every collection (upstream's `RefreshCollections`) and forgets those no film
     /// of the library belongs to any more (upstream's `CleanupOrphanedCollections`).
     pub async fn refresh_all(&self) -> Result<String> {
-        let mut referenced = std::collections::HashSet::new();
-        for title in self.core.library().all_titles(MEDIA_TYPE).await? {
-            if let Some(tmdb) =
-                title.data.get("collection").and_then(|c| c.get("tmdbId")).and_then(Value::as_i64)
-            {
-                referenced.insert(tmdb);
-                if self.by_tmdb(tmdb).await?.is_none() {
-                    self.ensure_for(title.id).await?;
-                }
+        let removed = self.remove_orphaned().await?;
+        let known: HashSet<i64> = entity::Entity::find()
+            .select_only()
+            .column(entity::Column::TmdbId)
+            .into_tuple()
+            .all(self.core.db().conn())
+            .await?
+            .into_iter()
+            .collect();
+        for (tmdb_id, title_id) in self.referred().await? {
+            if !known.contains(&tmdb_id) {
+                self.ensure_for(title_id).await?;
             }
         }
         let rows = entity::Entity::find().all(self.core.db().conn()).await?;
         let mut refreshed = 0;
-        let mut removed = 0;
         for row in rows {
-            if !referenced.contains(&row.tmdb_id) && !row.monitored {
-                entity::Entity::delete_by_id(row.id).exec(self.core.db().conn()).await?;
-                self.core.events().deleted(COLLECTION_RESOURCE, row.id);
-                removed += 1;
-                continue;
-            }
             match self.refresh(row.id).await {
                 Ok(_) => refreshed += 1,
                 Err(error) => {
