@@ -49,6 +49,12 @@ fn folder_album(local: &LocalFile) -> Option<(String, String)> {
 static DISC_FOLDER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^\s*(?:cd|dis[ck])[\W_]*(\d+)\b").expect("a fixed pattern"));
 
+/// The number of the disc whose folder a file lies in.
+fn disc_of_folder(file: &Path) -> Option<i32> {
+    let folder = file.parent()?.file_name()?.to_string_lossy();
+    DISC_FOLDER.captures(&folder)?[1].parse().ok()
+}
+
 /// The name of the folder of an album a file lies in, for files that say nothing of it
 /// themselves: `Stone Garden (2001)`, also above the folder of a disc. The folder of the
 /// artist is not one.
@@ -148,11 +154,8 @@ impl MediaImport for MusicImport {
         let mut name = FileTags::default();
         name.fill_from_name(&local.path, None);
         // Renamed files of a later disc count from 1 again: the folder says which disc.
-        if name.disc_number == 0
-            && let Some(folder) = local.path.parent().and_then(Path::file_name)
-            && let Some(disc) = DISC_FOLDER.captures(&folder.to_string_lossy())
-        {
-            name.disc_number = disc[1].parse().unwrap_or(0);
+        if name.disc_number == 0 {
+            name.disc_number = disc_of_folder(&local.path).and_then(|disc| disc.try_into().ok()).unwrap_or(0);
         }
         let tracks = data::tracks_of(detail, release.id);
         let found = tracks
@@ -250,6 +253,20 @@ fn given(detail: &TitleDetail, items_given: &[i64]) -> (Vec<i64>, Option<i64>) {
     (albums, release)
 }
 
+/// The tracks a person named for files, when there are enough of them for each file to have its
+/// own. When something else is named as well, some files are to be matched within an album.
+fn tracks_named(
+    detail: &TitleDetail,
+    items_given: &[i64],
+    release: Option<i64>,
+    files: usize,
+) -> Option<Vec<i64>> {
+    let release = release?;
+    let of_release: Vec<i64> = data::tracks_of(detail, release).iter().map(|t| t.id).collect();
+    (items_given.len() >= files && items_given.iter().all(|id| of_release.contains(id)))
+        .then(|| items_given.to_vec())
+}
+
 #[async_trait::async_trait]
 impl GroupImport for MusicImport {
     async fn identify(
@@ -294,10 +311,25 @@ impl GroupImport for MusicImport {
                     read.year = year;
                 }
             }
-            locals.push(LocalTrack { tags: read, acoustid: None });
+            let disc = match i32::try_from(read.disc_number) {
+                Ok(0) | Err(_) => disc_of_folder(&file.path).unwrap_or(0),
+                Ok(disc) => disc,
+            };
+            locals.push(LocalTrack { tags: read, disc, acoustid: None });
         }
         let (albums_given, release_given) = given(detail, items_given);
-        let candidates = identify::candidates(detail, &locals, &albums_given, release_given);
+        // Files a person has imported, not the list a person chooses them from: that one still
+        // says what speaks against them.
+        let by_hand = context.manual && !context.new_download;
+        let album_said = by_hand && (!albums_given.is_empty() || release_given.is_some());
+        let tracks_said =
+            if album_said { tracks_named(detail, items_given, release_given, files.len()) } else { None };
+        let mut candidates = identify::candidates(detail, &locals, &albums_given, release_given);
+        if let Some(tracks) = &tracks_said {
+            for candidate in &mut candidates {
+                candidate.tracks.retain(|t| tracks.contains(&t.item.id));
+            }
+        }
         let tracks_with_files: HashSet<i64> = self
             .core
             .files()
@@ -323,6 +355,7 @@ impl GroupImport for MusicImport {
         // Fingerprints when the tags leave doubt (upstream `ShouldFingerprint`).
         if best.as_ref().is_none_or(identify::should_fingerprint)
             && settings.fingerprints(context.new_download)
+            && tracks_said.is_none()
         {
             let paths: Vec<_> = files.iter().map(|f| f.path.clone()).collect();
             let found = fingerprint::lookup(&self.core, &paths).await;
@@ -370,16 +403,32 @@ impl GroupImport for MusicImport {
                 .iter()
                 .enumerate()
                 .map(|(i, local)| Identified {
-                    items: Err(unreadable.get(&i).cloned().unwrap_or_else(|| {
-                        format!("Couldn't find similar album for {}", local.tags.album.trim())
-                    })),
+                    items: Err(match unreadable.get(&i) {
+                        Some(reason) => reason.clone(),
+                        None if album_said => {
+                            "No track of the album is known; refresh the artist first".to_string()
+                        }
+                        None => format!("Couldn't find similar album for {}", local.tags.album.trim()),
+                    }),
                     rejections: Vec::new(),
                     quality: qualities[i],
                     media_info: media_info(local),
                 })
                 .collect();
         };
-        let mut album_rejections = self.album_rejections(detail, version, &found, files.len(), context).await;
+        // Files a scan found lie where they belong, which speaks for them as well.
+        let distances = if context.new_download || context.manual {
+            found.mapping.mapping.iter().map(|(index, (_, d))| (*index, d.normalized())).collect()
+        } else {
+            identify::distances_in_library(detail, &locals, &found)
+        };
+        // Which album files are of is not doubted once a person has said it.
+        let mut album_rejections = if album_said {
+            Vec::new()
+        } else {
+            let distance = found.distance.with_tracks(distances.values().copied());
+            self.album_rejections(detail, version, &found, &distance, files.len(), context).await
+        };
         if context.new_download {
             let new: Vec<i32> = files
                 .iter()
@@ -388,15 +437,29 @@ impl GroupImport for MusicImport {
                 .collect();
             album_rejections.extend(self.album_upgrade(detail, version, &found, &new).await);
         }
+        // One file can hold several tracks, as that of a whole side does.
+        let of_the_file = tracks_said.as_ref().filter(|_| files.len() == 1);
+        // With the album named, one track is as near as another to a file that says nothing of
+        // itself, and it could take the place of a file that is right. Tracks named for several
+        // files come here all together, so which file each was named for is not known either.
+        let one_track = data::tracks_of(detail, found.release_id).len() == 1;
+        let guess = |distance: &identify::Distance| album_said && !one_track && !distance.points_at_track();
         let mut out = Vec::with_capacity(files.len());
         for (index, local) in locals.iter().enumerate() {
             let quality = qualities[index];
             let mut rejections = album_rejections.clone();
-            let items = match found.mapping.mapping.get(&index) {
-                Some((track, distance)) => {
-                    // CloseTrackMatchSpecification.
-                    let value = distance.normalized();
-                    if context.new_download && value > TRACK_THRESHOLD {
+            let unknown =
+                |reason: &str| Err(unreadable.get(&index).cloned().unwrap_or_else(|| reason.to_string()));
+            let items = match (of_the_file, found.mapping.mapping.get(&index)) {
+                (Some(tracks), _) => Ok(tracks.clone()),
+                (None, Some((_, distance))) if guess(distance) => {
+                    unknown("Neither the name nor the tags of the file say which track of the album it is")
+                }
+                (None, Some((track, distance))) => {
+                    // CloseTrackMatchSpecification. A file found in the library that is taken for
+                    // another track is deleted once that track is imported.
+                    let value = distances.get(&index).copied().unwrap_or_else(|| distance.normalized());
+                    if !by_hand && value > TRACK_THRESHOLD {
                         rejections.push(Rejection::permanent(
                             "trackMatchNotCloseEnough",
                             format!(
@@ -409,10 +472,7 @@ impl GroupImport for MusicImport {
                     }
                     Ok(vec![*track])
                 }
-                None => Err(unreadable
-                    .get(&index)
-                    .cloned()
-                    .unwrap_or_else(|| "Couldn't find similar track on the album".to_string())),
+                (None, None) => unknown("Couldn't find similar track on the album"),
             };
             out.push(Identified { items, rejections, quality, media_info: media_info(local) });
         }
@@ -501,23 +561,24 @@ impl MusicImport {
         detail: &TitleDetail,
         version: &Version,
         found: &Match,
+        distance: &identify::Distance,
         file_count: usize,
         context: GroupContext,
     ) -> Vec<Rejection> {
         let mut out = Vec::new();
-        let distance = if context.new_download {
-            found.distance.normalized()
+        let value = if context.new_download {
+            distance.normalized()
         } else {
-            found.distance.normalized_excluding(&["missing_tracks", "unmatched_tracks"])
+            distance.normalized_excluding(&["missing_tracks", "unmatched_tracks"])
         };
-        if distance > ALBUM_THRESHOLD {
+        if value > ALBUM_THRESHOLD {
             out.push(Rejection::permanent(
                 "albumMatchNotCloseEnough",
                 format!(
                     "Album match is not close enough: {} vs {} {}",
-                    percent(distance),
+                    percent(value),
                     percent(ALBUM_THRESHOLD),
-                    found.distance.reasons()
+                    distance.reasons()
                 ),
             ));
         }

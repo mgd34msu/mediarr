@@ -17,7 +17,7 @@ use mediarr_core::announce::{Body, DeleteReason};
 use mediarr_core::commands::{CommandContext, Priority, Trigger};
 use mediarr_core::media::library::{
     AddFromSource, Item, ItemChange, NewItem, NewTitle, NewVersion, Title, TitleAdder, TitleChange,
-    TitleDetail, VersionChange,
+    TitleDetail, Version, VersionChange,
 };
 use mediarr_core::root_folders::RootFolder;
 use mediarr_core::{Core, Error, Result};
@@ -30,6 +30,7 @@ use mediarr_releases::naming::build_folder_name;
 use mediarr_releases::service::Releases;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::task::JoinSet;
 use utoipa::ToSchema;
 
 use crate::profiles::{MetadataProfile, MetadataProfiles};
@@ -147,6 +148,51 @@ fn named_albums<'a>(options: &Value, albums: impl Iterator<Item = (String, &'a s
 /// Whether two names of versions are one, as the library compares them.
 fn same_name(a: &str, b: &str) -> bool {
     mediarr_core::text::id_key(a) == mediarr_core::text::id_key(b)
+}
+
+/// The versions of an artist that an [`EditorChange`] is for: each has settings of its own, which
+/// a change for another one must not overwrite.
+fn chosen_versions<'a>(title: &'a Title, change: &'a EditorChange) -> impl Iterator<Item = &'a Version> {
+    let default = title.versions.iter().min_by_key(|v| v.position).map(|v| v.id);
+    title.versions.iter().filter(move |version| {
+        change.all_versions
+            || match &change.version {
+                Some(name) => same_name(&version.name, name),
+                None => default == Some(version.id),
+            }
+    })
+}
+
+fn of_music(root: RootFolder) -> Result<RootFolder> {
+    if root.media_type != MEDIA_TYPE {
+        return Err(Error::invalid("that root folder is not for music"));
+    }
+    Ok(root)
+}
+
+/// The artists MusicBrainz finds for the name of a folder; none when it could not be asked.
+async fn artists_named(gateway: &Gateway, folder: &str) -> Vec<Hit> {
+    let term = folder.replace(['.', '_'], " ");
+    let term = term.split_whitespace().collect::<Vec<_>>().join(" ");
+    let query = Query { term, year: None, scope: Scope::Title, artist: None, limit: 10 };
+    match gateway.search(MEDIA_TYPE, &query).await {
+        Ok((matches, _)) => matches,
+        Err(error) => {
+            tracing::debug!(%folder, %error, "no artist could be looked up for a folder");
+            Vec::new()
+        }
+    }
+}
+
+/// The first of those that failed, each with its reason, for the answer to a person.
+fn named(failed: &[(String, Error)]) -> String {
+    const NAMED: usize = 10;
+    let mut reasons: Vec<String> =
+        failed.iter().take(NAMED).map(|(name, error)| format!("{name}: {error}")).collect();
+    if failed.len() > NAMED {
+        reasons.push(format!("and {} more", failed.len() - NAMED));
+    }
+    reasons.join("; ")
 }
 
 fn meta_error(error: mediarr_metadata::Error) -> Error {
@@ -376,6 +422,13 @@ enum Covers {
 /// After so many albums in a row nobody answered for, it is not the albums. One alone says
 /// nothing: the archive has albums it cannot answer for.
 const UNANSWERED_COVERS: u32 = 5;
+
+/// Folders looked up side by side: MusicBrainz often takes longer to answer than the second
+/// after which it may be asked again. More would only keep a person's search waiting behind them.
+const LOOKUPS_AT_ONCE: usize = 3;
+
+/// Artists of a bulk change that are read and written together.
+const CHANGED_AT_ONCE: usize = 200;
 
 /// What the library knows of artists besides the core.
 #[derive(Debug, Clone)]
@@ -865,11 +918,19 @@ impl ArtistService {
         force_albums: bool,
         stop: &(dyn Fn() -> bool + Sync),
     ) -> Result<Title> {
+        let mbid = data::artist_mbid(&self.detail(title_id).await?.title)
+            .ok_or_else(|| Error::invalid("the artist has no MusicBrainz id"))?;
+        let fetched = self.fetch_artist(&mbid, Mode::Refresh).await;
+        let pictures = match &fetched {
+            Ok(artist) if data::stored_images(&data::title_data(artist)).is_empty() => {
+                self.pictures(Scope::Title, &mbid).await
+            }
+            _ => None,
+        };
+        // Read after all that was waited for: a metadata profile chosen meanwhile is kept.
         let detail = self.detail(title_id).await?;
         let title = &detail.title;
-        let mbid =
-            data::artist_mbid(title).ok_or_else(|| Error::invalid("the artist has no MusicBrainz id"))?;
-        let artist = match self.fetch_artist(&mbid, Mode::Refresh).await {
+        let artist = match fetched {
             Ok(artist) => artist,
             Err(Error::NotFound(what)) => {
                 if data::text(&title.data, "status").as_deref() != Some("deleted") {
@@ -885,9 +946,7 @@ impl ArtistService {
             Err(other) => return Err(other),
         };
         let mut new_data = data::title_data(&artist);
-        if data::stored_images(&new_data).is_empty()
-            && let Some(images) = self.pictures(Scope::Title, &mbid).await
-        {
+        if let Some(images) = pictures {
             new_data["images"] = json!(images);
         }
         keep_images(&mut new_data, &title.data);
@@ -1762,32 +1821,24 @@ impl ArtistService {
         Ok(())
     }
 
-    /// Changes many artists at once.
+    /// Refuses a version name that none of the artists has: it was mistyped.
+    pub async fn check_version(&self, title_ids: &[i64], name: &str) -> Result<()> {
+        let titles = self.core.library().titles(title_ids).await?;
+        if titles.iter().flat_map(|t| &t.versions).any(|v| same_name(&v.name, name)) {
+            return Ok(());
+        }
+        Err(Error::invalid(format!("no artist of the selection has a version named {name}")))
+    }
+
+    /// Changes many artists at once. Everything that can be refused is refused before the first
+    /// artist is changed; one that cannot be changed then does not keep the others from it, and
+    /// the error names it.
     pub async fn edit(&self, change: EditorChange) -> Result<Vec<Title>> {
         self.core.events().allow_change()?;
-        if let Some(id) = change.metadata_profile_id {
-            self.profiles.get(id).await?;
-        }
-        let apply_tags = change.apply_tags.as_deref().unwrap_or("replace");
-        if !matches!(apply_tags, "add" | "remove" | "replace") {
-            return Err(Error::invalid(format!(
-                "{apply_tags:?} is not a way to apply tags (add, remove, replace)"
-            )));
-        }
-        let root = match change.root_folder_id {
-            Some(id) => {
-                let folder = self.core.root_folders().get(id).await?;
-                if folder.media_type != MEDIA_TYPE {
-                    return Err(Error::invalid("that root folder is not for music"));
-                }
-                Some(folder)
-            }
-            None => None,
-        };
-        // Nothing is changed when one of them is not there.
-        let titles = self.core.library().titles(&change.title_ids).await?;
+        let root = self.check_change(&change).await?;
+        let found = self.core.library().titles(&change.title_ids).await?;
         for id in &change.title_ids {
-            match titles.iter().find(|t| t.id == *id) {
+            match found.iter().find(|t| t.id == *id) {
                 None => return Err(Error::not_found(format!("title {id}"))),
                 Some(title) if title.media_type != MEDIA_TYPE => {
                     return Err(Error::invalid(format!("title {id} is not an artist")));
@@ -1795,37 +1846,29 @@ impl ArtistService {
                 Some(_) => {}
             }
         }
-        if change.version.is_some() && change.all_versions {
-            return Err(Error::invalid("name one version or choose all of them, not both"));
-        }
+        // Asked for one artist at a time, one without the version keeps its versions as they
+        // are; whoever asks that way checks the name once, with check_version.
         if let Some(name) = &change.version
-            && !titles.iter().flat_map(|t| &t.versions).any(|v| same_name(&v.name, name))
+            && found.len() > 1
         {
-            return Err(Error::invalid(format!("no artist of the selection has a version named {name}")));
+            self.check_version(&change.title_ids, name).await?;
         }
+        let ids: Vec<i64> = found.iter().map(|t| t.id).collect();
         // Moving the files may take hours, longer than anybody waits for an answer: a command
         // does that once everything else is saved.
         let mut to_move = Vec::new();
-        let mut out = Vec::new();
-        let mut busy = None;
-        let mut failed = None;
-        for &title_id in &change.title_ids {
-            let edited = self.edit_title(title_id, &change, root.as_ref(), apply_tags, &mut to_move);
-            // A folder changes only while nothing is being imported into it or moved.
-            let edited = match self.pipeline().filter(|_| root.is_some()) {
-                Some(pipeline) => {
-                    let work = if change.move_files { Work::Moving } else { Work::Changing };
-                    pipeline.for_title(title_id, work, edited).await
+        let mut changed = Vec::new();
+        let mut failed = Vec::new();
+        let mut stopped = None;
+        for some in ids.chunks(CHANGED_AT_ONCE) {
+            match self.edit_some(some, &change, root.as_ref(), &mut failed).await {
+                Ok((done, moves)) => {
+                    changed.extend(done);
+                    to_move.extend(moves);
                 }
-                None => edited.await,
-            };
-            match edited {
-                Ok(title) => out.push(title),
-                // Such as files that are being worked on: the others are not held up by that.
-                Err(error @ Error::Conflict(_)) => busy = busy.or(Some(error)),
-                // Those before it are changed, and their folders are still to move.
+                // Those before are changed, and their folders are still to move.
                 Err(error) => {
-                    failed = Some(error);
+                    stopped = Some(error);
                     break;
                 }
             }
@@ -1837,78 +1880,171 @@ impl ArtistService {
                 .push(commands::BULK_MOVE_ARTIST, body, Priority::Normal, Trigger::Manual)
                 .await?;
         }
-        failed.or(busy).map_or(Ok(out), Err)
+        if let Some(error) = stopped {
+            return Err(error);
+        }
+        match failed.pop() {
+            None => self.core.library().titles(&changed).await,
+            Some((_, error)) if ids.len() == 1 => Err(error),
+            Some(last) => {
+                failed.push(last);
+                Err(Error::Conflict(format!(
+                    "Changed {} of {}. Not changed: {}",
+                    changed.len(),
+                    ids.len(),
+                    named(&failed)
+                )))
+            }
+        }
     }
 
-    /// One artist of [`Self::edit`]; the versions whose folders are to move go into `to_move`.
-    async fn edit_title(
-        &self,
-        title_id: i64,
-        change: &EditorChange,
-        root: Option<&RootFolder>,
-        apply_tags: &str,
-        to_move: &mut Vec<Value>,
-    ) -> Result<Title> {
-        let library = self.core.library();
-        // Read here: its folders may have changed while it was someone else's turn.
-        let title = library
-            .titles(&[title_id])
-            .await?
-            .pop()
-            .ok_or_else(|| Error::not_found(format!("title {title_id}")))?;
-        let default = title.versions.iter().min_by_key(|v| v.position).map(|v| v.id);
-        for version in &title.versions {
-            // Each version has settings of its own, which a change for another one of the
-            // versions must not overwrite.
-            let chosen = change.all_versions
-                || match &change.version {
-                    Some(name) => same_name(&version.name, name),
-                    None => default == Some(version.id),
-                };
-            if !chosen {
-                if change.version.is_none() && change.monitored == Some(false) {
-                    let off = VersionChange { monitored: Some(false), ..Default::default() };
-                    library.update_version(version.id, off).await?;
-                }
-                continue;
-            }
-            let data = change.monitor_new_items.map(|m| json!({ "monitorNewItems": m }));
-            let mut version_change = VersionChange {
-                monitored: change.monitored,
-                profile_id: change.profile_id,
-                data,
-                ..Default::default()
-            };
-            if let Some(root) = root
-                && version.root_folder_id != Some(root.id)
-            {
-                if change.move_files {
-                    to_move.push(json!({ "artistId": title_id, "versionId": version.id }));
-                } else {
-                    version_change.root_folder_id = Some(root.id);
-                }
-            }
-            library.update_version(version.id, version_change).await?;
+    /// Refuses a change that asks for something that does not exist or makes no sense, and
+    /// gives the root folder it names.
+    async fn check_change(&self, change: &EditorChange) -> Result<Option<RootFolder>> {
+        if let Some(id) = change.metadata_profile_id {
+            self.profiles.get(id).await?;
         }
-        if let Some(profile) = change.metadata_profile_id
-            && data::int(&title.data, "metadataProfileId") != Some(profile)
-        {
-            let mut data = title.data.clone();
-            data["metadataProfileId"] = json!(profile);
-            library.update_title(title_id, TitleChange { data: Some(data), ..Default::default() }).await?;
+        if change.version.is_some() && change.all_versions {
+            return Err(Error::invalid("name one version or choose all of them, not both"));
         }
         if let Some(tags) = &change.tags {
-            let mut current = title.tags.clone();
-            match apply_tags {
-                "add" => current.extend(tags.iter().copied()),
-                "remove" => current.retain(|t| !tags.contains(t)),
-                _ => current = tags.clone(),
+            match change.apply_tags.as_deref().unwrap_or("replace") {
+                "add" | "replace" => {
+                    let known = self.core.tags().list().await?;
+                    if let Some(id) = tags.iter().find(|id| !known.iter().any(|t| t.id == **id)) {
+                        return Err(Error::invalid(format!("tag {id} does not exist")));
+                    }
+                }
+                "remove" => {}
+                other => {
+                    return Err(Error::invalid(format!(
+                        "{other:?} is not a way to apply tags (add, remove, replace)"
+                    )));
+                }
             }
-            current.sort_unstable();
-            current.dedup();
-            library.set_tags(title_id, &current).await?;
         }
-        Ok(library.get_title(title_id).await?.title)
+        if let Some(id) = change.profile_id
+            && let Some(releases) = self.core.service::<Releases>()
+            && releases.quality_profile(id).await?.media_type != MEDIA_TYPE
+        {
+            return Err(Error::invalid("that quality profile is not for music"));
+        }
+        match change.root_folder_id {
+            Some(id) => self.music_root(id).await.map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// Changes some artists of [`Self::edit`], all in a few writes. Gives those that are changed
+    /// and the versions whose files are to move; `failed` gets those that cannot be changed, with
+    /// the reason. They are read shortly before they are changed: tags are added to and taken from
+    /// what an artist has at that moment.
+    async fn edit_some(
+        &self,
+        ids: &[i64],
+        change: &EditorChange,
+        root: Option<&RootFolder>,
+        failed: &mut Vec<(String, Error)>,
+    ) -> Result<(Vec<i64>, Vec<Value>)> {
+        let library = self.core.library();
+        let mut titles = library.titles(ids).await?;
+        let mut to_move = Vec::new();
+        if let Some(root) = root {
+            let mut placed = Vec::new();
+            for title in titles {
+                if change.move_files {
+                    to_move.extend(
+                        chosen_versions(&title, change)
+                            .filter(|v| v.root_folder_id != Some(root.id))
+                            .map(|v| json!({ "artistId": title.id, "versionId": v.id })),
+                    );
+                    placed.push(title.id);
+                    continue;
+                }
+                match self.place_in(title.id, change, root).await {
+                    Ok(()) => placed.push(title.id),
+                    // The trouble of this one alone, such as a folder another artist uses, or
+                    // files that are being moved.
+                    Err(error @ (Error::Invalid(_) | Error::Conflict(_) | Error::NotFound(_))) => {
+                        failed.push((title.name, error));
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            // Read again: others may have given artists tags while this waited for its turn.
+            titles = library.titles(&placed).await?;
+        }
+        let mut versions = Vec::new();
+        let mut tags = Vec::new();
+        for title in &titles {
+            let settings = VersionChange {
+                monitored: change.monitored,
+                profile_id: change.profile_id,
+                data: change.monitor_new_items.map(|m| json!({ "monitorNewItems": m })),
+                ..Default::default()
+            };
+            if settings != VersionChange::default() {
+                versions.extend(chosen_versions(title, change).map(|v| (v.id, settings.clone())));
+            }
+            if change.version.is_none() && !change.all_versions && change.monitored == Some(false) {
+                let off = VersionChange { monitored: Some(false), ..Default::default() };
+                let default = chosen_versions(title, change).next().map(|v| v.id);
+                let others = title.versions.iter().filter(|v| Some(v.id) != default);
+                versions.extend(others.map(|v| (v.id, off.clone())));
+            }
+            if let Some(given) = &change.tags {
+                let mut current = title.tags.clone();
+                match change.apply_tags.as_deref() {
+                    Some("add") => current.extend(given.iter().copied()),
+                    Some("remove") => current.retain(|t| !given.contains(t)),
+                    _ => current = given.clone(),
+                }
+                current.sort_unstable();
+                current.dedup();
+                tags.push((title.id, current));
+            }
+        }
+        library.update_versions(&versions).await?;
+        library.set_tags_of_many(&tags).await?;
+        if let Some(profile) = change.metadata_profile_id {
+            for title in &titles {
+                self.set_metadata_profile(title.id, profile).await?;
+            }
+        }
+        Ok((titles.into_iter().map(|t| t.id).collect(), to_move))
+    }
+
+    /// Records another root folder for the chosen versions of an artist, whose files are there
+    /// already or stay behind. Only while nothing is being imported into the folder or moved.
+    async fn place_in(&self, title_id: i64, change: &EditorChange, root: &RootFolder) -> Result<()> {
+        let placing = async {
+            let library = self.core.library();
+            // Read here: the folders may have changed while it was someone else's turn.
+            let title = library.titles(&[title_id]).await?.pop();
+            let title = title.ok_or_else(|| Error::not_found(format!("title {title_id}")))?;
+            let there = VersionChange { root_folder_id: Some(root.id), ..Default::default() };
+            let versions: Vec<_> = chosen_versions(&title, change)
+                .filter(|v| v.root_folder_id != Some(root.id))
+                .map(|v| (v.id, there.clone()))
+                .collect();
+            library.update_versions(&versions).await
+        };
+        match self.pipeline() {
+            Some(pipeline) => pipeline.for_title(title_id, Work::Changing, placing).await,
+            None => placing.await,
+        }
+    }
+
+    async fn set_metadata_profile(&self, title_id: i64, profile: i64) -> Result<()> {
+        let library = self.core.library();
+        let Some(title) = library.titles(&[title_id]).await?.pop() else { return Ok(()) };
+        if data::int(&title.data, "metadataProfileId") == Some(profile) {
+            return Ok(());
+        }
+        let mut data = title.data;
+        data["metadataProfileId"] = json!(profile);
+        library.update_title(title_id, TitleChange { data: Some(data), ..Default::default() }).await?;
+        Ok(())
     }
 
     /// The album studio: for each artist, its monitoring, its albums' and the option given.
@@ -2047,14 +2183,9 @@ impl ArtistService {
     /// The folders of a root folder no artist uses, not looked up yet: there at once, however
     /// many they are. [`Self::look_up_folders`] then finds the artists, a few folders at a time.
     pub async fn unmapped_folders(&self, root_folder_id: i64) -> Result<Vec<ImportCandidate>> {
-        self.music_root(root_folder_id).await?;
-        let listed = self.core.root_folders().list_with(Some(MEDIA_TYPE), true).await?;
-        let folders = listed
-            .into_iter()
-            .find(|r| r.id == root_folder_id)
-            .map(|r| r.unmapped_folders)
-            .unwrap_or_default();
-        Ok(folders
+        let root = of_music(self.core.root_folders().get(root_folder_id).await?)?;
+        Ok(root
+            .unmapped_folders
             .into_iter()
             .map(|f| ImportCandidate {
                 name: f.name,
@@ -2073,43 +2204,43 @@ impl ArtistService {
         names: &[String],
     ) -> Result<Vec<ImportCandidate>> {
         let root = self.music_root(root_folder_id).await?;
+        if let Some(name) = names.iter().find(|name| Path::new(name).file_name() != Some(name.as_ref())) {
+            return Err(Error::invalid(format!("{name:?} is not the name of a folder")));
+        }
         let gateway = self.gateway()?;
         let links = self.core.library().links_of(MEDIA_TYPE, "musicbrainz").await?;
-        let mut out = Vec::new();
-        for name in names {
-            if Path::new(name).file_name() != Some(name.as_ref()) {
-                return Err(Error::invalid(format!("{name:?} is not the name of a folder")));
+        let mut waiting = names.iter().cloned().enumerate();
+        let mut running = JoinSet::new();
+        let mut found = Vec::new();
+        loop {
+            while running.len() < LOOKUPS_AT_ONCE
+                && let Some((place, name)) = waiting.next()
+            {
+                let gateway = gateway.clone();
+                running.spawn(async move { (place, artists_named(&gateway, &name).await, name) });
             }
-            let term = name.replace(['.', '_'], " ");
-            let term = term.split_whitespace().collect::<Vec<_>>().join(" ");
-            let matches = gateway
-                .search(MEDIA_TYPE, &Query { term, year: None, scope: Scope::Title, artist: None, limit: 10 })
-                .await
-                .map(|(h, _)| h)
-                .unwrap_or_else(|error| {
-                    tracing::debug!(folder = %name, %error, "no artist could be looked up for a folder");
-                    Vec::new()
-                });
-            let existing_title_id = matches
-                .first()
-                .and_then(|hit| hit.ids.get("musicbrainz"))
-                .and_then(|id| links.get(id).copied());
-            out.push(ImportCandidate {
-                name: name.clone(),
-                path: Path::new(&root.path).join(name).display().to_string(),
-                matches,
-                existing_title_id,
-            });
+            match running.join_next().await {
+                Some(done) => found.push(done.map_err(|e| Error::Internal(e.to_string()))?),
+                None => break,
+            }
         }
-        Ok(out)
+        found.sort_by_key(|(place, ..)| *place);
+        Ok(found
+            .into_iter()
+            .map(|(_, matches, name)| ImportCandidate {
+                path: Path::new(&root.path).join(&name).display().to_string(),
+                existing_title_id: matches
+                    .first()
+                    .and_then(|hit| hit.ids.get("musicbrainz"))
+                    .and_then(|id| links.get(id).copied()),
+                name,
+                matches,
+            })
+            .collect())
     }
 
     async fn music_root(&self, id: i64) -> Result<RootFolder> {
-        let root = self.core.root_folders().get(id).await?;
-        if root.media_type != MEDIA_TYPE {
-            return Err(Error::invalid("that root folder is not for music"));
-        }
-        Ok(root)
+        of_music(self.core.root_folders().get_without_unmapped(id).await?)
     }
 
     /// The folders of a root folder no artist uses, each with the artists its name fits.
@@ -2138,16 +2269,10 @@ impl ArtistService {
             Some((_, error)) if total == 1 => Err(error),
             Some(last) => {
                 failed.push(last);
-                const NAMED: usize = 10;
-                let mut reasons: Vec<String> =
-                    failed.iter().take(NAMED).map(|(folder, error)| format!("{folder}: {error}")).collect();
-                if failed.len() > NAMED {
-                    reasons.push(format!("and {} more", failed.len() - NAMED));
-                }
                 Err(Error::Conflict(format!(
                     "Added {} of {total} folders. Not added: {}",
                     added.len(),
-                    reasons.join("; ")
+                    named(&failed)
                 )))
             }
         }

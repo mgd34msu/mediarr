@@ -31,6 +31,10 @@ const NEAR_TITLE: f64 = 0.7;
 /// because of their fingerprints (upstream's).
 const COMMON_RECORDINGS: f64 = 0.6;
 
+/// What it costs to pair a file with a track of another disc than its own: about as much as one of
+/// another number. A title that is right counts for more, since the tags can name a wrong disc.
+const OTHER_DISC: f64 = 0.15;
+
 /// Countries preferred when the files say none (upstream `PreferredCountries`).
 const PREFERRED_COUNTRIES: [&str; 4] = ["US", "GB", "XE", "XW"];
 
@@ -172,6 +176,31 @@ impl Distance {
         if max > 0.0 { self.raw_of(skip) / max } else { 0.0 }
     }
 
+    /// The least penalty about `key`; none when nothing is known about it.
+    fn least(&self, key: &str) -> Option<f64> {
+        self.penalties.get(key).and_then(|v| v.iter().copied().reduce(f64::min))
+    }
+
+    /// Whether anything in a file says that it is this track: its number, its recording or its
+    /// title. That it lasts about as long does not, since many tracks do.
+    pub fn points_at_track(&self) -> bool {
+        self.least("track_index") == Some(0.0)
+            || self.least("recording_id") == Some(0.0)
+            || self.least("track_title").is_some_and(|penalty| penalty <= 0.5)
+    }
+
+    /// Whether a file has the number of the track and lasts as long, as far as that is known.
+    fn fits_in_number_and_length(&self) -> bool {
+        self.least("track_index") == Some(0.0) && self.least("track_length").is_none_or(|p| p == 0.0)
+    }
+
+    /// The same distance of a release with these distances of its tracks.
+    pub fn with_tracks(&self, tracks: impl IntoIterator<Item = f64>) -> Self {
+        let mut out = self.clone();
+        out.penalties.insert("tracks", tracks.into_iter().collect());
+        out
+    }
+
     /// What made the distance, as upstream lists it: `[album, track title]`.
     pub fn reasons(&self) -> String {
         let keys: Vec<String> = self
@@ -188,6 +217,8 @@ impl Distance {
 #[derive(Debug, Clone, Default)]
 pub struct LocalTrack {
     pub tags: FileTags,
+    /// The disc the file is of, as its tags, its name or its folder say; 0 when none does.
+    pub disc: i32,
     /// Recordings AcoustID says the file is, when it was fingerprinted.
     pub acoustid: Option<Vec<String>>,
 }
@@ -481,14 +512,26 @@ fn total_number(track: &CandidateTrack<'_>, all: &[CandidateTrack<'_>]) -> i32 {
     data::medium_position(track.item) + i32::try_from(before).unwrap_or(0)
 }
 
-/// Pairs files with tracks at the least total distance (upstream `MapReleaseTracks`).
+/// The disc a file is of, when the release has one of that number.
+fn own_disc(local: &LocalTrack, tracks: &[CandidateTrack<'_>]) -> Option<i32> {
+    tracks.iter().any(|t| t.medium == local.disc).then_some(local.disc)
+}
+
+/// Pairs files with tracks at the least total distance (upstream `MapReleaseTracks`). Each disc of
+/// a release has a track of the same number, and perhaps of the same name and length, when one is
+/// in stereo and one in mono for example: a file goes to the one on its own disc.
 pub fn map_tracks(locals: &[LocalTrack], tracks: &[CandidateTrack<'_>]) -> TrackMapping {
     let mut distances: Vec<Vec<Distance>> = Vec::with_capacity(locals.len());
     let mut costs: Vec<Vec<f64>> = Vec::with_capacity(locals.len());
     for local in locals {
         let row: Vec<Distance> =
             tracks.iter().map(|t| track_distance(local, t, total_number(t, tracks), false)).collect();
-        costs.push(row.iter().map(Distance::normalized).collect());
+        let disc = own_disc(local, tracks);
+        let cost = |(distance, track): (&Distance, &CandidateTrack<'_>)| {
+            let other_disc = disc.is_some_and(|disc| disc != track.medium);
+            distance.normalized() + if other_disc { OTHER_DISC } else { 0.0 }
+        };
+        costs.push(row.iter().zip(tracks).map(cost).collect());
         distances.push(row);
     }
     let pairs = munkres(&costs);
@@ -500,6 +543,47 @@ pub fn map_tracks(locals: &[LocalTrack], tracks: &[CandidateTrack<'_>]) -> Track
     let paired: Vec<i64> = mapping.mapping.values().map(|(t, _)| *t).collect();
     mapping.release_extra = tracks.iter().map(|t| t.item.id).filter(|id| !paired.contains(id)).collect();
     mapping
+}
+
+/// How far files that lie in the library already are from the tracks they are paired with, by
+/// file index.
+///
+/// Many have poor titles and are the right files all the same: `Track 08`, `Hollow (2011
+/// Remaster)`, a title in another script. When the number and the length of a file are those of
+/// this one track of the release, its title or its recording may differ, but not both: MusicBrainz
+/// also gives a recording another id when it joins two of them.
+pub fn distances_in_library(
+    detail: &TitleDetail,
+    locals: &[LocalTrack],
+    found: &Match,
+) -> BTreeMap<usize, f64> {
+    let release = detail.items.iter().find(|i| i.id == found.release_id);
+    let tracks = release.map(|r| candidate_tracks(detail, r)).unwrap_or_default();
+    let number = |local: &LocalTrack| i32::try_from(local.tags.track_number).unwrap_or(0);
+    // Files with higher numbers than any disc has tracks are numbered over all discs.
+    let longest = tracks.iter().map(|t| data::medium_position(t.item)).max().unwrap_or(0);
+    let over_all = locals.iter().any(|l| number(l) > longest);
+    let is_only_fit = |local: &LocalTrack, paired: i64| {
+        let disc = own_disc(local, &tracks);
+        let mut fitting = tracks.iter().filter(|t| {
+            let may_be = match disc {
+                Some(disc) => t.medium == disc,
+                None => !over_all || number(local) == t.absolute,
+            };
+            may_be && track_distance(local, t, total_number(t, &tracks), false).fits_in_number_and_length()
+        });
+        fitting.next().is_some_and(|t| t.item.id == paired) && fitting.next().is_none()
+    };
+    let in_library = |(index, (track, distance)): (&usize, &(i64, Distance))| {
+        let value = if is_only_fit(&locals[*index], *track) {
+            let without = |key| distance.normalized_excluding(&[key]);
+            without("track_title").min(without("recording_id"))
+        } else {
+            distance.normalized()
+        };
+        (*index, value)
+    };
+    found.mapping.mapping.iter().map(in_library).collect()
 }
 
 /// Upstream `AlbumReleaseDistance`. `present` are tracks of the release that already have a

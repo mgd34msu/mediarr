@@ -1,13 +1,14 @@
 //! The music commands, by upstream Lidarr's names and bodies, so scripts and tools that
 //! queue them keep working.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::path::Path;
 use std::sync::Arc;
 
 use mediarr_core::commands::{CommandContext, CommandHandler, Exclusivity, Trigger};
 use mediarr_core::{Core, Error};
-use mediarr_import::Pipeline;
 use mediarr_import::transfer::ImportMode;
+use mediarr_import::{Pipeline, Work};
 use mediarr_releases::decision::DecisionSource;
 use mediarr_releases::search::{ReleaseSearch, SearchRequest};
 use serde_json::Value;
@@ -67,7 +68,7 @@ struct Tally {
 }
 
 impl Tally {
-    fn count<T>(&mut self, what: &str, id: i64, outcome: mediarr_core::Result<T>) {
+    fn count<T, E: std::fmt::Display>(&mut self, what: &str, id: i64, outcome: std::result::Result<T, E>) {
         match outcome {
             Ok(_) => self.done += 1,
             Err(error) => {
@@ -97,6 +98,17 @@ impl Tally {
             0 => Ok(Some(format!("{done} {files} files"))),
             _ if asked == 1 => Err(self.error.unwrap_or_default()),
             failed => Ok(Some(format!("{done} {files} files, {failed} artists failed"))),
+        }
+    }
+
+    /// The answer of a command that searched for `things`, with the releases it `grabbed`.
+    fn of_searches(self, things: &str, grabbed: usize) -> Outcome {
+        match (self.failed, self.error) {
+            (1, Some(error)) if self.done == 0 && grabbed == 0 => Err(error),
+            (0, _) => Ok(Some(format!("Searched for {} {things}, grabbed {grabbed}", self.done))),
+            (failed, _) => {
+                Ok(Some(format!("Searched for {} {things}, grabbed {grabbed}, {failed} failed", self.done)))
+            }
         }
     }
 }
@@ -196,10 +208,12 @@ impl CommandHandler for RefreshAlbum {
         if ctx.trigger == Trigger::Manual {
             self.0.end_covers_rest();
         }
-        for id in ids(&body, "albumIds", "albumId") {
+        let wanted = ids(&body, "albumIds", "albumId");
+        for (index, &id) in wanted.iter().enumerate() {
             if ctx.is_cancelled() {
                 break;
             }
+            report(ctx, "Refreshing albums", index, wanted.len(), 10).await;
             let refreshed = async {
                 let (detail, album) = self.0.album_detail(id).await?;
                 self.0.refresh_album(detail.title.id, album.id, false).await
@@ -238,7 +252,7 @@ impl CommandHandler for RescanFolders {
                     || title
                         .versions
                         .iter()
-                        .any(|v| folders.iter().any(|f| std::path::Path::new(&v.path).starts_with(f)));
+                        .any(|v| folders.iter().any(|f| Path::new(&v.path).starts_with(f)));
                 if inside {
                     wanted.push(title.id);
                 }
@@ -368,8 +382,10 @@ impl CommandHandler for BulkMoveArtist {
             .ok_or("BulkMoveArtist needs destinationRootFolder")?;
         let move_files = body.get("moveFiles").and_then(Value::as_bool).unwrap_or(true);
         let pipeline = pipeline(&self.0)?;
+        let folders = self.0.root_folders().list(Some(MEDIA_TYPE)).await.map_err(|e| e.to_string())?;
+        let root_id = folders.iter().find(|f| Path::new(&f.path) == Path::new(root)).map(|f| f.id);
         let artists = body.get("artist").and_then(Value::as_array).cloned().unwrap_or_default();
-        let mut moved = 0;
+        let mut moved = HashSet::new();
         let mut left = Vec::new();
         for (index, entry) in artists.iter().enumerate() {
             if ctx.is_cancelled() {
@@ -387,13 +403,27 @@ impl CommandHandler for BulkMoveArtist {
             let name = &detail.title.name;
             ctx.progress(format!("Moving {name} ({} of {})", index + 1, artists.len())).await;
             for version in detail.title.versions.iter().filter(|v| only.is_none_or(|id| id == v.id)) {
-                let folder = std::path::Path::new(&version.path)
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                let target = std::path::Path::new(root).join(folder).display().to_string();
-                match pipeline.move_version(id, version.id, &target, move_files).await {
-                    Ok(_) => moved += 1,
+                let moving = async {
+                    let library = self.0.library();
+                    let target = match root_id {
+                        // Kept for no longer than it takes to ask: the move keeps it for itself.
+                        Some(_) if move_files => {
+                            library.hold_folder_apart(version.id, root_id, None).await?.path().to_string()
+                        }
+                        // The files are where the person says, so no other folder will do.
+                        Some(_) => library.hold_folder(version.id, root_id, None).await?.path().to_string(),
+                        // A folder inside a root folder.
+                        None => {
+                            let name = Path::new(&version.path).file_name().unwrap_or_default();
+                            Path::new(root).join(name).display().to_string()
+                        }
+                    };
+                    pipeline.move_version(id, version.id, &target, move_files).await
+                };
+                match pipeline.for_title(id, Work::Moving, moving).await {
+                    Ok(_) => {
+                        moved.insert(id);
+                    }
                     // The trouble of this one alone, such as a folder another artist uses.
                     Err(error @ (Error::Invalid(_) | Error::Conflict(_) | Error::NotFound(_))) => {
                         tracing::warn!(artist = %name, %error, "an artist could not be moved");
@@ -402,16 +432,17 @@ impl CommandHandler for BulkMoveArtist {
                     // A disk that is full or gone would stop each of the others half way too.
                     Err(error) => {
                         return Err(format!(
-                            "{name} could not be moved, and nothing after it was tried: {error}. Moved before it: {moved}"
+                            "{name} could not be moved, and nothing after it was tried: {error}. Moved before it: {}",
+                            moved.len()
                         ));
                     }
                 }
             }
         }
         if left.is_empty() {
-            Ok(Some(format!("Moved {moved} artists")))
+            Ok(Some(format!("Moved {} artists", moved.len())))
         } else {
-            Err(format!("Moved {moved} artists. Not moved: {}", left.join("; ")))
+            Err(format!("Moved {} artists. Not moved: {}", moved.len(), left.join("; ")))
         }
     }
 }
@@ -436,40 +467,56 @@ impl CommandHandler for ArtistSearch {
     async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
         let search = search(&self.0)?;
         let mut grabbed = 0;
+        let mut tally = Tally::default();
         let wanted = artist_ids(&body);
-        let now = chrono::Utc::now();
-        for (index, id) in wanted.iter().enumerate() {
+        for (index, &id) in wanted.iter().enumerate() {
             if ctx.is_cancelled() {
                 break;
             }
             report(ctx, "Searching for artists", index, wanted.len(), 10).await;
-            let detail = self.0.library().get_title(*id).await.map_err(|e| e.to_string())?;
-            for version in
-                detail.title.versions.iter().filter(|v| v.monitored || ctx.trigger == Trigger::Manual)
-            {
-                let albums: Vec<i64> = data::albums(&detail)
-                    .iter()
-                    .filter(|a| a.monitored_in.contains(&version.id))
-                    .filter(|a| data::release_date(a).is_some_and(|d| d <= now))
-                    .map(|a| a.id)
-                    .collect();
-                if albums.is_empty() {
-                    continue;
-                }
-                let request = SearchRequest {
-                    title_id: *id,
-                    version_id: Some(version.id),
-                    item_ids: albums,
-                    protocol: None,
-                };
-                match search.automatic(&request, source(ctx)).await {
-                    Ok(result) => grabbed += result.grabbed.len(),
-                    Err(error) if wanted.len() == 1 => return Err(error.to_string()),
-                    Err(error) => tracing::warn!(id, %error, "an artist could not be searched for"),
-                }
+            let searched = self.search_for(ctx, &search, id, &mut grabbed).await;
+            tally.count("searching for an artist", id, searched);
+        }
+        tally.of_searches("artists", grabbed)
+    }
+}
+
+impl ArtistSearch {
+    /// Searches for one artist in each of its versions and adds what was found to `grabbed`. The
+    /// first error comes once all of them were searched for.
+    async fn search_for(
+        &self,
+        ctx: &CommandContext,
+        search: &ReleaseSearch,
+        id: i64,
+        grabbed: &mut usize,
+    ) -> mediarr_core::Result<()> {
+        let detail = self.0.library().get_title(id).await?;
+        let now = chrono::Utc::now();
+        let mut failed = None;
+        for version in detail.title.versions.iter().filter(|v| v.monitored || ctx.trigger == Trigger::Manual)
+        {
+            let albums: Vec<i64> = data::albums(&detail)
+                .iter()
+                .filter(|a| a.monitored_in.contains(&version.id))
+                .filter(|a| data::release_date(a).is_some_and(|d| d <= now))
+                .map(|a| a.id)
+                .collect();
+            if albums.is_empty() {
+                continue;
+            }
+            let request = SearchRequest {
+                title_id: id,
+                version_id: Some(version.id),
+                item_ids: albums,
+                protocol: None,
+            };
+            match search.automatic(&request, source(ctx)).await {
+                Ok(result) => *grabbed += result.grabbed.len(),
+                Err(error) => failed = failed.or(Some(error)),
             }
         }
-        Ok(Some(format!("Searched for {} artists, grabbed {grabbed}", wanted.len())))
+        failed.map_or(Ok(()), Err)
     }
 }
 
@@ -495,20 +542,31 @@ impl CommandHandler for AlbumSearch {
         let search = search(&self.0)?;
         let found = self.0.library().titles_of_items(&wanted).await.map_err(|e| e.to_string())?;
         let mut by_title: BTreeMap<i64, Vec<i64>> = BTreeMap::new();
-        for id in &wanted {
-            let Some((_, title_id, kind)) = found.iter().find(|(item, ..)| item == id) else {
-                return Err(format!("there is no album {id}"));
-            };
-            if kind != "album" {
-                return Err(format!("item {id} is not an album"));
+        let mut tally = Tally::default();
+        for &id in &wanted {
+            match found.iter().find(|(item, ..)| *item == id) {
+                Some((_, title_id, kind)) if kind == "album" => {
+                    by_title.entry(*title_id).or_default().push(id);
+                }
+                Some(_) => return Err(format!("item {id} is not an album")),
+                // Removed from the library since the search was asked for.
+                None => {
+                    tally.count::<(), _>("searching for an album", id, Err(format!("there is no album {id}")))
+                }
             }
-            by_title.entry(*title_id).or_default().push(*id);
         }
         let mut grabbed = 0;
         let mut searched = 0;
-        let mut failed = None;
-        for (title_id, items) in by_title {
-            let detail = self.0.library().get_title(title_id).await.map_err(|e| e.to_string())?;
+        'titles: for (title_id, items) in by_title {
+            let detail = match self.0.library().get_title(title_id).await {
+                Ok(detail) => detail,
+                Err(error) => {
+                    for item in items {
+                        tally.count::<(), _>("searching for an album", item, Err(&error));
+                    }
+                    continue;
+                }
+            };
             let versions = &detail.title.versions;
             let any_monitored = versions.iter().any(|v| v.monitored);
             let versions: Vec<i64> = versions
@@ -518,10 +576,11 @@ impl CommandHandler for AlbumSearch {
                 .collect();
             for item in items {
                 if ctx.is_cancelled() {
-                    break;
+                    break 'titles;
                 }
                 report(ctx, "Searching for albums", searched, wanted.len(), 10).await;
                 searched += 1;
+                let mut failed = None;
                 for &version_id in &versions {
                     let request = SearchRequest {
                         title_id,
@@ -531,18 +590,13 @@ impl CommandHandler for AlbumSearch {
                     };
                     match search.automatic(&request, source(ctx)).await {
                         Ok(result) => grabbed += result.grabbed.len(),
-                        Err(error) => {
-                            tracing::warn!(item, version_id, %error, "an album could not be searched for");
-                            failed.get_or_insert(error);
-                        }
+                        Err(error) => failed = failed.or(Some(error)),
                     }
                 }
+                tally.count("searching for an album", item, failed.map_or(Ok(()), Err));
             }
         }
-        match failed {
-            Some(error) if wanted.len() == 1 && grabbed == 0 => Err(error.to_string()),
-            _ => Ok(Some(format!("Searched for {} albums, grabbed {grabbed}", wanted.len()))),
-        }
+        tally.of_searches("albums", grabbed)
     }
 }
 
@@ -589,7 +643,7 @@ impl CommandHandler for DownloadedAlbumsScan {
 
     fn validate(&self, body: &Value) -> std::result::Result<(), String> {
         match body.get("path").and_then(Value::as_str) {
-            Some(path) if std::path::Path::new(path).is_absolute() => Ok(()),
+            Some(path) if Path::new(path).is_absolute() => Ok(()),
             _ => Err("DownloadedAlbumsScan needs the whole path of a folder or file".into()),
         }
     }

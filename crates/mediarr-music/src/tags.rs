@@ -84,6 +84,15 @@ static FEATURING: LazyLock<Regex> = LazyLock::new(|| {
 static LEADING_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*(?:(\d)[-.](\d{1,2})|(\d{1,3}))(?:\s*[-._)]\s*|\s+)(.*)$").expect("a fixed pattern")
 });
+/// A name that says the number of the track and no more, as programs that copy CDs give it: `01`,
+/// `1-02`, `Track 01`, also with their word for a track in other languages.
+static ONLY_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)^\s*(?:(?:audio\s*)?track|titel|piste|pista|traccia|faixa|sp[åo]r|nummer|ścieżka|",
+        r"трек|дорожка|トラック)?[\s.-]*(?:(\d)[-.])?(\d{1,3})\s*$"
+    ))
+    .expect("a fixed pattern")
+});
 
 impl FileTags {
     /// The title without the artists it features, which MusicBrainz never writes in a
@@ -98,7 +107,7 @@ impl FileTags {
 
     /// Fills in from the file's name what the tags do not say (upstream's
     /// `AggregateFilenameInfo` and the parsing of a track's name): `01 - Title`,
-    /// `1-02 Title`, `Artist - Album - 03 - Title`.
+    /// `1-02 Title`, `Artist - Album - 03 - Title`, `Track 01`.
     pub fn fill_from_name(&mut self, path: &Path, folder_album: Option<(&str, &str)>) {
         let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let stem = stem.replace('_', " ");
@@ -118,6 +127,14 @@ impl FileTags {
                 self.album = parts[1].to_string();
             }
             rest = parts[index + 1..].join(" - ");
+        } else if let Some(found) = ONLY_NUMBER.captures(&stem) {
+            let number = |group| found.get(group).and_then(|n| n.as_str().parse().ok()).unwrap_or(0);
+            if self.disc_number == 0 {
+                self.disc_number = number(1);
+            }
+            if self.track_number == 0 {
+                self.track_number = number(2);
+            }
         } else if let Some(found) = LEADING_NUMBER.captures(&stem) {
             match (found.get(1), found.get(2), found.get(3)) {
                 (Some(disc), Some(track), _) => {
