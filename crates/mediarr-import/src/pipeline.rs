@@ -1318,7 +1318,11 @@ impl Pipeline {
                     if !name.starts_with('.') && !is_skipped_folder(&name) {
                         pending.push(entry.path);
                     }
-                } else if entry.is_file && is_media(kind, &entry.path) && !name.starts_with("._") {
+                } else if entry.is_file
+                    && is_media(kind, &entry.path)
+                    && !name.starts_with("._")
+                    && !is_skipped_file(kind, &name)
+                {
                     out.push(entry.path);
                 }
             }
@@ -1343,6 +1347,8 @@ pub fn is_skipped_folder(name: &str) -> bool {
             | "shorts"
             | "trailers"
             | "other"
+            | "sample"
+            | "samples"
             | "@eadir"
             | "$recycle.bin"
             | "lost+found"
@@ -1350,6 +1356,18 @@ pub fn is_skipped_folder(name: &str) -> bool {
             | "extrafanart"
             | "plex versions"
     ) || lower.starts_with("._")
+}
+
+/// What the names of extras end with that lie beside a film or an episode, as Plex and Jellyfin
+/// tell them from it.
+const EXTRA_ENDINGS: [&str; 8] =
+    ["-trailer", "-other", "-behindthescenes", "-deleted", "-featurette", "-interview", "-scene", "-short"];
+
+/// Files that by their name are an extra of a film or an episode and not the film or episode
+/// itself, such as `Heat (1995)-trailer.mkv`. The names of tracks have no such meaning.
+pub fn is_skipped_file(kind: ReleaseKind, name: &str) -> bool {
+    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem).to_ascii_lowercase();
+    kind != ReleaseKind::Music && EXTRA_ENDINGS.iter().any(|ending| stem.ends_with(ending))
 }
 
 /// The names of formats by id.
