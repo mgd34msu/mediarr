@@ -21,9 +21,10 @@ export interface RealtimeHandlers {
   onChange: (change: Change) => void;
   /**
    * Anything may have changed: the connection was away, events were skipped, or the server is
-   * a different one than before. Whatever is shown should be fetched again.
+   * a different one than before. Whatever is shown should be fetched again. `connected` says
+   * that this is a new connection: what was asked for before it may never be answered.
    */
-  onStale: () => void;
+  onStale: (connected: boolean) => void;
   onState: (state: ConnectionState) => void;
   /** The server's version and mode, told at every connect. */
   onHello?: (hello: { version: string; safeMode: boolean }) => void;
@@ -100,7 +101,6 @@ export function startRealtime(url: string, handlers: RealtimeHandlers, options: 
   let watchdog: ReturnType<typeof setTimeout> | undefined;
   let attempt = 0;
   let everConnected = false;
-  let lastSeq: number | null = null;
 
   const watch = (wait: number, expired: () => void) => {
     if (watchdog !== undefined) clearTimeout(watchdog);
@@ -145,7 +145,7 @@ export function startRealtime(url: string, handlers: RealtimeHandlers, options: 
         frame = JSON.parse(event.data);
       } catch {
         // Not something this page understands; what it shows may be behind.
-        handlers.onStale();
+        handlers.onStale(false);
         return;
       }
       if (!isRecord(frame)) return;
@@ -153,29 +153,26 @@ export function startRealtime(url: string, handlers: RealtimeHandlers, options: 
         attempt = 0;
         greeted = true;
         everConnected = true;
-        lastSeq = null;
         watch(silence, () => silent(current));
         handlers.onState("online");
         // Only what happens from now on is announced. Whatever the page read before this
         // moment may have changed since without a word: the first time as well, because the
         // page starts reading before it starts listening.
-        handlers.onStale();
+        handlers.onStale(true);
         if (typeof frame.version === "string" && typeof frame.safeMode === "boolean") {
           handlers.onHello?.({ version: frame.version, safeMode: frame.safeMode });
         }
       } else if (frame.type === "event") {
         const change = asChange(frame);
         if (!change) {
-          handlers.onStale();
+          handlers.onStale(false);
           return;
         }
-        // Numbers only ever go up; a gap means something was missed on the way.
-        if (lastSeq !== null && change.seq > lastSeq + 1) handlers.onStale();
-        lastSeq = change.seq;
+        // The numbers have gaps: a user is told only of what they may see. What the server
+        // had to skip for this connection it says itself.
         handlers.onChange(change);
       } else if (frame.type === "resync") {
-        lastSeq = null;
-        handlers.onStale();
+        handlers.onStale(false);
       }
       // Any other kind of message, such as one sent only to show that the server is there,
       // has done its work by arriving.

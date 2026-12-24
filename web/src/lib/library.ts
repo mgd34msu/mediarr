@@ -44,7 +44,12 @@ export const renamePreviewQuery = (titleId: number) =>
   queryOptions({ queryKey: ["mediaFile", "rename", titleId], queryFn: ({ signal }) => apiGet<RenamePreview[]>(`/title/${titleId}/rename`, signal) });
 
 export const statsQuery = (mediaType: string) =>
-  queryOptions({ queryKey: ["mediaFile", "stats", mediaType], queryFn: ({ signal }) => apiGet<TitleStats[]>(`/stats/${encodeURIComponent(mediaType)}`, signal) });
+  queryOptions({
+    queryKey: ["mediaFile", "stats", mediaType],
+    queryFn: ({ signal }) => apiGet<TitleStats[]>(`/stats/${encodeURIComponent(mediaType)}`, signal),
+    // The figures of every title at once: announced changes do not have them counted again and again.
+    meta: { everyMs: 10_000 },
+  });
 
 export interface CalendarView {
   start: string;
