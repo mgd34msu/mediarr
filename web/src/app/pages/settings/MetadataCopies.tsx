@@ -55,10 +55,12 @@ const ABOUT: Record<Source, string> = {
 
 function stateOf(status: MetadataCopyStatus): { tone: Tone; label: string } {
   if (status.mode === "live") return { tone: "neutral", label: t("Live") };
-  if (status.source === "musicbrainz")
+  if (status.source === "musicbrainz") {
+    if (status.lastError) return { tone: "danger", label: t("Failing") };
     return status.ready
       ? { tone: "ok", label: t("Your server") }
       : { tone: "warn", label: t("No server") };
+  }
   if (status.progress)
     return { tone: "warn", label: status.ready ? t("Updating") : t("Filling") };
   if (status.paused) return { tone: "warn", label: t("Paused") };
@@ -147,6 +149,13 @@ function CopyCard({
       <div className="mt-3 flex flex-col gap-3">
         <SelectField
           label={t("How {name} is read", { name: status.name })}
+          help={
+            source === "tmdb" && mode === "localOnly"
+              ? t(
+                  "The copy holds titles only. Once it is filled, lists, collections, people and Discover pages of TMDB no longer work; with Local first they do.",
+                )
+              : undefined
+          }
           value={mode}
           onChange={(event) => setMode(event.target.value as CopyMode)}
         >
@@ -190,6 +199,11 @@ function CopyCard({
           />
         ) : null}
       </div>
+      {source === "musicbrainz" && status.mode !== "live" && status.lastError ? (
+        <p className="mt-3 text-sm wrap-anywhere text-danger">
+          {status.lastError}
+        </p>
+      ) : null}
       {source !== "musicbrainz" &&
       (status.ready || kept || status.progress) ? (
         <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">

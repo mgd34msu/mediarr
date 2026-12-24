@@ -2710,6 +2710,7 @@
   "The configuration was copied": "The configuration was copied",
   "The connection to the server was lost. Trying again": "The connection to the server was lost. Trying again",
   "The connections could not be loaded.": "The connections could not be loaded.",
+  "The copy holds titles only. Once it is filled, lists, collections, people and Discover pages of TMDB no longer work; with Local first they do.": "The copy holds titles only. Once it is filled, lists, collections, people and Discover pages of TMDB no longer work; with Local first they do.",
   "The copy is still read; it is not brought up to date.": "The copy is still read; it is not brought up to date.",
   "The copy of {name} could not be deleted.": "The copy of {name} could not be deleted.",
   "The copy of {name} could not be updated.": "The copy of {name} could not be updated.",
