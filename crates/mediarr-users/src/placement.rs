@@ -45,7 +45,8 @@ pub(crate) struct Placed {
     pub title_id: i64,
     pub version_id: i64,
     pub note: Option<String>,
-    /// The albums of the request that are searched for once their tracks are known.
+    /// The albums of the request that are looked at again once their tracks are known: whether
+    /// they are there already, and are searched for if not.
     pub search_due: Vec<i64>,
 }
 
@@ -808,7 +809,7 @@ impl Users {
         }
         let mut note = None;
         if !self.request_settings().of(&row.media_type).search_on_approve {
-            search_due.clear();
+            // What waits for its tracks may turn out to be there all the same.
         } else if named_albums && asked.is_empty() {
             note = Some("Nothing was searched for: MusicBrainz no longer lists the albums that were asked for under this artist.".to_string());
         } else if core.commands().names().contains(&SEARCH_COMMAND) {
@@ -827,51 +828,88 @@ impl Users {
         Ok(Placed { title_id, version_id, note, search_due })
     }
 
-    /// Searches for the requested albums that waited for their tracks, as far as those are
-    /// known now. Without the length of its tracks every release of an album is refused.
+    /// Looks again at the requested albums that waited for their tracks, as far as those are
+    /// known now, and searches for them. Without the length of its tracks every release of an
+    /// album is refused.
     pub(crate) async fn search_read_albums(&self) -> Result<()> {
+        let requests: Vec<i64> = request_item::Entity::find()
+            .select_only()
+            .column(request_item::Column::RequestId)
+            .distinct()
+            .filter(request_item::Column::SearchDue.eq(true))
+            .order_by_asc(request_item::Column::RequestId)
+            .into_tuple()
+            .all(self.conn())
+            .await?;
+        for id in requests {
+            match self.search_albums_of(id).await {
+                // It was removed meanwhile.
+                Ok(()) | Err(Error::NotFound(_)) => {}
+                Err(other) => return Err(other),
+            }
+        }
+        Ok(())
+    }
+
+    async fn search_albums_of(&self, id: i64) -> Result<()> {
+        // With its tracks came the ids of the releases of an album, and a media server may name
+        // one it has by such an id: that album is there already.
+        self.refresh_request(id).await?;
+        let row = self.request_row(id).await?;
         let due = request_item::Entity::find()
+            .filter(request_item::Column::RequestId.eq(id))
             .filter(request_item::Column::SearchDue.eq(true))
             .order_by_asc(request_item::Column::Id)
             .all(self.conn())
             .await?;
-        let mut by_request: BTreeMap<i64, Vec<request_item::Model>> = BTreeMap::new();
-        for item in due {
-            by_request.entry(item.request_id).or_default().push(item);
-        }
-        for (id, due) in by_request {
-            let row = match self.request_row(id).await {
-                Ok(row) => row,
-                Err(Error::NotFound(_)) => continue,
-                Err(other) => return Err(other),
+        let status = MediaRequestStatus::parse(&row.status);
+        let waiting = matches!(status, MediaRequestStatus::Approved | MediaRequestStatus::PartiallyAvailable);
+        let detail = match (row.title_id, waiting || status == MediaRequestStatus::Available) {
+            (Some(title_id), true) => match self.core().library().get_title(title_id).await {
+                Ok(detail) => Some(detail),
+                Err(mediarr_core::Error::NotFound(_)) => None,
+                Err(other) => return Err(other.into()),
+            },
+            _ => None,
+        };
+        let version = detail
+            .as_ref()
+            .and_then(|detail| detail.title.versions.iter().find(|have| Some(have.id) == row.version_id));
+        let mut settled: Vec<i64> = due.iter().map(|item| item.id).collect();
+        if let (Some(detail), Some(version)) = (&detail, version) {
+            let title_id = detail.title.id;
+            let album = |item| detail.items.iter().find(|have| same_part(item, have));
+            let (there, missing): (Vec<_>, Vec<_>) = due
+                .iter()
+                .partition(|item| MediaRequestStatus::parse(&item.status) == MediaRequestStatus::Available);
+            // As when a whole artist is asked for, what is there is not followed, or the next
+            // release of it would be fetched. An album this version has files of stays followed.
+            let held = held(self, Kind::Music, &[title_id]).await?.remove(&title_id).unwrap_or_default();
+            let begun = |have: &Item| {
+                held.iter()
+                    .filter(|held| held.version == version.name)
+                    .flat_map(|held| held.parts.iter())
+                    .any(|part| part.have > 0 && part.is(None, have.foreign_id.as_deref()))
             };
-            let waiting = matches!(
-                MediaRequestStatus::parse(&row.status),
-                MediaRequestStatus::Approved | MediaRequestStatus::PartiallyAvailable
-            );
-            let detail = match (row.title_id, waiting) {
-                (Some(title_id), true) => match self.core().library().get_title(title_id).await {
-                    Ok(detail) => Some(detail),
-                    Err(mediarr_core::Error::NotFound(_)) => None,
-                    Err(other) => return Err(other.into()),
-                },
-                _ => None,
-            };
-            let mut settled: Vec<i64> = due.iter().map(|item| item.id).collect();
-            if let (Some(detail), Some(version_id)) = (&detail, row.version_id) {
+            let elsewhere: Vec<i64> =
+                there.into_iter().filter_map(album).filter(|have| !begun(have)).map(|have| have.id).collect();
+            if !elsewhere.is_empty() {
+                self.core().library().set_items_monitored(version.id, &elsewhere, false, true).await?;
+            }
+            if waiting {
                 let read = with_tracks(&detail.items);
-                let album = |item| detail.items.iter().find(|have| same_part(item, have));
-                settled = due
+                let unread: Vec<i64> = missing
                     .iter()
-                    .filter(|item| album(item).is_none_or(|have| read.contains(&have.id)))
+                    .filter(|item| album(item).is_some_and(|have| !read.contains(&have.id)))
                     .map(|item| item.id)
                     .collect();
-                let mut wanted: Vec<i64> = due.iter().filter_map(album).map(|have| have.id).collect();
+                settled.retain(|id| !unread.contains(id));
+                let mut wanted: Vec<i64> =
+                    missing.into_iter().filter_map(album).map(|have| have.id).collect();
                 wanted.retain(|id| read.contains(id));
-                if !wanted.is_empty() {
-                    let mut body =
-                        serde_json::json!({ "titleId": detail.title.id, "versionIds": [version_id] });
-                    if !row.whole || settled.len() < due.len() {
+                if !wanted.is_empty() && self.request_settings().of(&row.media_type).search_on_approve {
+                    let mut body = serde_json::json!({ "titleId": title_id, "versionIds": [version.id] });
+                    if !row.whole || wanted.len() < due.len() {
                         body["itemIds"] = serde_json::json!(wanted);
                     }
                     self.core()
@@ -880,9 +918,9 @@ impl Users {
                         .await?;
                 }
             }
-            if !settled.is_empty() {
-                self.set_search_due(&settled, false).await?;
-            }
+        }
+        if !settled.is_empty() {
+            self.set_search_due(&settled, false).await?;
         }
         Ok(())
     }
