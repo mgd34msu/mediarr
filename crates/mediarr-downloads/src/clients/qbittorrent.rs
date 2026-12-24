@@ -12,6 +12,7 @@ use mediarr_http::{ReadAllowlist, Request, StatusCode};
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::Mutex;
+use tokio::time::Instant;
 
 use super::{
     ClientKind, Context, DownloadClient, QUEUE_PRIORITIES, priority_for, usual_host, usual_service_url,
@@ -133,10 +134,14 @@ fn build(context: Context, settings: &Value) -> Result<Arc<dyn DownloadClient>> 
     Ok(Arc::new(QBittorrent { context, settings, base, session: Mutex::new(Session::default()) }))
 }
 
+/// How long the API version is believed: qBittorrent can be upgraded while Mediarr runs, and
+/// what it is sent depends on the version.
+const VERSION_LIFE: Duration = Duration::from_secs(10 * 60);
+
 #[derive(Debug, Default)]
 struct Session {
     logged_in: bool,
-    api_version: Option<Version>,
+    api_version: Option<(Version, Instant)>,
 }
 
 /// An API version such as 2.8.3.
@@ -350,7 +355,9 @@ impl QBittorrent {
     }
 
     async fn api_version(&self) -> Result<Version> {
-        if let Some(version) = self.session.lock().await.api_version {
+        if let Some((version, asked)) = self.session.lock().await.api_version
+            && asked.elapsed() < VERSION_LIFE
+        {
             return Ok(version);
         }
         let request = Request::get(&self.url("/api/v2/app/webapiVersion")).map_err(request_error)?;
@@ -359,7 +366,7 @@ impl QBittorrent {
         let version = Version::parse(&text).ok_or_else(|| {
             self.context.connection.error(format!("gave an API version that could not be read: {text}"))
         })?;
-        self.session.lock().await.api_version = Some(version);
+        self.session.lock().await.api_version = Some((version, Instant::now()));
         Ok(version)
     }
 
