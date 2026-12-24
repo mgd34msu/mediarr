@@ -31,7 +31,7 @@ use mediarr_db::sea_orm::{
     PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, sea_query::NullOrdering,
 };
 
-use super::folders::{Promises, candidates, names_used, refusal};
+use super::folders::{NAME_BYTES, Promises, candidates, fitting, name_length, names_used, refusal};
 use super::{MediaModule, MediaRegistry, MediaTypeDescriptor, fields};
 use crate::entity::{item, root_folder, title, title_link, title_sort, title_version, version_item};
 use crate::error::{Error, Result, unique_as_conflict};
@@ -459,7 +459,7 @@ pub(super) fn check_folder(folder: &str) -> Result<()> {
         || folder == ".."
         || folder.contains(['/', '\\', '\0'])
         || folder != folder.trim()
-        || folder.chars().count() > 255;
+        || name_length(folder) > NAME_BYTES;
     if bad {
         return Err(Error::invalid(format!(
             "{folder:?} is not a usable folder name: it must be a single folder, not a path"
@@ -472,6 +472,11 @@ pub(super) fn check_folder(folder: &str) -> Result<()> {
 /// several with `/` between them, which a folder name format of several levels makes, such as
 /// `H/Heat (1995)`.
 pub(super) fn check_folder_below(folder: &str) -> Result<()> {
+    if folder.split('/').any(|part| name_length(part) > NAME_BYTES) {
+        return Err(Error::invalid(format!(
+            "{folder:?} is too long for a folder name: file systems take at most {NAME_BYTES} bytes"
+        )));
+    }
     if is_whole_path(folder) || folder.split('/').any(|part| check_folder(part).is_err()) {
         return Err(Error::invalid(format!(
             "{folder:?} is not a usable folder name: it must name a folder inside the root folder"
@@ -1952,17 +1957,22 @@ async fn version_folder(
                 Some(year) => format!("{} ({year})", title.name),
                 None => title.name.clone(),
             };
-            // Later versions in the same root folder get their own folder. A name too long
-            // for a folder is cut to what every filesystem takes.
+            // Later versions in the same root folder get their own folder.
             let long = if position == 0 {
                 clean_folder_name(&base)
             } else {
                 clean_folder_name(&format!("{base} [{name}]"))
             };
-            let cut: String = long.chars().take(200).collect();
-            let wanted = cut.trim_end_matches([' ', '.']);
+            // A name too long for a folder is cut to what the file systems take. Of a later
+            // version the title is cut and not what tells the version apart.
+            let end = format!(" {}", clean_folder_name(&format!("[{name}]")));
+            let wanted = if position > 0 && long.len() > NAME_BYTES && end.len() < NAME_BYTES / 2 {
+                fitting(&clean_folder_name(&base), &end)
+            } else {
+                fitting(&long, "")
+            };
             let used = names_used(txn, &root.path).await?;
-            candidates(wanted, None)
+            candidates(&wanted, None)
                 .find(|name| !used.is_taken(name) && !promises.is_promised(&join(&root.path, name)))
                 .ok_or_else(|| Error::Internal(format!("there is no free folder name for {wanted}")))?
         }
@@ -2091,7 +2101,8 @@ async fn items_of_title(
     for chunk in ids.chunks(500) {
         // Asked by id alone and looked at here: with the title in the question as well, a
         // database may go through all items of the title to answer it.
-        let rows = item::Entity::find().filter(item::Column::Id.is_in(chunk.iter().copied())).all(txn).await?;
+        let rows =
+            item::Entity::find().filter(item::Column::Id.is_in(chunk.iter().copied())).all(txn).await?;
         found.extend(rows.into_iter().filter(|item| item.title_id == title_id).map(|item| (item.id, item)));
     }
     Ok(found)

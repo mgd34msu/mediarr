@@ -24,7 +24,7 @@ use crate::folders::{Relation, relation};
 use crate::text::{composed, order_key};
 
 /// The most bytes a folder name can have on the usual file systems.
-const NAME_BYTES: usize = 255;
+pub(super) const NAME_BYTES: usize = 255;
 
 /// A version whose folder has to do with a folder that was asked about.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -196,8 +196,14 @@ impl HeldFolder {
     }
 }
 
+/// The length of a folder name as the file system counts it: Windows counts the units of
+/// UTF-16, the others bytes.
+pub(super) fn name_length(name: &str) -> usize {
+    if cfg!(windows) { name.encode_utf16().count() } else { name.len() }
+}
+
 /// `name` followed by `end`, with the name cut so that the whole fits as a folder name.
-fn fitting(name: &str, end: &str) -> String {
+pub(super) fn fitting(name: &str, end: &str) -> String {
     let mut room = NAME_BYTES.saturating_sub(end.len());
     if name.len() <= room {
         return format!("{name}{end}");
