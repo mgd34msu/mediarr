@@ -79,7 +79,8 @@ function useLookups(api: string, rootFolderId: number, folders: ImportCandidate[
         try {
           const found = await queryClient.fetchQuery(importMatchQuery(api, rootFolderId, name));
           answer = found ? { found } : { error: t("No answer came.") };
-          failures.current = 0;
+          // An answer that was still on its way when the others were given up does not go on alone.
+          if (failures.current < GIVE_UP_AFTER) failures.current = 0;
         } catch (error) {
           // What is on its way is given up when the connection for live changes is made anew.
           // Nothing was answered then, so the folder is asked about once more.
