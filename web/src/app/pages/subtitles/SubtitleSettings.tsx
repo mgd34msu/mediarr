@@ -95,6 +95,8 @@ function NumberField({ label, help, value, onChange, step }: { label: string; he
         const parsed = Number(event.target.value);
         if (event.target.value.trim() !== "" && Number.isFinite(parsed)) onChange(parsed);
       }}
+      // An emptied field, or one with something that is no number, keeps its value: it says so.
+      onBlur={() => setText(String(value))}
     />
   );
 }
@@ -103,6 +105,7 @@ function NumberField({ label, help, value, onChange, step }: { label: string; he
 function Chips({ label, help, values, onChange, placeholder }: { label: string; help?: string | undefined; values: string[]; onChange: (values: string[]) => void; placeholder?: string }) {
   const [text, setText] = useState("");
   const id = useId();
+  const box = useRef<HTMLInputElement>(null);
   const add = () => {
     const value = text.trim();
     if (value && !values.includes(value)) onChange([...values, value]);
@@ -113,8 +116,17 @@ function Chips({ label, help, values, onChange, placeholder }: { label: string; 
       <label htmlFor={id} className="text-sm font-medium">
         {label}
       </label>
-      <div className="flex gap-2">
+      <div
+        className="flex gap-2"
+        // A word that was typed and left without a press on Add is meant to be in the list. Going
+        // on to Add, or to another window with the word half typed, is not leaving it.
+        onBlur={(event) => {
+          if (event.currentTarget.contains(event.relatedTarget) || document.activeElement === event.target) return;
+          add();
+        }}
+      >
         <input
+          ref={box}
           id={id}
           value={text}
           placeholder={placeholder}
@@ -127,7 +139,14 @@ function Chips({ label, help, values, onChange, placeholder }: { label: string; 
           }}
           className="min-h-11 w-full rounded-lg border border-edge bg-canvas px-3 text-base text-ink sm:text-sm"
         />
-        <Button onClick={add} disabled={!text.trim()}>
+        <Button
+          disabled={!text.trim()}
+          onClick={() => {
+            add();
+            // Add is off again now and cannot hold the keyboard: it is back for the next word.
+            box.current?.focus();
+          }}
+        >
           {t("Add")}
         </Button>
       </div>
