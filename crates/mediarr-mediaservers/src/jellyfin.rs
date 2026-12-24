@@ -185,15 +185,17 @@ impl Jellyfin {
         for series in self.by_ids(&ids, "Series").await? {
             let Some(id) = text(&series, "Id") else { continue };
             let below = self
-                .paged(&format!("/Users/{}/Items", self.admin().await?), &library_query(&id, "Season,Episode"))
+                .paged(
+                    &format!("/Users/{}/Items", self.admin().await?),
+                    &library_query(&id, "Season,Episode"),
+                )
                 .await?;
             let (episodes, seasons): (Vec<Value>, Vec<Value>) =
                 below.into_iter().partition(|entry| text(entry, "Type").as_deref() == Some("Episode"));
-            let mut read: Vec<SyncedItem> = std::iter::once(&series).chain(&seasons).filter_map(item).collect();
-            let wide: HashMap<String, (bool, bool)> = episodes
-                .iter()
-                .filter_map(|entry| Some((text(entry, "Id")?, copies(entry))))
-                .collect();
+            let mut read: Vec<SyncedItem> =
+                std::iter::once(&series).chain(&seasons).filter_map(item).collect();
+            let wide: HashMap<String, (bool, bool)> =
+                episodes.iter().filter_map(|entry| Some((text(entry, "Id")?, copies(entry)))).collect();
             count_episodes(&mut read, &episodes, &wide);
             out.extend(read);
         }

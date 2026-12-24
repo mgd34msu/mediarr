@@ -664,7 +664,9 @@ impl Maintenance {
             self.core().events().allow_change()?;
         }
         let asked = Asked::Person { dry_run: request.dry_run, was_dry: row.dry_run };
-        self.run_rule(id, asked, None).await?.ok_or_else(|| Error::not_found(format!("maintenance rule {id}")))
+        self.run_rule(id, asked, None)
+            .await?
+            .ok_or_else(|| Error::not_found(format!("maintenance rule {id}")))
     }
 
     /// Why a run must not act on anything more, when it must not.
@@ -726,10 +728,8 @@ impl Maintenance {
                         handled += 1;
                         continue;
                     }
-                    let acts = !dry_run
-                        && !refused
-                        && item.excluded.is_none()
-                        && !waiting.contains_key(&item.key);
+                    let acts =
+                        !dry_run && !refused && item.excluded.is_none() && !waiting.contains_key(&item.key);
                     if acts && stopped.is_none() {
                         stopped = self.stop_reason(&row, command).await;
                     }

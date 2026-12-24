@@ -92,8 +92,7 @@ impl Plex {
 
     /// One item, unless it is gone by now.
     async fn entry(&self, rating_key: &str) -> Result<Option<Value>> {
-        let request =
-            self.get(&format!("/library/metadata/{rating_key}"))?.query(&[("includeGuids", "1")]);
+        let request = self.get(&format!("/library/metadata/{rating_key}"))?.query(&[("includeGuids", "1")]);
         match self.container(request).await {
             Ok(container) => Ok(each(&container, "Metadata").next().cloned()),
             Err(Error::NotFound(_)) => Ok(None),
@@ -251,9 +250,7 @@ impl ServerApi for Plex {
             let mut out: Vec<SyncedItem> =
                 self.listing(key, None).await?.iter().filter_map(|entry| item(entry, top)).collect();
             if let Some(child_type) = child_type {
-                out.extend(
-                    self.listing(key, Some(child_type)).await?.iter().filter_map(|e| item(e, child)),
-                );
+                out.extend(self.listing(key, Some(child_type)).await?.iter().filter_map(|e| item(e, child)));
             }
             if kind == MediaServerLibraryKind::Show {
                 let episodes = self.listing(key, Some(EPISODE_TYPE)).await?;
@@ -261,12 +258,8 @@ impl ServerApi for Plex {
             }
             return Ok(out);
         };
-        let new: Vec<SyncedItem> = self
-            .added_since(key, None, since)
-            .await?
-            .iter()
-            .filter_map(|entry| item(entry, top))
-            .collect();
+        let new: Vec<SyncedItem> =
+            self.added_since(key, None, since).await?.iter().filter_map(|entry| item(entry, top)).collect();
         if child_type.is_none() {
             return Ok(new);
         }

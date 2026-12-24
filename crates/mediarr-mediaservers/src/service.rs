@@ -889,10 +889,8 @@ impl MediaServers {
         result: &mut MediaServerSyncResult,
     ) -> Result<Option<String>> {
         let api = self.api(row)?;
-        let since = row
-            .last_sync_at
-            .filter(|_| recent)
-            .map(|last| last - chrono::Duration::minutes(OVERLAP_MINUTES));
+        let since =
+            row.last_sync_at.filter(|_| recent).map(|last| last - chrono::Duration::minutes(OVERLAP_MINUTES));
         // A server that did not answer when it was saved, or that came from another program,
         // has no libraries here yet.
         if since.is_none() || self.libraries_of(row.id).await?.is_empty() {
