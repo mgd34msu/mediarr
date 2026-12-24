@@ -345,7 +345,8 @@ export function CustomFilterMenu({ screen, fields, value, onChange }: CustomFilt
   });
   return (
     <div className="flex flex-wrap items-end gap-2">
-      <div className="max-w-full min-w-[min(12rem,100%)]">
+      {/* In vw, not %: a row as wide as its contents does not count a percentage, and wraps. */}
+      <div className="max-w-full min-w-[min(12rem,50vw)]">
         <SelectField label={t("Filter")} value={chosen ? String(chosen.id) : ""} onChange={(event) => onChange(list.find((filter) => String(filter.id) === event.target.value) ?? null)}>
           <option value="">{t("No filter")}</option>
           {list.map((filter) => (
