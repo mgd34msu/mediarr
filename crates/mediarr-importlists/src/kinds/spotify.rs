@@ -164,8 +164,9 @@ async fn renewed(cx: &Context, s: &Value) -> Result<Option<Value>> {
     Ok(Some(out))
 }
 
-/// Every page of a Spotify list: `items` at `list` (dotted), the next page at `next`.
-async fn pages(cx: &Context, token: &str, first: String, list: &str) -> Result<Vec<Value>> {
+/// The pages of a Spotify list: `items` at `list` (dotted), the next page at `next`. With
+/// whether there were more pages than are read.
+async fn pages(cx: &Context, token: &str, first: String, list: &str) -> Result<(Vec<Value>, bool)> {
     let bearer = format!("Bearer {token}");
     let headers = [("authorization", bearer.as_str()), ("accept", "application/json")];
     let mut out = Vec::new();
@@ -173,7 +174,7 @@ async fn pages(cx: &Context, token: &str, first: String, list: &str) -> Result<V
     let mut read = 0;
     while let Some(address) = next.take() {
         if read == PAGES || out.len() >= MAX_ITEMS * 4 {
-            break;
+            return Ok((out, true));
         }
         read += 1;
         if !address.starts_with(API) {
@@ -187,7 +188,7 @@ async fn pages(cx: &Context, token: &str, first: String, list: &str) -> Result<V
         out.extend(page["items"].as_array().into_iter().flatten().cloned());
         next = page["next"].as_str().map(str::to_string);
     }
-    Ok(out)
+    Ok((out, false))
 }
 
 /// The MusicBrainz artist a Spotify artist page is linked to, through the gateway.
@@ -245,6 +246,7 @@ impl Source for Spotify {
         let current = renewed.as_ref().unwrap_or(s);
         let token = text(current, "accessToken").to_string();
         let mut items: Vec<ListItem> = Vec::new();
+        let mut more = false;
         match self.0 {
             Variant::Playlist => {
                 for id in texts(current, "playlistIds") {
@@ -254,7 +256,9 @@ impl Source for Spotify {
                     let first = format!(
                         "{API}/playlists/{id}/tracks?limit=100&fields=next,items(track(name,artists(id,name),album(id,name,release_date,artists(id,name))))"
                     );
-                    for entry in pages(cx, &token, first, "").await? {
+                    let (entries, longer) = pages(cx, &token, first, "").await?;
+                    more |= longer;
+                    for entry in entries {
                         // A track can be gone from Spotify, and then is null.
                         let track = &entry["track"];
                         let fallback = track["artists"].as_array().and_then(|a| a.first());
@@ -266,7 +270,9 @@ impl Source for Spotify {
             }
             Variant::FollowedArtists => {
                 let first = format!("{API}/me/following?type=artist&limit=50");
-                for artist in pages(cx, &token, first, "artists").await? {
+                let (artists, longer) = pages(cx, &token, first, "artists").await?;
+                more = longer;
+                for artist in artists {
                     let name = string(&artist["name"]);
                     if !name.trim().is_empty() {
                         items
@@ -276,7 +282,9 @@ impl Source for Spotify {
             }
             Variant::SavedAlbums => {
                 let first = format!("{API}/me/albums?limit=50");
-                for saved in pages(cx, &token, first, "").await? {
+                let (albums, longer) = pages(cx, &token, first, "").await?;
+                more = longer;
+                for saved in albums {
                     if let Some(item) = album_item(&saved["album"], None) {
                         items.push(item);
                     }
@@ -301,7 +309,7 @@ impl Source for Spotify {
                 item.others.insert("musicbrainz".into(), mbid.clone());
             }
         }
-        Ok(Fetched { items: util::capped(items, MAX_ITEMS), settings: renewed, unchanged: false })
+        Ok(Fetched { settings: renewed, ..Fetched::paged(items, more) })
     }
 
     async fn action(&self, cx: &Context, name: &str, s: &Value, query: &Value) -> Result<ActionOutcome> {
@@ -376,7 +384,7 @@ impl Source for Spotify {
                 let renewed = renewed(cx, s).await?;
                 let current = renewed.as_ref().unwrap_or(s);
                 let token = text(current, "accessToken").to_string();
-                let lists = pages(cx, &token, format!("{API}/me/playlists?limit=50"), "").await?;
+                let (lists, _) = pages(cx, &token, format!("{API}/me/playlists?limit=50"), "").await?;
                 let mut options: Vec<(String, String)> = lists
                     .iter()
                     .map(|p| (string(&p["id"]), string(&p["name"])))

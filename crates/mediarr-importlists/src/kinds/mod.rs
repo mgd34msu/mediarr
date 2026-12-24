@@ -36,14 +36,16 @@ pub mod tmdb;
 pub mod trakt;
 pub mod util;
 
-/// The most titles one list gives (upstream `MaxNumResultsPerQuery`).
+/// After how many titles a service that answers in pages is asked for no further page
+/// (upstream `MaxNumResultsPerQuery`). What an answer holds is kept whole.
 pub const MAX_ITEMS: usize = 1000;
 
 /// How long one request to a service may take.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// The largest answer that is read.
-const LARGEST_BODY: usize = 32 * 1024 * 1024;
+/// The largest answer that is read. Another Radarr answers with all it knows of each of its
+/// movies, a few ten thousand bytes for one.
+const LARGEST_BODY: usize = 256 * 1024 * 1024;
 
 /// What a list needs to read itself.
 #[derive(Debug, Clone)]
@@ -244,7 +246,9 @@ impl Context {
                 Err(error) => return Err(Error::from_http(&what, error)),
             }
         }
-        Ok((status, retry, String::from_utf8_lossy(&bytes).into_owned()))
+        let body = String::from_utf8(bytes)
+            .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned());
+        Ok((status, retry, body))
     }
 }
 
@@ -294,11 +298,31 @@ pub struct Fetched {
     /// Nothing changed at the service since the last time: the titles stored for the list
     /// are still right.
     pub unchanged: bool,
+    /// Why the titles read are not all the list holds, when they are not.
+    pub incomplete: Option<String>,
 }
 
 impl Fetched {
     pub fn of(items: Vec<ListItem>) -> Self {
-        Self { items, settings: None, unchanged: false }
+        Self { items, ..Self::default() }
+    }
+
+    /// As [`Fetched::of`], of a list that comes in pages, with whether there were more pages
+    /// than are read.
+    pub fn paged(items: Vec<ListItem>, more: bool) -> Self {
+        let incomplete = more.then(|| format!("it is longer than the {} titles that were read", items.len()));
+        Self { items, incomplete, ..Self::default() }
+    }
+
+    /// As [`Fetched::of`], of a list with `unusable` entries that lack the `id` its titles are
+    /// known by.
+    pub fn without(items: Vec<ListItem>, unusable: usize, id: &str) -> Self {
+        let incomplete = match unusable {
+            0 => None,
+            1 => Some(format!("one of its entries has no {id}")),
+            many => Some(format!("{many} of its entries have no {id}")),
+        };
+        Self { items, incomplete, ..Self::default() }
     }
 }
 

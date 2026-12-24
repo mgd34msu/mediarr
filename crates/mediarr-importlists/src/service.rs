@@ -556,6 +556,13 @@ impl ImportLists {
                         warning: true,
                     });
                 }
+                if let Some(why) = fetched.incomplete {
+                    failures.push(TestFailure {
+                        field: None,
+                        message: format!("Not all of the import list can be read: {why}."),
+                        warning: true,
+                    });
+                }
                 if let Some(id) = id {
                     self.inner.store.record_success(id).await?;
                 }

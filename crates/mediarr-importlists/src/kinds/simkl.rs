@@ -8,8 +8,8 @@
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value, json};
 
-use super::util::{self, int, string};
-use super::{ActionOutcome, Context, Fetched, Implementation, MAX_ITEMS, Source, hours};
+use super::util::{int, string};
+use super::{ActionOutcome, Context, Fetched, Implementation, Source, hours};
 use crate::error::{Error, Result};
 use crate::fields::{Field, text};
 use crate::model::{ListItem, ListKind, ListType};
@@ -156,7 +156,7 @@ impl Source for Simkl {
         };
         let url = format!("{API}/sync/all-items/{}/{list}", if anime { "anime" } else { cx.kind.segment() });
         let answer = cx.json(&url, &headers(client_id, &bearer)).await?;
-        Ok(Fetched::of(util::capped(parse(&answer, cx.kind), MAX_ITEMS)))
+        Ok(Fetched::of(parse(&answer, cx.kind)))
     }
 
     async fn action(&self, cx: &Context, name: &str, s: &Value, query: &Value) -> Result<ActionOutcome> {

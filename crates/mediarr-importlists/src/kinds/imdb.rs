@@ -18,7 +18,7 @@ use regex::Regex;
 use serde_json::Value;
 
 use super::util::{self, string};
-use super::{Context, Fetched, Implementation, MAX_ITEMS, Source, hours, rss};
+use super::{Context, Fetched, Implementation, Source, hours, rss};
 use crate::error::{Error, Result};
 use crate::fields::{Field, text};
 use crate::model::{ListItem, ListKind, ListType};
@@ -181,6 +181,6 @@ impl Source for Imdb {
                 "IMDb's page held no titles: the list is private or empty, or IMDb refused to show it",
             ));
         }
-        Ok(Fetched::of(util::capped(items, MAX_ITEMS)))
+        Ok(Fetched::of(items))
     }
 }

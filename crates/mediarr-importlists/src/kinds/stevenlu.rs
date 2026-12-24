@@ -11,7 +11,7 @@
 use serde_json::Value;
 
 use super::util::{self, string};
-use super::{Context, Fetched, Implementation, MAX_ITEMS, Source, hours};
+use super::{Context, Fetched, Implementation, Source, hours};
 use crate::error::{Error, Result};
 use crate::fields::{Field, number, text};
 use crate::model::{ListItem, ListKind, ListType};
@@ -116,6 +116,6 @@ impl Source for StevenLu {
                 item.is_valid().then_some(item)
             })
             .collect();
-        Ok(Fetched::of(util::capped(items, MAX_ITEMS)))
+        Ok(Fetched::of(items))
     }
 }

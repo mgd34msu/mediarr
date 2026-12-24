@@ -6,7 +6,7 @@
 
 use serde_json::Value;
 
-use super::util::{self, string};
+use super::util::string;
 use super::{Context, Fetched, Implementation, Source, hours};
 use crate::error::{Error, Result};
 use crate::fields::{Field, number, text};
@@ -159,6 +159,6 @@ impl Source for LastFm {
                 }
             }
         }
-        Ok(Fetched::of(util::capped(items, MOST as usize)))
+        Ok(Fetched::of(items))
     }
 }

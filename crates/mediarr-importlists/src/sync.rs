@@ -334,15 +334,17 @@ impl ImportLists {
                         return Ok(report);
                     }
                     self.store().replace_items(list.row.id, &list.row.media_type, &items).await?;
-                    let incomplete = (!unidentified.is_empty()).then(|| {
+                    let unidentified = (!unidentified.is_empty()).then(|| {
                         format!(
                             "{} of its titles could not be identified: {}",
                             unidentified.len(),
                             a_few(&unidentified)
                         )
                     });
+                    let reasons: Vec<String> = fetched.incomplete.into_iter().chain(unidentified).collect();
+                    let incomplete = (!reasons.is_empty()).then(|| reasons.join("; "));
                     if let Some(why) = &incomplete {
-                        tracing::info!(list = %list.row.name, %why, "not all of the import list is known");
+                        tracing::warn!(list = %list.row.name, %why, "not all of the import list is known");
                     }
                     self.store().record_sync(list.row.id, incomplete).await?;
                     report.read += 1;

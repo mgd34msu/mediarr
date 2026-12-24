@@ -4,7 +4,7 @@ use mediarr_http::ReadAllowlist;
 use serde_json::Value;
 
 use super::util::{self, int, string};
-use super::{Context, Fetched, Implementation, MAX_ITEMS, Source};
+use super::{Context, Fetched, Implementation, Source};
 use crate::error::{Error, Result};
 use crate::fields::{Field, flag, number, text};
 use crate::model::{ListItem, ListKind, ListType};
@@ -95,6 +95,6 @@ impl Source for CouchPotato {
                 items.push(item);
             }
         }
-        Ok(Fetched::of(util::capped(items, MAX_ITEMS)))
+        Ok(Fetched::of(items))
     }
 }

@@ -125,9 +125,3 @@ pub fn csv_rows(text: &str) -> Vec<Vec<String>> {
     }
     rows
 }
-
-/// Keeps the first `limit` of the items.
-pub fn capped<T>(mut items: Vec<T>, limit: usize) -> Vec<T> {
-    items.truncate(limit);
-    items
-}

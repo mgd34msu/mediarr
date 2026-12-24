@@ -5,7 +5,7 @@ use mediarr_http::ReadAllowlist;
 use serde_json::Value;
 
 use super::util::{self, string};
-use super::{Context, Fetched, Implementation, MAX_ITEMS, Source};
+use super::{Context, Fetched, Implementation, Source};
 use crate::error::{Error, Result};
 use crate::fields::{Field, text};
 use crate::model::{ListItem, ListKind, ListType};
@@ -70,6 +70,6 @@ impl Source for Headphones {
             })
             .filter(ListItem::is_valid)
             .collect();
-        Ok(Fetched::of(util::capped(items, MAX_ITEMS)))
+        Ok(Fetched::of(items))
     }
 }

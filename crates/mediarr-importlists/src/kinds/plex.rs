@@ -114,6 +114,7 @@ impl Source for PlexWatchlist {
         let id = identifier(s, &cx.name);
         let token = text(s, "accessToken");
         let mut items = Vec::new();
+        let mut more = false;
         for page in 0..PAGES {
             let size = PAGE_SIZE.to_string();
             let start = (page * PAGE_SIZE).to_string();
@@ -145,11 +146,13 @@ impl Source for PlexWatchlist {
                     items.push(item);
                 }
             }
-            if count < PAGE_SIZE || items.len() >= MAX_ITEMS {
+            let total = int(&answer["MediaContainer"]["totalSize"]).and_then(|n| usize::try_from(n).ok());
+            more = count == PAGE_SIZE && total.is_none_or(|total| total > (page + 1) * PAGE_SIZE);
+            if !more || items.len() >= MAX_ITEMS {
                 break;
             }
         }
-        Ok(Fetched::of(util::capped(items, MAX_ITEMS)))
+        Ok(Fetched::paged(items, more))
     }
 
     async fn action(&self, cx: &Context, name: &str, s: &Value, query: &Value) -> Result<ActionOutcome> {
@@ -218,6 +221,7 @@ impl Source for PlexRss {
         let body =
             cx.text(text(s, "url"), &[("accept", "application/rss+xml, application/xml, text/xml")]).await?;
         let mut items = Vec::new();
+        let mut unusable = 0;
         for FeedItem { title, guid, category, .. } in util::feed_items(&body)? {
             let wanted = if cx.kind == ListKind::Series { "show" } else { "movie" };
             if category != wanted {
@@ -230,6 +234,7 @@ impl Source for PlexRss {
                 guid.strip_prefix("tvdb://").and_then(|v| v.trim().parse::<i64>().ok()).filter(|v| *v > 0);
             if imdb.is_none() && tmdb.is_none() && tvdb.is_none() {
                 tracing::warn!(item = %title, "an item of the Plex feed has no IMDb, TMDb or TVDB identifier");
+                unusable += 1;
                 continue;
             }
             items.push(
@@ -237,6 +242,6 @@ impl Source for PlexRss {
                     .with("tvdb", tvdb),
             );
         }
-        Ok(Fetched::of(util::capped(items, MAX_ITEMS)))
+        Ok(Fetched::without(items, unusable, "IMDb, TMDb or TVDB id"))
     }
 }

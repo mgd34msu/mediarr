@@ -71,6 +71,7 @@ impl Source for Series {
         let series = ask(cx, &format!("series/{id}"), "release-group-rels+artist-rels").await?;
         let mut items = Vec::new();
         let mut groups = 0;
+        let mut more = false;
         for relation in series["relations"].as_array().into_iter().flatten() {
             if let Some(artist) = relation.get("artist").filter(|a| a.is_object()) {
                 let item = ListItem::artist(&string(&artist["name"]), artist["id"].as_str());
@@ -82,7 +83,8 @@ impl Source for Series {
             let Some(group) = relation.get("release_group").filter(|g| g.is_object()) else { continue };
             let Some(group_id) = group["id"].as_str().and_then(mbid_of) else { continue };
             if groups == MOST {
-                break;
+                more = true;
+                continue;
             }
             groups += 1;
             // The relations of a series do not carry who made each album.
@@ -99,6 +101,6 @@ impl Source for Series {
                 items.push(item);
             }
         }
-        Ok(Fetched::of(items))
+        Ok(Fetched::paged(items, more))
     }
 }

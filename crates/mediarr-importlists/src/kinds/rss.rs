@@ -4,7 +4,7 @@
 use serde_json::Value;
 
 use super::util::{self, FeedItem};
-use super::{Context, Fetched, Implementation, MAX_ITEMS, Source, hours};
+use super::{Context, Fetched, Implementation, Source, hours};
 use crate::error::Result;
 use crate::fields::{Field, text};
 use crate::model::{ListItem, ListKind, ListType};
@@ -55,6 +55,6 @@ impl Source for RssList {
     async fn fetch(&self, cx: &Context, s: &Value) -> Result<Fetched> {
         let body =
             cx.text(text(s, "link"), &[("accept", "application/rss+xml, application/xml, text/xml")]).await?;
-        Ok(Fetched::of(util::capped(movies(util::feed_items(&body)?), MAX_ITEMS)))
+        Ok(Fetched::of(movies(util::feed_items(&body)?)))
     }
 }

@@ -10,7 +10,7 @@
 use chrono::{DateTime, Duration as Span, Utc};
 use serde_json::{Map, Value, json};
 
-use super::util::{self, int, string};
+use super::util::{int, string};
 use super::{ActionOutcome, Context, Fetched, Implementation, Source, hours};
 use crate::error::{Error, Result};
 use crate::fields::{Field, text};
@@ -243,6 +243,11 @@ fn headers<'a>(client_id: &'a str, bearer: &'a str) -> Vec<(&'a str, &'a str)> {
     headers
 }
 
+/// How many titles are asked for.
+fn limit_of(s: &Value) -> i64 {
+    crate::fields::number(s, "limit").clamp(1, 1000)
+}
+
 impl Trakt {
     /// Settings with a new access token when the one held is about to run out. `None` when
     /// it is fine or there is nothing to renew it with.
@@ -284,7 +289,7 @@ impl Trakt {
     }
 
     fn path(&self, s: &Value, kind: ListKind) -> String {
-        let limit = crate::fields::number(s, "limit").clamp(1, 1000);
+        let limit = limit_of(s);
         let segment = kind.segment();
         match self.0 {
             Variant::List => format!(
@@ -453,10 +458,15 @@ impl Source for Trakt {
         if !answer.is_array() {
             return Err(Error::fetch("Trakt did not answer with a list"));
         }
+        // As many entries as were asked for: the list likely has more. A chart has no end.
+        let limit = limit_of(s);
+        let full = self.0 != Variant::Popular
+            && answer.as_array().is_some_and(|entries| i64::try_from(entries.len()) == Ok(limit));
         Ok(Fetched {
-            items: util::capped(parse(&answer, cx.kind), super::MAX_ITEMS),
+            items: parse(&answer, cx.kind),
             settings: renewed,
-            unchanged: false,
+            incomplete: full.then(|| format!("only {limit} of its titles are read, which is its limit")),
+            ..Fetched::default()
         })
     }
 

@@ -6,7 +6,7 @@
 
 use serde_json::Value;
 
-use super::util::{self, int, string};
+use super::util::{int, string};
 use super::{Context, Fetched, Implementation, MAX_ITEMS, Source, hours};
 use crate::error::Result;
 use crate::fields::{Field, text};
@@ -82,6 +82,7 @@ impl Source for MyAnimeList {
             text(s, "username")
         );
         let mut items = Vec::new();
+        let mut more = true;
         for _ in 0..10 {
             let answer = cx.json(&url, &headers).await?;
             for entry in answer["data"].as_array().into_iter().flatten() {
@@ -102,9 +103,12 @@ impl Source for MyAnimeList {
             }
             match answer["paging"]["next"].as_str() {
                 Some(next) if next.starts_with(API) && items.len() < MAX_ITEMS => url = next.to_string(),
-                _ => break,
+                next => {
+                    more = next.is_some();
+                    break;
+                }
             }
         }
-        Ok(Fetched::of(util::capped(items, MAX_ITEMS)))
+        Ok(Fetched::paged(items, more))
     }
 }

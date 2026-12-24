@@ -6,7 +6,7 @@
 use serde_json::Value;
 
 use super::util::{self, int, string};
-use super::{Context, Fetched, Implementation, MAX_ITEMS, Source, hours};
+use super::{Context, Fetched, Implementation, Source, hours};
 use crate::error::{Error, Result};
 use crate::fields::{Field, text};
 use crate::model::{ListItem, ListKind, ListType};
@@ -50,7 +50,7 @@ impl Source for CustomSeries {
         let entries =
             answer.as_array().ok_or_else(|| Error::fetch("the address did not answer with a JSON list"))?;
         if cx.kind == ListKind::Music {
-            let items = entries
+            let items: Vec<ListItem> = entries
                 .iter()
                 .filter_map(|entry| {
                     let id = entry["MusicBrainzId"].as_str().or(entry["musicBrainzId"].as_str())?;
@@ -58,9 +58,10 @@ impl Source for CustomSeries {
                     item.others.contains_key("musicbrainz").then_some(item)
                 })
                 .collect();
-            return Ok(Fetched::of(util::capped(items, MAX_ITEMS)));
+            let unusable = entries.len() - items.len();
+            return Ok(Fetched::without(items, unusable, "MusicBrainz id"));
         }
-        let items = entries
+        let items: Vec<ListItem> = entries
             .iter()
             .filter_map(|entry| {
                 let tvdb = int(&entry["tvdbId"]).filter(|id| *id > 0)?;
@@ -75,7 +76,8 @@ impl Source for CustomSeries {
                 )
             })
             .collect();
-        Ok(Fetched::of(util::capped(items, MAX_ITEMS)))
+        let unusable = entries.len() - items.len();
+        Ok(Fetched::without(items, unusable, "TVDB id"))
     }
 }
 
@@ -97,7 +99,7 @@ impl Source for Custom {
         }
         let entries =
             answer.as_array().ok_or_else(|| Error::fetch("the address did not answer with a JSON list"))?;
-        let items = entries
+        let items: Vec<ListItem> = entries
             .iter()
             .filter_map(|entry| {
                 let tmdb = int(&entry["id"]).or_else(|| int(&entry["tmdbId"])).filter(|id| *id > 0);
@@ -113,6 +115,7 @@ impl Source for Custom {
                 (item.tmdb_id.is_some() || item.imdb_id.is_some()).then_some(item)
             })
             .collect();
-        Ok(Fetched::of(util::capped(items, MAX_ITEMS)))
+        let unusable = entries.len() - items.len();
+        Ok(Fetched::without(items, unusable, "TMDb or IMDb id"))
     }
 }

@@ -5,7 +5,7 @@
 
 use serde_json::{Value, json};
 
-use super::util::{self, int, string};
+use super::util::{int, string};
 use super::{Context, Fetched, Implementation, MAX_ITEMS, Source, hours};
 use crate::error::{Error, Result};
 use crate::fields::{Field, flag, text};
@@ -96,6 +96,7 @@ impl Source for AniList {
         let airing: Vec<&str> =
             MEDIA_STATUSES.iter().filter(|(key, ..)| flag(s, key)).map(|(_, _, name)| *name).collect();
         let mut items = Vec::new();
+        let mut more = false;
         for page in 1..=PAGES {
             let body = json!({
                 "query": QUERY,
@@ -140,12 +141,11 @@ impl Source for AniList {
                     items.push(item);
                 }
             }
-            if answer["data"]["Page"]["pageInfo"]["hasNextPage"].as_bool() != Some(true)
-                || items.len() >= MAX_ITEMS
-            {
+            more = answer["data"]["Page"]["pageInfo"]["hasNextPage"].as_bool() == Some(true);
+            if !more || items.len() >= MAX_ITEMS {
                 break;
             }
         }
-        Ok(Fetched::of(util::capped(items, MAX_ITEMS)))
+        Ok(Fetched::paged(items, more))
     }
 }

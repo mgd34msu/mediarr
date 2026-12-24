@@ -7,7 +7,7 @@ use mediarr_http::allowlist::services;
 use serde_json::{Value, json};
 
 use super::util::{self, int, string};
-use super::{ActionOutcome, Context, Fetched, Implementation, MAX_ITEMS, Source};
+use super::{ActionOutcome, Context, Fetched, Implementation, Source};
 use crate::error::{Error, Result};
 use crate::fields::{Field, text, texts};
 use crate::model::{ListItem, ListKind, ListType};
@@ -237,7 +237,7 @@ impl Source for Radarr {
                 })
             })
             .collect();
-        Ok(Fetched::of(util::capped(items, MAX_ITEMS)))
+        Ok(Fetched::of(items))
     }
 
     async fn action(&self, cx: &Context, name: &str, s: &Value, _query: &Value) -> Result<ActionOutcome> {

@@ -12,7 +12,7 @@ use chrono::{Months, Utc};
 use mediarr_metadata::fetch::Mode;
 use serde_json::{Value, json};
 
-use super::util::{self, int, string};
+use super::util::{int, string};
 use super::{ActionOutcome, Context, Fetched, Implementation, MAX_ITEMS, Source, hours};
 use crate::error::{Error, Result};
 use crate::fields::{Field, flag, text};
@@ -307,7 +307,8 @@ impl Tmdb {
         Ok(cx.gateway()?.provider_json(PROVIDER, &address, query, &[], &headers, mode).await?)
     }
 
-    /// Every page of a paged answer, up to the most titles a list gives.
+    /// The pages of a paged answer: the first `last` when given, else every one until there
+    /// are as many titles as are read.
     async fn pages(
         cx: &Context,
         path: &str,
@@ -316,23 +317,23 @@ impl Tmdb {
         last: Option<i64>,
         only_dated: bool,
         only_movies: bool,
-    ) -> Result<Vec<ListItem>> {
+    ) -> Result<Fetched> {
         let mut items: Vec<ListItem> = Vec::new();
         let mut page = 1_i64;
-        loop {
+        let more = loop {
             let number = page.to_string();
             let mut q: Vec<(&str, &str)> = query.to_vec();
             q.push(("page", &number));
             let answer = Self::get(cx, path, &q, user_token, Mode::Refresh).await?;
             items.extend(movies_of(&answer, only_dated, only_movies));
-            let total = int(&answer["total_pages"]).unwrap_or(1).min(LAST_PAGE);
-            let stop_at = last.unwrap_or(total).min(total);
-            if page >= stop_at || items.len() >= MAX_ITEMS {
-                break;
+            let total = int(&answer["total_pages"]).unwrap_or(1);
+            let wanted = last.unwrap_or(total).min(total);
+            if page >= wanted.min(LAST_PAGE) || items.len() >= MAX_ITEMS {
+                break page < wanted;
             }
             page += 1;
-        }
-        Ok(util::capped(items, MAX_ITEMS))
+        };
+        Ok(Fetched::paged(items, more))
     }
 }
 
@@ -404,7 +405,7 @@ impl Source for Tmdb {
     }
 
     async fn fetch(&self, cx: &Context, s: &Value) -> Result<Fetched> {
-        let items = match self.0 {
+        let fetched = match self.0 {
             Variant::List => {
                 Self::pages(cx, &format!("4/list/{}", text(s, "listId")), &[], None, None, true, true).await?
             }
@@ -459,7 +460,7 @@ impl Source for Tmdb {
                         }
                     }
                 }
-                items
+                Fetched::of(items)
             }
             Variant::Company => {
                 Self::pages(
@@ -524,7 +525,7 @@ impl Source for Tmdb {
                 Self::pages(cx, "3/discover/movie", &query, None, Some(3), false, false).await?
             }
         };
-        Ok(Fetched::of(items))
+        Ok(fetched)
     }
 
     async fn action(
