@@ -6,8 +6,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, Datelike, TimeZone, Timelike, Utc};
-use mediarr_db::Db;
-use mediarr_db::sea_orm::{ActiveModelTrait, EntityTrait, Set};
+use mediarr_db::sea_orm::sea_query::{Expr, OnConflict};
+use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
+use mediarr_db::{Db, Txn};
 use mediarr_fs::Fs;
 use mediarr_http::HttpClient;
 use serde::{Deserialize, Serialize};
@@ -151,6 +152,22 @@ pub struct SubtitleProviderStatus {
     pub failures: i64,
 }
 
+/// Makes the provider's status row if there is none yet.
+async fn add_row(txn: &Txn, provider: &str) -> crate::Result<()> {
+    let row = provider_status::ActiveModel {
+        provider: Set(provider.to_string()),
+        searches: Set(0),
+        downloads: Set(0),
+        failures: Set(0),
+        ..Default::default()
+    };
+    provider_status::Entity::insert(row)
+        .on_conflict(OnConflict::column(provider_status::Column::Provider).do_nothing().to_owned())
+        .exec_without_returning(&**txn)
+        .await?;
+    Ok(())
+}
+
 #[derive(Debug, Default)]
 struct Window {
     count: u32,
@@ -172,6 +189,7 @@ pub struct Pool {
 fn fingerprint(
     values: &serde_json::Map<String, serde_json::Value>,
     settings: &SubtitleSettings,
+    secrets: &SubtitleSecrets,
     tools: &Tools,
 ) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -190,7 +208,6 @@ impl Pool {
     }
 
     /// The context of a provider with these settings; kept while they stay the same, so that
-    secrets: &SubtitleSecrets,
     /// sign-ins and cookies last.
     pub fn context(
         &self,
@@ -240,48 +257,6 @@ impl Pool {
         self.contexts.lock().unwrap_or_else(|e| e.into_inner()).retain(|k, _| *k != key);
     }
 
-    async fn row(&self, provider: &str) -> crate::Result<provider_status::Model> {
-        Ok(provider_status::Entity::find_by_id(provider.to_string()).one(self.db.conn()).await?.unwrap_or(
-            provider_status::Model {
-                provider: provider.to_string(),
-                throttled_until: None,
-                throttle_reason: None,
-                throttle_description: None,
-                last_error: None,
-                last_error_at: None,
-                last_success_at: None,
-                searches: 0,
-                downloads: 0,
-                failures: 0,
-            },
-        ))
-    }
-
-    async fn save(&self, row: provider_status::Model, existed: bool) -> crate::Result<()> {
-        let active = provider_status::ActiveModel {
-            provider: Set(row.provider),
-            throttled_until: Set(row.throttled_until),
-            throttle_reason: Set(row.throttle_reason),
-            throttle_description: Set(row.throttle_description),
-            last_error: Set(row.last_error),
-            last_error_at: Set(row.last_error_at),
-            last_success_at: Set(row.last_success_at),
-            searches: Set(row.searches),
-            downloads: Set(row.downloads),
-            failures: Set(row.failures),
-        };
-        if existed {
-            active.update(self.db.conn()).await?;
-        } else {
-            active.insert(self.db.conn()).await?;
-        }
-        Ok(())
-    }
-
-    async fn exists(&self, provider: &str) -> crate::Result<bool> {
-        Ok(provider_status::Entity::find_by_id(provider.to_string()).one(self.db.conn()).await?.is_some())
-    }
-
     /// The providers left alone at the moment, and until when.
     pub async fn throttled(&self) -> crate::Result<HashMap<String, DateTime<Utc>>> {
         let now = Utc::now();
@@ -295,15 +270,21 @@ impl Pool {
 
     /// Records a search or download that worked.
     pub async fn succeeded(&self, provider: &str, download: bool) -> crate::Result<()> {
-        let existed = self.exists(provider).await?;
-        let mut row = self.row(provider).await?;
-        row.last_success_at = Some(mediarr_db::now());
-        if download {
-            row.downloads += 1;
-        } else {
-            row.searches += 1;
-        }
-        self.save(row, existed).await
+        use mediarr_db::sea_orm::sea_query::ExprTrait;
+        use provider_status::Column;
+        let counter = if download { Column::Downloads } else { Column::Searches };
+        self.db
+            .write(|txn| async move {
+                add_row(&txn, provider).await?;
+                provider_status::Entity::update_many()
+                    .col_expr(counter, Expr::col(counter).add(1))
+                    .col_expr(Column::LastSuccessAt, Expr::value(Some(mediarr_db::now())))
+                    .filter(Column::Provider.eq(provider))
+                    .exec(&*txn)
+                    .await?;
+                Ok::<_, crate::Error>(())
+            })
+            .await
     }
 
     /// Records a failure and leaves the provider alone for as long as the failure calls for;
@@ -329,25 +310,47 @@ impl Pool {
         } else {
             true
         };
-        let existed = self.exists(&error.provider).await?;
-        let mut row = self.row(&error.provider).await?;
-        row.failures += 1;
-        row.last_error = Some(format!("{}: {}", error.kind.as_str(), error.message));
-        row.last_error_at = Some(mediarr_db::now());
-        let mut until = None;
-        if throttle {
+        let pause = throttle.then(|| {
             let duration = throttle_for(&error.provider, error.kind, now);
             let end =
                 now + chrono::Duration::from_std(duration).unwrap_or_else(|_| chrono::Duration::hours(1));
-            row.throttled_until = Some(end);
-            row.throttle_reason = Some(error.kind.as_str().to_string());
-            row.throttle_description = Some(describe(duration));
-            until = Some(end);
+            (end, describe(duration))
+        });
+        let message = format!("{}: {}", error.kind.as_str(), error.message);
+        let (message, set) = (&message, &pause);
+        self.db
+            .write(|txn| async move {
+                use mediarr_db::sea_orm::sea_query::ExprTrait;
+                use provider_status::Column;
+                add_row(&txn, &error.provider).await?;
+                provider_status::Entity::update_many()
+                    .col_expr(Column::Failures, Expr::col(Column::Failures).add(1))
+                    .col_expr(Column::LastError, Expr::value(Some(message.clone())))
+                    .col_expr(Column::LastErrorAt, Expr::value(Some(mediarr_db::now())))
+                    .filter(Column::Provider.eq(error.provider.as_str()))
+                    .exec(&*txn)
+                    .await?;
+                if let Some((end, description)) = set {
+                    // A longer pause that another request brought about meanwhile stays.
+                    let row = provider_status::Entity::find_by_id(error.provider.clone()).one(&*txn).await?;
+                    if row.and_then(|r| r.throttled_until).is_none_or(|until| until < *end) {
+                        provider_status::Entity::update_many()
+                            .col_expr(Column::ThrottledUntil, Expr::value(Some(*end)))
+                            .col_expr(Column::ThrottleReason, Expr::value(Some(error.kind.as_str())))
+                            .col_expr(Column::ThrottleDescription, Expr::value(Some(description.clone())))
+                            .filter(Column::Provider.eq(error.provider.as_str()))
+                            .exec(&*txn)
+                            .await?;
+                    }
+                }
+                Ok::<_, crate::Error>(())
+            })
+            .await?;
+        if let Some((end, _)) = &pause {
             tracing::warn!(provider = %error.provider, reason = error.kind.as_str(), until = %end, "subtitle provider throttled: {}", error.message);
             self.reset_context(&error.provider);
         }
-        self.save(row, existed).await?;
-        Ok(until)
+        Ok(pause.map(|(end, _)| end))
     }
 
     /// Lets a provider, or every provider, be used again at once.
