@@ -445,6 +445,23 @@ const EMPTY_RULE: RuleForm = {
   autoApprove: false,
 };
 
+/** A stored rule as the form holds it. Field by field: the server takes no field it does not name, so not the rule's id. */
+function formOf(rule: MediaRequestRule): RuleForm {
+  return {
+    name: rule.name,
+    mediaType: rule.mediaType,
+    versionName: rule.versionName,
+    users: rule.users,
+    genres: rule.genres,
+    languages: rule.languages,
+    keywords: rule.keywords,
+    profileId: rule.profileId,
+    rootFolderId: rule.rootFolderId,
+    tags: rule.tags,
+    autoApprove: rule.autoApprove,
+  };
+}
+
 /** Every user there is, fetched page by page: a choice among them has to show them all. */
 const everyUserQuery = () =>
   queryOptions({
@@ -485,7 +502,7 @@ function RuleUsers({ value, onChange }: { value: number[]; onChange: (users: num
 function RuleDialog({ rule, onClose }: { rule: MediaRequestRule | null; onClose: () => void }) {
   const mediaTypes = useQuery(mediaTypesQuery());
   const folders = useQuery(rootFoldersQuery());
-  const [draft, setDraft] = useState<RuleForm>(rule ? { ...rule } : EMPTY_RULE);
+  const [draft, setDraft] = useState<RuleForm>(rule ? formOf(rule) : EMPTY_RULE);
   const [genres, setGenres] = useState(draft.genres.join(", "));
   const [languages, setLanguages] = useState(draft.languages.join(", "));
   const [keywords, setKeywords] = useState(draft.keywords.join(", "));
