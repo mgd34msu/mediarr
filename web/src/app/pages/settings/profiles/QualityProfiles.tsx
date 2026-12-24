@@ -171,7 +171,9 @@ function QualityItems({ catalog, draft, setDraft }: { catalog: ReleaseCatalog; d
     });
 
   return (
-    <fieldset className="flex flex-col gap-2">
+    // A fieldset is as wide as its widest content unless told otherwise, which on a phone put
+    // the buttons of every row off the screen.
+    <fieldset className="flex min-w-0 flex-col gap-2">
       <legend className="text-sm font-medium">{t("Qualities")}</legend>
       <p className="text-sm text-ink-muted">
         {t("Highest first. Releases of a higher quality are preferred; qualities in a group count as equal. Tick qualities on the left to put them in a group.")}
@@ -334,7 +336,7 @@ function ProfileForm({ media, catalog, profile, onClose }: { media: ReleaseMedia
           </SelectField>
         ) : null}
         <QualityItems catalog={catalog} draft={draft} setDraft={setDraft} />
-        <fieldset className="flex flex-col gap-3">
+        <fieldset className="flex min-w-0 flex-col gap-3">
           <legend className="text-sm font-medium">{t("Custom formats")}</legend>
           <div className="grid gap-4 sm:grid-cols-3">
             <IntegerField
