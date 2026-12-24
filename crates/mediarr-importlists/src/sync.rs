@@ -736,12 +736,17 @@ impl ImportLists {
                 continue;
             };
             let monitored = list.row.monitor != "none";
+            // Named albums take the place of the choice, so they are only given to a new
+            // artist when the choice is them.
+            let only_named = list.row.monitor == "specificAlbum";
             let rows = self.store().items_of(list.row.id).await?;
-            // The albums the list names, by artist: the artist is added with them monitored.
             let mut albums: HashMap<String, Vec<serde_json::Value>> = HashMap::new();
             for row in &rows {
                 let links: BTreeMap<String, String> = links_of(&row.links).into_iter().collect();
-                let Some(artist) = links.get(primary) else { continue };
+                let Some(artist) = links.get(primary).filter(|_| only_named) else { continue };
+                if excluded[&media_type].contains(&links) {
+                    continue;
+                }
                 let album = match (links.get(crate::model::ALBUM_LINK), links.get(crate::model::ALBUM_TITLE))
                 {
                     (Some(id), _) => json!({ "id": id }),
