@@ -72,6 +72,8 @@ pub struct Context {
     /// The database, for what a client must look up in the grabs Mediarr recorded, such as
     /// the seed goals of a torrent added before a restart.
     pub db: mediarr_db::Db,
+    /// The library's folders, which a client that deletes files itself must leave alone.
+    pub root_folders: mediarr_core::root_folders::RootFolders,
 }
 
 impl Context {

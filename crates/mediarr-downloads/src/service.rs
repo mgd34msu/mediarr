@@ -547,6 +547,7 @@ impl Downloads {
             scopes: self.inner.scopes.clone(),
             handling: handling.clone(),
             db: self.inner.db.clone(),
+            root_folders: self.inner.root_folders.clone(),
         };
         let client = (kind.build)(context, &settings)?;
         if let Some(at) = cache

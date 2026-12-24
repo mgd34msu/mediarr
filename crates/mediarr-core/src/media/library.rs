@@ -30,6 +30,7 @@ use mediarr_db::sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseTransaction, EntityTrait, ModelTrait, Order,
     PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, sea_query::NullOrdering,
 };
+use tokio::task::JoinSet;
 
 use super::folders::{NAME_BYTES, Promises, candidates, fitting, name_length, names_used, refusal};
 use super::{MediaModule, MediaRegistry, MediaTypeDescriptor, fields};
@@ -797,12 +798,29 @@ impl Library {
         let path = join(&root.path, folder);
         // Asked first, because looking at every version for every title that is added would
         // take longer with each of them.
-        if self.folders.has_one_path(Path::new(&path)).await {
+        if self.folders.has_one_path(Path::new(&path)).await
+            && !self.may_have_link_to(Path::new(&path)).await?
+        {
             return Ok(());
         }
         let mut others = self.folders_related(Path::new(&path), |_, _| false).await?;
         others.retain(|other| other.relation == Relation::Is);
         if others.is_empty() { Ok(()) } else { Err(refusal(&path, &others, title_id.unwrap_or_default())) }
+    }
+
+    /// Whether a link in a root folder may lead to the folder at `path`, a path without links.
+    async fn may_have_link_to(&self, path: &Path) -> Result<bool> {
+        // At the same time, because several root folders can be on one share that is away.
+        let mut asked = JoinSet::new();
+        for root in root_folder::Entity::find().all(self.db.conn()).await? {
+            let (folders, path) = (self.folders.clone(), path.to_path_buf());
+            asked.spawn(async move { folders.links_in(Path::new(&root.path)).await.may_lead_to(&path) });
+        }
+        let mut found = false;
+        while let Some(answer) = asked.join_next().await {
+            found |= answer.unwrap_or(true);
+        }
+        Ok(found)
     }
 
     /// Changes a version: its name, where it lives, whether it is monitored, its settings and

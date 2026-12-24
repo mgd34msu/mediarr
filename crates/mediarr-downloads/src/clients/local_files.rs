@@ -17,8 +17,9 @@ use crate::model::{ClientItem, SeedConfig};
 use crate::paths;
 
 /// Deletes the files of `item` (its folder, or its one file) from this machine. Refused in
-/// safe mode; nothing is done when the download has no folder here.
-pub async fn delete_output(context: &Context, item: &ClientItem) -> Result<()> {
+/// safe mode; nothing is done when the download has no folder here, or when the folder is not
+/// its own: `shared` are the folders the client puts its downloads in.
+pub async fn delete_output(context: &Context, item: &ClientItem, shared: &[String]) -> Result<()> {
     context.connection.may_change("deleting the files of a download")?;
     let Some(output) = item.output_path.as_deref().map(str::trim).filter(|p| !p.is_empty()) else {
         return Ok(());
@@ -27,7 +28,7 @@ pub async fn delete_output(context: &Context, item: &ClientItem) -> Result<()> {
         tracing::warn!(client = %context.name(), path = %output, "the files of a download are not on this machine; they were left in place");
         return Ok(());
     }
-    super::folder::delete_path(context, Path::new(output)).await
+    super::folder::delete_path(context, Path::new(output), shared).await
 }
 
 /// Seed goals by info hash, for clients that cannot keep them on the torrent.

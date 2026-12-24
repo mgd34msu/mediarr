@@ -320,6 +320,8 @@ impl DownloadClient for Aria2 {
             tracing::warn!(client = %self.context.name(), %hash, "Aria2 has no download with this info hash to remove");
             return Ok(());
         };
+        // Asked first: without the answer nothing is removed, and it can be tried again.
+        let shared = if delete_data { self.status().await?.output_root_folders } else { Vec::new() };
         if matches!(found.status.as_str(), "complete" | "error" | "removed") {
             let answer = self
                 .call(
@@ -340,7 +342,7 @@ impl DownloadClient for Aria2 {
             }
         }
         if delete_data {
-            local_files::delete_output(&self.context, item).await?;
+            local_files::delete_output(&self.context, item, &shared).await?;
         }
         Ok(())
     }

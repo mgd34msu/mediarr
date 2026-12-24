@@ -254,7 +254,8 @@ async fn finish(
     mut running: Running,
     timeout: Duration,
 ) -> Result<std::process::ExitStatus> {
-    let fail = |source: std::io::Error| FsError::Io { op: "run", path: program.to_path_buf(), source };
+    let fail =
+        |source: std::io::Error| FsError::Io { op: "run", path: program.to_path_buf(), to: None, source };
     match tokio::time::timeout(timeout, child.wait()).await {
         Ok(status) => {
             let status = status.map_err(fail)?;
@@ -292,7 +293,8 @@ fn taken(printed: &Printed) -> Vec<u8> {
 }
 
 async fn spawn(program: &Path, spec: Program) -> Result<ProgramOutput> {
-    let fail = |source: std::io::Error| FsError::Io { op: "run", path: program.to_path_buf(), source };
+    let fail =
+        |source: std::io::Error| FsError::Io { op: "run", path: program.to_path_buf(), to: None, source };
     let mut child = command(program, &spec).spawn().map_err(fail)?;
     // Declared after the child, so dropped before it.
     let running = Running(child.id());
@@ -328,7 +330,8 @@ impl Fs {
         for name in PASSWORD_VARIABLES {
             command.env_remove(name);
         }
-        let fail = |source: std::io::Error| FsError::Io { op: "run", path: opener.to_path_buf(), source };
+        let fail =
+            |source: std::io::Error| FsError::Io { op: "run", path: opener.to_path_buf(), to: None, source };
         let mut child = command.spawn().map_err(fail)?;
         match tokio::time::timeout(Duration::from_secs(30), child.wait()).await {
             Ok(status) => status.map(|_| ()).map_err(fail),
@@ -351,7 +354,8 @@ impl Fs {
         if self.safe_mode() {
             return Err(self.refuse(Mutation::Execute, program));
         }
-        let fail = |source: std::io::Error| FsError::Io { op: "run", path: program.to_path_buf(), source };
+        let fail =
+            |source: std::io::Error| FsError::Io { op: "run", path: program.to_path_buf(), to: None, source };
         let mut child = command(program, &spec).spawn().map_err(fail)?;
         let running = Running(child.id());
         // Taken away at the end, so that nothing comes after this call has returned.

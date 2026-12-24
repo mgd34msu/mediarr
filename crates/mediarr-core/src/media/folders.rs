@@ -20,7 +20,7 @@ use super::library::{
 };
 use crate::entity::{root_folder, title, title_version};
 use crate::error::{Error, Result};
-use crate::folders::{Relation, relation};
+use crate::folders::{Links, Relation, relation};
 use crate::text::{composed, order_key};
 
 /// The most bytes a folder name can have on the usual file systems.
@@ -304,7 +304,8 @@ impl Library {
     /// The versions whose folders are `folder`, lie inside it or contain it, leaving out those
     /// for which `leave_out` (given the title and the version) is true. The folders are compared
     /// as they are on disk (see [`Folders::relation`](crate::folders::Folders::relation)). A
-    /// version whose own folder is a link counts where the link is, not where it leads.
+    /// version whose own folder is a link counts where the link is and where it leads: its files
+    /// are there.
     pub(crate) async fn folders_related(
         &self,
         folder: &Path,
@@ -319,8 +320,10 @@ impl Library {
             .all(self.db.conn())
             .await?;
         // Links are followed in the folders that hold the versions' folders, of which there
-        // are few, and not in every version's folder.
+        // are few, and these say which of the versions' folders are links themselves. So the
+        // disk is not asked about every version's folder.
         let mut real_folders: HashMap<PathBuf, PathBuf> = HashMap::new();
+        let mut links_in: HashMap<PathBuf, Arc<Links>> = HashMap::new();
         let entry = self.real_entry(folder, &mut real_folders).await;
         let real = self.folders.real(folder).await;
         let mut seen = self.folders.seen(&entry).await;
@@ -328,12 +331,35 @@ impl Library {
             seen.extend(self.folders.seen(&real).await);
         }
         let mut found: BTreeMap<i64, (i64, String, Relation)> = BTreeMap::new();
+        let mut may_be_links = Vec::new();
         for (title_id, version_id, path) in rows {
             if path.is_empty() || leave_out(title_id, version_id) {
                 continue;
             }
             let theirs = self.real_entry(Path::new(&path), &mut real_folders).await;
             if let Some(relation) = self.folders.relation_of_seen(&seen, &theirs).await {
+                found.insert(version_id, (title_id, path, relation));
+            } else if let (Some(above), Some(name)) = (theirs.parent(), theirs.file_name()) {
+                let links = match links_in.get(above) {
+                    Some(links) => links,
+                    None => {
+                        let links = self.folders.links_in(above).await;
+                        links_in.entry(above.to_path_buf()).or_insert(links)
+                    }
+                };
+                if links.may_have(&name.to_string_lossy()) {
+                    may_be_links.push((title_id, version_id, path, theirs, links.clone()));
+                }
+            }
+        }
+        let asked = may_be_links.iter().map(|(_, _, _, theirs, _)| theirs.clone()).collect();
+        let real = self.folders.real_of_each(asked).await;
+        for (title_id, version_id, path, theirs, links) in may_be_links {
+            let Some(leads_to) = real.get(&theirs).map(PathBuf::as_path).or_else(|| links.target(&theirs))
+            else {
+                continue;
+            };
+            if let Some(relation) = self.folders.relation_of_seen(&seen, leads_to).await {
                 found.insert(version_id, (title_id, path, relation));
             }
         }

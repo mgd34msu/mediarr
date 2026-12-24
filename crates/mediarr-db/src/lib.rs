@@ -327,6 +327,8 @@ pub struct Db {
     fs: Fs,
     /// Says when another process takes the database over (see [`Db::taken_over`]).
     takeover: Option<tokio::sync::watch::Receiver<bool>>,
+    /// Lets work that keeps colliding with other work run alone (see [`Db::write`]).
+    turns: std::sync::Arc<tokio::sync::RwLock<()>>,
 }
 
 impl Db {
@@ -408,7 +410,14 @@ impl Db {
                 }
             });
         }
-        let db = Self { conn, backend: config.backend(), config: config.clone(), fs: fs.clone(), takeover };
+        let db = Self {
+            conn,
+            backend: config.backend(),
+            config: config.clone(),
+            fs: fs.clone(),
+            takeover,
+            turns: Default::default(),
+        };
         if connect_log().is_some() {
             let (engine, version) = db.server().await?;
             if engine != db.backend {

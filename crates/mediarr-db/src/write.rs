@@ -19,11 +19,24 @@ use sea_orm::{
     TransactionTrait,
 };
 
+use tokio::sync::{RwLockReadGuard, RwLockWriteGuard};
+
 use crate::{Backend, Db};
 
 /// How many times work is run before its failure is reported: the first run and the repeats
 /// after the engine refused it for colliding with other work.
 pub const WRITE_ATTEMPTS: u32 = 12;
+
+/// How many times work on PostgreSQL is run beside other work. After that it runs alone: with
+/// many writers at once the same work could lose every time, until its attempts are used up.
+const ATTEMPTS_BESIDE_OTHERS: u32 = 3;
+
+/// Held for one run of work on PostgreSQL. Only one process works on a database, so no other
+/// work can collide with a run that has its turn alone.
+enum Turn<'a> {
+    Beside(#[expect(dead_code, reason = "held, never read")] RwLockReadGuard<'a, ()>),
+    Alone(#[expect(dead_code, reason = "held, never read")] RwLockWriteGuard<'a, ()>),
+}
 
 /// The transaction handed to the work of [`Db::write`]. It is used like a connection
 /// (`&*txn`); when the work is done it is committed or rolled back for it.
@@ -124,9 +137,10 @@ impl Db {
     /// PostgreSQL the transaction is SERIALIZABLE; on SQLite it holds the write lock from the
     /// start. When the engine refuses the work because it collided with other work
     /// (PostgreSQL: serialization failure or deadlock; SQLite: busy), the whole of it is run
-    /// again, up to [`WRITE_ATTEMPTS`] times with a growing pause. The work must therefore
-    /// do nothing but database work that a rollback undoes; what follows from it (events,
-    /// files) belongs after this returns.
+    /// again, up to [`WRITE_ATTEMPTS`] times with a growing pause, and from the fourth time on
+    /// with no other work beside it. The work must therefore do nothing but database work that a
+    /// rollback undoes; what follows from it (events, files) belongs after this returns. It must
+    /// not call this again either: on both engines the inner call could wait for the outer one.
     pub async fn write<T, E, F, Fut>(&self, work: F) -> Result<T, E>
     where
         E: WriteError,
@@ -137,9 +151,18 @@ impl Db {
         loop {
             attempt += 1;
             let again = |error: &DbErr| attempt < WRITE_ATTEMPTS && is_collision(self.backend, error);
+            // Until the end of this run; the pause after it is made without.
+            let turn = match self.backend {
+                Backend::Sqlite => None,
+                Backend::Postgres if attempt <= ATTEMPTS_BESIDE_OTHERS => {
+                    Some(Turn::Beside(self.turns.read().await))
+                }
+                Backend::Postgres => Some(Turn::Alone(self.turns.write().await)),
+            };
             let txn = match self.begin().await {
                 Ok(txn) => Arc::new(txn),
                 Err(error) if again(&error) => {
+                    drop(turn);
                     tokio::time::sleep(pause(attempt)).await;
                     continue;
                 }
@@ -171,6 +194,7 @@ impl Db {
                     }
                 }
             }
+            drop(turn);
             tracing::debug!(attempt, "a transaction collided with another and is run again");
             tokio::time::sleep(pause(attempt)).await;
         }

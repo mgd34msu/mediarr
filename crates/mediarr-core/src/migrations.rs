@@ -44,6 +44,7 @@ pub fn all() -> Vec<Box<dyn MigrationTrait>> {
         Box::new(sigma_keys::SigmaKeys),
         Box::new(command_name_index::CommandNameIndex),
         Box::new(media_file_release_type::MediaFileReleaseType),
+        Box::new(mediarr_db::cleanup::AddressesInFailures),
     ]
 }
 

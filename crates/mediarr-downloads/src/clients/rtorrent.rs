@@ -463,7 +463,8 @@ impl DownloadClient for RTorrent {
     async fn remove(&self, item: &ClientItem, delete_data: bool) -> Result<()> {
         self.context.connection.may_change("removing a torrent")?;
         if delete_data {
-            local_files::delete_output(&self.context, item).await?;
+            let shared = self.status().await?.output_root_folders;
+            local_files::delete_output(&self.context, item, &shared).await?;
         }
         let answer = self
             .call("d.erase", &[XmlValue::str(item.download_id.to_uppercase())], Some("removing a torrent"))

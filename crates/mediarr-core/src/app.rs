@@ -408,6 +408,7 @@ impl Core {
             root_folders: root_folders.clone(),
             library: library.clone(),
         }));
+        health.register(Arc::new(crate::health::ReadOnlyServicesCheck { http: http.clone() }));
         health.register(Arc::new(crate::health::SqliteVersionCheck { db: db.clone() }));
         if let Some((backup, reason)) = waiting {
             health.register(Arc::new(crate::health::RestoreWaitingCheck {
@@ -494,18 +495,6 @@ impl Core {
         };
         for module in core.inner.registry.modules() {
             module.register_settings(&core.inner.settings);
-            for handler in module.commands(&core) {
-                core.inner.commands.register(handler)?;
-            }
-            for task in module.scheduled_tasks() {
-                core.inner.scheduler.register(task)?;
-            }
-            for check in module.health_checks(&core) {
-                core.inner.health.register(check);
-            }
-            for job in module.housekeeping(&core) {
-                core.inner.housekeeping.register(job);
-            }
         }
         // What a module says about its settings is what the interface offers; it has to be
         // what the module really registered.
@@ -652,6 +641,14 @@ impl Core {
     pub async fn shutdown(&self, grace: Duration) {
         self.stop(grace).await;
         self.close().await;
+    }
+
+    /// Starts no more background work and asks the running commands to end, without waiting for
+    /// them. For the moment a stop is asked for, while open requests are still answered;
+    /// [`Core::stop`] comes after it.
+    pub async fn begin_stop(&self) {
+        self.inner.scheduler.shutdown();
+        self.inner.commands.begin_shutdown().await;
     }
 
     /// Stops background work, giving running commands up to `grace` to end. The stored log

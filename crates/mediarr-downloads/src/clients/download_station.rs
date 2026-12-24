@@ -1092,7 +1092,8 @@ impl DownloadClient for DownloadStation {
         })?;
         if delete_data && let Some(path) = &item.output_path {
             self.context.connection.may_change("deleting downloaded files")?;
-            super::folder::delete_path(&self.context, std::path::Path::new(path)).await?;
+            let shared = self.status().await?.output_root_folders;
+            super::folder::delete_path(&self.context, std::path::Path::new(path), &shared).await?;
         }
         self.delete_task(id).await
     }
