@@ -175,7 +175,7 @@ function readBase64(file: File): Promise<string> {
       const text = String(reader.result ?? "");
       resolve(text.slice(text.indexOf(",") + 1));
     };
-    reader.onerror = () => reject(new Error("the file could not be read"));
+    reader.onerror = () => reject(new Error(t("The file could not be read.")));
     reader.readAsDataURL(file);
   });
 }
@@ -255,7 +255,7 @@ function UploadSeveral({ files, onClose }: { files: SubtitleFileOverview[]; onCl
     },
     {
       refresh: REFRESH,
-      done: (count) => `${count} subtitle${count === 1 ? " was" : "s were"} uploaded`,
+      done: (count) => tn("{count} subtitle was uploaded", "{count} subtitles were uploaded", count),
       failed: t("Not every subtitle was uploaded."),
       onDone: onClose,
     },

@@ -52,7 +52,7 @@ function Progress({ item }: { item: QueueItem }) {
     return (
       <p className="mt-2 flex flex-wrap gap-x-3 text-xs text-ink-muted">
         <span>{formatBytes(item.size)}</span>
-        {item.estimatedCompletion ? <span title={item.estimatedCompletion}>Grabbed {formatRelative(item.estimatedCompletion)} unless a better release comes</span> : null}
+        {item.estimatedCompletion ? <span title={item.estimatedCompletion}>{t("Grabbed {time} unless a better release comes", { time: formatRelative(item.estimatedCompletion) })}</span> : null}
       </p>
     );
   }
@@ -146,7 +146,7 @@ function Entry({ item, onRemove }: { item: QueueItem; onRemove: () => void }) {
   });
   const grabNow = useAction(() => apiPost(`/queue/grab/${item.id}`), {
     refresh: REFRESH,
-    done: () => `${item.title} was sent to a download client`,
+    done: () => t("{title} was sent to a download client", { title: item.title }),
     failed: t("It could not be grabbed."),
   });
   const canRetry = item.grabbed && (item.trackedState === "importBlocked" || item.trackedState === "importPending" || item.trackedState === "failed" || item.trackedState === "failedPending");

@@ -53,7 +53,7 @@ export function WantedSubtitlesPage() {
       id: "searched",
       header: t("Last searched"),
       wideOnly: true,
-      cell: (item) => (item.lastSearchAt ? <span title={formatDateTime(item.lastSearchAt)}>{formatRelative(item.lastSearchAt)}</span> : "Never"),
+      cell: (item) => (item.lastSearchAt ? <span title={formatDateTime(item.lastSearchAt)}>{formatRelative(item.lastSearchAt)}</span> : t("Never")),
     },
     { id: "searches", header: t("Searches"), wideOnly: true, align: "end", cell: (item) => item.searches },
   ];

@@ -540,7 +540,7 @@ function ProfileEditor({ profile, onClose }: { profile: SubtitleProfile | null; 
               </div>
             ))}
             <div>
-              <Button icon="plus" onClick={() => setDraft((d) => ({ ...d, groups: [...d.groups, { id: nextId(d.groups), name: `Group ${d.groups.length + 1}`, operator: "and", items: [] }] }))}>
+              <Button icon="plus" onClick={() => setDraft((d) => ({ ...d, groups: [...d.groups, { id: nextId(d.groups), name: t("Group {number}", { number: d.groups.length + 1 }), operator: "and", items: [] }] }))}>
                 {t("Add a group")}
               </Button>
             </div>
@@ -829,7 +829,7 @@ function Providers() {
                   </div>
                   <p className="text-sm text-ink-muted">{provider.description}</p>
                   <p className="text-xs text-ink-muted">
-                    {[provider.movies ? t("Films") : "", provider.episodes ? t("Episodes") : ""].filter(Boolean).join(" and ")}
+                    {provider.movies && provider.episodes ? t("Films and episodes") : provider.movies ? t("Films") : provider.episodes ? t("Episodes") : ""}
                     {provider.languages.length > 0 ? " " + t("· {length} language(s)", { length: provider.languages.length }) : ""}
                     {provider.hashes.length > 0 ? " " + t("· hashes: {hashes}", { hashes: provider.hashes.join(", ") }) : ""}
                   </p>

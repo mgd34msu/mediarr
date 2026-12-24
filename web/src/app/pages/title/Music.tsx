@@ -378,7 +378,7 @@ function AlbumDialog({
     [t("Released"), year],
     [t("Type"), [text(album, "albumType"), text(album, "secondaryTypes")].filter(Boolean).join(" · ")],
     [t("Genres"), text(album, "genres")],
-    [t("Tracks"), figures ? `${figures.trackFileCount} of ${figures.totalTrackCount} on disk` : ""],
+    [t("Tracks"), figures ? tn("{trackFileCount} of {count} track on disk", "{trackFileCount} of {count} tracks on disk", figures.totalTrackCount, { trackFileCount: figures.trackFileCount }) : ""],
     [t("Size"), figures ? formatBytes(figures.sizeOnDisk) : ""],
   ].filter((entry): entry is [string, string] => entry[1] !== "");
   const overview = text(album, "overview");
@@ -439,7 +439,7 @@ function AlbumDialog({
               >
                 {releases.map((candidate) => (
                   <option key={candidate.id} value={candidate.id}>
-                    {[candidate.name, text(candidate, "format"), text(candidate, "trackCount") && `${text(candidate, "trackCount")} tracks`, text(candidate, "country"), text(candidate, "releaseDate").slice(0, 4), text(candidate, "labels")]
+                    {[candidate.name, text(candidate, "format"), text(candidate, "trackCount") && tn("{count} track", "{count} tracks", Number(text(candidate, "trackCount"))), text(candidate, "country"), text(candidate, "releaseDate").slice(0, 4), text(candidate, "labels")]
                       .filter(Boolean)
                       .join(" · ")}
                   </option>
@@ -551,8 +551,8 @@ function TrackFileDialog({ file, onClose }: { file: MediaFile; onClose: () => vo
               [t("Artist"), found.artist],
               [t("Album artist"), found.albumArtist],
               [t("Album"), found.album],
-              [t("Track"), found.trackNumber ? `${found.trackNumber}${found.trackTotal ? ` of ${found.trackTotal}` : ""}` : ""],
-              [t("Disc"), found.discNumber ? `${found.discNumber}${found.discTotal ? ` of ${found.discTotal}` : ""}` : ""],
+              [t("Track"), found.trackNumber ? (found.trackTotal ? t("{number} of {total}", { number: String(found.trackNumber), total: String(found.trackTotal) }) : String(found.trackNumber)) : ""],
+              [t("Disc"), found.discNumber ? (found.discTotal ? t("{number} of {total}", { number: String(found.discNumber), total: String(found.discTotal) }) : String(found.discNumber)) : ""],
               [t("Year"), found.year ? String(found.year) : ""],
               [t("Date"), found.date],
               [t("Original date"), found.originalDate],
