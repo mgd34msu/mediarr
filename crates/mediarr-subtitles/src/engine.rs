@@ -1078,16 +1078,11 @@ impl Subtitles {
                     not_matched,
                     replaces: upgrade.map(|(_, old)| old.clone()),
                 };
-                let saved = match self.download_found(&f).await {
+                let saved = match self.download_noting(&f, &mut refused).await {
                     Ok(bytes) => {
                         self.save_found(media, video, bytes, lang, profile.original_format, origin).await
                     }
-                    Err(error) => {
-                        if matches!(error, Error::Provider(_)) {
-                            refused.insert(f.provider.clone());
-                        }
-                        Err(error)
-                    }
+                    Err(error) => Err(error),
                 };
                 match saved {
                     Ok(saved) => {
@@ -1126,17 +1121,20 @@ impl Subtitles {
                             replaces: None,
                         };
                         let lang = entry_lang(entry, f);
-                        match self
-                            .fetch_and_save(media, video, f, lang, profile.original_format, origin)
-                            .await
-                        {
+                        let saved = match self.download_noting(f, &mut refused).await {
+                            Ok(bytes) => {
+                                let original = profile.original_format;
+                                self.save_found(media, video, bytes, lang, original, origin).await
+                            }
+                            Err(error) => Err(error),
+                        };
+                        match saved {
                             Ok(saved) => {
                                 downloaded.push(saved.message);
                                 done = true;
                             }
                             Err(error) => {
-                                tracing::warn!(file = %media.label(), %error, "speech not turned into a subtitle");
-                                refused.insert(f.provider.clone());
+                                tracing::warn!(file = %media.label(), %error, "no subtitle from speech");
                             }
                         }
                     }
@@ -1151,6 +1149,15 @@ impl Subtitles {
             }
         }
         Ok((downloaded, reached))
+    }
+
+    /// [`Self::download_found`] for a search, remembering a provider that refuses.
+    async fn download_noting(&self, found: &Found, refused: &mut HashSet<String>) -> Result<Vec<u8>> {
+        let bytes = self.download_found(found).await;
+        if matches!(bytes, Err(Error::Provider(_))) {
+            refused.insert(found.provider.clone());
+        }
+        bytes
     }
 
     /// Whether the search passes a provider over: it refused a download already, or has been
