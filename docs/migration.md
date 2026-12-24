@@ -78,6 +78,14 @@ keys and notification tokens come back masked. Those records are imported withou
 and listed in the report, so that you can fill them in. A download client, import list or indexer
 that does not work without its secret is imported switched off; switch it on after entering it.
 
+The blocklists of Sonarr, Radarr and Lidarr come over an API without the hash, the size and the
+publishing time of a release. Such an entry keeps out every release of its name from the same
+indexer. One from a database copy has them, and keeps out that one release.
+
+Each film and series keeps the subtitle profile it has in Bazarr, or none when it has none there, as
+long as its title is in the library: import the Radarr and Sonarr that Bazarr serves in the same run
+or before it. A profile you have already chosen in Mediarr stays.
+
 The request limits of Jellyseerr and Overseerr become Mediarr's, both the general ones and those of
 a user. Mediarr counts over at most 365 days, so a limit without a period counts over 365 days.
 
@@ -146,6 +154,16 @@ several records:
 
 The report lists every value that was not taken.
 
+Mediarr uses a download client for movies, series and music alike. When Lidarr had only a torrent
+client and Radarr has SABnzbd, music is sent to SABnzbd as well. The report names each such client
+with the category Mediarr uses there. Make that category in SABnzbd, which files a download under its
+default category while it does not know the given one.
+
+A **notification** hears of the kind of media its install is for: a chat channel of Radarr's hears of
+movies. When two installs have one of the same name for the same place, such as Radarr and Sonarr for
+one channel, it becomes one that hears of both. The media types of each can be changed under
+Settings › Connect.
+
 When Prowlarr is among the installs, indexers come from Prowlarr: the copies Prowlarr synced
 into Sonarr, Radarr and Lidarr are matched with Prowlarr's instead of being imported twice.
 Indexers an application has of its own are imported from it. When it is not among them, the
@@ -192,10 +210,11 @@ An install usually runs on another machine or in a container, and names its fold
 them (`/smbshares/movies`, `/data/tv`, `D:\Films`). A folder mapping says where such a folder is
 on this machine, as *their folder* = *folder here*: `/smbshares/movies` = `/mnt/movies`. Every
 path read from the installs (titles, root folders, files, the folders of a blackhole download
-client, the script a notification runs) goes through the mappings before
-anything is imported; the innermost matching folder wins, and a path no mapping covers is kept
-as it is. A mapping of `/` holds for everything. Windows folders are matched without regard to case
-or slash direction.
+client, the script a notification runs, the folder a media server connection maps from) goes through
+the mappings before anything is imported; the innermost matching folder wins, and a path no mapping
+covers is kept as it is. A mapping of `/` holds for everything. Windows folders are matched without
+regard to case or slash direction. A script, or a folder of a blackhole client, that is not on this
+machine is listed in the report.
 
 The mappings of a run hold for all of its installs, and a folder can be mapped only once. Installs
 that use the same name for different folders need
