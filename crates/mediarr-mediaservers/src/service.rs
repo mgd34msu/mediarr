@@ -280,7 +280,26 @@ impl MediaServers {
         })
     }
 
+    /// The token of a server, for what cannot be done without it.
+    fn token(row: &server::Model) -> Result<&str> {
+        if row.token.is_empty() {
+            return Err(Error::invalid(format!(
+                "the stored token of {} cannot be read; enter it again",
+                row.name
+            )));
+        }
+        Ok(&row.token)
+    }
+
+    /// The way to ask a server something.
     fn api(&self, row: &server::Model) -> Result<Box<dyn ServerApi>> {
+        Self::token(row)?;
+        self.api_of(row)
+    }
+
+    /// As [`Self::api`], also for a server whose token is not known: it can tell where its own
+    /// pages are, but answers no question.
+    fn api_of(&self, row: &server::Model) -> Result<Box<dyn ServerApi>> {
         let kind = kind_of(row)?;
         Ok(match kind {
             MediaServerKind::Plex => {
@@ -292,9 +311,25 @@ impl MediaServers {
 
     /// A stored row with its token decrypted. The token is only ever written back sealed:
     /// a row turned into an active model leaves the stored token as it is unless it is set.
-    async fn opened(&self, mut row: server::Model) -> Result<server::Model> {
-        row.token = self.inner.tokens.open(&row.token).await?;
-        Ok(row)
+    ///
+    /// A token that cannot be opened is left empty, and the row says so as its error. Only what
+    /// needs the token fails then: the servers can still be listed, changed and deleted, and
+    /// the sign-in page still says which of them people can sign in with.
+    async fn opened(&self, mut row: server::Model) -> server::Model {
+        match self.inner.tokens.open(&row.token).await {
+            Ok(token) => row.token = token,
+            Err(error) => {
+                row.token.clear();
+                row.last_error = Some(match error {
+                    // Backups do not hold the key, so a restored database can come without it.
+                    mediarr_core::Error::Invalid(_) => {
+                        "the stored token cannot be read; enter it again".to_string()
+                    }
+                    other => format!("the stored token cannot be read: {other}"),
+                });
+            }
+        }
+        row
     }
 
     async fn row(&self, id: i64) -> Result<server::Model> {
@@ -302,7 +337,7 @@ impl MediaServers {
             .one(self.inner.db.conn())
             .await?
             .ok_or_else(|| Error::not_found(format!("media server {id}")))?;
-        self.opened(row).await
+        Ok(self.opened(row).await)
     }
 
     /// The stored server rows, enabled or not, with their tokens decrypted.
@@ -310,7 +345,7 @@ impl MediaServers {
         let rows = server::Entity::find().order_by_asc(server::Column::Id).all(self.inner.db.conn()).await?;
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {
-            out.push(self.opened(row).await?);
+            out.push(self.opened(row).await);
         }
         Ok(out)
     }
@@ -325,7 +360,7 @@ impl MediaServers {
             .one(self.inner.db.conn())
             .await?;
         match row {
-            Some(row) => Ok(Some(self.opened(row).await?)),
+            Some(row) => Ok(Some(self.opened(row).await)),
             None => Ok(None),
         }
     }
@@ -507,7 +542,11 @@ impl MediaServers {
         active.port = Set(draft.port);
         active.use_ssl = Set(draft.use_ssl);
         active.url_base = Set(draft.url_base);
-        active.token = Set(self.inner.tokens.seal(&draft.token).await?);
+        // Without a new token, one that could not be read stays stored as it is: it is good
+        // again when its key comes back.
+        if !draft.token.is_empty() {
+            active.token = Set(self.inner.tokens.seal(&draft.token).await?);
+        }
         active.external_url = Set(draft.external_url);
         active.enabled = Set(draft.enabled);
         active.sync_watch_status = Set(draft.sync_watch_status);
@@ -1209,7 +1248,7 @@ impl MediaServers {
             .first_of_kind(MediaServerKind::Plex)
             .await?
             .ok_or_else(|| Error::invalid("no Plex server is set up under Media servers"))?;
-        let hooks = self.plex_tv()?.webhooks(&row.token).await?;
+        let hooks = self.plex_tv()?.webhooks(Self::token(&row)?).await?;
         Ok((row.name, hooks))
     }
 
@@ -1221,6 +1260,7 @@ impl MediaServers {
             .first_of_kind(MediaServerKind::Plex)
             .await?
             .ok_or_else(|| Error::invalid("no Plex server is set up under Media servers"))?;
+        Self::token(&row)?;
         let libraries = library::Entity::find()
             .filter(library::Column::ServerId.eq(row.id))
             .filter(library::Column::Enabled.eq(true))
@@ -1261,7 +1301,7 @@ impl MediaServers {
             tracing::warn!(target: "mediarr::safe_mode", server = %row.name, "changing the Plex webhooks refused");
             return Err(Error::SafeMode("changing the webhooks of the Plex account".into()));
         }
-        let hooks = self.plex_tv()?.set_webhooks(&row.token, urls).await?;
+        let hooks = self.plex_tv()?.set_webhooks(Self::token(&row)?, urls).await?;
         Ok((row.name, hooks))
     }
 
@@ -1281,7 +1321,7 @@ impl MediaServers {
     pub async fn accounts(&self, id: i64) -> Result<Vec<MediaServerAccount>> {
         let row = self.row(id).await?;
         match kind_of(&row)? {
-            MediaServerKind::Plex => self.plex_tv()?.friends(&row.token).await,
+            MediaServerKind::Plex => self.plex_tv()?.friends(Self::token(&row)?).await,
             _ => self.api(&row)?.accounts().await,
         }
     }
@@ -1289,7 +1329,7 @@ impl MediaServers {
     /// The token of a server, for those parts that act with the server's own account (the
     /// Plex owner's watchlist and friends).
     pub async fn token_of(&self, id: i64) -> Result<String> {
-        Ok(self.row(id).await?.token)
+        Ok(Self::token(&self.row(id).await?)?.to_string())
     }
 
     /// Where each enabled server has the title: what it has of it and how much was watched.
@@ -1335,7 +1375,7 @@ impl MediaServers {
                 .filter(item::Column::ParentExternalId.eq(entry.external_id.clone()))
                 .all(self.inner.db.conn())
                 .await?;
-            let api = self.api(row).ok();
+            let api = self.api_of(row).ok();
             out.push(MediaServerPresence {
                 server_id: row.id,
                 server_name: row.name.clone(),
