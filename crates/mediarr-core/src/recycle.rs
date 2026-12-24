@@ -135,13 +135,27 @@ impl RecycleBin {
         Err(Error::conflict(format!("there is no free place for {name} in {}", folder.display())))
     }
 
-    async fn move_into(&self, from: &Path, to: &Path) -> Result<()> {
-        match self.fs.rename(from, to).await {
-            Ok(()) => Ok(()),
-            Err(e) if e.is_safe_mode() => Err(e.into()),
-            Err(_) => {
+    /// Moves a file or folder to its place in the bin with one rename, and dates it. Both are
+    /// done to the end also when the caller gives up in between, as a request does whose
+    /// browser is closed: with the dates of the library in it, the next clean-up would remove
+    /// what was only just deleted.
+    async fn rename_into(&self, from: &Path, place: &Arc<Place>) -> Result<()> {
+        let (bin, from, place) = (self.clone(), from.to_path_buf(), place.clone());
+        let work = tokio::spawn(async move {
+            bin.fs.rename(&from, &place.path).await?;
+            bin.date_from_now(&place.path).await;
+            Ok(())
+        });
+        work.await.unwrap_or_else(|e| Err(Error::Internal(e.to_string())))
+    }
+
+    async fn move_into(&self, from: &Path, place: &Arc<Place>) -> Result<()> {
+        match self.rename_into(from, place).await {
+            Err(Error::Fs(e)) if !e.is_safe_mode() => {
                 // Another disk: copy, then remove the original.
+                let to = &place.path;
                 self.fs.copy(from, to).await?;
+                self.date_from_now(to).await;
                 match self.fs.remove_file(from).await {
                     Err(e) if e.io_kind() != Some(std::io::ErrorKind::NotFound) => {
                         // The file was not deleted, so it is not in the bin either.
@@ -151,6 +165,7 @@ impl RecycleBin {
                     _ => Ok(()),
                 }
             }
+            done => done,
         }
     }
 
@@ -159,6 +174,52 @@ impl RecycleBin {
         if let Err(error) = self.fs.remove_file(copy).await {
             tracing::warn!(%error, "a copy in the recycle bin could not be removed again");
         }
+    }
+
+    /// Dates what was just put into the bin to now: the file at `path`, or every file in the
+    /// folder there. The clean-up counts the days from the date of each file.
+    ///
+    /// Links are left alone: setting the date of one sets that of the file it leads to, which
+    /// can be a file of the library.
+    async fn date_from_now(&self, path: &Path) {
+        let gone = |e: &mediarr_fs::FsError| e.io_kind() == Some(std::io::ErrorKind::NotFound);
+        let Ok(meta) = self.fs.symlink_metadata(path).await else { return };
+        let mut folders = if meta.is_dir() { vec![path.to_path_buf()] } else { Vec::new() };
+        let mut files = if meta.is_file() { vec![path.to_path_buf()] } else { Vec::new() };
+        let mut errors = Vec::new();
+        while let Some(folder) = folders.pop() {
+            match self.fs.read_dir(&folder).await {
+                Ok(entries) => {
+                    for entry in entries.into_iter().filter(|entry| !entry.is_symlink) {
+                        if entry.is_dir {
+                            folders.push(entry.path);
+                        } else if entry.is_file {
+                            files.push(entry.path);
+                        }
+                    }
+                }
+                Err(error) => errors.push(error),
+            }
+        }
+        let now = SystemTime::now();
+        for file in files {
+            if let Err(error) = self.fs.set_modified(&file, now).await {
+                errors.push(error);
+            }
+        }
+        // What was taken out of the bin meanwhile needs no date.
+        errors.retain(|error| !gone(error));
+        if let Some(error) = errors.first() {
+            tracing::warn!(
+                path = %path.display(), failed = errors.len(), %error,
+                "files in the recycle bin keep their old dates, so the next clean-up may remove them too early"
+            );
+        }
+    }
+
+    /// Whether something is being moved to `path` in the bin at the moment.
+    fn is_taken(&self, path: &Path) -> bool {
+        self.taken.lock().unwrap_or_else(|e| e.into_inner()).contains(path)
     }
 
     /// Deletes a file: into the recycle bin (below `subfolder`, the name of the title's
@@ -178,13 +239,10 @@ impl RecycleBin {
             None => bin.clone(),
         };
         self.fs.create_dir_all(&folder).await?;
-        let place = self.free_place(&folder, path.file_name().unwrap_or(OsStr::new("file"))).await?;
+        let name = path.file_name().unwrap_or(OsStr::new("file"));
+        let place = Arc::new(self.free_place(&folder, name).await?);
+        self.move_into(path, &place).await?;
         let destination = place.path.clone();
-        self.move_into(path, &destination).await?;
-        // The time it was thrown away, which the clean-up goes by.
-        if let Err(error) = self.fs.set_modified(&destination, SystemTime::now()).await {
-            tracing::debug!(%error, "the time of a file in the recycle bin could not be set");
-        }
         tracing::info!(file = %path.display(), to = %destination.display(), "moved a file to the recycle bin");
         Ok(Some(destination))
     }
@@ -213,15 +271,14 @@ impl RecycleBin {
             )));
         }
         self.fs.create_dir_all(&bin).await?;
-        let place = self.free_place(&bin, path.file_name().unwrap_or(OsStr::new("folder"))).await?;
-        let destination = place.path.clone();
-        match self.fs.rename(path, &destination).await {
-            Ok(()) => {}
-            Err(e) if e.is_safe_mode() => return Err(e.into()),
+        let name = path.file_name().unwrap_or(OsStr::new("folder"));
+        let place = Arc::new(self.free_place(&bin, name).await?);
+        match self.rename_into(path, &place).await {
             // Another disk.
-            Err(_) => self.move_across(path, &destination).await?,
+            Err(Error::Fs(e)) if !e.is_safe_mode() => self.move_across(path, &place.path).await?,
+            done => done?,
         }
-        tracing::info!(folder = %path.display(), to = %destination.display(), "moved a folder to the recycle bin");
+        tracing::info!(folder = %path.display(), to = %place.path.display(), "moved a folder to the recycle bin");
         Ok(())
     }
 
@@ -325,6 +382,7 @@ impl RecycleBin {
                     Err(e) if gone(&e) && !self.fs.exists(&entry.path).await => continue,
                     done => done?,
                 };
+                self.date_from_now(&place.path).await;
                 let copy = Some(place.path.clone());
                 copied.push(Copied { original: entry.path, copy, before: Some(before) });
             }
@@ -378,7 +436,8 @@ impl RecycleBin {
     async fn remove_older(&self, folder: &Path, limit: SystemTime, remove_self: bool) -> Result<u64> {
         let mut removed = 0;
         for entry in self.fs.read_dir(folder).await? {
-            if entry.is_symlink {
+            // What is only just being put here still has the dates it had in the library.
+            if entry.is_symlink || self.is_taken(&entry.path) {
                 continue;
             }
             if entry.is_dir {
