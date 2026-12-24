@@ -7,6 +7,7 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use mediarr_fs::Fs;
+use tokio::time::Instant;
 
 use crate::backups::Backups;
 use crate::commands::{CommandContext, CommandHandler, Exclusivity};
@@ -57,6 +58,16 @@ pub trait HealthCheck: Send + Sync + 'static {
 /// How long a check may take unless the service was built with another limit. A check that
 /// looks at a folder on a network share that has gone away can wait for it without end.
 pub const CHECK_TIME_LIMIT: Duration = Duration::from_secs(60);
+
+/// Checks run again once the changes they watch have stopped for this long. A refresh or an
+/// import changes titles for hours, and a check over them reads the whole library.
+const SETTLED: Duration = Duration::from_secs(5);
+
+/// Changes that never pause are looked into after this long all the same.
+const SETTLED_AT_MOST: Duration = Duration::from_secs(30);
+
+/// The least time between the end of one such run and the start of the next.
+const BETWEEN_ROUNDS: Duration = Duration::from_secs(10);
 
 struct Inner {
     events: EventBus,
@@ -197,26 +208,44 @@ impl Health {
         let health = self.clone();
         let mut events = self.inner.events.subscribe();
         tokio::spawn(async move {
+            let mut burst = Burst::default();
+            // When the first and the latest change that no check has seen yet came.
+            let mut unseen: Option<(Instant, Instant)> = None;
+            let mut round: Option<tokio::task::JoinHandle<()>> = None;
+            let mut not_before = Instant::now();
             loop {
-                let mut burst = Burst::default();
-                if !burst.take(events.recv().await) {
-                    return;
+                let due =
+                    unseen.map(|(first, last)| (last + SETTLED).min(first + SETTLED_AT_MOST).max(not_before));
+                // Events are taken while checks run, so that none is missed however long
+                // they take.
+                tokio::select! {
+                    received = events.recv() => {
+                        let Some(concerns) = burst.take(received, &health.checks()) else { return };
+                        if concerns {
+                            let now = Instant::now();
+                            unseen = Some((unseen.map_or(now, |(first, _)| first), now));
+                        }
+                    }
+                    () = tokio::time::sleep_until(due.unwrap_or(not_before)),
+                        if due.is_some() && round.is_none() =>
+                    {
+                        let changes = std::mem::take(&mut burst);
+                        unseen = None;
+                        let health = health.clone();
+                        round = Some(tokio::spawn(async move {
+                            health.run_where(|check| changes.triggers(check)).await;
+                        }));
+                    }
+                    () = async {
+                        if let Some(running) = round.as_mut() {
+                            let _ = running.await;
+                        }
+                    }, if round.is_some() => {
+                        round = None;
+                        not_before = Instant::now() + BETWEEN_ROUNDS;
+                    }
                 }
                 if health.inner.stopping.load(Ordering::SeqCst) {
-                    return;
-                }
-                if !burst.concerns(&health.checks()) {
-                    continue;
-                }
-                // Changes often come in bursts; let them settle and check once. Everything
-                // that changed in the burst counts, not only what changed first.
-                tokio::time::sleep(Duration::from_millis(100)).await;
-                let mut open = true;
-                while let Some(next) = events.try_recv() {
-                    open &= burst.take(next);
-                }
-                health.run_where(|check| burst.triggers(check)).await;
-                if !open {
                     return;
                 }
             }
@@ -237,28 +266,32 @@ struct Burst {
 }
 
 impl Burst {
-    /// Notes what was received; false once there will be no more events.
-    fn take(&mut self, received: Received) -> bool {
+    /// Notes what was received and says whether one of `checks` is concerned by it; `None`
+    /// once there will be no more events.
+    fn take(&mut self, received: Received, checks: &[Arc<dyn HealthCheck>]) -> Option<bool> {
         match received {
             // The health service's own announcements are not changes to check after.
-            Received::Event(event) if event.resource == "health" => {}
+            Received::Event(event) if event.resource == "health" => Some(false),
             Received::Event(event) => {
-                self.resources.insert(event.resource.clone());
+                let concerns =
+                    checks.iter().any(|check| check.triggers().iter().any(|w| covers(w, &event.resource)));
+                if concerns {
+                    self.resources.insert(event.resource.clone());
+                }
+                Some(concerns)
             }
-            Received::Skipped(_) => self.unknown = true,
-            Received::Closed => return false,
+            Received::Skipped(_) => {
+                self.unknown = true;
+                Some(true)
+            }
+            Received::Closed => None,
         }
-        true
     }
 
     fn triggers(&self, check: &Arc<dyn HealthCheck>) -> bool {
         let watched = check.triggers();
         !watched.is_empty()
             && (self.unknown || watched.iter().any(|w| self.resources.iter().any(|r| covers(w, r))))
-    }
-
-    fn concerns(&self, checks: &[Arc<dyn HealthCheck>]) -> bool {
-        checks.iter().any(|check| self.triggers(check))
     }
 }
 
