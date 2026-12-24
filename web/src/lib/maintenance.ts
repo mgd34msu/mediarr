@@ -147,7 +147,7 @@ export function newRule(kind: MaintenanceRuleKind): RuleDraft {
       tags: [],
     },
     filters: { mediaTypes: [], includeTags: [], excludeTags: [], rootFolders: [], profiles: [], monitored: null, downloadClients: [] },
-    exclusions: { titleIds: [], tagIds: [], activeRequests: true, requestedWithinDays: null },
+    exclusions: { titleIds: [], tagIds: [], activeRequests: kind === "cleanup", requestedWithinDays: null },
     actions: ["notify"],
     addImportExclusion: false,
   };
