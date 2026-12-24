@@ -1,7 +1,7 @@
 //! Importing by hand (upstream's `ManualImportService`) and importing what lies in a folder
 //! (upstream's `DownloadedMovieImportService`, behind `DownloadedMoviesScan`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use mediarr_core::files::MediaFile;
@@ -112,6 +112,33 @@ pub struct ManualImportItem {
     #[schema(required = true)]
     pub download_id: Option<String>,
     pub rejections: Vec<Rejection>,
+}
+
+/// Every file once. A video can be listed for films and for series; the reading that knows the
+/// most of it stays, and one that knows no title says no media type either.
+fn once_each(readings: Vec<ManualImportItem>) -> Vec<ManualImportItem> {
+    // A known title first, then what of it the file holds, then the least speaking against it.
+    let knows = |item: &ManualImportItem| {
+        let understood = !item.rejections.iter().any(|r| r.reason == "unknownItems");
+        let against = std::cmp::Reverse(item.rejections.len());
+        (item.title_id.is_some(), understood, !item.item_ids.is_empty(), against)
+    };
+    let mut places: HashMap<String, usize> = HashMap::new();
+    let mut out: Vec<ManualImportItem> = Vec::new();
+    for item in readings {
+        let Some(&place) = places.get(&item.path) else {
+            places.insert(item.path.clone(), out.len());
+            out.push(item);
+            continue;
+        };
+        if knows(&item) > knows(&out[place]) {
+            out[place] = item;
+        }
+        if out[place].title_id.is_none() {
+            out[place].media_type = None;
+        }
+    }
+    out
 }
 
 /// Where to look for files to import by hand.
@@ -290,7 +317,7 @@ impl Pipeline {
                 self.identify_candidates(group.as_ref(), pending, grab.as_ref(), &mut out).await?;
             }
         }
-        Ok(out)
+        Ok(once_each(out))
     }
 
     /// The items and decisions of candidates of a media type told apart in groups: the files
@@ -364,7 +391,9 @@ impl Pipeline {
         // Files of one download share its grab, and are imported together: the files of an
         // album are matched to its release as a whole.
         let mut batches: Vec<(Option<String>, Vec<ImportItem>)> = Vec::new();
-        for file in request.files {
+        // A file is imported once: a second time it would be gone, or replace itself.
+        let mut seen = HashSet::new();
+        for file in request.files.into_iter().filter(|file| seen.insert(file.path.clone())) {
             match batches.iter_mut().find(|(id, _)| *id == file.download_id) {
                 Some((_, files)) => files.push(file),
                 None => batches.push((file.download_id.clone(), vec![file])),
