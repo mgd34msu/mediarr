@@ -292,8 +292,19 @@ function Prepare({
   );
 }
 
-/** What the preparation prints, as it prints it. */
-function BuildLog({ preparing }: { preparing: boolean }) {
+/**
+ * What the preparation prints, as it prints it. It is read again and again while `following`,
+ * and once more for every new `run`.
+ */
+function BuildLog({
+  preparing,
+  following,
+  run,
+}: {
+  preparing: boolean;
+  following: boolean;
+  run: string;
+}) {
   const [lines, setLines] = useState<string[]>([]);
   const state = useRef({ run: -1, next: 0 });
   const end = useRef<HTMLPreElement>(null);
@@ -324,14 +335,14 @@ function BuildLog({ preparing }: { preparing: boolean }) {
       } catch {
         // The next poll tries again.
       }
-      if (!stopped && preparing) timer = setTimeout(poll, 1500);
+      if (!stopped && following) timer = setTimeout(poll, 1500);
     };
     void poll();
     return () => {
       stopped = true;
       if (timer) clearTimeout(timer);
     };
-  }, [preparing, queryClient]);
+  }, [preparing, following, run, queryClient]);
   useEffect(() => {
     if (preparing) end.current?.scrollTo({ top: end.current.scrollHeight });
   }, [lines, preparing]);
@@ -533,12 +544,13 @@ function LastOutcome({ status }: { status: UpdateStatus }) {
 function Updater() {
   const queryClient = useQueryClient();
   // Nothing announces that a preparation starts, and one can wait for other tasks: the state is
-  // read for as long as its command waits or runs, and once more when that ends.
+  // read for as long as its command waits or runs. A short one is over before it is ever seen
+  // running, so state and log are read once more whenever its command has changed.
   const commands = useQuery(commandsQuery());
-  const command = commands.data?.find(
-    (one) => one.name === "PrepareUpdate" && (one.status === "queued" || one.status === "started"),
-  );
-  const pending = command !== undefined;
+  // The one that waits or runs, else the last that ended: the list comes in that order.
+  const command = commands.data?.find((one) => one.name === "PrepareUpdate");
+  const pending = command?.status === "queued" || command?.status === "started";
+  const run = command ? `${command.id} ${command.status}` : "";
   const status = useQuery({
     queryKey: STATUS,
     queryFn: ({ signal }) => apiGet<UpdateStatus>("/system/update", signal),
@@ -546,7 +558,7 @@ function Updater() {
   });
   useEffect(() => {
     void queryClient.invalidateQueries({ queryKey: STATUS });
-  }, [pending, queryClient]);
+  }, [run, queryClient]);
   const settings = useQuery(settingsQuery<UpdateSettings>("updates"));
   return (
     <QueryView
@@ -600,7 +612,11 @@ function Updater() {
                     preparing={data.preparing}
                     queued={command?.status === "queued"}
                   />
-                  <BuildLog preparing={data.preparing} />
+                  <BuildLog
+                    preparing={data.preparing}
+                    following={data.preparing || pending}
+                    run={run}
+                  />
                   <SourceForm saved={saved} />
                 </>
               )}
