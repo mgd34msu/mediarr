@@ -253,9 +253,18 @@ impl Downloads {
                     .or_else(|| is_magnet(&release.download_url).then(|| release.download_url.clone()));
                 let file_url =
                     Some(release.download_url.clone()).filter(|u| !u.trim().is_empty() && !is_magnet(u));
-                // A magnet link first, unless the client wants the file and there is one.
+                // A magnet link first, unless the client wants the file and there is one. The
+                // indexer can be set to have its magnet links taken even then.
+                let prefer_magnet = match (release.indexer_id, self.indexer_fetch()) {
+                    (Some(indexer_id), Some(through)) => through
+                        .setting(indexer_id, "preferMagnetUrl")
+                        .await
+                        .and_then(|value| value.as_bool())
+                        .unwrap_or(false),
+                    _ => false,
+                };
                 if let Some(magnet) = &magnet_url
-                    && (!client.prefers_torrent_file() || file_url.is_none())
+                    && (prefer_magnet || !client.prefers_torrent_file() || file_url.is_none())
                 {
                     match self.add_magnet(client, &mut request, magnet, title_id).await {
                         Err(Error::Unsupported(why)) if file_url.is_some() => {
