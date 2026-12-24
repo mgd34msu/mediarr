@@ -2,7 +2,7 @@
 
 use std::sync::LazyLock;
 
-use chrono::{Datelike, NaiveDate, Utc};
+use chrono::{Datelike, Days, NaiveDate, Utc};
 use unicode_normalization::UnicodeNormalization;
 
 use super::common::{
@@ -662,6 +662,9 @@ re!(ARTICLE_WORD, I, r"^(a|an|the)\s");
 re!(DUPLICATE_SPACES, CS, r"\s{2,}");
 re!(REQUEST_INFO, CS, r"^(?:\[.+?\])+");
 
+/// How far ahead of today the air date in a release name may be.
+const EARLY_RELEASE_DAYS: u64 = 14;
+
 const SHORT_MONTHS: [&str; 12] =
     ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 
@@ -927,18 +930,20 @@ fn parse_matches(matches: &[Caps<'_, '_>], release_title: &str) -> Outcome {
             else {
                 return Outcome::Stop;
             };
-            // Month above 12: the scene swapped day and month.
-            if month > 12 { (day, month) } else { (month, day) }
+            (month, day)
         };
+        // Month above 12: day and month are swapped.
+        let (month, day) = if month > 12 { (day, month) } else { (month, day) };
         let (Ok(month), Ok(day)) = (u32::try_from(month), u32::try_from(day)) else {
             return Outcome::Stop;
         };
         let Some(air_date) = NaiveDate::from_ymd_opt(air_year, month, day) else {
             return Outcome::Stop;
         };
-        // A date in the future is most likely a parse error.
-        let tomorrow = Utc::now().date_naive().succ_opt().unwrap_or(NaiveDate::MAX);
-        if air_date > tomorrow {
+        // Early releases are taken; a date further ahead is most likely a parse error.
+        let latest =
+            Utc::now().date_naive().checked_add_days(Days::new(EARLY_RELEASE_DAYS)).unwrap_or(NaiveDate::MAX);
+        if air_date > latest {
             return Outcome::Stop;
         }
         let before_1970 = air_date.year() < 1970;
