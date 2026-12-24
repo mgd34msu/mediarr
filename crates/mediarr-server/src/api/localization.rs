@@ -94,17 +94,24 @@ fn catalogue(tag: &str) -> Option<BTreeMap<String, String>> {
 }
 
 /// The tag of the catalogue for a language tag: itself, else its language alone, else English.
+/// The same choice as the web interface makes (`catalogueFor` in `web/src/lib/locales.ts`), so
+/// that a tag gives the same language in both.
 fn resolve(tag: &str) -> &'static str {
-    let tag = tag.trim();
-    if let Some((known, _)) = LANGUAGES.iter().find(|(known, _)| known.eq_ignore_ascii_case(tag)) {
-        return known;
+    let tag = tag.trim().replace('_', "-").to_ascii_lowercase();
+    let known = |wanted: &str| {
+        LANGUAGES.iter().find(|(known, _)| known.eq_ignore_ascii_case(wanted)).map(|(known, _)| *known)
+    };
+    if let Some(exact) = known(&tag) {
+        return exact;
     }
-    let base = tag.split(['-', '_']).next().unwrap_or_default();
-    LANGUAGES
-        .iter()
-        .find(|(known, _)| known.eq_ignore_ascii_case(base))
-        .map(|(known, _)| *known)
-        .unwrap_or("en")
+    let mut parts = tag.split('-');
+    match parts.next().unwrap_or_default() {
+        // Chinese is told apart by the script, which a region stands for when none is named.
+        "zh" if parts.any(|part| matches!(part, "hant" | "tw" | "hk" | "mo")) => "zh-Hant",
+        "zh" => "zh-Hans",
+        "no" | "nb" | "nn" => "nb-NO",
+        language => known(language).unwrap_or("en"),
+    }
 }
 
 fn strings_for(tag: &'static str) -> Result<LocalizationStrings, ApiError> {
