@@ -8,7 +8,6 @@ import { useAction } from "@/lib/useAction";
 import { Button } from "@/ui/Button";
 import { Dialog } from "@/ui/Dialog";
 import { SelectField, Switch } from "@/ui/form";
-import { useToast } from "@/ui/toast";
 import { qualityProfilesQuery } from "../settings/profiles/common";
 import { metadataProfilesQuery } from "../settings/profiles/MetadataProfiles";
 import { t, tn } from "@/lib/i18n";
@@ -120,7 +119,6 @@ export function TitleEditor({ type, ids, onClose, onDone }: { type: MediaTypeDes
     // One of the titles is gone, and as long as it is chosen none of them can be changed.
     if (error instanceof ApiError && error.status === 404) finish();
   };
-  const toast = useToast();
   const save = useAction(
     async () => {
       // Files may take hours to move, so the server may do that after its answer, in a command.
@@ -154,7 +152,7 @@ export function TitleEditor({ type, ids, onClose, onDone }: { type: MediaTypeDes
     {
       refresh: ["title", "mediaFile", "command"],
       done: ({ count, move }) => {
-        if (move?.status === "failed") return undefined;
+        if (move?.status === "failed") return { failure: [t("Not all files were moved to the new root folder; any other change was saved."), move.message].filter(Boolean).join(" ") };
         return move && isUnderWay(move)
           ? tn("{count} {titleLabel} was changed. Its files are being moved; System, Queue shows how far that is.", "{length} {plural} were changed. Their files are being moved; System, Queue shows how far that is.", count, {
               length: count,
@@ -166,7 +164,6 @@ export function TitleEditor({ type, ids, onClose, onDone }: { type: MediaTypeDes
       failed: one ? t("The {titleLabel} was not changed.", { titleLabel: singular }) : t("Not all of the {plural} were changed.", { plural }),
       onDone: ({ move }) => {
         if (move?.status !== "failed") finish();
-        else toast.show("danger", [t("Not all files were moved to the new root folder; any other change was saved."), move.message].filter(Boolean).join(" "));
       },
     },
   );

@@ -195,6 +195,12 @@ function Candidates({ type, rootFolderId }: { type: MediaTypeDescriptor; rootFol
       done: ({ added }) =>
         added.length === 0 ? undefined : tn("One {kind} was added", "{count} {kinds} were added", added.length, { kind: type.titleLabel.toLowerCase(), kinds: type.titlePlural.toLowerCase() }),
       failed: t("Not all of the folders were imported."),
+      // The page lists every one with its reason. Those of an import left alone are named here.
+      away: ({ reasons, left }) => {
+        const [first] = reasons;
+        if (!first) return undefined;
+        return `${tn("One folder was not imported.", "{count} folders were not imported.", reasons.length + left)} ${first.folder}: ${first.reason}`;
+      },
       onDone: ({ added, reasons, left }) => {
         const gone = new Set(added.map((candidate) => candidate.name));
         setSelected((current) => new Set([...current].filter((name) => !gone.has(String(name)))));
