@@ -19,7 +19,7 @@ use mediarr_db::sea_orm::{
     ActiveModelTrait, ColumnTrait, EntityTrait, ModelTrait, PaginatorTrait, QueryFilter,
 };
 use mediarr_db::sea_orm::{QuerySelect, sea_query::Query};
-use mediarr_fs::{FolderState, Fs};
+use mediarr_fs::{FolderState, Fs, Identity};
 
 use crate::entity::{media_file, root_folder, title, title_version};
 use crate::error::{Error, Result, unique_as_conflict};
@@ -420,8 +420,8 @@ impl RootFolders {
         if let Some(refusal) = system_refusal(path, &system, &mounts) {
             return Err(Error::invalid(refusal));
         }
-        let app_data = self.resolve_or_keep(self.fs.app_data()).await;
-        if relation(path, &app_data).is_some() {
+        let app_data = self.fs.app_data();
+        if self.folders.relation(path, app_data).await.is_some() {
             return Err(Error::invalid(format!(
                 "{shown} overlaps the application data directory {}; {rule}",
                 app_data.display()
@@ -447,11 +447,16 @@ impl RootFolders {
         let shown = path.display();
         self.check_apart_from_system(path, "a root folder", "a library must live elsewhere").await?;
         for other in root_folder::Entity::find().all(self.db.conn()).await? {
-            let there = self.resolve_or_keep(Path::new(&other.path)).await;
-            match relation(path, &there) {
+            match self.folders.relation(path, Path::new(&other.path)).await {
                 None => {}
-                Some(Relation::Is) => {
+                Some(Relation::Is) if path == Path::new(&other.path) => {
                     return Err(Error::conflict(format!("{shown} is already a root folder")));
+                }
+                Some(Relation::Is) => {
+                    return Err(Error::conflict(format!(
+                        "{shown} is the same folder as {}, which is already a root folder",
+                        other.path
+                    )));
                 }
                 Some(how) => {
                     return Err(Error::conflict(format!(
@@ -506,6 +511,37 @@ impl RootFolders {
             )));
         }
         Ok(None)
+    }
+
+    /// Why nothing can be put into the recycle bin `bin` at the moment, if so: it lies in a root
+    /// folder whose disk seems to be away. Making the bin there would put what is deleted on
+    /// the disk below, out of sight once the other is back, and the root folder would no longer
+    /// look empty.
+    pub(crate) async fn recycle_bin_away(&self, bin: &Path) -> Result<Option<String>> {
+        for root in root_folder::Entity::find().all(self.db.conn()).await? {
+            if self.folders.relation(bin, Path::new(&root.path)).await == Some(Relation::IsInside)
+                && let Some(why) = self.refusal(Some(root.id), &root.path).await?
+            {
+                return Ok(Some(why));
+            }
+        }
+        Ok(None)
+    }
+
+    /// What a folder that is about to be cleared must not contain, by any path: the root folders
+    /// and the data directory, each with what tells it from other folders on disk. One that is
+    /// not there or does not answer is left out.
+    pub(crate) async fn kept_places(&self) -> Result<Vec<(Identity, String)>> {
+        let mut kept = Vec::new();
+        if let Some(own) = self.folders.identity(self.fs.app_data()).await {
+            kept.push((own, format!("the application data directory {}", self.fs.app_data().display())));
+        }
+        for root in root_folder::Entity::find().all(self.db.conn()).await? {
+            if let Some(own) = self.folders.identity(Path::new(&root.path)).await {
+                kept.push((own, format!("the root folder {}", root.path)));
+            }
+        }
+        Ok(kept)
     }
 
     /// Checks a folder that is to become the recycle bin; ask this before the setting is
