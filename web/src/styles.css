@@ -154,6 +154,22 @@ body {
 }
 
 /*
+ * "Start" and "end" follow the words there as well: an English name would stand at one side
+ * of its column and the translated heading at the other. These classes mean the page's sides.
+ */
+@utility text-start {
+  :root[dir="rtl"] & {
+    text-align: right;
+  }
+}
+
+@utility text-end {
+  :root[dir="rtl"] & {
+    text-align: left;
+  }
+}
+
+/*
  * A column's heading stands where its cells stand. The browser centres headings of its own
  * accord; a class that says otherwise still has the last word.
  */
