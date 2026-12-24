@@ -758,9 +758,7 @@ function Exclusions({ schema }: { schema: ImportListSchema }) {
   // A later page whose last entry was removed leads back to the last page there is.
   const found = exclusions.data;
   const lastPage = found && found.records.length === 0 ? Math.max(1, Math.ceil(found.total / found.pageSize)) : null;
-  useEffect(() => {
-    if (lastPage !== null && lastPage < page) setPage(lastPage);
-  }, [lastPage, page]);
+  if (lastPage !== null && lastPage < page) setPage(lastPage);
   const remove = useAction((ids: number[]) => (ids.length === 1 ? apiDelete(`/exclusions/${ids[0]}`) : apiDelete("/exclusions/bulk", { ids })), {
     refresh: ["importListExclusion"],
     done: (_, ids) => (ids.length === 1 ? t("The exclusion was removed") : t("{length} exclusions were removed", { length: ids.length })),
