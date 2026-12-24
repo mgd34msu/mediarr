@@ -31,10 +31,15 @@ The usual path is: [prepare](#before-you-start), [dry run](#the-dry-run),
 2. Start Mediarr once and create the owner account. When its SQLite database is kept outside the
    data directory (`--sqlite-path`), move it in first: an import needs it there
    ([safe mode](configuration.md#safe-mode)).
-3. Note each install's address (with its URL base, like `192.168.1.10:8989/sonarr`) and API key
+3. Enter your [metadata provider keys](configuration.md#metadata-provider-keys) in Settings ›
+   Metadata, before the import. When a Sonarr is among the installs, **TheTVDB** needs one: Sonarr
+   numbers seasons and episodes as TheTVDB does, and other sources number many series
+   differently. Without a key that works, these series stay as they were imported, with no new
+   episodes or dates, and System › Health says that a key is needed.
+4. Note each install's address (with its URL base, like `192.168.1.10:8989/sonarr`) and API key
    (Settings › General in each install). The address needs no `http://` or `https://`: Mediarr
    tries https first, then http, and keeps the one the install answers on.
-4. Optional: list the installs and their download clients in a read-only services file
+5. Optional: list the installs and their download clients in a read-only services file
    (`.env.live`, see [configuration.md](configuration.md#read-only-services)). Mediarr then
    refuses, for the whole process, anything but reading from those hosts, and the wizard and
    the command line can name an install by its entry (`RADARR`, `RADARR_2`) instead of
@@ -224,7 +229,8 @@ work. This is the time to:
 
 - compare the library, wanted lists and calendars with the old installs;
 - fill in the credentials listed in the report (download client passwords, indexer keys,
-  notification tokens), and the metadata provider keys (Settings › Metadata);
+  notification tokens), and any metadata provider key that is still missing (Settings ›
+  Metadata), TheTVDB's above all: series from Sonarr are not brought up to date without it;
 - check the root folders, profiles and versions of a few titles of each install;
 - add users who did not come from Jellyseerr or Overseerr, and set up sign-in.
 

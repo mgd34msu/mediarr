@@ -410,7 +410,7 @@ again. A backup holds the database, keys included, so keep backups private.
 | Provider | Key | Used for |
 |---|---|---|
 | TMDB | API key or API read access token (free account at themoviedb.org) | Movies, series details and artwork, Discover, people, collections |
-| TheTVDB | API key, and a subscriber PIN for keys that need one | Series and episodes |
+| TheTVDB | API key, and a subscriber PIN for keys that need one | Series and episodes. A series numbered by TheTVDB, as every series imported from Sonarr is, is only brought up to date with this key. |
 | fanart.tv | API key; optionally a personal client key | Artwork |
 | AcoustID | Application API key | Identifying music files by their audio fingerprint |
 | MusicBrainz, Cover Art Archive, TVmaze, TheXEM, anime-lists | none | Music, album art, series, scene and anime numbering |
