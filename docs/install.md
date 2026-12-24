@@ -43,8 +43,9 @@ Settings › Metadata.
 ## Docker
 
 The image is published as `ghcr.io/mgd34msu/mediarr` for linux/amd64 and linux/arm64, tagged
-with each version (`0.1.0`, `0.1`) and `latest`. To build it yourself from a checkout of the
-source, see [Building the image](#building-the-image).
+with each version (`0.1.0`). `latest` names the newest published release, and `0.1` the newest
+of the `0.1` releases. To build it yourself from a checkout of the source, see
+[Building the image](#building-the-image).
 
 ```sh
 docker run -d --name mediarr \
