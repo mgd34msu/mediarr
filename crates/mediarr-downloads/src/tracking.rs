@@ -718,33 +718,13 @@ impl Downloads {
             );
             return;
         };
-        if let Some((class, file)) = self.unsafe_file(std::path::Path::new(&output_path)).await {
-            let message = match class {
-                UnsafeFile::Executable => format!("Caution: found the executable file {file}"),
-                UnsafeFile::Dangerous => format!("Caution: found the potentially dangerous file {file}"),
-            };
-            // The indexer decides whether such a download fails (and is blocklisted and searched
-            // for again) or waits for a person.
-            let fails = match (grab.release.as_ref().and_then(|r| r.indexer_id), self.indexer_fetch()) {
-                (Some(indexer_id), Some(through)) => through
-                    .setting(indexer_id, "failDownloads")
-                    .await
-                    .and_then(|value| value.as_array().cloned())
-                    .is_some_and(|chosen| {
-                        chosen.iter().any(|c| {
-                            c.as_i64().or_else(|| c.as_str().and_then(|t| t.trim().parse().ok()))
-                                == Some(class as i64)
-                        })
-                    }),
-                _ => false,
-            };
-            if fails {
-                tracked.state = TrackedState::FailedPending;
-                self.process_failed(stored, client, tracked, grab, &message, false, true).await;
-            } else {
-                tracked.state = TrackedState::ImportBlocked;
-                tracked.warn("Unsafe file", vec![message]);
-            }
+        let downloaded = std::path::PathBuf::from(&output_path);
+        // A download that is itself such a file is not handed to the importer.
+        if let Some(class) = unsafe_class(&downloaded)
+            && self.inner.fs.metadata(&downloaded).await.is_ok_and(|meta| meta.is_file())
+        {
+            let file = paths::file_name(&output_path).to_string();
+            self.refuse_unsafe(stored, client, tracked, grab, (class, file)).await;
             return;
         }
         let Some(release) = grab.release.clone() else {
@@ -770,6 +750,15 @@ impl Downloads {
             download_id: tracked.item.download_id.clone(),
         };
         let outcome = self.importer(grab.media_type.as_deref()).import(&job).await;
+        // What else lies beside the media does no harm, as it is not taken into the library.
+        // Only a download without any media is looked through.
+        if outcome.files.is_empty()
+            && !outcome.already_imported
+            && let Some(found) = self.unsafe_file(&downloaded).await
+        {
+            self.refuse_unsafe(stored, client, tracked, grab, found).await;
+            return;
+        }
         if outcome.complete() {
             tracked.state = TrackedState::Imported;
             tracked.reset();
@@ -821,6 +810,43 @@ impl Downloads {
             }
         } else {
             tracked.warn("The download could not be imported", failures);
+        }
+    }
+
+    /// A download with a file no release of media should hold and nothing to import. The
+    /// indexer decides whether it fails (and is blocklisted and searched for again) or waits
+    /// for a person.
+    async fn refuse_unsafe(
+        &self,
+        stored: &Stored,
+        client: &dyn DownloadClient,
+        tracked: &mut Tracked,
+        grab: &GrabInfo,
+        (class, file): (UnsafeFile, String),
+    ) {
+        let message = match class {
+            UnsafeFile::Executable => format!("Caution: found the executable file {file}"),
+            UnsafeFile::Dangerous => format!("Caution: found the potentially dangerous file {file}"),
+        };
+        let fails = match (grab.release.as_ref().and_then(|r| r.indexer_id), self.indexer_fetch()) {
+            (Some(indexer_id), Some(through)) => through
+                .setting(indexer_id, "failDownloads")
+                .await
+                .and_then(|value| value.as_array().cloned())
+                .is_some_and(|chosen| {
+                    chosen.iter().any(|c| {
+                        c.as_i64().or_else(|| c.as_str().and_then(|t| t.trim().parse().ok()))
+                            == Some(class as i64)
+                    })
+                }),
+            _ => false,
+        };
+        if fails {
+            tracked.state = TrackedState::FailedPending;
+            self.process_failed(stored, client, tracked, grab, &message, false, true).await;
+        } else {
+            tracked.state = TrackedState::ImportBlocked;
+            tracked.warn("Unsafe file", vec![message]);
         }
     }
 
