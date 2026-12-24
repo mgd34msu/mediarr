@@ -7,17 +7,22 @@ use mediarr_core::events::Action;
 use mediarr_core::{Error, Result};
 use mediarr_importlists::ImportLists;
 use mediarr_importlists::exclusions::ExclusionInput;
-use mediarr_importlists::store::{Checked as CheckedList, ListInput, ListView, Store as ListStore};
+use mediarr_importlists::kinds;
+use mediarr_importlists::store::{
+    Checked as CheckedList, ListInput, ListView, Store as ListStore, check_settings,
+};
 use mediarr_music::profiles::MetadataProfiles;
 use mediarr_notifications::Notifications;
+use mediarr_notifications::fields::complete;
 use mediarr_notifications::store::{Checked, Stored};
+use mediarr_notifications::targets;
 use mediarr_notifications::types::{Input, Triggers, View};
 use serde_json::{Map, Value, json};
 
 use super::basics::{root_at, root_folders_here, tags_of};
 use super::fields::{Filled, described, fill};
 use super::library::int_choice;
-use super::{counterpart, free_name, name_for};
+use super::{counterpart, free_name, name_for, refusal};
 use crate::ctx::Ctx;
 use crate::model::SourceApp;
 use crate::source::SourceData;
@@ -378,7 +383,25 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             },
         };
         let target = current.as_ref().map(|n| n.id);
+        let missing = match input.settings.as_object() {
+            Some(settings) => {
+                v::unfilled(kind.fields.iter().map(|f| f.key.as_str()), &filled.masked, settings)
+            }
+            None => Vec::new(),
+        };
         if ctx.dry_run {
+            let stored = current.as_ref().map(|n| &n.settings);
+            let check = |settings: &Value| {
+                let settings = complete(&kind.fields, settings, stored).map_err(|p| p.to_string())?;
+                let rules = targets::find(&kind.id).map(|k| (k.validate)(&settings)).unwrap_or_default();
+                let broken: Vec<String> = rules.iter().map(|(key, why)| format!("{key} {why}")).collect();
+                if broken.is_empty() { Ok(()) } else { Err(broken.join("; ")) }
+            };
+            if let Some(why) = refusal(&input.settings, &missing, check) {
+                ctx.tally.take_back(mark);
+                ctx.tally.failed(&src.key, "notification", &name, why);
+                continue;
+            }
             let stand_in = match target {
                 Some(t) => {
                     ctx.tally.merged(&src.key, "notification");
@@ -402,12 +425,6 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             });
             continue;
         }
-        let missing = match input.settings.as_object() {
-            Some(settings) => {
-                v::unfilled(kind.fields.iter().map(|f| f.key.as_str()), &filled.masked, settings)
-            }
-            None => Vec::new(),
-        };
         let mut unfinished = false;
         let mut outcome = match target {
             Some(t) => service.update(t, input.clone()).await,
@@ -817,7 +834,25 @@ pub async fn import_lists(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 );
             }
         }
+        // What the list has already counts: a change keeps the settings it is not sent.
+        let mut settings = current.and_then(|l| l.settings.as_object().cloned()).unwrap_or_default();
+        if let Value::Object(given) = &input.settings {
+            settings.extend(given.clone());
+        }
+        let missing = v::unfilled(kind.fields.iter().map(|f| f.key.as_str()), &filled.masked, &settings);
         if ctx.dry_run {
+            let stored = current.map(|l| &l.settings);
+            let check = |settings: &Value| match kinds::find(&kind.id) {
+                Some(rules) => check_settings(&rules, &kind.fields, settings, stored)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string()),
+                None => Ok(()),
+            };
+            if let Some(why) = refusal(&input.settings, &missing, check) {
+                ctx.tally.take_back(mark);
+                ctx.tally.failed(&src.key, "importList", &name, why);
+                continue;
+            }
             let stand_in = match target {
                 Some(t) => {
                     ctx.tally.merged(&src.key, "importList");
@@ -848,12 +883,6 @@ pub async fn import_lists(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             continue;
         }
         let current = current.and_then(|l| l.stored.clone());
-        // What the list has already counts: a change keeps the settings it is not sent.
-        let mut settings = current.as_ref().and_then(|l| l.settings.as_object().cloned()).unwrap_or_default();
-        if let Value::Object(given) = &input.settings {
-            settings.extend(given.clone());
-        }
-        let missing = v::unfilled(kind.fields.iter().map(|f| f.key.as_str()), &filled.masked, &settings);
         let mut unfinished = false;
         let mut outcome = match target {
             Some(t) => service.update(t, input.clone()).await,

@@ -15,8 +15,9 @@ use std::sync::Arc;
 use mediarr_core::{Error, Result};
 use mediarr_indexers::model::Protocol;
 use mediarr_releases::ReleaseKind;
-use mediarr_releases::custom_formats::CustomFormat;
 use mediarr_releases::custom_formats::import::import_json;
+use mediarr_releases::custom_formats::{CustomFormat, validate};
+use mediarr_releases::decision::terms::check_term;
 use mediarr_releases::language::Language;
 use mediarr_releases::profiles::{
     DelayProfile, FormatScore, PreferredTerm, ProfileItem, QualityProfile, ReleaseProfile,
@@ -142,6 +143,7 @@ pub async fn custom_formats(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         return Ok(());
     }
     let releases = releases(ctx)?;
+    let kind = releases.kind_of(media_type)?;
     let sort = format!("customFormat:{media_type}");
     let mut existing = match ctx.planned(&sort) {
         Some(formats) => formats,
@@ -183,7 +185,18 @@ pub async fn custom_formats(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 },
             };
         if ctx.dry_run {
-            let stand_in = match target {
+            let mut planned = CustomFormat {
+                id: 0,
+                media_type: media_type.to_string(),
+                name: input.name,
+                include_custom_format_when_renaming: input.include_custom_format_when_renaming,
+                specifications: input.specifications,
+            };
+            if let Err(why) = validate(&planned, kind) {
+                ctx.tally.failed(&src.key, "customFormat", &name, why);
+                continue;
+            }
+            planned.id = match target {
                 Some(t) => {
                     ctx.tally.merged(&src.key, "customFormat");
                     t
@@ -193,15 +206,9 @@ pub async fn custom_formats(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     ctx.placeholder()
                 }
             };
-            ctx.remember(src, "customFormat", &id, stand_in).await?;
-            existing.retain(|f| f.id != stand_in);
-            existing.push(CustomFormat {
-                id: stand_in,
-                media_type: media_type.to_string(),
-                name: input.name,
-                include_custom_format_when_renaming: input.include_custom_format_when_renaming,
-                specifications: input.specifications,
-            });
+            ctx.remember(src, "customFormat", &id, planned.id).await?;
+            existing.retain(|f| f.id != planned.id);
+            existing.push(planned);
             continue;
         }
         let outcome = match target {
@@ -589,6 +596,10 @@ pub async fn delay_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             }
         }
         if ctx.dry_run {
+            if let Err(why) = planned.validate() {
+                ctx.tally.failed(&src.key, "delayProfile", &name, why);
+                continue;
+            }
             let stand_in = match target {
                 Some(t) => {
                     ctx.tally.merged(&src.key, "delayProfile");
@@ -793,6 +804,13 @@ pub async fn release_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             tags: input.tags.clone(),
         };
         if ctx.dry_run {
+            let preferred = planned.preferred.iter().map(|p| &p.term);
+            let mut terms = planned.required.iter().chain(&planned.ignored).chain(preferred);
+            if let Some(why) = terms.find_map(|term| check_term(term).err()) {
+                ctx.tally.take_back(mark);
+                ctx.tally.failed(&src.key, "releaseProfile", &name, why);
+                continue;
+            }
             let stand_in = match target {
                 Some(t) => {
                     ctx.tally.merged(&src.key, "releaseProfile");

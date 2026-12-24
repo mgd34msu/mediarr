@@ -14,7 +14,7 @@ use std::sync::Arc;
 use mediarr_core::events::Action;
 use mediarr_core::{Error, Result};
 use mediarr_downloads::Downloads;
-use mediarr_downloads::fields::{Field, FieldKind};
+use mediarr_downloads::fields::{Field, FieldKind, complete};
 use mediarr_downloads::mappings::RemotePathMappingInput;
 use mediarr_downloads::paths::{self, RemotePathMapping};
 use mediarr_downloads::store::{
@@ -24,7 +24,7 @@ use serde_json::{Map, Value, json};
 
 use super::basics::tags_of;
 use super::fields::{Numbered, numbered};
-use super::{free_name, rank};
+use super::{free_name, rank, refusal};
 use crate::ctx::Ctx;
 use crate::model::SourceApp;
 use crate::source::SourceData;
@@ -664,7 +664,21 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData, all: &[&SourceData]) -> Re
                 }
             }
         };
+        let missing = match input.settings.as_object() {
+            Some(settings) => v::unfilled(kind.fields.iter().map(|f| f.key.as_str()), &hidden, settings),
+            None => Vec::new(),
+        };
         if ctx.dry_run {
+            let stored = current.map(|c| &c.settings);
+            let check = |settings: &Value| match complete(&kind.fields, settings, stored) {
+                Ok(_) => Ok(()),
+                Err(problems) => Err(format!("the settings were not accepted: {problems}")),
+            };
+            if let Some(why) = refusal(&input.settings, &missing, check) {
+                ctx.tally.take_back(mark);
+                ctx.tally.failed(&src.key, "downloadClient", &name, why);
+                continue;
+            }
             let stand_in = match target {
                 Some(t) => {
                     ctx.tally.merged(&src.key, "downloadClient");
@@ -684,10 +698,6 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData, all: &[&SourceData]) -> Re
             existing.push(would_be(kind, stand_in, input));
             continue;
         }
-        let missing = match input.settings.as_object() {
-            Some(settings) => v::unfilled(kind.fields.iter().map(|f| f.key.as_str()), &hidden, settings),
-            None => Vec::new(),
-        };
         let mut unfinished = false;
         let mut outcome = match target {
             Some(t) => service.update_client(t, input.clone()).await,

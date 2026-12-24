@@ -123,6 +123,23 @@ fn name_for(current: Option<&str>, name: &str, key: &str, taken: impl Fn(&str) -
     }
 }
 
+/// Why the settings of a record would not be stored, for a dry run. `check` holds them against
+/// the rules of their kind; those that need one of the secrets in `missing`, which the source
+/// kept back, are stored without it, so they are tried with something in its place.
+fn refusal(
+    settings: &Value,
+    missing: &[String],
+    check: impl Fn(&Value) -> Result<(), String>,
+) -> Option<String> {
+    let why = check(settings).err()?;
+    if missing.is_empty() {
+        return Some(why);
+    }
+    let mut filled = settings.clone();
+    v::put(&mut filled, missing, v::STAND_IN);
+    check(&filled).err()
+}
+
 fn is(src: &SourceData, apps: &[SourceApp]) -> bool {
     src.app.is_some_and(|a| apps.contains(&a))
 }
