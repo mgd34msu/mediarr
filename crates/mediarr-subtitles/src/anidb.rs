@@ -284,7 +284,7 @@ async fn refine_anilist(
 
 /// Fills in the AniDB series, episode id and season offset of an episode the library knows
 /// by its TVDB id, and the AniList id of an episode or a film. Nothing changes when the lists
-/// do not have it.
+/// do not have it. AniDB itself is asked only when the user turned it on.
 pub async fn refine(
     http: &HttpClient,
     cache: &tokio::sync::Mutex<Cache>,
@@ -307,6 +307,7 @@ pub async fn refine(
     let anilist = refine_anilist(http, cache, video).await;
     if let Some((series, number)) = episode_of_series
         && video.anidb_episode_id.is_none()
+        && settings.enabled
         && !settings.client.trim().is_empty()
     {
         video.anidb_episode_id = episode_id(http, cache, settings, series, number).await?;
