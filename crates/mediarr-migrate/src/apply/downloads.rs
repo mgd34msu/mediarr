@@ -226,6 +226,7 @@ struct Sharer {
     app: SourceApp,
     instance: String,
     tags: Vec<i64>,
+    enable: bool,
 }
 
 impl Sharer {
@@ -242,7 +243,7 @@ fn sharers(ctx: &Ctx, src: &SourceData, all: &[&SourceData], target: i64) -> Vec
             let of = all.iter().find(|s| s.app == Some(app) && s.instance == instance)?;
             let mut records = of.list("downloadClient").iter();
             let record = records.find(|r| v::source_id(r).as_deref() == Some(id.as_str()))?;
-            Some(Sharer { app, instance, tags: tags_of(ctx, of, record) })
+            Some(Sharer { app, instance, tags: tags_of(ctx, of, record), enable: enabled_at(record) })
         })
         .collect()
 }
@@ -268,6 +269,10 @@ fn as_usual(kind: &DownloadClientKind, settings: &mut Value, scopes: &[&str]) {
 /// Tags as the report shows them.
 fn shown_tags(labels: &str) -> &str {
     if labels.is_empty() { "no tags" } else { labels }
+}
+
+fn enabled_at(record: &Value) -> bool {
+    v::b(record, "enable").unwrap_or(true)
 }
 
 fn priority_of(record: &Value) -> i32 {
@@ -691,6 +696,7 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData, all: &[&SourceData]) -> Re
         let mark = ctx.tally.mark();
         let area = format!("download client: {name}");
         let current = target.and_then(|t| existing.iter().find(|c| c.id == t));
+        let mut switched_off = false;
         let input = match current {
             Some(current) => {
                 let mut owners = ctx.other_owners(src, "downloadClient", current.id);
@@ -745,8 +751,20 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData, all: &[&SourceData]) -> Re
                 let remove_completed_downloads =
                     both("removeCompletedDownloads", current.remove_completed_downloads);
                 let remove_failed_downloads = both("removeFailedDownloads", current.remove_failed_downloads);
-                let enabled = v::b(record, "enable").unwrap_or(true);
-                if (shared || !leaving.is_empty()) && current.enable && !enabled {
+                // A client this install alone has follows it: it is on, and has the tags, as the
+                // install says. One others have too stays on while any of them uses it, and one
+                // added here by hand stays on anyway.
+                let own = !shared && !by_name;
+                let enabled = enabled_at(record);
+                let off_at_all = before.is_some()
+                    && !by_name
+                    && owners.iter().all(|(a, i)| {
+                        let mut theirs = sharing.iter().filter(|s| s.is_of(*a, i)).peekable();
+                        theirs.peek().is_some() && theirs.all(|s| !s.enable)
+                    });
+                let enable = enabled || current.enable && !off_at_all;
+                switched_off = current.enable && !enable;
+                if enable && !enabled {
                     left.push(("enable".into(), json!(false), json!(true)));
                 }
                 // Tags of a record that shared the client and gets one of its own, here or at
@@ -755,7 +773,7 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData, all: &[&SourceData]) -> Re
                     .flat_map(|r| tags_of(ctx, src, r))
                     .chain(leaving.iter().flat_map(|s| s.tags.iter().copied()))
                     .collect();
-                let mut all_tags = current.tags.clone();
+                let mut all_tags = if own { Vec::new() } else { current.tags.clone() };
                 all_tags.retain(|t| !others.contains(t) || tags.contains(t));
                 if owners.is_empty() || !leaving.is_empty() {
                     all_tags.extend(ctx.kept_tags(tags.clone()));
@@ -805,7 +823,7 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData, all: &[&SourceData]) -> Re
                 DownloadClientInput {
                     name: current.name.clone(),
                     implementation: kind.id.clone(),
-                    enable: current.enable || enabled,
+                    enable,
                     priority: if say.everything { priority } else { current.priority },
                     remove_completed_downloads,
                     remove_failed_downloads,
@@ -828,7 +846,7 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData, all: &[&SourceData]) -> Re
                         &src.key,
                     ),
                     implementation: kind.id.clone(),
-                    enable: v::b(record, "enable").unwrap_or(true),
+                    enable: enabled_at(record),
                     priority: priority_of(record),
                     remove_completed_downloads: v::b(record, "removeCompletedDownloads").unwrap_or(true),
                     remove_failed_downloads: v::b(record, "removeFailedDownloads").unwrap_or(true),
@@ -837,6 +855,7 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData, all: &[&SourceData]) -> Re
                 }
             }
         };
+        let told = if switched_off { format!("{name} (switched off)") } else { name.clone() };
         let missing = match input.settings.as_object() {
             Some(settings) => v::unfilled(kind.fields.iter().map(|f| f.key.as_str()), &hidden, settings),
             None => Vec::new(),
@@ -873,7 +892,7 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData, all: &[&SourceData]) -> Re
                 }
             };
             given.insert(stand_in);
-            ctx.remember_as(src, "downloadClient", &id, stand_in, &name, &print).await?;
+            ctx.remember_as(src, "downloadClient", &id, stand_in, &told, &print).await?;
             if by_name {
                 ctx.remember(src, BY_NAME, &id, stand_in).await?;
             }
@@ -912,7 +931,7 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData, all: &[&SourceData]) -> Re
                 }
                 existing.retain(|c| c.id != client.id);
                 given.insert(client.id);
-                ctx.remember_as(src, "downloadClient", &id, client.id, &name, &print).await?;
+                ctx.remember_as(src, "downloadClient", &id, client.id, &told, &print).await?;
                 if by_name {
                     ctx.remember(src, BY_NAME, &id, client.id).await?;
                 }
