@@ -18,18 +18,8 @@ use crate::error::{ProviderError, ProviderErrorKind};
 use crate::providers::{self, Cx, Provider, ProviderInfo, Tools};
 use crate::settings::{ProviderSettings, SubtitleSecrets, SubtitleSettings};
 
-/// Providers Bazarr no longer lets be used: their sites closed or block automated use.
-pub const FORCED_OFF: &[&str] = &[
-    "addic7ed",
-    "tvsubtitles",
-    "legendasdivx",
-    "napiprojekt",
-    "shooter",
-    "hosszupuska",
-    "supersubtitles",
-    "titlovi",
-    "assrt",
-];
+/// Providers whose site has closed. They are still listed, and never asked.
+pub const FORCED_OFF: &[&str] = &["shooter"];
 
 /// The time from now until the next local midnight in a zone `offset` hours from UTC,
 /// following the EU's summer time when `eu_summer` is set.
