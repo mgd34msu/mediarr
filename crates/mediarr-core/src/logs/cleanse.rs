@@ -406,6 +406,9 @@ pub fn cleanse(text: &str) -> String {
 /// form is removed whole.
 pub(super) fn cleanse_field(name: &str, value: serde_json::Value) -> serde_json::Value {
     use serde_json::Value;
+    // As parameters of an address `user` and `key` hold an account and a key. As fields of a
+    // record they say who did something and what something is called.
+    let asks_rules = !matches!(name, "user" | "key");
     if names_a_secret(name) && !matches!(value, Value::Bool(_) | Value::Null) {
         return Value::String(REMOVED.to_string());
     }
@@ -418,13 +421,18 @@ pub(super) fn cleanse_field(name: &str, value: serde_json::Value) -> serde_json:
             // The value on its own may hold something the rules replace on every pass. Only
             // what the name adds counts, so the comparison is with the value cleansed alone.
             let alone = cleanse(&text);
-            let by_name = cleanse(&format!("?{name}={text}")) != format!("?{name}={alone}")
-                || cleanse(&format!("\"{name}\":\"{text}\"")) != format!("\"{name}\":\"{alone}\"");
+            let by_name = asks_rules
+                && (cleanse(&format!("?{name}={text}")) != format!("?{name}={alone}")
+                    || cleanse(&format!("\"{name}\":\"{text}\"")) != format!("\"{name}\":\"{alone}\""));
             Value::String(if by_name { REMOVED.to_string() } else { text })
         }
         Value::Number(number) => {
             let probe = format!("?{name}={number}");
-            if cleanse(&probe) == probe { Value::Number(number) } else { Value::String(REMOVED.to_string()) }
+            if !asks_rules || cleanse(&probe) == probe {
+                Value::Number(number)
+            } else {
+                Value::String(REMOVED.to_string())
+            }
         }
         Value::Array(items) => {
             Value::Array(items.into_iter().map(|item| cleanse_field(name, item)).collect())
