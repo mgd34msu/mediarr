@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use mediarr_core::commands::{CommandContext, CommandHandler, Exclusivity, Trigger};
 use mediarr_core::{Core, Error, Result};
-use mediarr_import::{Pipeline, Work};
 use mediarr_import::transfer::ImportMode;
+use mediarr_import::{Pipeline, Work};
 use mediarr_releases::decision::DecisionSource;
 use mediarr_releases::search::{ReleaseSearch, SearchRequest};
 use serde_json::Value;
@@ -75,6 +75,11 @@ impl Tally {
         let said = found.map_or_else(|| error.to_string(), |title| format!("{}: {error}", title.name));
         tracing::warn!(id, "Not done: {said}");
         self.failed.push(said);
+    }
+
+    /// How many were done, for the closing message, of the `all` that were asked for.
+    fn count(&self, all: usize) -> String {
+        if self.done == all { all.to_string() } else { format!("{} of {all}", self.done) }
     }
 
     /// The closing message. With nothing done at all the command has failed.
@@ -151,7 +156,7 @@ impl CommandHandler for RefreshSeries {
                 Err(error) => tally.failed(self.0.core(), *id, error).await,
             }
         }
-        let message = format!("Refreshed {} series", tally.done);
+        let message = format!("Refreshed {} series", tally.count(wanted.len()));
         tally.report(message, "Not refreshed")
     }
 }
@@ -185,7 +190,7 @@ impl CommandHandler for RescanSeries {
                 Err(error) => tally.failed(&self.0, *id, error).await,
             }
         }
-        let message = format!("Scanned {} series", tally.done);
+        let message = format!("Scanned {} series", tally.count(wanted.len()));
         tally.report(message, "Not scanned")
     }
 }
@@ -425,7 +430,7 @@ impl CommandHandler for SeriesSearch {
                 Some(error) => tally.failed(&self.0, *id, error).await,
             }
         }
-        let message = format!("Searched for {} series, grabbed {grabbed}", tally.done);
+        let message = format!("Searched for {} series, grabbed {grabbed}", tally.count(wanted.len()));
         tally.report(message, "Not searched for")
     }
 }
@@ -555,7 +560,7 @@ impl CommandHandler for EpisodeSearch {
                 }
             }
         }
-        let message = format!("Searched for {} episodes, grabbed {grabbed}", tally.done);
+        let message = format!("Searched for {} episodes, grabbed {grabbed}", tally.count(wanted.len()));
         tally.report(message, "Not searched for")
     }
 }
@@ -646,7 +651,7 @@ impl CommandHandler for UpdateSceneMapping {
                 Err(error) => tally.failed(&self.0, *id, error).await,
             }
         }
-        let message = format!("Updated the scene mappings of {} series", tally.done);
+        let message = format!("Updated the scene mappings of {} series", tally.count(wanted.len()));
         tally.report(message, "Not updated")
     }
 }

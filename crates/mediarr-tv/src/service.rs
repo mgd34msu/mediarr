@@ -1249,9 +1249,11 @@ impl SeriesService {
         let mut kept = 0;
         let mut kept_because = String::new();
         let mut tvdb_tried = false;
+        let mut stopped = String::new();
         let titles = self.core.library().all_titles(MEDIA_TYPE).await?;
         for (index, title) in titles.iter().enumerate() {
             if ctx.is_cancelled() {
+                stopped = format!(", stopped after {index} of {}", titles.len());
                 break;
             }
             if index > 0 && index.is_multiple_of(10) {
@@ -1288,6 +1290,7 @@ impl SeriesService {
             tracing::warn!(count = kept, reason = %kept_because, "series stay as they are: another source may number them differently");
             message.push_str(&format!(", {kept} left as they are ({kept_because})"));
         }
+        message.push_str(&stopped);
         Ok(message)
     }
 

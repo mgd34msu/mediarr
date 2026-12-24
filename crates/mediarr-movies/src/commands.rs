@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use mediarr_core::commands::{CommandContext, CommandHandler, Exclusivity};
 use mediarr_core::{Core, Error, Result};
-use mediarr_import::{Pipeline, Work};
 use mediarr_import::transfer::ImportMode;
+use mediarr_import::{Pipeline, Work};
 use mediarr_releases::decision::DecisionSource;
 use mediarr_releases::search::{ReleaseSearch, SearchRequest};
 use serde_json::Value;
@@ -69,6 +69,11 @@ impl Tally {
         let said = found.map_or_else(|| error.to_string(), |title| format!("{}: {error}", title.name));
         tracing::warn!(id, "Not done: {said}");
         self.failed.push(said);
+    }
+
+    /// How many were done, for the closing message, of the `all` that were asked for.
+    fn count(&self, all: usize) -> String {
+        if self.done == all { all.to_string() } else { format!("{} of {all}", self.done) }
     }
 
     /// The closing message. With nothing done at all the command has failed.
@@ -139,7 +144,7 @@ impl CommandHandler for RefreshMovie {
                         Err(error) => tally.failed(self.0.core(), *id, error).await,
                     }
                 }
-                let message = format!("Refreshed {} movies", tally.done);
+                let message = format!("Refreshed {} movies", tally.count(ids.len()));
                 tally.report(message, "Not refreshed")
             }
             None => {
@@ -180,7 +185,7 @@ impl CommandHandler for RescanMovie {
                 Err(error) => tally.failed(&self.0, *id, error).await,
             }
         }
-        let message = format!("Scanned {} movies", tally.done);
+        let message = format!("Scanned {} movies", tally.count(ids.len()));
         tally.report(message, "Not scanned")
     }
 }
@@ -420,7 +425,7 @@ impl CommandHandler for MoviesSearch {
                 Some(error) => tally.failed(&self.0, *id, error).await,
             }
         }
-        let message = format!("Searched for {} movies, grabbed {grabbed}", tally.done);
+        let message = format!("Searched for {} movies, grabbed {grabbed}", tally.count(movie_ids.len()));
         tally.report(message, "Not searched for")
     }
 }
@@ -504,7 +509,7 @@ impl CommandHandler for RefreshCollections {
                 Err(error) => tally.failed.push(format!("collection {id}: {error}")),
             }
         }
-        let message = format!("Refreshed {} collections", tally.done);
+        let message = format!("Refreshed {} collections", tally.count(wanted.len()));
         tally.report(message, "Not refreshed")
     }
 }

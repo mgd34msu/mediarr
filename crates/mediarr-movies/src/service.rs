@@ -731,9 +731,11 @@ impl MovieService {
         let now = Utc::now();
         let mut refreshed = 0;
         let mut failed = 0;
+        let mut stopped = String::new();
         let titles = self.core.library().all_titles(MEDIA_TYPE).await?;
         for (index, title) in titles.iter().enumerate() {
             if ctx.is_cancelled() {
+                stopped = format!(", stopped after {index} of {}", titles.len());
                 break;
             }
             if index > 0 && index.is_multiple_of(10) {
@@ -757,7 +759,7 @@ impl MovieService {
             }
         }
         Ok(format!(
-            "Refreshed {refreshed} movies{}",
+            "Refreshed {refreshed} movies{}{stopped}",
             if failed > 0 { format!(", {failed} failed") } else { String::new() }
         ))
     }
