@@ -174,12 +174,14 @@ memory for that, for each platform that is built at the same time.
 `docker-compose.yml` at the top of the source runs Mediarr with SQLite:
 
 ```sh
-docker compose up -d --build
+docker compose up -d
 ```
 
 Edit the volumes (data directory, and the one folder that holds [media and
 downloads](#paths)), `PUID`/`PGID` and
-`MEDIARR_ALLOWED_HOSTS` first.
+`MEDIARR_ALLOWED_HOSTS` first. The published image is used, so the file is enough by itself. With
+`--build`, or when the image cannot be fetched, it is [built](#building-the-image) from the
+checkout of the source the file lies in.
 
 With **PostgreSQL**, add `packaging/docker/docker-compose.postgres.yml`, which starts a
 PostgreSQL server for Mediarr alone and points Mediarr at it. Put the database password in
@@ -524,7 +526,12 @@ keep the old binary and the backup until the new version runs well: [going back 
 version](#going-back-to-an-older-version) needs both.
 
 ```sh
+# Docker: then the same docker run command as before
+docker pull ghcr.io/mgd34msu/mediarr:latest && docker stop mediarr && docker rm mediarr
+
 # Docker Compose
+docker compose pull && docker compose up -d
+# Docker Compose, with an image you build yourself
 git pull && docker compose up -d --build
 
 # systemd

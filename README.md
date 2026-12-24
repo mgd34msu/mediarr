@@ -153,11 +153,11 @@ cargo build --release -p mediarr-server --bin mediarr
 ./target/release/mediarr --data-dir ./data
 ```
 
-**Docker Compose**, from a checkout of the source:
+**Docker Compose**, with [`docker-compose.yml`](docker-compose.yml):
 
 ```sh
-# First edit the volumes, PUID/PGID and MEDIARR_ALLOWED_HOSTS in docker-compose.yml.
-docker compose up -d --build
+# First edit the volumes, PUID/PGID and MEDIARR_ALLOWED_HOSTS in it.
+docker compose up -d
 ```
 
 Open <http://localhost:7979> and create the owner account. Then either add root folders,

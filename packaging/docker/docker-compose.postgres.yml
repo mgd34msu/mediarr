@@ -1,6 +1,6 @@
 # Adds a PostgreSQL server for Mediarr's data, used together with the main compose file:
 #
-#   docker compose -f docker-compose.yml -f packaging/docker/docker-compose.postgres.yml up -d --build
+#   docker compose -f docker-compose.yml -f packaging/docker/docker-compose.postgres.yml up -d
 #
 # Put the database password in a file named .env beside docker-compose.yml:
 #

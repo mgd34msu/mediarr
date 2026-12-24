@@ -1,18 +1,21 @@
 # Mediarr with Docker Compose, keeping its data in SQLite inside /config.
 #
-#   docker compose up -d --build
+#   docker compose up -d
+#
+# This takes the published image, or builds it from this folder when there is none to be had.
+# To run your own build of the source in any case, add --build.
 #
 # For PostgreSQL instead of SQLite, add the second file, which starts a PostgreSQL server for
 # Mediarr alone:
 #
-#   docker compose -f docker-compose.yml -f packaging/docker/docker-compose.postgres.yml up -d --build
+#   docker compose -f docker-compose.yml -f packaging/docker/docker-compose.postgres.yml up -d
 #
 # The host paths on the left of each volume are examples: change them to where your data
 # directory, media and downloads are. See docs/install.md.
 
 services:
   mediarr:
-    image: mediarr:latest
+    image: ghcr.io/mgd34msu/mediarr:latest
     build:
       context: .
     container_name: mediarr
