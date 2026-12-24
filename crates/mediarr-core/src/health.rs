@@ -109,8 +109,15 @@ impl Health {
         }
     }
 
+    /// Adds a check. Results are kept by name, so a second check under a name that is taken
+    /// would overwrite the first one's at random; it is left out.
     pub fn register(&self, check: Arc<dyn HealthCheck>) {
-        self.inner.checks.write().unwrap_or_else(|e| e.into_inner()).push(check);
+        let mut checks = self.inner.checks.write().unwrap_or_else(|e| e.into_inner());
+        if checks.iter().any(|registered| registered.name() == check.name()) {
+            tracing::warn!(check = check.name(), "a second health check of this name was left out");
+            return;
+        }
+        checks.push(check);
     }
 
     fn checks(&self) -> Vec<Arc<dyn HealthCheck>> {
