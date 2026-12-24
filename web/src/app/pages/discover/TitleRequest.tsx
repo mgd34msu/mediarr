@@ -101,6 +101,15 @@ function partOf(parts: DiscoverPartStatus[], season?: number, album?: string): D
   return parts.find((part) => (season !== undefined ? part.number === season : part.foreignId === album));
 }
 
+/**
+ * Whether anything of a title can still be asked for: the title itself, or a season or album
+ * nobody asked for yet. The status of a whole series says nothing about its other seasons.
+ * Specials do not count, since the request settings may refuse them.
+ */
+function canAskFor(title: DiscoverTitle, fourK = false): boolean {
+  return requestable(title.status, fourK) || title.parts.some((part) => part.number !== 0 && (fourK ? part.availability4k : part.availability) === "unknown");
+}
+
 function AvailabilityBadge({ availability, label }: { availability: MediaAvailability; label?: string }) {
   if (availability === "unknown") return null;
   return (
@@ -533,12 +542,12 @@ function TitleView({ title }: { title: DiscoverTitle }) {
                   {presence.is4k ? " " + t("(4K)") : ""}
                 </a>
               ))}
-              {mayRequest && !title.blocklisted && requestable(title.status) ? (
+              {mayRequest && !title.blocklisted && canAskFor(title) ? (
                 <Button variant="primary" icon="inbox" onClick={() => setDialog("request")}>
-                  {title.status.availability === "partiallyAvailable" ? t("Request more") : t("Request")}
+                  {title.status.availability === "unknown" || title.status.availability === "deleted" ? t("Request") : t("Request more")}
                 </Button>
               ) : null}
-              {mayRequest4k && !title.blocklisted && requestable(title.status, true) ? (
+              {mayRequest4k && !title.blocklisted && canAskFor(title, true) ? (
                 <Button icon="inbox" onClick={() => setDialog("request4k")}>
                   {t("Request in 4K")}
                 </Button>
