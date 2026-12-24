@@ -1325,23 +1325,38 @@ impl MediaServers {
             .await
     }
 
-    /// Asks every server that scans after imports to look at these folders: what other parts
-    /// of the application call after they put files into the library. A server that has a
-    /// folder in a library it syncs is asked for that folder. One that has none of them,
-    /// which is how it is where the server sees the files under another path (another
-    /// machine, a container), is asked to look through its libraries. Servers set not to scan
-    /// after imports, and every server in safe mode, are passed over and named in the result
-    /// with why.
+    /// Asks every server that scans after imports and has one of these folders in a library it
+    /// syncs to look at that folder, and at nothing else: for small changes, of which there
+    /// can be hundreds in a row, such as a new subtitle. Servers set not to scan after
+    /// imports, those that have none of the folders, and every server in safe mode are passed
+    /// over and named in the result with why.
     pub async fn scan_paths(&self, paths: &[String]) -> MediaServerScanResult {
-        self.scan_paths_for(paths, None).await
+        self.scan_folders(paths, |_| false).await
     }
 
-    /// [`Self::scan_paths`] for folders known to hold `kind`, so that a server that does not
-    /// have them by path is only asked to look through its libraries of that kind.
+    /// [`Self::scan_paths`] for folders that were just imported into. A server that has a
+    /// folder in none of its libraries, which is how it is where it sees the files under
+    /// another path (another machine, a container), is asked to look through its libraries
+    /// of `kind`, or through all of them when that is not known.
     pub async fn scan_paths_for(
         &self,
         paths: &[String],
         kind: Option<MediaServerLibraryKind>,
+    ) -> MediaServerScanResult {
+        self.scan_folders(paths, |holds| {
+            let both = holds == MediaServerLibraryKind::Mixed;
+            holds != MediaServerLibraryKind::Other
+                && kind.is_none_or(|kind| kind == holds || (both && kind != MediaServerLibraryKind::Artist))
+        })
+        .await
+    }
+
+    /// Asks for the folders by path, and for folders that no library has, for the whole of
+    /// those libraries whose kind `instead` accepts.
+    async fn scan_folders(
+        &self,
+        paths: &[String],
+        instead: impl Fn(MediaServerLibraryKind) -> bool + Send,
     ) -> MediaServerScanResult {
         let mut result = MediaServerScanResult::default();
         let rows = match self.rows().await {
@@ -1363,7 +1378,6 @@ impl MediaServers {
             }
             let libraries = match library::Entity::find()
                 .filter(library::Column::ServerId.eq(row.id))
-                .filter(library::Column::Enabled.eq(true))
                 .all(self.inner.db.conn())
                 .await
             {
@@ -1380,15 +1394,21 @@ impl MediaServers {
                     continue;
                 }
             };
-            let (mut asked, mut found) = (false, false);
+            let mut asked = false;
+            let mut nowhere: Vec<&str> = paths.iter().map(String::as_str).collect();
             for library in &libraries {
                 let locations: Vec<String> =
                     serde_json::from_value(library.locations.clone()).unwrap_or_default();
-                for path in paths {
-                    if !locations.iter().any(|location| inside(path, location)) {
-                        continue;
+                let holds = |path: &str| locations.iter().any(|location| inside(path, location));
+                nowhere.retain(|path| !holds(path));
+                for path in paths.iter().filter(|path| holds(path)) {
+                    // Its folders are known, so no other library has what was put there.
+                    if !library.enabled {
+                        result
+                            .skipped
+                            .push(format!("{} ({}): the library is turned off", row.name, library.name));
+                        break;
                     }
-                    found = true;
                     match api.scan(&library.key, Some(path)).await {
                         Ok(()) => asked = true,
                         Err(error) => {
@@ -1397,26 +1417,20 @@ impl MediaServers {
                     }
                 }
             }
-            if !found && !paths.is_empty() {
+            if !nowhere.is_empty() {
                 let mut whole: Vec<&library::Model> = libraries
                     .iter()
-                    .filter(|l| {
-                        let holds = MediaServerLibraryKind::parse(&l.kind);
-                        let both = holds == MediaServerLibraryKind::Mixed;
-                        holds != MediaServerLibraryKind::Other
-                            && kind.is_none_or(|kind| {
-                                kind == holds || (both && kind != MediaServerLibraryKind::Artist)
-                            })
-                    })
+                    .filter(|l| l.enabled && instead(MediaServerLibraryKind::parse(&l.kind)))
                     .collect();
                 // Jellyfin and Emby look through everything at once.
                 if row.kind != MediaServerKind::Plex.as_str() {
                     whole.truncate(1);
                 }
                 if whole.is_empty() {
-                    result.skipped.push(format!("{}: none of its libraries has these folders", row.name));
+                    let folders = nowhere.join(", ");
+                    result.skipped.push(format!("{}: none of its libraries has {folders}", row.name));
                 } else {
-                    tracing::info!(server = %row.name, "no library has the imported folders under this path; asking for whole libraries");
+                    tracing::info!(server = %row.name, folders = ?nowhere, "no library has the imported folders under this path; asking for whole libraries");
                 }
                 for library in whole {
                     match api.scan(&library.key, None).await {
