@@ -189,14 +189,14 @@ impl Provider for SubtitleCat {
     async fn download(&self, cx: &Cx, found: &Found) -> PResult<Vec<u8>> {
         let response = cx.send_any(self.req(cx, &found.data_str("url"))?).await?;
         if response.status().as_u16() == 404 {
-            return Err(cx.err(ProviderErrorKind::Other, "the subtitle is gone"));
+            return Err(cx.err(ProviderErrorKind::SubtitleUnavailable, "the subtitle is gone"));
         }
         if !response.status().is_success() {
             return Err(cx.status_error(response.status(), response).await);
         }
         let bytes = response.bytes().await.map_err(|e| cx.transport_error(e))?.to_vec();
         if bytes.is_empty() {
-            return Err(cx.err(ProviderErrorKind::Other, "the download is empty"));
+            return Err(cx.err(ProviderErrorKind::SubtitleUnavailable, "the download is empty"));
         }
         Ok(fix_line_ending(bytes))
     }

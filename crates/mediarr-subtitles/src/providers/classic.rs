@@ -452,6 +452,6 @@ impl Provider for YifySubtitles {
             .find(valid)
             .or(subs.first().copied())
             .map(|m| fix_line_ending(m.data.clone()))
-            .ok_or_else(|| cx.parse_error("the archive holds no subtitle"))
+            .ok_or_else(|| cx.err(ProviderErrorKind::SubtitleUnavailable, "the archive holds no subtitle"))
     }
 }

@@ -1060,12 +1060,18 @@ impl Provider for Zimuku {
             let members = archive::chinese_members(&file.body).map_err(|e| cx.parse_error(e))?;
             let mixed = found.data.get("mixed").and_then(Value::as_bool).unwrap_or(false);
             return zimuku_pick(&members, &code, mixed).map(fix_line_ending).ok_or_else(|| {
-                cx.err(ProviderErrorKind::Other, "the archive holds no usable subtitle for the language")
+                cx.err(
+                    ProviderErrorKind::SubtitleUnavailable,
+                    "the archive holds no usable subtitle for the language",
+                )
             });
         }
         if !SUBTITLE_EXTENSIONS.iter().any(|e| file.disposition.contains(e)) {
             if file.disposition.ends_with(".sup") || file.body.starts_with(b"PG") {
-                return Err(cx.err(ProviderErrorKind::Other, "the subtitle is a picture-based SUP file"));
+                return Err(cx.err(
+                    ProviderErrorKind::SubtitleUnavailable,
+                    "the subtitle is a picture-based SUP file",
+                ));
             }
             return Err(cx.err(
                 ProviderErrorKind::Other,

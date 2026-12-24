@@ -324,9 +324,8 @@ impl Provider for Napisy24 {
             ..Video::default()
         };
         let hash = found.data_str("hash");
-        self.query(cx, &video, &hash)
-            .await?
-            .map(|(_, content)| content)
-            .ok_or_else(|| cx.err(ProviderErrorKind::Other, "Napisy24 no longer has this subtitle"))
+        self.query(cx, &video, &hash).await?.map(|(_, content)| content).ok_or_else(|| {
+            cx.err(ProviderErrorKind::SubtitleUnavailable, "Napisy24 no longer has this subtitle")
+        })
     }
 }

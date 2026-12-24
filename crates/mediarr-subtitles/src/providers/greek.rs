@@ -290,7 +290,9 @@ impl Provider for GreekSubtitles {
             !m.name.rsplit('/').next().unwrap_or_default().starts_with('.')
                 && archive::is_subtitle_name(&m.name)
         });
-        let Some(member) = member else { return Err(cx.parse_error("the archive holds no subtitle")) };
+        let Some(member) = member else {
+            return Err(cx.err(ProviderErrorKind::SubtitleUnavailable, "the archive holds no subtitle"));
+        };
         let data = match std::str::from_utf8(&member.data) {
             Ok(_) => member.data,
             Err(_) => encoding_rs::WINDOWS_1253.decode(&member.data).0.into_owned().into_bytes(),
