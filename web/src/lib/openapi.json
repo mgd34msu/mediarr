@@ -84,6 +84,16 @@
               }
             }
           },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
             "content": {
@@ -160,6 +170,16 @@
           },
           "404": {
             "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
             "content": {
               "application/json": {
                 "schema": {
@@ -263,6 +283,16 @@
           },
           "404": {
             "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
             "content": {
               "application/json": {
                 "schema": {
@@ -522,6 +552,16 @@
           },
           "404": {
             "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
             "content": {
               "application/json": {
                 "schema": {
@@ -958,6 +998,7 @@
           "Music"
         ],
         "summary": "Changes many artists at once: monitoring, new albums, quality and metadata profile,\nroot folder, tags.",
+        "description": "Nothing is changed when one of the ids is not there. A title that cannot be changed does not\nkeep the others; the answer then names it and says how many were changed.",
         "operationId": "editArtists",
         "requestBody": {
           "content": {
@@ -1013,6 +1054,16 @@
               }
             }
           },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
             "content": {
@@ -1050,6 +1101,7 @@
           "Music"
         ],
         "summary": "Deletes many artists at once.",
+        "description": "One that cannot be deleted does not keep the others; the answer then names it and says how\nmany were removed. Ids that no title has any more are passed over.",
         "operationId": "deleteManyArtists",
         "requestBody": {
           "content": {
@@ -1087,6 +1139,16 @@
           },
           "404": {
             "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1134,6 +1196,7 @@
           "Music"
         ],
         "summary": "Takes in folders already on disk as artists of the library.",
+        "description": "A folder that cannot be taken in does not keep the others; the answer then names it and says\nhow many were added. When three fail because a metadata provider cannot be reached, the rest\nare not tried, and the answer says how many those are.",
         "operationId": "importExistingArtists",
         "requestBody": {
           "content": {
@@ -1194,6 +1257,16 @@
           },
           "409": {
             "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1306,8 +1379,33 @@
         "tags": [
           "Music"
         ],
-        "summary": "The figures of every artist of the library.",
+        "summary": "The figures of every artist of the library, or of a page of them.",
+        "description": "With `pageSize` the artists are taken in the order of their ids, that many to a page; a\npage past the last is empty.",
         "operationId": "allArtistStatistics",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "description": "From 1; counts only with `pageSize`.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "How many titles to a page, at most 1000. Left out, or 0, every title is answered at\nonce, which takes long in a large library.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "The figures, one per version of each artist",
@@ -1318,6 +1416,16 @@
                   "items": {
                     "$ref": "#/components/schemas/ArtistStatistics"
                   }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -1491,6 +1599,16 @@
           },
           "404": {
             "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3170,6 +3288,85 @@
         }
       }
     },
+    "/avatarproxy/user/{id}": {
+      "get": {
+        "tags": [
+          "Users"
+        ],
+        "summary": "The picture of a user, read from where their account has it: the Jellyfin or Emby server,\nplex.tv, or the single sign-on provider. The browser itself is never sent there: the pages\nload pictures from this server only, and it may not reach the media server at all.",
+        "operationId": "getUserPicture",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the user",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The picture, as JPEG, PNG, GIF or WebP",
+            "content": {
+              "image/*": {}
+            }
+          },
+          "401": {
+            "description": "`unauthorized`: nobody is signed in, or the credentials are not accepted. With\n`setup_required` instead, no owner exists yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they\nhave used up what they may request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`unavailable`: a service this needs (plex.tv, a media server, a metadata provider) could\nnot be reached or answered with an error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/avatarproxy/{externalId}": {
       "get": {
         "tags": [
@@ -4067,6 +4264,7 @@
           "Library files"
         ],
         "summary": "The calendar as an iCalendar feed, for calendar applications.",
+        "description": "Without `start` and `end` it holds the last 7 and the next 28 days, or what `pastDays`\nand `futureDays` say.",
         "operationId": "calendarFeed",
         "parameters": [
           {
@@ -4112,6 +4310,28 @@
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "pastDays",
+            "in": "query",
+            "description": "Days before today.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "futureDays",
+            "in": "query",
+            "description": "Days after today.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
             }
           }
         ],
@@ -4244,6 +4464,16 @@
           },
           "404": {
             "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
             "content": {
               "application/json": {
                 "schema": {
@@ -4398,6 +4628,16 @@
           },
           "404": {
             "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
             "content": {
               "application/json": {
                 "schema": {
@@ -4627,7 +4867,7 @@
           "Commands"
         ],
         "summary": "Queues a command.",
-        "description": "If the same command with the same body is already waiting or running, that one is\nreturned instead of queueing the work twice.\n\nAnswered with `409` while a backup is being restored, and after a restore that requires a\nrestart, until the restart.",
+        "description": "If the same command with the same body is already waiting or running, that one is\nreturned instead of queueing the work twice.\n\n`PrepareUpdate` is for administrators; anyone else is answered with `403`.\n\nAnswered with `409` while a backup is being restored, and after a restore that requires a\nrestart, until the restart.",
         "operationId": "pushCommand",
         "requestBody": {
           "content": {
@@ -4661,7 +4901,7 @@
             }
           },
           "403": {
-            "description": "`refused`: the request was made by a page of another site.",
+            "description": "`refused`: a page of another site asked; `forbidden`: the command is for administrators",
             "content": {
               "application/json": {
                 "schema": {
@@ -5430,6 +5670,16 @@
               }
             }
           },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "403": {
             "description": "`refused`: the request was made by a page of another site.",
             "content": {
@@ -5511,6 +5761,16 @@
         "responses": {
           "204": {
             "description": "Deleted"
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "403": {
             "description": "`refused`: the request was made by a page of another site.",
@@ -6872,7 +7132,7 @@
           {
             "name": "region",
             "in": "query",
-            "description": "The region, for `watchProvider`, and the region release dates count in.",
+            "description": "The region, for `watchProvider` (the user's streaming region when left out), and the\nregion release dates count in.",
             "required": false,
             "schema": {
               "type": "string"
@@ -7350,6 +7610,36 @@
               }
             }
           },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "`internal`: something went wrong on the server; its log has the details.",
             "content": {
@@ -7394,6 +7684,16 @@
               }
             }
           },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "401": {
             "description": "`unauthorized`: nobody is signed in, or the credentials are not accepted. With\n`setup_required` instead, no owner exists yet.",
             "content": {
@@ -7416,6 +7716,36 @@
           },
           "404": {
             "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
             "content": {
               "application/json": {
                 "schema": {
@@ -7563,6 +7893,36 @@
           },
           "404": {
             "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
             "content": {
               "application/json": {
                 "schema": {
@@ -9412,6 +9772,16 @@
               }
             }
           },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "403": {
             "description": "`refused`: the request was made by a page of another site.",
             "content": {
@@ -9816,6 +10186,16 @@
           "204": {
             "description": "The files are gone"
           },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "403": {
             "description": "`refused`: the request was made by a page of another site.",
             "content": {
@@ -9828,6 +10208,16 @@
           },
           "404": {
             "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
             "content": {
               "application/json": {
                 "schema": {
@@ -10092,7 +10482,7 @@
         "tags": [
           "Root folders"
         ],
-        "summary": "The folders, and with `includeFiles` the files, of a folder on the server. Without a path\nthe filesystems are listed: the top of the filesystem and every root folder.",
+        "summary": "The folders, and with `includeFiles` the files, of a folder on the server. Without a path\nthe filesystems are listed: the top of the filesystem (on Windows every drive) and every\nroot folder.",
         "operationId": "listFileSystem",
         "parameters": [
           {
@@ -10921,6 +11311,16 @@
           "204": {
             "description": "Removed"
           },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "403": {
             "description": "`refused`: the request was made by a page of another site.",
             "content": {
@@ -10933,6 +11333,16 @@
           },
           "404": {
             "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
             "content": {
               "application/json": {
                 "schema": {
@@ -11144,6 +11554,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Command"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -18092,6 +18512,26 @@
               }
             }
           },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "422": {
             "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
             "content": {
@@ -18318,6 +18758,36 @@
               }
             }
           },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "`internal`: something went wrong on the server; its log has the details.",
             "content": {
@@ -18493,6 +18963,36 @@
           },
           "409": {
             "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
             "content": {
               "application/json": {
                 "schema": {
@@ -18797,6 +19297,16 @@
               }
             }
           },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "401": {
             "description": "`unauthorized`: nobody is signed in, or the credentials are not accepted. With\n`setup_required` instead, no owner exists yet.",
             "content": {
@@ -18819,6 +19329,36 @@
           },
           "404": {
             "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
             "content": {
               "application/json": {
                 "schema": {
@@ -19762,6 +20302,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ConsumerTest"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -21299,6 +21849,16 @@
               }
             }
           },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
             "content": {
@@ -21486,6 +22046,16 @@
           },
           "409": {
             "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
             "content": {
               "application/json": {
                 "schema": {
@@ -22225,6 +22795,7 @@
           "Movies"
         ],
         "summary": "Changes many movies at once: monitoring, profile, minimum availability, root folder, tags.",
+        "description": "Nothing is changed when one of the ids is not there. A title that cannot be changed does not\nkeep the others; the answer then names it and says how many were changed.",
         "operationId": "editMovies",
         "requestBody": {
           "content": {
@@ -22280,6 +22851,16 @@
               }
             }
           },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
             "content": {
@@ -22317,6 +22898,7 @@
           "Movies"
         ],
         "summary": "Deletes many movies at once.",
+        "description": "One that cannot be deleted does not keep the others; the answer then names it and says how\nmany were removed. Ids that no title has any more are passed over.",
         "operationId": "deleteMovies",
         "requestBody": {
           "content": {
@@ -22354,6 +22936,16 @@
           },
           "404": {
             "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
             "content": {
               "application/json": {
                 "schema": {
@@ -22401,6 +22993,7 @@
           "Movies"
         ],
         "summary": "Takes in folders already on disk as movies of the library.",
+        "description": "A folder that cannot be taken in does not keep the others; the answer then names it and says\nhow many were added. When three fail because a metadata provider cannot be reached, the rest\nare not tried, and the answer says how many those are.",
         "operationId": "importExistingMovies",
         "requestBody": {
           "content": {
@@ -22461,6 +23054,16 @@
           },
           "409": {
             "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
             "content": {
               "application/json": {
                 "schema": {
@@ -23041,6 +23644,16 @@
           },
           "400": {
             "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
             "content": {
               "application/json": {
                 "schema": {
@@ -25671,7 +26284,7 @@
             }
           },
           "403": {
-            "description": "`safe_mode`: safe mode is on, and this would change something in a download client.",
+            "description": "`refused`: the request was made by a page of another site.",
             "content": {
               "application/json": {
                 "schema": {
@@ -26000,6 +26613,16 @@
               }
             }
           },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "404": {
             "description": "`not_found`: what the address names does not exist.",
             "content": {
@@ -26083,6 +26706,16 @@
           },
           "400": {
             "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
             "content": {
               "application/json": {
                 "schema": {
@@ -28528,6 +29161,16 @@
               }
             }
           },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
             "content": {
@@ -29416,6 +30059,16 @@
               }
             }
           },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
             "content": {
@@ -29455,6 +30108,7 @@
           "Series"
         ],
         "summary": "Changes many series at once: monitoring, new seasons, profile, series type, season\nfolders, root folder, tags.",
+        "description": "Nothing is changed when one of the ids is not there. A title that cannot be changed does not\nkeep the others; the answer then names it and says how many were changed.",
         "operationId": "editSeries",
         "requestBody": {
           "content": {
@@ -29510,6 +30164,16 @@
               }
             }
           },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
             "content": {
@@ -29547,6 +30211,7 @@
           "Series"
         ],
         "summary": "Deletes many series at once.",
+        "description": "One that cannot be deleted does not keep the others; the answer then names it and says how\nmany were removed. Ids that no title has any more are passed over.",
         "operationId": "deleteManySeries",
         "requestBody": {
           "content": {
@@ -29584,6 +30249,16 @@
           },
           "404": {
             "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
             "content": {
               "application/json": {
                 "schema": {
@@ -29631,6 +30306,7 @@
           "Series"
         ],
         "summary": "Takes in folders already on disk as series of the library.",
+        "description": "A folder that cannot be taken in does not keep the others; the answer then names it and says\nhow many were added. When three fail because a metadata provider cannot be reached, the rest\nare not tried, and the answer says how many those are.",
         "operationId": "importExistingSeries",
         "requestBody": {
           "content": {
@@ -29691,6 +30367,16 @@
           },
           "409": {
             "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
             "content": {
               "application/json": {
                 "schema": {
@@ -29803,8 +30489,33 @@
         "tags": [
           "Series"
         ],
-        "summary": "The figures of every series of the library.",
+        "summary": "The figures of every series of the library, or of a page of them.",
+        "description": "With `pageSize` the series are taken in the order of their ids, that many to a page; a\npage past the last is empty.",
         "operationId": "allSeriesStatistics",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "description": "From 1; counts only with `pageSize`.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "How many titles to a page, at most 1000. Left out, or 0, every title is answered at\nonce, which takes long in a large library.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "The figures, one per version of each series",
@@ -29815,6 +30526,16 @@
                   "items": {
                     "$ref": "#/components/schemas/SeriesStatistics"
                   }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -29988,6 +30709,16 @@
           },
           "404": {
             "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
             "content": {
               "application/json": {
                 "schema": {
@@ -30192,6 +30923,16 @@
               }
             }
           },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "415": {
             "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
             "content": {
@@ -30287,6 +31028,16 @@
           },
           "404": {
             "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
             "content": {
               "application/json": {
                 "schema": {
@@ -30585,6 +31336,16 @@
           },
           "404": {
             "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
             "content": {
               "application/json": {
                 "schema": {
@@ -30900,6 +31661,16 @@
               }
             }
           },
+          "403": {
+            "description": "`forbidden`: the section is for administrators",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "404": {
             "description": "`not_found`: what the address names does not exist.",
             "content": {
@@ -30927,7 +31698,7 @@
           "Settings"
         ],
         "summary": "Saves one section of settings.",
-        "description": "Fields that are left out get their defaults; a field of the wrong type or a value the\nsection refuses is an error and nothing is saved.\n\nAnswered with `409` while a backup is being restored, and after a restore that requires a\nrestart, until the restart.",
+        "description": "Fields that are left out get their defaults; a field of the wrong type or a value the\nsection refuses is an error and nothing is saved. A password sent as `********` keeps its\nstored value.\n\nThe recycle bin is emptied by itself, so a folder that is or contains a root folder, or has\nto do with a title's folder, the data directory or the system, is refused as one.\n\nAnswered with `409` while a backup is being restored, and after a restore that requires a\nrestart, until the restart.",
         "operationId": "putSettings",
         "parameters": [
           {
@@ -30972,7 +31743,7 @@
             }
           },
           "403": {
-            "description": "`refused`: the request was made by a page of another site.",
+            "description": "`refused`: a page of another site asked; `forbidden`: the section is for administrators",
             "content": {
               "application/json": {
                 "schema": {
@@ -31013,6 +31784,16 @@
           },
           "415": {
             "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
             "content": {
               "application/json": {
                 "schema": {
@@ -31945,6 +32726,16 @@
               }
             }
           },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "413": {
             "description": "`invalid`: the body is larger than the server reads (2 MiB).",
             "content": {
@@ -32668,6 +33459,16 @@
           "204": {
             "description": "Done"
           },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "403": {
             "description": "`refused`: the request was made by a page of another site.",
             "content": {
@@ -33275,6 +34076,16 @@
               }
             }
           },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "403": {
             "description": "`refused`: the request was made by a page of another site.",
             "content": {
@@ -33356,6 +34167,16 @@
               }
             }
           },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "403": {
             "description": "`refused`: the request was made by a page of another site.",
             "content": {
@@ -33433,6 +34254,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SubtitleTestResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -34522,6 +35353,16 @@
           "204": {
             "description": "It is dismissed"
           },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "403": {
             "description": "`refused`: the request was made by a page of another site.",
             "content": {
@@ -35194,8 +36035,58 @@
               }
             }
           },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "409": {
             "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
             "content": {
               "application/json": {
                 "schema": {
@@ -35298,8 +36189,48 @@
               }
             }
           },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "409": {
             "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
             "content": {
               "application/json": {
                 "schema": {
@@ -36744,6 +37675,36 @@
           },
           "404": {
             "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
             "content": {
               "application/json": {
                 "schema": {
@@ -46788,6 +47749,10 @@
               "type": "string"
             },
             "description": "Flags the indexer set: freeleech, internal, scene and the like."
+          },
+          "seasonPack": {
+            "type": "boolean",
+            "description": "It holds a whole season, so the season pack seed time of its indexer is the one that\ncounts. False when that is not known, as for releases stored without it."
           },
           "source": {
             "$ref": "#/components/schemas/ReleaseSource"
@@ -61561,7 +62526,7 @@
       },
       "SettingsDocument": {
         "type": "object",
-        "description": "One section of settings, as a document.\n\nWhat is in it depends on the section: each section has a schema of its own among the\ncomponents (`history` is a `HistorySettings`, `logs` a `LogSettings`), and media types\nbring sections of their own. A field left out when saving gets its default.",
+        "description": "One section of settings, as a document.\n\nWhat is in it depends on the section: each section has a schema of its own among the\ncomponents (`history` is a `HistorySettings`, `logs` a `LogSettings`), and media types\nbring sections of their own. A field left out when saving gets its default. A password\nthat is set is shown as `********`; sent back like that, it stays as it is.",
         "additionalProperties": {},
         "propertyNames": {
           "type": "string"
@@ -64451,7 +65416,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/RestartRequired",
-                "description": "Set when the application has to be restarted before it changes anything again, with\nthe reason: a backup was restored into the database it runs on (PostgreSQL). While it\nis set the command queue and the scheduler are stopped, and every request that would\nchange something is answered with `409`, code `conflict`, and a message that says so.\nThe moment it becomes set is announced on the realtime channel as an event for the\nresource `system`, whose body is this value."
+                "description": "Set when the application has to be restarted before it changes anything again, with\nthe reason: a backup was restored into the database it runs on (PostgreSQL). While it\nis set the command queue and the scheduler are stopped, and every request that would\nchange something is answered with `409`, code `conflict`, and a message that says so;\nrestarting, shutting down, signing in and signing out still work.\nThe moment it becomes set is announced on the realtime channel as an event for the\nresource `system`, whose body is this value."
               },
               {
                 "type": "null"

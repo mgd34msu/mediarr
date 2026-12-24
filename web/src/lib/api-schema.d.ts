@@ -161,10 +161,16 @@ export interface paths {
         /**
          * Changes many artists at once: monitoring, new albums, quality and metadata profile,
          *     root folder, tags.
+         * @description Nothing is changed when one of the ids is not there. A title that cannot be changed does not
+         *     keep the others; the answer then names it and says how many were changed.
          */
         put: operations["editArtists"];
         post?: never;
-        /** Deletes many artists at once. */
+        /**
+         * Deletes many artists at once.
+         * @description One that cannot be deleted does not keep the others; the answer then names it and says how
+         *     many were removed. Ids that no title has any more are passed over.
+         */
         delete: operations["deleteManyArtists"];
         options?: never;
         head?: never;
@@ -180,7 +186,12 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Takes in folders already on disk as artists of the library. */
+        /**
+         * Takes in folders already on disk as artists of the library.
+         * @description A folder that cannot be taken in does not keep the others; the answer then names it and says
+         *     how many were added. When three fail because a metadata provider cannot be reached, the rest
+         *     are not tried, and the answer says how many those are.
+         */
         post: operations["importExistingArtists"];
         delete?: never;
         options?: never;
@@ -212,7 +223,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The figures of every artist of the library. */
+        /**
+         * The figures of every artist of the library, or of a page of them.
+         * @description With `pageSize` the artists are taken in the order of their ids, that many to a page; a
+         *     page past the last is empty.
+         */
         get: operations["allArtistStatistics"];
         put?: never;
         post?: never;
@@ -680,6 +695,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/avatarproxy/user/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The picture of a user, read from where their account has it: the Jellyfin or Emby server,
+         *     plex.tv, or the single sign-on provider. The browser itself is never sent there: the pages
+         *     load pictures from this server only, and it may not reach the media server at all.
+         */
+        get: operations["getUserPicture"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/avatarproxy/{externalId}": {
         parameters: {
             query?: never;
@@ -903,7 +939,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The calendar as an iCalendar feed, for calendar applications. */
+        /**
+         * The calendar as an iCalendar feed, for calendar applications.
+         * @description Without `start` and `end` it holds the last 7 and the next 28 days, or what `pastDays`
+         *     and `futureDays` say.
+         */
         get: operations["calendarFeed"];
         put?: never;
         post?: never;
@@ -981,6 +1021,8 @@ export interface paths {
          * Queues a command.
          * @description If the same command with the same body is already waiting or running, that one is
          *     returned instead of queueing the work twice.
+         *
+         *     `PrepareUpdate` is for administrators; anyone else is answered with `403`.
          *
          *     Answered with `409` while a backup is being restored, and after a restore that requires a
          *     restart, until the restart.
@@ -1851,7 +1893,8 @@ export interface paths {
         };
         /**
          * The folders, and with `includeFiles` the files, of a folder on the server. Without a path
-         *     the filesystems are listed: the top of the filesystem and every root folder.
+         *     the filesystems are listed: the top of the filesystem (on Windows every drive) and every
+         *     root folder.
          */
         get: operations["listFileSystem"];
         put?: never;
@@ -4330,10 +4373,18 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Changes many movies at once: monitoring, profile, minimum availability, root folder, tags. */
+        /**
+         * Changes many movies at once: monitoring, profile, minimum availability, root folder, tags.
+         * @description Nothing is changed when one of the ids is not there. A title that cannot be changed does not
+         *     keep the others; the answer then names it and says how many were changed.
+         */
         put: operations["editMovies"];
         post?: never;
-        /** Deletes many movies at once. */
+        /**
+         * Deletes many movies at once.
+         * @description One that cannot be deleted does not keep the others; the answer then names it and says how
+         *     many were removed. Ids that no title has any more are passed over.
+         */
         delete: operations["deleteMovies"];
         options?: never;
         head?: never;
@@ -4349,7 +4400,12 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Takes in folders already on disk as movies of the library. */
+        /**
+         * Takes in folders already on disk as movies of the library.
+         * @description A folder that cannot be taken in does not keep the others; the answer then names it and says
+         *     how many were added. When three fail because a metadata provider cannot be reached, the rest
+         *     are not tried, and the answer says how many those are.
+         */
         post: operations["importExistingMovies"];
         delete?: never;
         options?: never;
@@ -5550,10 +5606,16 @@ export interface paths {
         /**
          * Changes many series at once: monitoring, new seasons, profile, series type, season
          *     folders, root folder, tags.
+         * @description Nothing is changed when one of the ids is not there. A title that cannot be changed does not
+         *     keep the others; the answer then names it and says how many were changed.
          */
         put: operations["editSeries"];
         post?: never;
-        /** Deletes many series at once. */
+        /**
+         * Deletes many series at once.
+         * @description One that cannot be deleted does not keep the others; the answer then names it and says how
+         *     many were removed. Ids that no title has any more are passed over.
+         */
         delete: operations["deleteManySeries"];
         options?: never;
         head?: never;
@@ -5569,7 +5631,12 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Takes in folders already on disk as series of the library. */
+        /**
+         * Takes in folders already on disk as series of the library.
+         * @description A folder that cannot be taken in does not keep the others; the answer then names it and says
+         *     how many were added. When three fail because a metadata provider cannot be reached, the rest
+         *     are not tried, and the answer says how many those are.
+         */
         post: operations["importExistingSeries"];
         delete?: never;
         options?: never;
@@ -5601,7 +5668,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The figures of every series of the library. */
+        /**
+         * The figures of every series of the library, or of a page of them.
+         * @description With `pageSize` the series are taken in the order of their ids, that many to a page; a
+         *     page past the last is empty.
+         */
         get: operations["allSeriesStatistics"];
         put?: never;
         post?: never;
@@ -5846,7 +5917,11 @@ export interface paths {
         /**
          * Saves one section of settings.
          * @description Fields that are left out get their defaults; a field of the wrong type or a value the
-         *     section refuses is an error and nothing is saved.
+         *     section refuses is an error and nothing is saved. A password sent as `********` keeps its
+         *     stored value.
+         *
+         *     The recycle bin is emptied by itself, so a folder that is or contains a root folder, or has
+         *     to do with a title's folder, the data directory or the system, is refused as one.
          *
          *     Answered with `409` while a backup is being restored, and after a restore that requires a
          *     restart, until the restart.
@@ -10145,6 +10220,11 @@ export interface components {
             languages?: string[];
             /** @description Flags the indexer set: freeleech, internal, scene and the like. */
             indexerFlags?: string[];
+            /**
+             * @description It holds a whole season, so the season pack seed time of its indexer is the one that
+             *     counts. False when that is not known, as for releases stored without it.
+             */
+            seasonPack?: boolean;
             source?: components["schemas"]["ReleaseSource"];
         };
         /** @description What is asked for when a release is grabbed. */
@@ -15330,7 +15410,8 @@ export interface components {
          *
          *     What is in it depends on the section: each section has a schema of its own among the
          *     components (`history` is a `HistorySettings`, `logs` a `LogSettings`), and media types
-         *     bring sections of their own. A field left out when saving gets its default.
+         *     bring sections of their own. A field left out when saving gets its default. A password
+         *     that is set is shown as `********`; sent back like that, it stays as it is.
          */
         SettingsDocument: {
             [key: string]: unknown;
@@ -17990,6 +18071,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
             415: {
                 headers: {
@@ -18066,6 +18156,15 @@ export interface operations {
             };
             /** @description `not_found`: what the address names does not exist. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -18154,6 +18253,15 @@ export interface operations {
             };
             /** @description `not_found`: what the address names does not exist. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -18381,6 +18489,15 @@ export interface operations {
             };
             /** @description `not_found`: what the address names does not exist. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -18829,6 +18946,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
             415: {
                 headers: {
@@ -18905,6 +19031,15 @@ export interface operations {
             };
             /** @description `not_found`: what the address names does not exist. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -19009,6 +19144,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
             415: {
                 headers: {
@@ -19097,7 +19241,15 @@ export interface operations {
     };
     allArtistStatistics: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description From 1; counts only with `pageSize`. */
+                page?: number;
+                /**
+                 * @description How many titles to a page, at most 1000. Left out, or 0, every title is answered at
+                 *     once, which takes long in a large library.
+                 */
+                pageSize?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -19111,6 +19263,18 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ArtistStatistics"][];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
             /** @description `not_found`: what the address names does not exist. */
@@ -19249,6 +19413,15 @@ export interface operations {
             };
             /** @description `not_found`: what the address names does not exist. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -20803,6 +20976,83 @@ export interface operations {
             };
         };
     };
+    getUserPicture: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the user */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The picture, as JPEG, PNG, GIF or WebP */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/*": unknown;
+                };
+            };
+            /**
+             * @description `unauthorized`: nobody is signed in, or the credentials are not accepted. With
+             *     `setup_required` instead, no owner exists yet.
+             */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they
+             *     have used up what they may request.
+             */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: a service this needs (plex.tv, a media server, a metadata provider) could
+             *     not be reached or answered with an error.
+             */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     getMediaServerAvatar: {
         parameters: {
             query?: never;
@@ -21548,6 +21798,10 @@ export interface operations {
                 unmonitored?: boolean;
                 /** @description Only titles with one of these tags (comma-separated ids). */
                 tags?: string;
+                /** @description Days before today. */
+                pastDays?: number;
+                /** @description Days after today. */
+                futureDays?: number;
             };
             header?: never;
             path?: never;
@@ -21677,6 +21931,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
             415: {
                 headers: {
@@ -21799,6 +22062,15 @@ export interface operations {
             };
             /** @description `not_found`: what the address names does not exist. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -22030,7 +22302,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `refused`: the request was made by a page of another site. */
+            /** @description `refused`: a page of another site asked; `forbidden`: the command is for administrators */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -22697,6 +22969,18 @@ export interface operations {
                     "application/json": components["schemas"]["CustomFormat"][];
                 };
             };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `refused`: the request was made by a page of another site. */
             403: {
                 headers: {
@@ -22776,6 +23060,18 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
             };
             /** @description `refused`: the request was made by a page of another site. */
             403: {
@@ -23916,7 +24212,10 @@ export interface operations {
                 id?: string;
                 /** @description The language, for `language`. */
                 code?: string;
-                /** @description The region, for `watchProvider`, and the region release dates count in. */
+                /**
+                 * @description The region, for `watchProvider` (the user's streaming region when left out), and the
+                 *     region release dates count in.
+                 */
                 region?: string;
                 /** @description The words, for `search`. */
                 term?: string;
@@ -24342,6 +24641,37 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `internal`: something went wrong on the server; its log has the details. */
             500: {
                 headers: {
@@ -24376,6 +24706,18 @@ export interface operations {
                 };
             };
             /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
              * @description `unauthorized`: nobody is signed in, or the credentials are not accepted. With
              *     `setup_required` instead, no owner exists yet.
              */
@@ -24401,6 +24743,37 @@ export interface operations {
             };
             /** @description `not_found`: what the address names does not exist. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -24535,6 +24908,37 @@ export interface operations {
             };
             /** @description `not_found`: what the address names does not exist. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -26163,6 +26567,18 @@ export interface operations {
                     "application/json": components["schemas"]["ImportListExclusionsRemoved"];
                 };
             };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `refused`: the request was made by a page of another site. */
             403: {
                 headers: {
@@ -26526,6 +26942,18 @@ export interface operations {
                 };
                 content?: never;
             };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `refused`: the request was made by a page of another site. */
             403: {
                 headers: {
@@ -26537,6 +26965,15 @@ export interface operations {
             };
             /** @description `not_found`: what the address names does not exist. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -27424,6 +27861,18 @@ export interface operations {
                 };
                 content?: never;
             };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `refused`: the request was made by a page of another site. */
             403: {
                 headers: {
@@ -27435,6 +27884,15 @@ export interface operations {
             };
             /** @description `not_found`: what the address names does not exist. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -27604,6 +28062,18 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Command"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
             /** @description `refused`: the request was made by a page of another site. */
@@ -33532,6 +34002,24 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /**
              * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
              *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
@@ -33748,6 +34236,37 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `internal`: something went wrong on the server; its log has the details. */
             500: {
                 headers: {
@@ -33902,6 +34421,37 @@ export interface operations {
              *     because the name is taken.
              */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -34165,6 +34715,18 @@ export interface operations {
                 };
             };
             /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
              * @description `unauthorized`: nobody is signed in, or the credentials are not accepted. With
              *     `setup_required` instead, no owner exists yet.
              */
@@ -34190,6 +34752,37 @@ export interface operations {
             };
             /** @description `not_found`: what the address names does not exist. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -35012,6 +35605,18 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ConsumerTest"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
             /** @description `refused`: the request was made by a page of another site. */
@@ -36274,6 +36879,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
             415: {
                 headers: {
@@ -36437,6 +37051,15 @@ export interface operations {
              *     because the name is taken.
              */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -37132,6 +37755,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
             415: {
                 headers: {
@@ -37208,6 +37840,15 @@ export interface operations {
             };
             /** @description `not_found`: what the address names does not exist. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -37305,6 +37946,15 @@ export interface operations {
              *     because the name is taken.
              */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -37796,6 +38446,15 @@ export interface operations {
              *     parameter that does not parse, a body that is not JSON. The message says what to change.
              */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -40075,7 +40734,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `safe_mode`: safe mode is on, and this would change something in a download client. */
+            /** @description `refused`: the request was made by a page of another site. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -40367,6 +41026,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `not_found`: what the address names does not exist. */
             404: {
                 headers: {
@@ -40445,6 +41113,15 @@ export interface operations {
              *     parameter that does not parse, a body that is not JSON. The message says what to change.
              */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -42665,6 +43342,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
             415: {
                 headers: {
@@ -43424,6 +44110,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
             415: {
                 headers: {
@@ -43509,6 +44204,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
             415: {
                 headers: {
@@ -43585,6 +44289,15 @@ export interface operations {
             };
             /** @description `not_found`: what the address names does not exist. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -43689,6 +44402,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
             415: {
                 headers: {
@@ -43777,7 +44499,15 @@ export interface operations {
     };
     allSeriesStatistics: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description From 1; counts only with `pageSize`. */
+                page?: number;
+                /**
+                 * @description How many titles to a page, at most 1000. Left out, or 0, every title is answered at
+                 *     once, which takes long in a large library.
+                 */
+                pageSize?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -43791,6 +44521,18 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SeriesStatistics"][];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
             /** @description `not_found`: what the address names does not exist. */
@@ -43926,6 +44668,15 @@ export interface operations {
             };
             /** @description `not_found`: what the address names does not exist. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -44097,6 +44848,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
             415: {
                 headers: {
@@ -44178,6 +44938,15 @@ export interface operations {
             };
             /** @description `not_found`: what the address names does not exist. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -44422,6 +45191,15 @@ export interface operations {
             };
             /** @description `not_found`: what the address names does not exist. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -44727,6 +45505,15 @@ export interface operations {
                     "application/json": components["schemas"]["SettingsDocument"];
                 };
             };
+            /** @description `forbidden`: the section is for administrators */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `not_found`: what the address names does not exist. */
             404: {
                 headers: {
@@ -44784,7 +45571,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `refused`: the request was made by a page of another site. */
+            /** @description `refused`: a page of another site asked; `forbidden`: the section is for administrators */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -44825,6 +45612,19 @@ export interface operations {
             };
             /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
             415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -45579,6 +46379,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `invalid`: the body is larger than the server reads (2 MiB). */
             413: {
                 headers: {
@@ -46258,6 +47067,18 @@ export interface operations {
                 };
                 content?: never;
             };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `refused`: the request was made by a page of another site. */
             403: {
                 headers: {
@@ -46818,6 +47639,18 @@ export interface operations {
                     "application/json": components["schemas"]["SubtitleTestResult"];
                 };
             };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `refused`: the request was made by a page of another site. */
             403: {
                 headers: {
@@ -46891,6 +47724,18 @@ export interface operations {
                     "application/json": components["schemas"]["SubtitleTestResult"];
                 };
             };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `refused`: the request was made by a page of another site. */
             403: {
                 headers: {
@@ -46962,6 +47807,18 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SubtitleTestResult"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
             /** @description `refused`: the request was made by a page of another site. */
@@ -47910,6 +48767,18 @@ export interface operations {
                 };
                 content?: never;
             };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `refused`: the request was made by a page of another site. */
             403: {
                 headers: {
@@ -48514,10 +49383,62 @@ export interface operations {
                 };
             };
             /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
              * @description `conflict`: the request cannot be carried out in the current state, for example
              *     because the name is taken.
              */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -48602,11 +49523,51 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /**
              * @description `conflict`: the request cannot be carried out in the current state, for example
              *     because the name is taken.
              */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -49874,6 +50835,37 @@ export interface operations {
             };
             /** @description `not_found`: what the address names does not exist. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
