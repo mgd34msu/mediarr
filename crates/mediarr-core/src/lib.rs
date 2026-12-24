@@ -18,6 +18,7 @@ pub mod events;
 pub mod extension;
 pub mod files;
 pub mod filters;
+pub mod folders;
 pub mod health;
 pub mod history;
 pub mod host;
