@@ -20,11 +20,12 @@
 //! to build a client without those guards. If something by that name is present and is not a
 //! file that can be read, or has a line that is not understood, no client can be built at all:
 //! the error names the file and the line, never a value. A file whose values are all still
-//! empty guards nothing, and says so once in the log. While such services are listed, every request the client makes
-//! is written to `evidence/live-guard.jsonl` beside the file, and private destinations the
-//! files do not list are not contacted (see [`policy`]). A machine that hosts one of those
-//! services cannot be opened by anything registered in code. A record that cannot be written
-//! is logged as an error and counted ([`audit::unrecorded`]).
+//! empty guards nothing, and says so once in the log. While such services are listed, private
+//! destinations the files do not list are not contacted (see [`policy`]), and where there is a
+//! folder `evidence` beside the file, every request the client makes is written to
+//! `evidence/live-guard.jsonl` in it. A machine that hosts one of those services cannot be
+//! opened by anything registered in code. A record that cannot be written is logged as an
+//! error and counted ([`audit::unrecorded`]).
 //!
 //! # Safe mode
 //!
@@ -477,7 +478,7 @@ impl HttpClientBuilder {
             // policy it was given, the live environment files are added to it.
             Ok(Some(live)) => {
                 self.policy.merge(&live.policy);
-                self.audit.push(live.audit.clone());
+                self.audit.extend(live.audit.clone());
             }
         }
         let policy = Arc::new(self.policy);

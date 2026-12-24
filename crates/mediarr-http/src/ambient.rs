@@ -28,7 +28,8 @@ const BUILT_IN: &str = env!("CARGO_MANIFEST_DIR");
 #[derive(Debug)]
 pub(crate) struct Ambient {
     pub policy: Policy,
-    pub audit: Arc<dyn AuditSink>,
+    /// Where requests are recorded; `None` when no folder for the record was made.
+    pub audit: Option<Arc<dyn AuditSink>>,
 }
 
 /// Whether a live environment file is at `path`. Anything there that is not a file that can
@@ -178,7 +179,9 @@ fn warn_unfilled(keys: &[String]) {
 }
 
 /// Builds the guards of the files read. `Ok(None)` when together they list no services.
-/// The record of requests is kept beside the first file that lists any.
+/// The record of requests is kept beside the first file that lists any, in a folder `evidence`
+/// that whoever wants the record makes: the program makes no folder there, and a record that
+/// nobody asked for would grow without end.
 fn combine(envs: &[(PathBuf, LiveEnv)]) -> Result<Option<Ambient>, String> {
     let mut policy = Policy::new();
     let mut audit_dir: Option<PathBuf> = None;
@@ -191,7 +194,17 @@ fn combine(envs: &[(PathBuf, LiveEnv)]) -> Result<Option<Ambient>, String> {
         audit_dir.get_or_insert_with(|| path.parent().unwrap_or(Path::new(".")).to_path_buf());
     }
     let Some(dir) = audit_dir else { return Ok(None) };
-    let audit: Arc<dyn AuditSink> = Arc::new(FileAudit::new(dir.join("evidence").join("live-guard.jsonl")));
+    let folder = dir.join("evidence");
+    let audit: Option<Arc<dyn AuditSink>> = if folder.is_dir() {
+        Some(Arc::new(FileAudit::new(folder.join("live-guard.jsonl"))))
+    } else {
+        tracing::info!(
+            target: "mediarr::guard",
+            folder = %folder.display(),
+            "no record of requests is kept: make this folder to have one"
+        );
+        None
+    };
     Ok(Some(Ambient { policy, audit }))
 }
 

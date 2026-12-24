@@ -98,7 +98,8 @@ impl AuditSink for MemoryAudit {
 /// does the little the gate would have done for it: it only ever appends, to a path fixed
 /// when it was built, and it refuses to write through a link or onto anything that is not a
 /// regular file, so that it cannot be pointed at a file of the user's. It creates the file
-/// but not the directory: where the directory is missing every record is reported lost.
+/// but not the directory: a client is given this sink only where the directory is there, and
+/// should it go away, every record is reported lost.
 #[derive(Debug)]
 pub struct FileAudit {
     path: PathBuf,
