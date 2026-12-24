@@ -5,6 +5,8 @@ pub mod user {
     use mediarr_db::sea_orm;
     use mediarr_db::sea_orm::entity::prelude::*;
 
+    use crate::model::UserPreferences;
+
     #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
     #[sea_orm(table_name = "app_user")]
     pub struct Model {
@@ -41,7 +43,34 @@ pub mod user {
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
     pub enum Relation {}
 
-    impl ActiveModelBehavior for ActiveModel {}
+    #[async_trait::async_trait]
+    impl ActiveModelBehavior for ActiveModel {
+        /// The settings come back from whoever read them with the saved tokens masked; the
+        /// stored tokens are put back before anything is written, however it is saved.
+        async fn before_save<C: ConnectionTrait>(mut self, db: &C, _insert: bool) -> Result<Self, DbErr> {
+            use mediarr_db::sea_orm::ActiveValue::{Set, Unchanged};
+
+            let Set(settings) = &self.settings else { return Ok(self) };
+            let Ok(mut preferences) = serde_json::from_value::<UserPreferences>(settings.clone()) else {
+                return Ok(self);
+            };
+            if !preferences.notifications.holds_mask() {
+                return Ok(self);
+            }
+            let stored = match self.id {
+                Set(id) | Unchanged(id) => Entity::find_by_id(id).one(db).await?,
+                _ => None,
+            };
+            let stored = stored
+                .and_then(|row| serde_json::from_value::<UserPreferences>(row.settings).ok())
+                .unwrap_or_default();
+            preferences.notifications.keep_secrets(stored.notifications);
+            let settings =
+                serde_json::to_value(&preferences).map_err(|error| DbErr::Custom(error.to_string()))?;
+            self.settings = Set(settings);
+            Ok(self)
+        }
+    }
 }
 
 /// A signed-in browser.

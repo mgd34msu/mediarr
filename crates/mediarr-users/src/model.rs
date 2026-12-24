@@ -86,18 +86,57 @@ pub struct UserNotificationSettings {
     #[schema(required = true)]
     pub telegram_thread_id: Option<String>,
     /// The Pushover application the user's own messages are sent through; the installation's
-    /// when left empty.
+    /// when left empty. A saved one is shown as `********`, and sending that back keeps it.
     #[schema(required = true)]
     pub pushover_application_token: Option<String>,
     /// The Pushover sound; the device's own when left empty.
     #[schema(required = true)]
     pub pushover_sound: Option<String>,
-    /// The Pushbullet access token messages to the user are sent with.
+    /// The Pushbullet access token messages to the user are sent with. A saved one is shown
+    /// as `********`, and sending that back keeps it.
     #[schema(required = true)]
     pub pushbullet_access_token: Option<String>,
     /// The user's public PGP key, which email to them is encrypted with.
     #[schema(required = true)]
     pub pgp_key: Option<String>,
+}
+
+/// What a saved token is shown as: once stored it is not given out again.
+const SECRET_MASK: &str = "********";
+
+impl UserNotificationSettings {
+    fn secrets(&mut self) -> [&mut Option<String>; 2] {
+        [&mut self.pushover_application_token, &mut self.pushbullet_access_token]
+    }
+
+    /// Whether a token came back as it is shown, so that the stored one has to take its
+    /// place.
+    pub(crate) fn holds_mask(&mut self) -> bool {
+        self.secrets().iter().any(|secret| secret.as_deref() == Some(SECRET_MASK))
+    }
+
+    /// Puts the stored tokens where the mask was sent.
+    pub(crate) fn keep_secrets(&mut self, mut stored: Self) {
+        for (sent, stored) in self.secrets().into_iter().zip(stored.secrets()) {
+            if sent.as_deref() == Some(SECRET_MASK) {
+                *sent = stored.take();
+            }
+        }
+    }
+}
+
+/// A user's settings as they are given out, to them as well as to those who manage users.
+fn without_secrets<S: serde::Serializer>(
+    preferences: &UserPreferences,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    let mut shown = preferences.clone();
+    for secret in shown.notifications.secrets() {
+        if secret.as_deref().is_some_and(|token| !token.is_empty()) {
+            *secret = Some(SECRET_MASK.to_string());
+        }
+    }
+    serde::Serialize::serialize(&shown, serializer)
 }
 
 /// The ways of delivering to a user that they can choose events for.
@@ -172,6 +211,7 @@ pub struct UserView {
 pub struct UserDetail {
     #[serde(flatten)]
     pub user: UserView,
+    #[serde(serialize_with = "without_secrets")]
     pub preferences: UserPreferences,
     pub quotas: Vec<UserQuotaStatus>,
 }
@@ -360,6 +400,7 @@ pub struct AuthStatus {
 #[serde(rename_all = "camelCase")]
 pub struct AuthMe {
     pub user: UserView,
+    #[serde(serialize_with = "without_secrets")]
     pub preferences: UserPreferences,
     /// How this visitor is signed in: `session`, `apiKey`, `basic`, `external`, `none`,
     /// `local`.
