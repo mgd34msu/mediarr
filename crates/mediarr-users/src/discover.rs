@@ -299,8 +299,9 @@ impl Users {
         Ok(MediaList { page: paging.page(), page_size: paging.page_size(), total, records })
     }
 
-    /// Discover entries with their marks, dropping what the settings hide.
-    async fn entries(&self, hits: Vec<DiscoverHit>) -> Result<Vec<DiscoverEntry>> {
+    /// Discover entries with their marks. With `browsing`, what the settings hide is left out:
+    /// someone who searched for a title, or opened its collection, is to find it there.
+    async fn entries(&self, hits: Vec<DiscoverHit>, browsing: bool) -> Result<Vec<DiscoverEntry>> {
         let settings = self.request_settings();
         let mut by_kind: BTreeMap<(u8, String), Vec<String>> = BTreeMap::new();
         for hit in &hits {
@@ -337,15 +338,13 @@ impl Users {
                 .and_then(|id| marks.get(&(kind, hit.source.clone())).and_then(|m| m.get(id)))
                 .cloned()
                 .unwrap_or_default();
-            if settings.hide_available && found.standard == MediaAvailability::Available {
-                continue;
-            }
-            if settings.hide_blocklisted && found.standard == MediaAvailability::Blocklisted {
-                continue;
-            }
-            if settings.hide_requested
-                && matches!(found.standard, MediaAvailability::Pending | MediaAvailability::Processing)
-            {
+            let hidden = match found.standard {
+                MediaAvailability::Available => settings.hide_available,
+                MediaAvailability::Blocklisted => settings.hide_blocklisted,
+                MediaAvailability::Pending | MediaAvailability::Processing => settings.hide_requested,
+                _ => false,
+            };
+            if browsing && hidden {
                 continue;
             }
             out.push(DiscoverEntry {
@@ -382,7 +381,8 @@ impl Users {
             *region = self.streaming_region(who);
         }
         let (page, freshness) = self.gateway()?.discover(&query).await?;
-        let entries = self.entries(page.results.clone()).await?;
+        let browsing = !matches!(query.list, DiscoverList::Search { .. });
+        let entries = self.entries(page.results.clone(), browsing).await?;
         Ok(self.results(page, entries, freshness.stale))
     }
 
@@ -415,7 +415,7 @@ impl Users {
             })
             .collect();
         let total = hits.len() as u64;
-        let entries = self.entries(hits).await?;
+        let entries = self.entries(hits, false).await?;
         Ok(DiscoverResults {
             page: 1,
             total_pages: 1,
@@ -428,7 +428,7 @@ impl Users {
     /// A collection with the marks of its films.
     pub async fn discover_collection(&self, id: &str) -> Result<DiscoverCollection> {
         let (detail, _): (CollectionDetail, _) = self.gateway()?.collection(id).await?;
-        let parts = self.entries(detail.parts).await?;
+        let parts = self.entries(detail.parts, false).await?;
         Ok(DiscoverCollection {
             ids: detail.ids,
             name: detail.name,

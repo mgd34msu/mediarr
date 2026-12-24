@@ -424,7 +424,8 @@ pub struct MediaRequestSettings {
     pub partial_requests: bool,
     /// Whether specials (season 0) can be requested.
     pub allow_specials: bool,
-    /// Whether what is already available is hidden from Discover.
+    /// Whether what is already available is hidden from Discover's lists. Search results and
+    /// collections show every title, whatever is hidden.
     pub hide_available: bool,
     /// Whether titles on the blocklist are hidden from Discover.
     pub hide_blocklisted: bool,
