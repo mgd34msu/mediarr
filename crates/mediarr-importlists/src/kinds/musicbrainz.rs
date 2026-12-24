@@ -7,7 +7,7 @@
 use mediarr_metadata::fetch::Mode;
 use serde_json::Value;
 
-use super::util::string;
+use super::util::{self, string};
 use super::{Context, Fetched, Implementation, Source, hours};
 use crate::error::{Error, Result};
 use crate::fields::{Field, text};
@@ -72,7 +72,7 @@ impl Source for Series {
         let mut items = Vec::new();
         let mut groups = 0;
         let mut more = false;
-        for relation in series["relations"].as_array().into_iter().flatten() {
+        for relation in util::entries("MusicBrainz", &series, &["relations"])? {
             if let Some(artist) = relation.get("artist").filter(|a| a.is_object()) {
                 let item = ListItem::artist(&string(&artist["name"]), artist["id"].as_str());
                 if item.is_valid() {

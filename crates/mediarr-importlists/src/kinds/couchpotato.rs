@@ -66,11 +66,11 @@ impl Source for CouchPotato {
         let status = if flag(s, "onlyActive") { "?status=active" } else { "" };
         let url = format!("{}/api/{}/movie.list/{status}", base(s), text(s, "apiKey"));
         let answer = cx.json_with(&http, &url, &[("accept", "application/json")]).await?;
-        if int(&answer["total"]).unwrap_or(0) == 0 {
+        if int(&answer["total"]) == Some(0) {
             return Ok(Fetched::default());
         }
         let mut items = Vec::new();
-        for movie in answer["movies"].as_array().into_iter().flatten() {
+        for movie in util::entries("CouchPotato", &answer, &["movies"])? {
             let (Some(kind), Some(releases)) = (movie["type"].as_str(), movie["releases"].as_array()) else {
                 continue;
             };

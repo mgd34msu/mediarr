@@ -61,6 +61,15 @@ pub struct FeedItem {
     pub category: String,
 }
 
+/// The entries `answer` holds at `path`, one key inside the other. An answer without them is
+/// not the list that was asked for, and must not pass for one that is empty.
+pub fn entries<'a>(what: &str, answer: &'a Value, path: &[&str]) -> Result<&'a Vec<Value>> {
+    path.iter()
+        .fold(answer, |value, key| &value[*key])
+        .as_array()
+        .ok_or_else(|| Error::fetch(format!("{what} answered with something that is not a list of titles")))
+}
+
 /// The items of an RSS feed. Named HTML entities that XML does not know are replaced with a
 /// space first, as feeds written for browsers use them.
 pub fn feed_items(xml: &str) -> Result<Vec<FeedItem>> {
@@ -71,8 +80,11 @@ pub fn feed_items(xml: &str) -> Result<Vec<FeedItem>> {
     let options = roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };
     let document = roxmltree::Document::parse_with_options(&cleaned, options)
         .map_err(|e| Error::fetch(format!("the feed is not valid XML: {e}")))?;
-    let channel = document.root_element().children().find(|n| n.has_tag_name("channel"));
-    let Some(channel) = channel else { return Ok(Vec::new()) };
+    let root = document.root_element();
+    let channel = root
+        .children()
+        .find(|n| n.has_tag_name("channel"))
+        .ok_or_else(|| Error::fetch("the address did not answer with an RSS feed"))?;
     let text_of = |item: roxmltree::Node<'_, '_>, name: &str| {
         item.children()
             .find(|n| n.has_tag_name(name))
@@ -80,8 +92,10 @@ pub fn feed_items(xml: &str) -> Result<Vec<FeedItem>> {
             .map(|t| t.trim().to_string())
             .unwrap_or_default()
     };
+    // RSS 1.0 has the items beside the channel, later versions inside it.
     Ok(channel
         .children()
+        .chain(root.children())
         .filter(|n| n.has_tag_name("item"))
         .map(|item| FeedItem {
             title: text_of(item, "title"),

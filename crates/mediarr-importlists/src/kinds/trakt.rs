@@ -465,7 +465,7 @@ impl Source for Trakt {
         Ok(Fetched {
             items: parse(&answer, cx.kind),
             settings: renewed,
-            incomplete: full.then(|| format!("only {limit} of its titles are read, which is its limit")),
+            incomplete: full.then(|| format!("only {limit} of its titles are read, the limit set for it")),
             ..Fetched::default()
         })
     }

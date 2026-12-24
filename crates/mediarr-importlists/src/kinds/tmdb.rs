@@ -12,7 +12,7 @@ use chrono::{Months, Utc};
 use mediarr_metadata::fetch::Mode;
 use serde_json::{Value, json};
 
-use super::util::{int, string};
+use super::util::{self, int, string};
 use super::{ActionOutcome, Context, Fetched, Implementation, MAX_ITEMS, Source, hours};
 use crate::error::{Error, Result};
 use crate::fields::{Field, flag, text};
@@ -259,21 +259,16 @@ fn year_of(date: &str) -> Option<i32> {
 }
 
 /// The movies of one page of results.
-fn movies_of(page: &Value, only_dated: bool, only_movies: bool) -> Vec<ListItem> {
-    page["results"]
-        .as_array()
-        .map(|results| {
-            results
-                .iter()
-                .filter(|m| !only_movies || m["media_type"].as_str() == Some("movie"))
-                .filter(|m| !only_dated || !string(&m["release_date"]).is_empty())
-                .filter_map(|m| {
-                    let date = string(&m["release_date"]);
-                    ListItem::tmdb(int(&m["id"]).unwrap_or(0), &string(&m["title"]), year_of(&date))
-                })
-                .collect()
+fn movies_of(page: &Value, only_dated: bool, only_movies: bool) -> Result<Vec<ListItem>> {
+    Ok(util::entries("TMDb", page, &["results"])?
+        .iter()
+        .filter(|m| !only_movies || m["media_type"].as_str() == Some("movie"))
+        .filter(|m| !only_dated || !string(&m["release_date"]).is_empty())
+        .filter_map(|m| {
+            let date = string(&m["release_date"]);
+            ListItem::tmdb(int(&m["id"]).unwrap_or(0), &string(&m["title"]), year_of(&date))
         })
-        .unwrap_or_default()
+        .collect())
 }
 
 /// A comma or pipe separated list of numbers.
@@ -325,7 +320,7 @@ impl Tmdb {
             let mut q: Vec<(&str, &str)> = query.to_vec();
             q.push(("page", &number));
             let answer = Self::get(cx, path, &q, user_token, Mode::Refresh).await?;
-            items.extend(movies_of(&answer, only_dated, only_movies));
+            items.extend(movies_of(&answer, only_dated, only_movies)?);
             let total = int(&answer["total_pages"]).unwrap_or(1);
             let wanted = last.unwrap_or(total).min(total);
             if page >= wanted.min(LAST_PAGE) || items.len() >= MAX_ITEMS {
@@ -438,7 +433,7 @@ impl Source for Tmdb {
                     )
                 };
                 if flag(s, "personCast") {
-                    for m in credits["cast"].as_array().into_iter().flatten().filter(|m| dated(m)) {
+                    for m in util::entries("TMDb", &credits, &["cast"])?.iter().filter(|m| dated(m)) {
                         items.extend(item(m));
                     }
                 }
@@ -454,7 +449,7 @@ impl Source for Tmdb {
                     }
                 }
                 if !departments.is_empty() {
-                    for m in credits["crew"].as_array().into_iter().flatten().filter(|m| dated(m)) {
+                    for m in util::entries("TMDb", &credits, &["crew"])?.iter().filter(|m| dated(m)) {
                         if departments.contains(&string(&m["department"]).as_str()) {
                             items.extend(item(m));
                         }

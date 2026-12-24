@@ -131,7 +131,19 @@ impl Source for PlexWatchlist {
                 .append_pair("X-Plex-Container-Start", &start)
                 .append_pair("X-Plex-Token", token);
             let answer = cx.json_with(&http, url.as_str(), &plex_headers(&id)).await?;
-            let entries = answer["MediaContainer"]["Metadata"].as_array().cloned().unwrap_or_default();
+            let container = &answer["MediaContainer"];
+            let total = int(&container["totalSize"]).and_then(|n| usize::try_from(n).ok());
+            // An empty page has no `Metadata`.
+            let none = Vec::new();
+            let entries = if container.is_object()
+                && container["Metadata"].is_null()
+                && int(&container["size"]).unwrap_or(0) == 0
+                && total.is_none_or(|total| total <= page * PAGE_SIZE)
+            {
+                &none
+            } else {
+                util::entries("Plex", container, &["Metadata"])?
+            };
             let count = entries.len();
             for entry in entries {
                 let item = ListItem {
@@ -146,7 +158,6 @@ impl Source for PlexWatchlist {
                     items.push(item);
                 }
             }
-            let total = int(&answer["MediaContainer"]["totalSize"]).and_then(|n| usize::try_from(n).ok());
             more = count == PAGE_SIZE && total.is_none_or(|total| total > (page + 1) * PAGE_SIZE);
             if !more || items.len() >= MAX_ITEMS {
                 break;

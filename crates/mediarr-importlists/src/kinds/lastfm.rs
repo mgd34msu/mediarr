@@ -6,7 +6,7 @@
 
 use serde_json::Value;
 
-use super::util::string;
+use super::util::{self, string};
 use super::{Context, Fetched, Implementation, Source, hours};
 use crate::error::{Error, Result};
 use crate::fields::{Field, number, text};
@@ -95,6 +95,14 @@ struct LastFm {
     tag: bool,
 }
 
+/// The entries of an answer. A single one is not put into a list.
+fn entries(value: &Value) -> Result<&[Value]> {
+    match value {
+        Value::Object(_) => Ok(std::slice::from_ref(value)),
+        _ => Ok(util::entries("Last.fm", value, &[])?),
+    }
+}
+
 #[async_trait::async_trait]
 impl Source for LastFm {
     fn validate(&self, s: &Value) -> Vec<(String, String)> {
@@ -140,10 +148,10 @@ impl Source for LastFm {
             return Err(Error::fetch(format!("Last.fm refused the request: {message}")));
         }
         let mut items = Vec::new();
-        if let Some(albums) = answer["topalbums"]["album"].as_array() {
+        if answer["topalbums"].is_object() {
             // Last.fm's album ids are of one release rather than of the release group, so the
             // album is named by its title (as upstream does).
-            for album in albums {
+            for album in entries(&answer["topalbums"]["album"])? {
                 let artist = &album["artist"];
                 let item = ListItem::artist(&string(&artist["name"]), artist["mbid"].as_str())
                     .with_album(&string(&album["name"]), None);
@@ -152,7 +160,7 @@ impl Source for LastFm {
                 }
             }
         } else {
-            for artist in answer["topartists"]["artist"].as_array().into_iter().flatten() {
+            for artist in entries(&answer["topartists"]["artist"])? {
                 let item = ListItem::artist(&string(&artist["name"]), artist["mbid"].as_str());
                 if item.is_valid() {
                     items.push(item);

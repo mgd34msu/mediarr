@@ -156,6 +156,11 @@ impl Source for Simkl {
         };
         let url = format!("{API}/sync/all-items/{}/{list}", if anime { "anime" } else { cx.kind.segment() });
         let answer = cx.json(&url, &headers(client_id, &bearer)).await?;
+        // Simkl answers with `null` or an empty object when there is nothing.
+        let nothing = answer.is_null() || answer.as_object().is_some_and(Map::is_empty);
+        if !nothing && !["anime", "movies", "shows"].iter().any(|key| answer[*key].is_array()) {
+            return Err(Error::fetch("Simkl answered with something that is not a list of titles"));
+        }
         Ok(Fetched::of(parse(&answer, cx.kind)))
     }
 

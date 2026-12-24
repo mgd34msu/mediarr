@@ -185,7 +185,7 @@ async fn pages(cx: &Context, token: &str, first: String, list: &str) -> Result<(
         for part in list.split('.').filter(|p| !p.is_empty()) {
             page = &page[part];
         }
-        out.extend(page["items"].as_array().into_iter().flatten().cloned());
+        out.extend(util::entries("Spotify", page, &["items"])?.iter().cloned());
         next = page["next"].as_str().map(str::to_string);
     }
     Ok((out, false))

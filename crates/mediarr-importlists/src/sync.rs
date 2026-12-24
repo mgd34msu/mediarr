@@ -327,8 +327,16 @@ impl ImportLists {
                     }
                     // Titles that could not be identified the last time get another chance,
                     // also when the service says that nothing changed.
-                    let items =
-                        if fetched.unchanged { self.items_of(list.row.id).await? } else { fetched.items };
+                    let stored = self.items_of(list.row.id).await?;
+                    // A service that is out of order can answer with a list of nothing.
+                    let emptied = !fetched.unchanged
+                        && fetched.items.is_empty()
+                        && !(stored.is_empty() && list.last_sync().is_some());
+                    let emptied = emptied.then(|| {
+                        "it returned no titles, which counts when it returns none the next time too"
+                            .to_string()
+                    });
+                    let items = if fetched.unchanged { stored } else { fetched.items };
                     let (items, unidentified) = self.resolve(list, items, &mut round, ctx).await?;
                     if stopped(ctx) {
                         return Ok(report);
@@ -341,7 +349,8 @@ impl ImportLists {
                             a_few(&unidentified)
                         )
                     });
-                    let reasons: Vec<String> = fetched.incomplete.into_iter().chain(unidentified).collect();
+                    let reasons: Vec<String> =
+                        fetched.incomplete.into_iter().chain(emptied).chain(unidentified).collect();
                     let incomplete = (!reasons.is_empty()).then(|| reasons.join("; "));
                     if let Some(why) = &incomplete {
                         tracing::warn!(list = %list.row.name, %why, "not all of the import list is known");

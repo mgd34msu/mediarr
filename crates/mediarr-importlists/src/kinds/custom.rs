@@ -39,6 +39,16 @@ struct Custom;
 
 struct CustomSeries;
 
+/// The titles out of `entries` entries. When none has the `id` its title is known by, the
+/// answer is not the list that is meant.
+fn usable(items: Vec<ListItem>, entries: usize, id: &str) -> Result<Fetched> {
+    if items.is_empty() && entries > 0 {
+        return Err(Error::fetch(format!("no entry of the list has a {id}")));
+    }
+    let unusable = entries - items.len();
+    Ok(Fetched::without(items, unusable, id))
+}
+
 #[async_trait::async_trait]
 impl Source for CustomSeries {
     fn validate(&self, s: &Value) -> Vec<(String, String)> {
@@ -58,8 +68,7 @@ impl Source for CustomSeries {
                     item.others.contains_key("musicbrainz").then_some(item)
                 })
                 .collect();
-            let unusable = entries.len() - items.len();
-            return Ok(Fetched::without(items, unusable, "MusicBrainz id"));
+            return usable(items, entries.len(), "MusicBrainz id");
         }
         let items: Vec<ListItem> = entries
             .iter()
@@ -76,8 +85,7 @@ impl Source for CustomSeries {
                 )
             })
             .collect();
-        let unusable = entries.len() - items.len();
-        Ok(Fetched::without(items, unusable, "TVDB id"))
+        usable(items, entries.len(), "TVDB id")
     }
 }
 
@@ -115,7 +123,6 @@ impl Source for Custom {
                 (item.tmdb_id.is_some() || item.imdb_id.is_some()).then_some(item)
             })
             .collect();
-        let unusable = entries.len() - items.len();
-        Ok(Fetched::without(items, unusable, "TMDb or IMDb id"))
+        usable(items, entries.len(), "TMDb or IMDb id")
     }
 }

@@ -6,7 +6,7 @@
 
 use serde_json::Value;
 
-use super::util::{int, string};
+use super::util::{self, int, string};
 use super::{Context, Fetched, Implementation, MAX_ITEMS, Source, hours};
 use crate::error::Result;
 use crate::fields::{Field, text};
@@ -85,7 +85,7 @@ impl Source for MyAnimeList {
         let mut more = true;
         for _ in 0..10 {
             let answer = cx.json(&url, &headers).await?;
-            for entry in answer["data"].as_array().into_iter().flatten() {
+            for entry in util::entries("MyAnimeList", &answer, &["data"])? {
                 let node = &entry["node"];
                 // Films are not series.
                 if string(&node["media_type"]) == "movie" {

@@ -5,7 +5,7 @@
 
 use serde_json::{Value, json};
 
-use super::util::{int, string};
+use super::util::{self, int, string};
 use super::{Context, Fetched, Implementation, MAX_ITEMS, Source, hours};
 use crate::error::{Error, Result};
 use crate::fields::{Field, flag, text};
@@ -116,8 +116,7 @@ impl Source for AniList {
                     if said.is_empty() { String::new() } else { format!(": {said}") }
                 )));
             }
-            let entries = answer["data"]["Page"]["mediaList"].as_array().cloned().unwrap_or_default();
-            for entry in &entries {
+            for entry in util::entries("AniList", &answer, &["data", "Page", "mediaList"])? {
                 let media = &entry["media"];
                 // Films are not series.
                 if string(&media["format"]) == "MOVIE" || !airing.contains(&string(&media["status"]).as_str())

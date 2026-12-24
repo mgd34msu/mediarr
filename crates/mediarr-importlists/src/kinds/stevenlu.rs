@@ -103,7 +103,7 @@ impl Source for StevenLu {
         let answer = cx.json(&url, &[("accept", "application/json")]).await?;
         let entries =
             answer.as_array().ok_or_else(|| Error::fetch("the list is not a JSON list of movies"))?;
-        let items = entries
+        let items: Vec<ListItem> = entries
             .iter()
             .filter_map(|entry| {
                 let item = ListItem {
@@ -116,6 +116,9 @@ impl Source for StevenLu {
                 item.is_valid().then_some(item)
             })
             .collect();
+        if items.is_empty() && !entries.is_empty() {
+            return Err(Error::fetch("no entry of the list has a title or an IMDb id"));
+        }
         Ok(Fetched::of(items))
     }
 }
