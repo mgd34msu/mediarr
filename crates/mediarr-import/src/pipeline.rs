@@ -18,7 +18,7 @@ use mediarr_core::{Core, Error, Result};
 use mediarr_db::sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 use mediarr_downloads::Downloads;
 use mediarr_downloads::import::{ImportJob, ImportOutcome, ImportedFile, Importer};
-use mediarr_fs::Program;
+use mediarr_fs::{Fs, Program};
 use mediarr_releases::ReleaseKind;
 use mediarr_releases::custom_formats::{CustomFormat, FileFormats, original_language_of};
 use mediarr_releases::decision::DecisionSettings;
@@ -1313,41 +1313,58 @@ impl Pipeline {
         let settings = self.settings();
         let title = title_info(&self.core, &detail.title, Some(&version)).await;
         // The new file first, then the old ones go, so that an import that fails leaves them. An
-        // import script puts the file at its final place itself, so there they go first.
-        let by_script = settings.use_script_import && !settings.script_import_path.trim().is_empty();
-        let (deleted, moved) = if by_script {
-            let deleted = self.delete_replaced(detail, &version, &title, &replaced, &formats).await?;
-            let moved = self
-                .put_in_place(&Placing {
-                    handler,
-                    detail,
-                    title: &title,
-                    version: &version,
-                    local: &local,
-                    items: &items,
-                    replaced: &replaced,
-                    source: &source,
-                    destination: &destination,
-                    request,
-                })
-                .await?;
-            (deleted, moved)
-        } else {
-            let fs = self.core.fs();
-            let (mode, must_stay) = (request.mode, request.source_must_stay);
-            let within = download_folder(&source, item.folder_name.as_deref());
-            let staged =
-                transfer::stage_within(fs, &settings, &source, &destination, mode, must_stay, within)
-                    .await
-                    .map_err(Error::invalid)?;
-            let deleted = match self.delete_replaced(detail, &version, &title, &replaced, &formats).await {
-                Ok(deleted) => deleted,
-                Err(error) => {
-                    staged.take_back(fs).await;
-                    return Err(error);
-                }
+        // import script puts the file at its final place itself: only where an old file has that
+        // place do the old ones go before the script runs.
+        let fs = self.core.fs();
+        let mut waiting = replaced.as_slice();
+        let mut deleted = Vec::new();
+        let mut scripted = None;
+        if settings.use_script_import && !settings.script_import_path.trim().is_empty() {
+            if fs.symlink_metadata(&destination).await.is_ok() {
+                let old = std::mem::take(&mut waiting);
+                deleted = self.delete_replaced(detail, &version, &title, old, &formats).await?;
+            }
+            let placing = Placing {
+                handler,
+                detail,
+                title: &title,
+                version: &version,
+                local: &local,
+                items: &items,
+                replaced: &replaced,
+                source: &source,
+                destination: &destination,
+                request,
             };
-            (deleted, staged.finish(fs, &settings).await.map_err(Error::invalid)?)
+            scripted = self.script_import(&placing).await?;
+        }
+        let moved = match scripted {
+            Some(done) => {
+                match self.delete_replaced(detail, &version, &title, waiting, &formats).await {
+                    Ok(more) => deleted.extend(more),
+                    Err(error) => {
+                        take_back_from_script(fs, &source, &destination).await;
+                        return Err(error);
+                    }
+                }
+                done
+            }
+            None => {
+                let (mode, must_stay) = (request.mode, request.source_must_stay);
+                let within = download_folder(&source, item.folder_name.as_deref());
+                let staged =
+                    transfer::stage_within(fs, &settings, &source, &destination, mode, must_stay, within)
+                        .await
+                        .map_err(Error::invalid)?;
+                match self.delete_replaced(detail, &version, &title, waiting, &formats).await {
+                    Ok(more) => deleted.extend(more),
+                    Err(error) => {
+                        staged.take_back(fs).await;
+                        return Err(error);
+                    }
+                }
+                staged.finish(fs, &settings).await.map_err(Error::invalid)?
+            }
         };
         tracing::info!(from = %source.display(), to = %destination.display(), how = ?moved, "imported a file");
         transfer::set_file_date(
@@ -1690,22 +1707,6 @@ impl Pipeline {
         });
     }
 
-    /// Has the import script put the file in place, or does it when the script leaves that to us.
-    async fn put_in_place(&self, placing: &Placing<'_>) -> Result<transfer::Transferred> {
-        let settings = self.settings();
-        if let Some(done) = self.script_import(placing).await? {
-            return Ok(done);
-        }
-        let fs = self.core.fs();
-        let Placing { local, source, destination, request, .. } = *placing;
-        let within = download_folder(source, local.folder_name.as_deref());
-        let (mode, must_stay) = (request.mode, request.source_must_stay);
-        let staged = transfer::stage_within(fs, &settings, source, destination, mode, must_stay, within)
-            .await
-            .map_err(Error::invalid)?;
-        staged.finish(fs, &settings).await.map_err(Error::invalid)
-    }
-
     /// What an import script is told, by the names Sonarr, Radarr and Lidarr use (upstream's
     /// `ScriptImportDecider`), without the program's prefix.
     async fn script_variables(&self, placing: &Placing<'_>) -> Vec<(String, String)> {
@@ -1979,6 +1980,19 @@ impl Pipeline {
             }
         }
         files.retain(|path| !twice.contains(path));
+    }
+}
+
+/// Undoes what an import script did for a file that is not recorded after all: the original is
+/// where it was, and nothing lies where the file was to go.
+async fn take_back_from_script(fs: &Fs, source: &Path, destination: &Path) {
+    let undone = if fs.exists(source).await {
+        fs.remove_file(destination).await
+    } else {
+        fs.rename(destination, source).await
+    };
+    if let Err(error) = undone {
+        tracing::warn!(file = %destination.display(), %error, "a file whose import failed could not be taken back");
     }
 }
 
