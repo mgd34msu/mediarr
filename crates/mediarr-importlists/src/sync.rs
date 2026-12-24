@@ -59,7 +59,7 @@ pub struct SyncReport {
     /// Titles given the list sync tag.
     pub tagged: u64,
     pub removed: u64,
-    /// The media types whose titles on no list were left alone, each with the reason.
+    /// What was left as it is of the titles on no list, with the reasons.
     pub not_cleaned: Vec<String>,
 }
 
@@ -603,6 +603,7 @@ impl ImportLists {
                     listed.entry(scheme).or_default().insert(id);
                 }
             }
+            let mut kept: Vec<String> = Vec::new();
             for title in self.inner.library.all_titles(media_type).await? {
                 if stopped(ctx) {
                     return Ok(());
@@ -614,8 +615,16 @@ impl ImportLists {
                     continue;
                 }
                 if let Err(error) = self.clean_title(level, &title, report).await {
-                    tracing::warn!(title = %title.name, %error, "a title that is on no import list could not be handled");
+                    tracing::warn!(title = %title.name, %error, "a title that is on no import list was left as it is");
+                    kept.push(format!("{} ({error})", title.name));
                 }
+            }
+            if !kept.is_empty() {
+                report.not_cleaned.push(format!(
+                    "{} {label} on no list were left as they are: {}",
+                    kept.len(),
+                    a_few(&kept)
+                ));
             }
         }
         Ok(())
@@ -651,15 +660,7 @@ impl ImportLists {
                 }
             }
             CleanLevel::RemoveAndKeep | CleanLevel::RemoveAndDelete => {
-                if level == CleanLevel::RemoveAndDelete {
-                    for version in &title.versions {
-                        let Some(root) = version.root_folder_id else { continue };
-                        let Ok(root) = self.inner.root_folders.get(root).await else { continue };
-                        let folder = mediarr_core::files::join_path(&root.path, &version.path);
-                        self.inner.recycle.delete_folder(std::path::Path::new(&folder)).await?;
-                    }
-                }
-                self.inner.library.delete_title(title.id).await?;
+                self.remove(title.id, level == CleanLevel::RemoveAndDelete).await?;
                 report.removed += 1;
             }
         }

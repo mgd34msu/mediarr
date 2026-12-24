@@ -27,6 +27,7 @@ pub mod health;
 pub mod kinds;
 pub mod migrations;
 pub mod model;
+mod removal;
 pub mod service;
 pub mod settings;
 pub mod store;
@@ -87,14 +88,7 @@ impl Extension for ImportListsExtension {
             })
             .collect();
         let lists = ImportLists::new(service::Parts {
-            db: core.db().clone(),
-            events: core.events().clone(),
-            settings: core.settings().clone(),
-            http: core.http().clone(),
-            fs: core.fs().clone(),
-            library: core.library().clone(),
-            root_folders: core.root_folders().clone(),
-            recycle: core.recycle_bin().clone(),
+            core: core.clone(),
             gateway: core.service::<mediarr_metadata::Gateway>(),
             media,
         });

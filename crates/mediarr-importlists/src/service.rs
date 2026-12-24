@@ -6,12 +6,11 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
+use mediarr_core::Core;
 use mediarr_core::events::{Action, EventBus};
 use mediarr_core::media::library::Library;
-use mediarr_core::recycle::RecycleBin;
 use mediarr_core::root_folders::RootFolders;
 use mediarr_core::settings::SettingsStore;
-use mediarr_db::Db;
 use mediarr_fs::Fs;
 use mediarr_http::HttpClient;
 use mediarr_metadata::Gateway;
@@ -149,13 +148,13 @@ pub struct ListedTitle {
 }
 
 pub(crate) struct Inner {
+    pub(crate) core: Core,
     pub(crate) events: EventBus,
     pub(crate) settings: SettingsStore,
     pub(crate) http: HttpClient,
     pub(crate) fs: Fs,
     pub(crate) library: Library,
     pub(crate) root_folders: RootFolders,
-    pub(crate) recycle: RecycleBin,
     pub(crate) gateway: Option<Arc<Gateway>>,
     pub(crate) media: Vec<MediaUse>,
     pub(crate) store: Store,
@@ -170,14 +169,7 @@ pub(crate) struct Inner {
 /// What the service is built from.
 #[derive(Debug)]
 pub struct Parts {
-    pub db: Db,
-    pub events: EventBus,
-    pub settings: SettingsStore,
-    pub http: HttpClient,
-    pub fs: Fs,
-    pub library: Library,
-    pub root_folders: RootFolders,
-    pub recycle: RecycleBin,
+    pub core: Core,
     pub gateway: Option<Arc<Gateway>>,
     pub media: Vec<MediaUse>,
 }
@@ -243,17 +235,18 @@ pub struct BulkChange {
 
 impl ImportLists {
     pub fn new(parts: Parts) -> Self {
+        let core = parts.core;
         Self {
             inner: Arc::new(Inner {
-                store: Store::new(parts.db.clone()),
-                exclusions: Exclusions::new(parts.db.clone(), parts.events.clone()),
-                events: parts.events,
-                settings: parts.settings,
-                http: parts.http,
-                fs: parts.fs,
-                library: parts.library,
-                root_folders: parts.root_folders,
-                recycle: parts.recycle,
+                store: Store::new(core.db().clone()),
+                exclusions: Exclusions::new(core.db().clone(), core.events().clone()),
+                events: core.events().clone(),
+                settings: core.settings().clone(),
+                http: core.http().clone(),
+                fs: core.fs().clone(),
+                library: core.library().clone(),
+                root_folders: core.root_folders().clone(),
+                core,
                 gateway: parts.gateway,
                 media: parts.media,
                 started_at: mediarr_db::now(),
