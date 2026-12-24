@@ -1773,18 +1773,23 @@ fn scene_mapping(s: &Subject<'_>) -> Check {
     accept()
 }
 
-/// Whether a release holds nothing but episodes that were searched for. A name the scene uses
-/// for one season only counts its seasons on its own, so the number in such a release is not
-/// the one searched for although its episodes are.
-fn holds_searched_episodes(s: &Subject<'_>, search: &SearchCriteria) -> bool {
-    !s.c.item_ids.is_empty() && s.c.item_ids.iter().all(|i| search.item_ids.contains(i))
+/// Whether a release holds an episode that was searched for, and nothing of another season. A
+/// name the scene uses for one season only counts its seasons on its own, so the number in such a
+/// release is not the one searched for although its episodes are.
+fn is_of_searched_season(s: &Subject<'_>, search: &SearchCriteria) -> bool {
+    let seasons_of = |ids: &[i64]| -> Vec<i32> {
+        s.ctx.target.items.iter().filter(|e| ids.contains(&e.id)).map(|e| e.season_number).collect()
+    };
+    let searched = seasons_of(&search.item_ids);
+    s.c.item_ids.iter().any(|i| search.item_ids.contains(i))
+        && seasons_of(&s.c.item_ids).iter().all(|season| searched.contains(season))
 }
 
 fn season_match(s: &Subject<'_>) -> Check {
     let Some(search) = &s.ctx.search else { return accept() };
     if let SearchScope::Season { season_number } = search.scope
         && s.c.parsed.episode.as_ref().map_or(-1, |e| e.season_number) != season_number
-        && !holds_searched_episodes(s, search)
+        && !is_of_searched_season(s, search)
     {
         return reject("WrongSeason", "Wrong season");
     }
@@ -1830,7 +1835,7 @@ fn single_episode_search_match(s: &Subject<'_>) -> Check {
     let Some(parsed) = s.c.parsed.episode.as_ref() else { return accept() };
     match search.scope {
         SearchScope::Episode { season_number, episode_number } => {
-            if parsed.season_number != season_number && !holds_searched_episodes(s, search) {
+            if parsed.season_number != season_number && !is_of_searched_season(s, search) {
                 return reject("WrongSeason", "Wrong season");
             }
             if parsed.episode_numbers.is_empty() {
