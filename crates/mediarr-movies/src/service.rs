@@ -901,7 +901,10 @@ impl MovieService {
         // A new folder recorded without moving the files must not come between an import's
         // choice of the folder and its record of the file, so each film then waits for its turn.
         let turns = self.pipeline().filter(|_| root.is_some() && !change.move_files);
-        for ids in change.title_ids.chunks(CHANGED_AT_ONCE) {
+        // One that is named twice is changed, and counted, once.
+        let mut seen = HashSet::new();
+        let title_ids: Vec<i64> = change.title_ids.iter().copied().filter(|id| seen.insert(*id)).collect();
+        for ids in title_ids.chunks(CHANGED_AT_ONCE) {
             // Read shortly before they are changed: tags are added to and taken from what a
             // title has at that moment.
             let titles = self.core.library().titles(ids).await?;
