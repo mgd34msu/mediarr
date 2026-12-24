@@ -6,7 +6,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use mediarr_core::Core;
-use mediarr_core::commands::{Command, Priority, Trigger};
+use mediarr_core::commands::{Command, Priority, Status, Trigger};
 use mediarr_core::paging::{Page, Paging};
 use mediarr_importlists::exclusions::{ExclusionInput, ExclusionQuery, ExclusionView};
 use mediarr_importlists::service::{ActionResult, ListedTitle, Schema, TestOutcome};
@@ -101,12 +101,22 @@ async fn read_soon(core: &Core, list: &ListView) {
     if !list.enabled || list.health.last_sync.is_some() {
         return;
     }
-    let body = serde_json::json!({ "listId": list.id });
-    let pushed =
-        core.commands().push(mediarr_importlists::sync::COMMAND, body, Priority::Normal, Trigger::System);
-    if let Err(error) = pushed.await {
-        // It is saved all the same, and read when its turn comes.
-        tracing::warn!(list = %list.name, %error, "the import list is not read at once");
+    // The queue answers a command it already has with that one, also when it is reading the list
+    // as it was before. A second one, told apart by its body, then waits for the first and reads
+    // the list as it is now.
+    let id = list.id;
+    for body in [serde_json::json!({ "listId": id }), serde_json::json!({ "listId": id, "again": true })] {
+        let pushed =
+            core.commands().push(mediarr_importlists::sync::COMMAND, body, Priority::Normal, Trigger::System);
+        match pushed.await {
+            Ok(command) if command.status == Status::Started => {}
+            Ok(_) => return,
+            Err(error) => {
+                // It is saved all the same, and read when its turn comes.
+                tracing::warn!(list = %list.name, %error, "the import list is not read at once");
+                return;
+            }
+        }
     }
 }
 
