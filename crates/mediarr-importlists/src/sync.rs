@@ -266,11 +266,12 @@ impl ImportLists {
         let _round = self.inner.syncing.lock().await;
         let now = mediarr_db::now();
         let force = only.is_some();
-        let all = self.stored().await?;
-        if let Some(id) = only
-            && !all.iter().any(|l| l.row.id == id)
-        {
-            return Err(Error::not_found(format!("import list {id}")));
+        let mut ids: Vec<i64> = self.stored().await?.iter().map(|l| l.row.id).collect();
+        if let Some(id) = only {
+            ids.retain(|listed| *listed == id);
+            if ids.is_empty() {
+                return Err(Error::not_found(format!("import list {id}")));
+            }
         }
         let mut report = SyncReport::default();
         // The lists that should have been read and were not.
@@ -293,10 +294,16 @@ impl ImportLists {
             }
         }
 
-        for list in all.iter().filter(|l| l.row.enabled && only.is_none_or(|id| id == l.row.id)) {
+        for id in ids {
             if stopped(ctx) {
                 return Ok(report);
             }
+            // As it is now: the lists before it can have taken a while.
+            let list = match self.store().get(id).await {
+                Ok(list) if list.row.enabled => list,
+                Ok(_) | Err(Error::NotFound(_)) => continue,
+                Err(error) => return Err(error),
+            };
             let Some(kind) = kinds::find(&list.row.implementation) else {
                 tracing::warn!(list = %list.row.name, "the kind of this import list is not known; it is left out");
                 report.skipped += 1;
@@ -319,7 +326,7 @@ impl ImportLists {
             if let Some(ctx) = ctx {
                 ctx.progress(format!("Reading {}", list.row.name)).await;
             }
-            let cx = self.context(&list.row.name, &list.row.media_type, Some(list), list.last_sync());
+            let cx = self.context(&list.row.name, &list.row.media_type, Some(&list), list.last_sync());
             match (kind.source)().fetch(&cx, &list.row.settings).await {
                 Ok(fetched) => {
                     // Titles that could not be identified the last time get another chance,
@@ -334,11 +341,10 @@ impl ImportLists {
                             .to_string()
                     });
                     let items = if fetched.unchanged { stored } else { fetched.items };
-                    let (items, unidentified) = self.resolve(list, items, &mut round, ctx).await?;
+                    let (items, unidentified) = self.resolve(&list, items, &mut round, ctx).await?;
                     if stopped(ctx) {
                         return Ok(report);
                     }
-                    self.store().replace_items(list.row.id, &list.row.media_type, &items).await?;
                     let unidentified = (!unidentified.is_empty()).then(|| {
                         format!(
                             "{} of its titles could not be identified: {}",
@@ -352,8 +358,13 @@ impl ImportLists {
                     if let Some(why) = &incomplete {
                         tracing::warn!(list = %list.row.name, %why, "not all of the import list is known");
                     }
-                    self.store().record_sync(list.row.id, incomplete).await?;
-                    report.read += 1;
+                    if self.store().put_reading(&list, &items, incomplete).await? {
+                        report.read += 1;
+                    } else {
+                        tracing::info!(list = %list.row.name, "the import list was changed while it was read; what was read is left out");
+                        report.skipped += 1;
+                        unread.insert(id);
+                    }
                 }
                 Err(error) => {
                     tracing::warn!(list = %list.row.name, %error, "the import list could not be read");
