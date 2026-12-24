@@ -9,7 +9,7 @@ use mediarr_fs::{Fs, Program};
 use mediarr_http::{HttpClient, Request};
 
 use crate::format::SubFormat;
-use crate::language::{Language, SubLang};
+use crate::language::{Language, SubLang, parse_file_name};
 use crate::settings::{SubtitleFolder, SubtitleSecrets, SubtitleSettings};
 
 /// The folder subtitles of a video are written to.
@@ -32,11 +32,40 @@ pub fn subtitle_path(
     format: SubFormat,
     settings: &SubtitleSettings,
 ) -> PathBuf {
+    let code = lang.language.file_code(settings.use_m49_language_tag);
+    path_with_code(video, (!settings.single_language).then_some(code), lang, format, settings)
+}
+
+/// The other name of a subtitle, for when its usual one is taken by a subtitle of another
+/// language: with the three-letter code, `Movie.hin.srt` for Hindi where `Movie.hi.srt` is an
+/// English one for the hearing impaired. `None` when no such name says the same.
+pub fn other_subtitle_path(
+    video: &Path,
+    lang: &SubLang,
+    format: SubFormat,
+    settings: &SubtitleSettings,
+) -> Option<PathBuf> {
+    if settings.single_language {
+        return None;
+    }
+    let path = path_with_code(video, Some(lang.language.code3), lang, format, settings);
+    let stem = video.file_stem()?.to_string_lossy();
+    let name = path.file_name()?.to_string_lossy();
+    parse_file_name(&stem, &name).is_some_and(|read| read.same_as(lang)).then_some(path)
+}
+
+fn path_with_code(
+    video: &Path,
+    code: Option<&str>,
+    lang: &SubLang,
+    format: SubFormat,
+    settings: &SubtitleSettings,
+) -> PathBuf {
     let stem = video.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let mut name = stem;
-    if !settings.single_language {
+    if let Some(code) = code {
         name.push('.');
-        name.push_str(lang.language.file_code(settings.use_m49_language_tag));
+        name.push_str(code);
     }
     if lang.forced {
         name.push_str(".forced");

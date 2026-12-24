@@ -134,6 +134,9 @@ pub(crate) struct Origin {
     pub not_matched: Vec<String>,
     /// The history record of the subtitle it takes the place of, for an upgrade.
     pub replaces: Option<history::Model>,
+    /// Whether nobody asked for just this subtitle. It then takes no other subtitle's place, but
+    /// for one Mediarr downloaded.
+    pub automatic: bool,
 }
 
 /// A subtitle that was written.
@@ -156,6 +159,9 @@ pub(crate) mod written {
         #[sea_orm(primary_key)]
         pub id: i64,
         pub media_file_id: i64,
+        pub language: String,
+        pub forced: bool,
+        pub hi: bool,
         #[sea_orm(column_type = "Text", nullable)]
         pub path: Option<String>,
         pub size: i64,
@@ -1379,6 +1385,8 @@ impl Subtitles {
                 )
             });
             let mut done = false;
+            // Whether subtitles of these marks can be written, for the finds that share them.
+            let mut places: HashMap<SubLang, bool> = HashMap::new();
             for (score, _, f, matched, not_matched) in candidates {
                 // The subtitle that is there already, which would count as better only because
                 // the rules it is scored by have changed since.
@@ -1400,6 +1408,18 @@ impl Subtitles {
                 {
                     continue;
                 }
+                let placed = match places.get(&lang) {
+                    Some(placed) => *placed,
+                    None => {
+                        let old = upgrade.map(|(_, old)| old);
+                        let placed = self.has_place(media, profile, lang, old).await?;
+                        places.insert(lang, placed);
+                        placed
+                    }
+                };
+                if !placed {
+                    continue;
+                }
                 let origin = Origin {
                     action: if upgrade.is_some() {
                         HistoryAction::Upgraded
@@ -1411,6 +1431,7 @@ impl Subtitles {
                     matched,
                     not_matched,
                     replaces: upgrade.map(|(_, old)| old.clone()),
+                    automatic: true,
                 };
                 let saved = match self.download_noting(&f, &mut refused).await {
                     Ok(bytes) => {
@@ -1445,6 +1466,7 @@ impl Subtitles {
                     let whisper = found.iter().find(|f| f.provider == "whisperai" && Self::fits(f, entry));
                     if let Some(f) = whisper
                         && !self.left_alone(&f.provider, &refused).await?
+                        && self.has_place(media, profile, entry_lang(entry, f), None).await?
                     {
                         let (score, _, matched, not_matched) = self.score_of(&settings, video, f, hi_wanted);
                         let origin = Origin {
@@ -1454,6 +1476,7 @@ impl Subtitles {
                             matched,
                             not_matched,
                             replaces: None,
+                            automatic: true,
                         };
                         let lang = entry_lang(entry, f);
                         let saved = match self.download_noting(f, &mut refused).await {
@@ -1484,6 +1507,75 @@ impl Subtitles {
             }
         }
         Ok((downloaded, reached))
+    }
+
+    /// Whether a find in this language could be written, asked before it is downloaded: that
+    /// counts against the account's allowance. In its own format the find's name is only known
+    /// once it is there.
+    async fn has_place(
+        &self,
+        media: &SubtitleMedia,
+        profile: &SubtitleProfile,
+        lang: SubLang,
+        replaces: Option<&history::Model>,
+    ) -> Result<bool> {
+        if profile.original_format {
+            return Ok(true);
+        }
+        let old = replaces.and_then(|old| old.subtitles_path.as_deref());
+        match self.place_for(media, &lang, SubFormat::Srt, old, true).await {
+            Ok(_) => Ok(true),
+            Err(Error::Conflict(why)) => {
+                tracing::warn!(file = %media.label(), "no {} subtitle downloaded: {why}", lang.label());
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The file a subtitle is to be written as. One name can mean two languages (`Movie.hi.srt`
+    /// is Hindi, and an English subtitle for the hearing impaired), or none when the settings
+    /// leave the language out: the subtitle of another language that lies there keeps its place,
+    /// and this one gets its other name. Without one, or when a file lies there that was not there
+    /// when it was looked for, an `automatic` download is refused. What a person asked for is
+    /// written all the same, and a subtitle Mediarr downloaded can be downloaded again.
+    /// `old` is the file that is to be replaced.
+    async fn place_for(
+        &self,
+        media: &SubtitleMedia,
+        lang: &SubLang,
+        format: SubFormat,
+        old: Option<&str>,
+        automatic: bool,
+    ) -> Result<PathBuf> {
+        let settings = self.settings();
+        let usual = output::subtitle_path(&media.path, lang, format, &settings);
+        let other = output::other_subtitle_path(&media.path, lang, format, &settings);
+        for path in std::iter::once(usual.clone()).chain(other) {
+            let text = path.display().to_string();
+            let Some(stamp) = self.stamp(&path).await else { return Ok(path) };
+            let row = written::Entity::find()
+                .filter(written::Column::MediaFileId.eq(media.file_id))
+                .filter(written::Column::Path.eq(text.as_str()))
+                .one(self.db().conn())
+                .await?;
+            let downloaded = row.as_ref().is_some_and(|r| r.provider.is_some() && stamp.is_of(r));
+            if downloaded || old == Some(text.as_str()) {
+                return Ok(path);
+            }
+            let foreign =
+                row.is_some_and(|r| r.language != lang.code() || r.forced != lang.forced || r.hi != lang.hi);
+            if !foreign {
+                if automatic {
+                    break;
+                }
+                return Ok(path);
+            }
+        }
+        if automatic {
+            return Err(Error::Conflict(format!("{} is another subtitle and stays", usual.display())));
+        }
+        Ok(usual)
     }
 
     /// [`Self::download_found`] for a search, remembering a provider that refuses.
@@ -1535,7 +1627,7 @@ impl Subtitles {
             return Ok(None);
         };
         let Some(target) = entry.search_lang() else { return Ok(None) };
-        let result = self.translate_track(track.id, &target.key()).await?;
+        let result = self.translate(track.id, &target.key(), true).await?;
         Ok(Some(result.message))
     }
 
@@ -1875,6 +1967,7 @@ impl Subtitles {
             matched,
             not_matched,
             replaces: None,
+            automatic: false,
         };
         let saved = self.fetch_and_save(&media, &video, &kept.found, lang, original, origin).await?;
         let track = self.track_at(media_file_id, &saved.path).await?;
@@ -1974,7 +2067,8 @@ impl Subtitles {
         } else {
             encoding::encode(&rendered, label)
         };
-        let path = output::subtitle_path(&media.path, &lang, format, &settings);
+        let old = origin.replaces.as_ref().and_then(|old| old.subtitles_path.as_deref());
+        let path = self.place_for(media, &lang, format, old, origin.automatic).await?;
         let fs = self.core().fs();
         // The better subtitle can get another name than the old one, which then goes.
         let mut leftover = None;
@@ -2422,6 +2516,7 @@ impl Subtitles {
             matched: Vec::new(),
             not_matched: Vec::new(),
             replaces: None,
+            automatic: false,
         };
         let saved =
             self.save(&media, &video, &content, lang, original, Some(&input.file_name), origin).await?;
@@ -2659,6 +2754,10 @@ impl Subtitles {
     }
 
     pub async fn translate_track(&self, id: i64, to: &str) -> Result<SubtitleActionResult> {
+        self.translate(id, to, false).await
+    }
+
+    async fn translate(&self, id: i64, to: &str, automatic: bool) -> Result<SubtitleActionResult> {
         self.core().events().allow_change()?;
         let (row, media, path) = self.external(id).await?;
         let target =
@@ -2671,7 +2770,7 @@ impl Subtitles {
         self.writable(&media)?;
         let (mut doc, _) = self.read_doc(&path, Some(&from), media.fps).await?;
         let settings = self.settings();
-        let target_path = output::subtitle_path(&media.path, &target, SubFormat::Srt, &settings);
+        let target_path = self.place_for(&media, &target, SubFormat::Srt, None, automatic).await?;
         let context = crate::translate::Context {
             title: media.label(),
             movie: media.kind == MediaKind::Movie,
@@ -2702,6 +2801,7 @@ impl Subtitles {
             matched: Vec::new(),
             not_matched: Vec::new(),
             replaces: None,
+            automatic,
         };
         let mut saved = self
             .save(&media, &video, content.as_bytes(), target, false, Some("translated.srt"), origin)
@@ -2745,6 +2845,7 @@ impl Subtitles {
             matched: Vec::new(),
             not_matched: Vec::new(),
             replaces: None,
+            automatic: false,
         };
         let saved = self.save(&media, &video, &bytes, lang, original, None, origin).await?;
         Ok(SubtitleActionResult {
