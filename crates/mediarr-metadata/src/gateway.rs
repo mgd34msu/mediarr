@@ -1061,7 +1061,7 @@ impl Gateway {
     /// One title in full as the provider called `primary` has it, which is the one the library
     /// took the title from. The other providers of the media type only fill what it leaves
     /// empty, and never its seasons or episodes, because every provider counts them its own
-    /// way. When `primary` cannot be asked or does not answer the question fails, whatever the
+    /// way. When `primary` cannot be asked or does not answer, the question fails, whatever the
     /// others know, so that what is in the library stays as it is. `Error::NotFound` means that
     /// `primary` was asked with its own identifier and has no such title any more.
     ///

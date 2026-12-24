@@ -14,10 +14,10 @@
 //!    rate limit is further away than the user is willing to wait) serves the cached answer
 //!    past its time and says since when it has been out of date.
 //!
-//! The address of an `Ask` is the cache key, with what stands for its form when it has one. A key or token is added only to the request
-//! that is sent ([`Ask::secret_query`], [`Ask::secret_header`]), and every message this
-//! module produces is passed through [`Runtime::redact`], which blanks out the user's
-//! credentials wherever they appear.
+//! The address of an `Ask` is the cache key, with what stands for its form when it has one. A
+//! key or token is added only to the request that is sent ([`Ask::secret_query`],
+//! [`Ask::secret_header`]), and every message this module produces is passed through
+//! [`Runtime::redact`], which blanks out the user's credentials wherever they appear.
 //!
 //! Every request says who is asking: `Mediarr/<version>`. A provider that asks its clients
 //! for a way to reach their operator gets ` ( <contact> )` after it, where the contact is
@@ -920,7 +920,6 @@ impl Session {
             .map_err(|retry_after| Error::RateLimited { provider: self.name(), retry_after })
     }
 
-    /// Puts the common headers and the signature on a request.
     /// The bare request of a question: a GET, or a POST when it has a form. The form is packed,
     /// because what is asked this way is long.
     fn question(signed: &Ask) -> mediarr_http::Result<Request> {
@@ -941,6 +940,7 @@ impl Session {
             .header("content-encoding", "gzip")
     }
 
+    /// Puts the common headers and the signature on a request.
     fn request(&self, request: mediarr_http::Result<Request>, signed: &Ask) -> Result<Request> {
         let mut request = request
             .map_err(|error| self.unexpected(error.to_string()))?
