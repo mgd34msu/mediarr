@@ -134,6 +134,18 @@ fn checked_mark(version: &Version) -> u64 {
     state.finish()
 }
 
+/// Stands for a file whose quality was read from inside it in the same set.
+fn quality_mark(file: &MediaFile) -> u64 {
+    let mut state = std::hash::DefaultHasher::new();
+    ("quality", file.id, &file.path, file.size).hash(&mut state);
+    state.finish()
+}
+
+fn has_no_quality(kind: ReleaseKind, file: &MediaFile) -> bool {
+    let stored = serde_json::from_value::<StoredQuality>(file.quality.clone());
+    !stored.is_ok_and(|stored| stored.resolve(kind).quality.id != 0)
+}
+
 /// The recorded files of one group (an album) that a scan made the records of, and its files
 /// without one.
 #[derive(Default, Hash)]
@@ -603,15 +615,21 @@ impl Pipeline {
     }
 
     /// Whether a scan has to put the records of a version right before an import deletes files
-    /// because of them. While the program runs it is needed once.
+    /// because of them, or because it takes any copy for a better one than a file of no known
+    /// quality. While the program runs it is needed once.
     pub(crate) async fn has_records_to_check(&self, detail: &TitleDetail, version: &Version) -> Result<bool> {
         if self.group_handler(&detail.title.media_type).is_none() {
             return Ok(false);
         }
-        let is_checked =
-            self.looked_at.lock().unwrap_or_else(|e| e.into_inner()).contains(&checked_mark(version));
         let files = self.core().files().of_version(version.id).await?;
-        Ok(!is_checked && !self.old_records(version, &files).await?.is_empty())
+        let kind = self.handler(&detail.title.media_type)?.kind();
+        let (is_checked, is_unread) = {
+            let looked_at = self.looked_at.lock().unwrap_or_else(|e| e.into_inner());
+            let is_unread =
+                |file: &MediaFile| has_no_quality(kind, file) && !looked_at.contains(&quality_mark(file));
+            (looked_at.contains(&checked_mark(version)), files.iter().any(is_unread))
+        };
+        Ok(is_unread || (!is_checked && !self.old_records(version, &files).await?.is_empty()))
     }
 
     /// Reads the quality of files that are recorded without one, where it can be read from inside
@@ -630,13 +648,9 @@ impl Pipeline {
         let kind = self.handler(&detail.title.media_type)?.kind();
         let mut unknown = Vec::new();
         for file in kept.iter() {
-            let stored = serde_json::from_value::<StoredQuality>(file.quality.clone());
-            if stored.is_ok_and(|stored| stored.resolve(kind).quality.id != 0) {
-                continue;
-            }
-            let mut state = std::hash::DefaultHasher::new();
-            ("quality", file.id, &file.path, file.size).hash(&mut state);
-            if self.looked_at.lock().unwrap_or_else(|e| e.into_inner()).insert(state.finish()) {
+            if has_no_quality(kind, file)
+                && self.looked_at.lock().unwrap_or_else(|e| e.into_inner()).insert(quality_mark(file))
+            {
                 unknown.push(PathBuf::from(&file.path));
             }
         }
