@@ -8,11 +8,13 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use mediarr_core::announce::{Body, DeleteReason};
+use mediarr_core::entity::root_folder;
 use mediarr_core::files::{MediaFile, MediaFiles, NewMediaFile, relative_to};
 use mediarr_core::folders::Relation;
 use mediarr_core::media::library::{Item, TitleDetail, Version, VersionChange};
 use mediarr_core::media_info::SCHEMA_REVISION;
 use mediarr_core::{Error, Result};
+use mediarr_db::sea_orm::{EntityTrait, QuerySelect};
 use mediarr_fs::Fs;
 use mediarr_releases::ReleaseKind;
 use regex::Regex;
@@ -94,11 +96,13 @@ fn is_passed_over(kind: ReleaseKind, relative: &str) -> bool {
     name.starts_with('.') || is_extra_video(kind, name) || parts.iter().any(|folder| !enter(folder))
 }
 
-/// Whether a recorded file was in the folder of its version from the start, and not imported from
-/// elsewhere. One that was renamed there still knows its first name.
-fn was_found_here(version: &Version, file: &MediaFile) -> bool {
+/// Whether a recorded file was in the library from the start, and not imported from elsewhere. One
+/// that was renamed there still knows its first name, and the folder of its title can have been
+/// moved since, so every root folder counts.
+fn was_found_here(version: &Version, roots: &[String], file: &MediaFile) -> bool {
     let first = file.original_path.as_deref().filter(|path| !path.trim().is_empty());
-    first.is_none_or(|path| Path::new(path).starts_with(&version.path))
+    let mut folders = roots.iter().chain([&version.path]).filter(|folder| !folder.is_empty());
+    first.is_none_or(|path| folders.any(|folder| Path::new(path).starts_with(folder)))
 }
 
 /// The folder of one disc of an album, such as `CD1`, `Disc 2` or `Stone Garden (Disk 02)`:
@@ -329,6 +333,7 @@ impl Pipeline {
         let fs = self.core().fs();
         let listed: HashSet<&Path> = found.iter().map(PathBuf::as_path).collect();
         let known: HashSet<&Path> = recorded.iter().map(|file| Path::new(&file.path)).collect();
+        let roots = self.root_paths().await?;
         let mut kept = Vec::new();
         for file in &recorded {
             let path = Path::new(&file.path);
@@ -358,7 +363,7 @@ impl Pipeline {
         }
         // The next better release replaces every recorded file of a film.
         if kind == ReleaseKind::Movie && kept.len() > 1 {
-            let imported: Vec<_> = kept.iter().filter(|f| !was_found_here(version, f)).collect();
+            let imported: Vec<_> = kept.iter().filter(|f| !was_found_here(version, &roots, f)).collect();
             let of = if imported.is_empty() { kept.iter().collect() } else { imported };
             let film = self.film_of_recorded(detail, version, &of).await?;
             let (film, others): (Vec<_>, Vec<_>) = kept.into_iter().partition(|f| Some(f.id) == film);
@@ -368,6 +373,12 @@ impl Pipeline {
             kept = film;
         }
         Ok(kept)
+    }
+
+    /// The root folders of the library, of every media type.
+    async fn root_paths(&self) -> Result<Vec<String>> {
+        let paths = root_folder::Entity::find().select_only().column(root_folder::Column::Path);
+        Ok(paths.into_tuple().all(self.core().db().conn()).await?)
     }
 
     /// The file on disk that a recorded path leads to under another name: one with other upper
