@@ -13,6 +13,7 @@ use mediarr_core::tags::Tags;
 use mediarr_core::text;
 use mediarr_db::Db;
 use mediarr_db::sea_orm::ActiveValue::Set;
+use mediarr_db::sea_orm::sea_query::OnConflict;
 use mediarr_db::sea_orm::{
     ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect,
 };
@@ -26,13 +27,16 @@ use crate::cardigann::engine::{Cardigann, CardigannSettings, SettingValue, defin
 use crate::cardigann::{self, Entry};
 use crate::categories::{self, Category};
 use crate::http::{FlareSolverr, HttpRequest, IndexerHttp};
-use crate::indexer::{self, FetchResult, Indexer, IndexerError, IndexerInfo, LibrarySearch, Session};
+use crate::indexer::{
+    self, FeedPosition, FetchResult, Indexer, IndexerError, IndexerInfo, LibrarySearch, Session,
+};
 use crate::model::{Capabilities, Privacy, Protocol, Release, SearchParam};
 use crate::native::{self, NativeSettings};
 use crate::newznab::{self, Newznab, NewznabSettings};
 use crate::search::{SearchQuery, SearchType};
 use crate::store::{
-    BackOff, app_profile, indexer as indexer_row, indexer_history, indexer_proxy, indexer_status,
+    BackOff, app_profile, indexer as indexer_row, indexer_feed, indexer_history, indexer_proxy,
+    indexer_status,
 };
 use mediarr_http::{OutboundProxy, ProxyKind};
 
@@ -1944,6 +1948,31 @@ impl Indexers {
         .await
     }
 
+    /// Where the last check for new releases of this kind ended.
+    async fn feed_position(&self, id: i64, kind: SearchType) -> Result<Option<FeedPosition>> {
+        Ok(indexer_feed::Entity::find_by_id((id, kind.as_str().to_string()))
+            .one(self.db.conn())
+            .await?
+            .map(|p| FeedPosition { published_at: p.published_at, guid: p.guid }))
+    }
+
+    async fn store_feed_position(&self, id: i64, kind: SearchType, at: &FeedPosition) -> Result<()> {
+        indexer_feed::Entity::insert(indexer_feed::ActiveModel {
+            indexer_id: Set(id),
+            kind: Set(kind.as_str().into()),
+            published_at: Set(at.published_at),
+            guid: Set(at.guid.as_deref().map(|g| text::fitted(g, 2000))),
+        })
+        .on_conflict(
+            OnConflict::columns([indexer_feed::Column::IndexerId, indexer_feed::Column::Kind])
+                .update_columns([indexer_feed::Column::PublishedAt, indexer_feed::Column::Guid])
+                .to_owned(),
+        )
+        .exec(self.db.conn())
+        .await?;
+        Ok(())
+    }
+
     pub async fn statuses(&self) -> Result<Vec<IndexerStatus>> {
         Ok(indexer_status::Entity::find()
             .all(self.db.conn())
@@ -2098,7 +2127,10 @@ impl Indexers {
             if library.is_some() && remove_year(&fields_from_json(&row.settings)) {
                 query.year = None;
             }
-            let library = library.clone();
+            let mut library = library.clone();
+            if let Some(library) = library.as_mut().filter(|_| request.mode == SearchMode::Rss) {
+                library.position = self.feed_position(row.id, request.query.kind).await?;
+            }
             let session = self.session(&row).await?;
             let timeout = Duration::from_secs(u64::from(self.settings().search_timeout_secs));
             tasks.push(tokio::spawn(async move {
@@ -2185,6 +2217,18 @@ impl Indexers {
         if let Some(why) = &fetched.skipped {
             tracing::debug!(indexer = %row.name, query = %describe_query(&request.query), %why, "indexer not asked");
             return Ok(());
+        }
+        if request.mode == SearchMode::Rss
+            && let Some(feed) = &fetched.feed
+        {
+            self.store_feed_position(row.id, request.query.kind, &feed.newest).await?;
+            if let Some((from, to)) = feed.missed {
+                tracing::warn!(
+                    indexer = %row.name,
+                    kind = request.query.kind.as_str(),
+                    "new releases published between {from} and {to} were not read; a search for the missing titles may find them"
+                );
+            }
         }
         match &fetched.error {
             None => self.record_success(row.id).await?,
@@ -2946,7 +2990,7 @@ impl Indexers {
             }
         }
         let mut out = SearchResults { releases: Vec::new(), indexers: Vec::new() };
-        let library = LibrarySearch { categories: usage.categories.clone() };
+        let library = LibrarySearch { categories: usage.categories.clone(), position: None };
         for (categories, indexer_ids) in groups {
             let mut query = query.clone();
             query.categories = categories;

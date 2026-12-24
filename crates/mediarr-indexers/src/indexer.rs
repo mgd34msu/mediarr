@@ -1,6 +1,7 @@
 //! What every indexer implements, and the search loop they share: pages and tiers of
 //! requests, logging in when the site asks for it, retries, and cleaning up what came back.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -285,6 +286,25 @@ pub struct FetchResult {
     pub session: SessionUpdate,
     /// Why the indexer was not asked, when nothing was sent to it.
     pub skipped: Option<String>,
+    /// How far a check for new releases got.
+    pub feed: Option<FeedProgress>,
+}
+
+/// A place in an indexer's list of new releases: the newest one a check saw.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeedPosition {
+    pub published_at: DateTime<Utc>,
+    pub guid: Option<String>,
+}
+
+/// How far a check for new releases got.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeedProgress {
+    /// Where the next check has to read back to.
+    pub newest: FeedPosition,
+    /// The time between the last check's newest release and this one's oldest, when releases of
+    /// that time were not read.
+    pub missed: Option<(DateTime<Utc>, DateTime<Utc>)>,
 }
 
 /// The reason for leaving out an indexer that cannot answer a search.
@@ -408,7 +428,14 @@ pub struct LibrarySearch {
     /// The categories the media type is searched in. An indexer that turns out to have none of
     /// them is not asked.
     pub categories: Vec<u32>,
+    /// Where the last check for new releases ended.
+    pub position: Option<FeedPosition>,
 }
+
+/// The most pages one check for new releases reads.
+const FEED_PAGES: u32 = 30;
+/// A check for new releases that has this many of them stops at those of the day before.
+const FEED_RELEASES: usize = 1000;
 
 /// Runs a search on one indexer as it is asked for, or not at all when it asks by something the
 /// indexer does not know.
@@ -433,6 +460,7 @@ pub async fn fetch_for_library(
     query: &SearchQuery,
     search: &LibrarySearch,
 ) -> FetchResult {
+    let started = std::time::Instant::now();
     let mut result = FetchResult::default();
     if !ready(indexer, session, query, &mut result).await {
         return result;
@@ -442,14 +470,96 @@ pub async fn fetch_for_library(
     {
         return FetchResult::skipped("it has none of the categories searched in");
     }
-    for query in query.for_indexer(&capabilities) {
-        result.releases = ask(indexer, session, &query, &mut result).await;
-        if !result.releases.is_empty() || result.error.is_some() {
-            break;
+    if query.is_rss() {
+        // The search as a whole is given up at the timeout, with everything read by then.
+        let until = started + session.timeout * 9 / 10;
+        read_feed(indexer, session, query, search.position.as_ref(), until, &mut result).await;
+    } else {
+        for query in query.for_indexer(&capabilities) {
+            result.releases = ask(indexer, session, &query, &mut result).await;
+            if !result.releases.is_empty() || result.error.is_some() {
+                break;
+            }
         }
     }
     result.skipped = not_asked(&result);
     result
+}
+
+/// Reads the newest releases of an indexer, page by page back to where the last check ended.
+/// The first check of an indexer reads one page.
+async fn read_feed(
+    indexer: &dyn Indexer,
+    session: &mut Session,
+    query: &SearchQuery,
+    last: Option<&FeedPosition>,
+    until: std::time::Instant,
+    result: &mut FetchResult,
+) {
+    let page_size =
+        if indexer.info().supports_pagination { indexer.page_size().try_into().unwrap_or(0) } else { 0u32 };
+    let mut seen: HashSet<Option<String>> = HashSet::new();
+    let mut complete = last.is_none();
+    for page in 0..FEED_PAGES {
+        let mut query = query.clone();
+        if page_size > 0 {
+            query.limit = Some(page_size);
+            query.offset = Some(page * page_size);
+        }
+        let asked_before = result.queries.len();
+        let found = if page == 0 {
+            let found = ask(indexer, session, &query, result).await;
+            if result.error.is_some() {
+                result.releases = found;
+                return;
+            }
+            found
+        } else {
+            // What the first pages brought is used even when a later one cannot be read. Only a
+            // limit the site sets counts against the indexer then.
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            let Ok(found) = tokio::time::timeout(left, ask(indexer, session, &query, result)).await else {
+                break;
+            };
+            if let Some(error) = result.error.take_if(|e| {
+                !matches!(e, IndexerError::TooManyRequests { .. } | IndexerError::RequestLimit(_))
+            }) {
+                tracing::debug!(indexer = %indexer.info().name, page = page + 1, %error, "a further page of new releases could not be read");
+                break;
+            }
+            found
+        };
+        let listed: usize = result.queries[asked_before..].iter().map(|q| q.releases).sum();
+        let oldest = found.iter().filter_map(|r| r.publish_date).min();
+        complete |= last.is_some_and(|last| {
+            oldest.is_some_and(|o| o < last.published_at)
+                || last.guid.is_some() && found.iter().any(|r| r.guid == last.guid)
+        });
+        let known = result.releases.len();
+        result.releases.extend(found.into_iter().filter(|r| seen.insert(r.guid.clone())));
+        // Some sites answer every page with the first one.
+        let nothing_new = result.releases.len() == known;
+        let last_page = page_size == 0 || listed < page_size as usize || nothing_new;
+        let enough = result.releases.len() >= FEED_RELEASES
+            && oldest.is_some_and(|o| o < session.now - chrono::Duration::hours(24));
+        if complete || last_page || enough || result.error.is_some() {
+            break;
+        }
+    }
+    let dated = || result.releases.iter().filter_map(|r| Some((r.publish_date?, r)));
+    // A date in the future is a mistake of the site; reading back to it would find nothing new.
+    let newest = dated()
+        .filter(|(date, _)| *date <= session.now)
+        .max_by_key(|(date, _)| *date)
+        .or_else(|| dated().max_by_key(|(date, _)| *date));
+    result.feed = newest.map(|(date, release)| FeedProgress {
+        newest: FeedPosition { published_at: date.min(session.now), guid: release.guid.clone() },
+        missed: last
+            .filter(|_| !complete)
+            .zip(dated().map(|(date, _)| date).min())
+            .map(|(last, oldest)| (last.published_at, oldest))
+            .filter(|(from, to)| to > from),
+    });
 }
 
 /// Whether the indexer can be asked now. When it cannot, the result says why.
