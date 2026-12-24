@@ -25,6 +25,9 @@ use mediarr_db::copy::{Batch, Item, Store};
 
 const SHOW: &str = "show";
 const AT_ONCE: usize = 8;
+/// The state that keeps, with commas between them, the changed shows that could not be read and
+/// are not in the index, so that nothing else would ask for them again.
+const UNLISTED: &str = "unlisted";
 
 /// What the index keeps of a show, as TVmaze lists it.
 fn item_of(show: &Value, complete: bool) -> Option<Item> {
@@ -189,6 +192,8 @@ async fn index(session: &Session, store: &Store, run: &Run<'_>) -> Result<Option
                         Err(error) if super::fatal(&error) => return Err(error),
                         Err(error) => {
                             tracing::debug!(id = item.id, %error, "a changed TVmaze show could not be read again");
+                            // It is read with the shows that are not whole yet.
+                            store.mark_incomplete(SHOW, &item.id).await?;
                         }
                     }
                     continue;
@@ -208,6 +213,7 @@ async fn index(session: &Session, store: &Store, run: &Run<'_>) -> Result<Option
         store.set_state("index_page", &page.to_string()).await?;
     }
     store.clear_state("index_page").await?;
+    store.clear_state(UNLISTED).await?;
     Ok(Some(listed))
 }
 
@@ -226,14 +232,17 @@ async fn changes(session: &Session, store: &Store, run: &Run<'_>) -> Result<Opti
     };
     let ask = Ask::get(API, &["updates", "shows"])?.query("since", span);
     let listed: Value = serde_json::from_slice(&session.fetch_raw(&ask, false).await?).map_err(not_json)?;
-    let changed: Vec<String> = listed
+    let mut changed: HashSet<String> = listed
         .as_object()
         .into_iter()
         .flatten()
         .filter(|(_, at)| at.as_i64().is_some_and(|at| at >= since))
         .map(|(id, _)| id.clone())
         .collect();
+    let unlisted = store.state(UNLISTED).await?.unwrap_or_default();
+    changed.extend(unlisted.split(',').filter(|id| !id.is_empty()).map(str::to_string));
     let total = changed.len() as u64;
+    let changed = changed.into_iter().collect();
     let pumped = pump(store, run, "reading changed shows", 0, total, changed, AT_ONCE, |id| async move {
         let outcome = async {
             if store.is_complete(SHOW, &id).await? {
@@ -253,11 +262,23 @@ async fn changes(session: &Session, store: &Store, run: &Run<'_>) -> Result<Opti
         (outcome, id)
     })
     .await?;
-    Ok(pumped.map(|_| total))
+    let Some(pumped) = pumped else { return Ok(None) };
+    // The list of changes is asked from now on: what could not be read has to be noted here.
+    let mut unlisted = Vec::new();
+    for id in &pumped.failed {
+        if store.item(SHOW, id).await?.is_some() {
+            store.mark_incomplete(SHOW, id).await?;
+        } else {
+            unlisted.push(id.as_str());
+        }
+    }
+    store.set_state(UNLISTED, &unlisted.join(",")).await?;
+    Ok(Some(total - pumped.failed.len() as u64))
 }
 
-/// Reads whole every show that is not whole yet, the most followed first.
-async fn fill(session: &Session, store: &Store, run: &Run<'_>) -> Result<Option<u64>> {
+/// Reads whole every show that is not whole yet, the most followed first. Answers how many
+/// were read and how many could not be.
+async fn fill(session: &Session, store: &Store, run: &Run<'_>) -> Result<Option<(u64, usize)>> {
     let least = f64::MIN;
     let total = store.count_pending(SHOW, least).await?;
     let mut done = 0;
@@ -270,7 +291,7 @@ async fn fill(session: &Session, store: &Store, run: &Run<'_>) -> Result<Option<
             .filter(|id| !failed.contains(id))
             .collect();
         if batch.is_empty() {
-            return Ok(Some(done));
+            return Ok(Some((done - failed.len() as u64, failed.len())));
         }
         let pumped = pump(store, run, "reading shows", done, total, batch, AT_ONCE, |id| async move {
             (read_show(session, &id).await, id)
@@ -303,10 +324,12 @@ pub(super) async fn sync(gateway: &Arc<Gateway>, store: &Store, run: &Run<'_>) -
         }
     }
     store.set_state("changes_since", &started.to_string()).await?;
-    match fill(&session, store, run).await? {
-        Some(0) => {}
-        Some(n) => said.push(format!("{n} shows read whole")),
-        None => return Ok(None),
+    let Some((read, unread)) = fill(&session, store, run).await? else { return Ok(None) };
+    if read > 0 {
+        said.push(format!("{read} shows read whole"));
+    }
+    if unread > 0 {
+        said.push(format!("{unread} shows could not be read and are tried again next time"));
     }
     Ok(Some(if said.is_empty() { "nothing had changed".into() } else { said.join(", ") }))
 }

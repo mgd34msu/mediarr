@@ -444,18 +444,27 @@ async fn changes(session: &Session, store: &Store, run: &Run<'_>, kind: &'static
             (read_title(session, kind, &id).await, id)
         })
         .await?;
-        if pumped.is_none() {
-            return Ok(None);
+        let Some(pumped) = pumped else { return Ok(None) };
+        // What could not be read is marked to be read whole again: the day of its change is
+        // not asked for again.
+        for id in &pumped.failed {
+            store.mark_incomplete(kind, id).await?;
         }
-        read += total;
+        read += total - pumped.failed.len() as u64;
         store.set_state(&format!("changes_{kind}"), &to.to_string()).await?;
         from = to + Duration::days(1);
     }
     Ok(Some(read))
 }
 
-/// Reads whole every title that is not whole yet, the most popular first.
-async fn fill(session: &Session, store: &Store, run: &Run<'_>, kind: &'static str) -> Result<Option<u64>> {
+/// Reads whole every title that is not whole yet, the most popular first. Answers how many
+/// were read and how many could not be.
+async fn fill(
+    session: &Session,
+    store: &Store,
+    run: &Run<'_>,
+    kind: &'static str,
+) -> Result<Option<(u64, usize)>> {
     let least = f64::MIN;
     let total = store.count_pending(kind, least).await?;
     let mut done = 0;
@@ -468,7 +477,7 @@ async fn fill(session: &Session, store: &Store, run: &Run<'_>, kind: &'static st
             .filter(|id| !failed.contains(id))
             .collect();
         if batch.is_empty() {
-            return Ok(Some(done));
+            return Ok(Some((done - failed.len() as u64, failed.len())));
         }
         let phase = if kind == MOVIE { "reading movies" } else { "reading series" };
         let pumped = pump(store, run, phase, done, total, batch, AT_ONCE, |id| async move {
@@ -506,10 +515,12 @@ pub(super) async fn sync(gateway: &Arc<Gateway>, store: &Store, run: &Run<'_>) -
             Some(n) => said.push(format!("{n} changed {kind} titles read again")),
             None => return Ok(None),
         }
-        match fill(&session, store, run, kind).await? {
-            Some(0) => {}
-            Some(n) => said.push(format!("{n} {kind} titles read whole")),
-            None => return Ok(None),
+        let Some((read, unread)) = fill(&session, store, run, kind).await? else { return Ok(None) };
+        if read > 0 {
+            said.push(format!("{read} {kind} titles read whole"));
+        }
+        if unread > 0 {
+            said.push(format!("{unread} {kind} titles could not be read and are tried again next time"));
         }
     }
     Ok(Some(if said.is_empty() { "nothing had changed".into() } else { said.join(", ") }))
