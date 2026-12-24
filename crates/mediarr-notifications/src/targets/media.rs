@@ -1399,16 +1399,18 @@ impl Xbmc {
             let properties = json!({ "properties": [kodi.identifier, "sourceid"] });
             let listed = self.rpc(ctx, kodi.method, properties).await?;
             let wanted = title.links.get(kodi.source);
-            let source = listed[kodi.list]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|entry| {
-                    let id = entry[kodi.identifier][0].as_str();
-                    id.is_some() && id == wanted.map(String::as_str)
-                        || entry["label"].as_str() == Some(title.name.as_str())
-                })
-                .and_then(|entry| entry["sourceid"][0].as_i64());
+            let artists = listed[kodi.list].as_array().map(Vec::as_slice).unwrap_or_default();
+            let artist = artists
+                .iter()
+                .find(|entry| wanted.is_some_and(|w| entry[kodi.identifier][0].as_str() == Some(w.as_str())))
+                .or_else(|| {
+                    artists.iter().find(|entry| entry["label"].as_str() == Some(title.name.as_str()))
+                });
+            // An artist spread over several sources may get the new files in any of them.
+            let source = artist
+                .and_then(|entry| entry["sourceid"].as_array())
+                .filter(|sources| sources.len() == 1)
+                .and_then(|sources| sources[0].as_i64());
             let Some(source) = source else { return Ok(None) };
             let sources = self.rpc(ctx, "AudioLibrary.GetSources", json!({ "properties": ["file"] })).await?;
             let file = sources["sources"]
