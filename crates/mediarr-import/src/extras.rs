@@ -1,12 +1,16 @@
 //! Files that come with media files: subtitles and whatever else the settings name
 //! (upstream's `ExistingExtraFileService`, `SubtitleService` and `OtherExtraFileService`).
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use mediarr_core::files::{ExtraKind, MediaFile, NewExtraFile, relative_to};
+use mediarr_fs::{Entry, Fs};
+use mediarr_releases::ReleaseKind;
 
 use crate::local::{LocalFile, SUBTITLE_EXTENSIONS, is_media, is_subtitle, language_of_code};
 use crate::pipeline::{ImportRequest, Pipeline};
+use crate::scan::is_extra_video;
 use crate::transfer::{self, ImportMode};
 
 /// Tags a subtitle name carries besides its language.
@@ -35,13 +39,121 @@ pub fn subtitle_language(suffix: &str) -> (Option<String>, Vec<String>) {
 }
 
 /// What follows `stem` in a file name, before the extension: `.en.forced` of
-/// `Movie.en.forced.srt` for `Movie`.
-fn suffix_after(stem: &str, name: &str) -> Option<String> {
+/// `Movie.en.forced.srt` for `Movie`. `None` when the name does not start with the stem.
+fn rest_after<'a>(stem: &str, name: &'a str) -> Option<&'a str> {
     let without_ext = name.rsplit_once('.').map_or(name, |(s, _)| s);
-    if !without_ext.to_lowercase().starts_with(&stem.to_lowercase()) {
-        return None;
+    let head = without_ext.get(..stem.len())?;
+    (head.to_lowercase() == stem.to_lowercase()).then(|| &without_ext[stem.len()..])
+}
+
+/// What follows `stem` in the name of a file that is named for it: nothing, or a dot and more.
+/// A name that only starts the same (`Movie 2.en.srt`, `S01E12.srt` for `S01E1`) is another
+/// video's.
+fn suffix_after(stem: &str, name: &str) -> Option<String> {
+    rest_after(stem, name).filter(|rest| rest.is_empty() || rest.starts_with('.')).map(str::to_string)
+}
+
+/// The folders releases keep their subtitles in.
+const SUBTITLE_FOLDERS: &[&str] = &["subs", "subtitles", "sub", "subtitle"];
+
+/// A file that may come with a media file of a download.
+struct Beside {
+    entry: Entry,
+    /// The folders between the media file's folder and it.
+    folders: Vec<String>,
+}
+
+/// The files of a media file's folder and, for a video that came in a folder of its own, the
+/// subtitles in the folder for them and in the folders in that one (`Subs/<episode>/`).
+async fn files_beside(fs: &Fs, folder: &Path, look_into_subs: bool) -> Vec<Beside> {
+    let mut out = Vec::new();
+    let mut pending = vec![(folder.to_path_buf(), Vec::<String>::new())];
+    while let Some((dir, folders)) = pending.pop() {
+        let Ok(entries) = fs.read_dir_through_links(&dir).await else { continue };
+        for entry in entries {
+            let name = entry.file_name.to_string_lossy().into_owned();
+            if entry.is_file {
+                if folders.is_empty() || is_subtitle(&entry.path) {
+                    out.push(Beside { entry, folders: folders.clone() });
+                }
+            } else if entry.is_dir
+                && look_into_subs
+                && folders.len() < 2
+                && (!folders.is_empty() || SUBTITLE_FOLDERS.iter().any(|f| name.eq_ignore_ascii_case(f)))
+            {
+                let mut below = folders.clone();
+                below.push(name);
+                pending.push((entry.path, below));
+            }
+        }
     }
-    Some(without_ext[stem.len()..].to_string())
+    // The order decides which of two subtitles of one language gets the plain name.
+    out.sort_by(|a, b| a.entry.path.cmp(&b.entry.path));
+    out
+}
+
+/// Whether a name says nothing but which subtitle it is, such as `2_English`.
+fn names_a_subtitle_only(name: &str) -> bool {
+    name.split(['.', '_', '-', ' ', '[', ']', '(', ')']).filter(|part| !part.is_empty()).all(|part| {
+        let lower = part.to_ascii_lowercase();
+        part.bytes().all(|b| b.is_ascii_digit())
+            || SUBTITLE_TAGS.contains(&lower.as_str())
+            || language_of_code(&lower).is_some()
+            || mediarr_releases::language::Language::by_name(part).is_some()
+    })
+}
+
+/// Whether a name is of the episode the media file is: `None` when the name or the file do not
+/// say which episode they are.
+fn is_same_episode(local: &LocalFile, name: &str) -> Option<bool> {
+    let ours = local.file_info.episode.as_ref()?;
+    let theirs = mediarr_releases::parser::parse(ReleaseKind::Episode, name).episode?;
+    let shared = |a: &[i32], b: &[i32]| {
+        (!a.is_empty() && !b.is_empty()).then(|| a.iter().any(|number| b.contains(number)))
+    };
+    if let Some(same) = shared(&ours.episode_numbers, &theirs.episode_numbers) {
+        return Some(same && ours.season_number == theirs.season_number);
+    }
+    shared(&ours.absolute_episode_numbers, &theirs.absolute_episode_numbers)
+        .or_else(|| Some(ours.air_date.as_ref()? == theirs.air_date.as_ref()?))
+}
+
+/// Whether a file whose name does not start with the media file's belongs to it all the same.
+/// `alone` says that the folder holds no other video.
+fn is_its_own(local: &LocalFile, name: &str, folders: &[String], alone: bool) -> bool {
+    let stem = stem_of(&local.path);
+    if local.file_info.kind == ReleaseKind::Episode {
+        // A season's extras are told apart by the episode their name or their folder says.
+        let own = name.rsplit_once('.').map_or(name, |(s, _)| s);
+        let said: Vec<bool> = folders
+            .iter()
+            .map(String::as_str)
+            .chain((!names_a_subtitle_only(own)).then_some(own))
+            .filter_map(|part| is_same_episode(local, part))
+            .collect();
+        if !said.is_empty() {
+            return said.iter().all(|same| *same);
+        }
+    }
+    alone || folders.iter().any(|folder| folder.eq_ignore_ascii_case(&stem))
+}
+
+/// `.en.forced` for a subtitle whose name does not start with its video's: only what it says
+/// about its language and kind is kept.
+fn language_suffix(name: &str) -> String {
+    let own = name.rsplit_once('.').map_or(name, |(s, _)| s);
+    let (language, tags) = subtitle_language(own);
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(language) = &language {
+        let code = mediarr_releases::language::Language::by_name(language)
+            .map(|l| iso_code(l.name()))
+            .unwrap_or_default();
+        if !code.is_empty() {
+            parts.push(code);
+        }
+    }
+    parts.extend(tags);
+    if parts.is_empty() { String::new() } else { format!(".{}", parts.join(".")) }
 }
 
 fn stem_of(path: &Path) -> String {
@@ -59,14 +171,33 @@ pub async fn import_extras(
     let wanted = settings.extra_extensions();
     let fs = pipeline.core().fs();
     let Some(folder) = local.path.parent() else { return };
-    let Ok(entries) = fs.read_dir_through_links(folder).await else { return };
     let kind = local.file_info.kind;
-    let media_in_folder = entries.iter().filter(|e| e.is_file && is_media(kind, &e.path)).count();
+    // A file that is a download by itself lies among other downloads, whose folders are not its.
+    let look_into_subs = kind != ReleaseKind::Music && local.folder_name.is_some();
+    let beside = files_beside(fs, folder, look_into_subs).await;
+    // The videos the extras can belong to: those in the folder, and those that are imported
+    // along with this one and may have left the folder already. Samples and trailers have none
+    // of their own.
+    let in_folder = beside.iter().filter(|b| b.folders.is_empty()).map(|b| b.entry.path.clone());
+    let imported_along = request.items.iter().map(|item| PathBuf::from(&item.path));
+    let videos: Vec<PathBuf> = in_folder
+        .chain(imported_along.filter(|path| path.parent() == Some(folder)))
+        .filter(|path| is_media(kind, path))
+        .filter(|path| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            *path == local.path
+                || !(name.to_ascii_lowercase().contains("sample") || is_extra_video(kind, &name))
+        })
+        .collect();
+    let media: Vec<String> = videos.iter().map(|path| stem_of(path)).collect();
+    let alone = media.iter().all(|stem| *stem == stem_of(&local.path));
     let source_stem = stem_of(&local.path);
     let destination = PathBuf::from(&record.path);
     let new_stem = stem_of(&destination);
     let Some(destination_folder) = destination.parent() else { return };
-    for entry in entries.iter().filter(|e| e.is_file) {
+    // The names given in this import.
+    let mut taken: HashSet<PathBuf> = HashSet::new();
+    for Beside { entry, folders } in &beside {
         let name = entry.file_name.to_string_lossy().into_owned();
         let ext =
             entry.path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
@@ -83,32 +214,28 @@ pub async fn import_extras(
         // A release's nfo is kept as `.nfo-orig`, as upstream does, so it does not stand in
         // for the metadata writers' own.
         let target_ext = if ext == "nfo" { "nfo-orig".to_string() } else { ext.clone() };
+        // Named for a video with a longer name, such as `Film.Part2.en.srt` beside `Film.mkv`.
+        if media.iter().any(|m| m.len() > source_stem.len() && suffix_after(m, &name).is_some()) {
+            continue;
+        }
         let suffix = match suffix_after(&source_stem, &name) {
             Some(suffix) => suffix,
-            // With one media file in the folder, every extra is its own.
-            None if media_in_folder == 1 => {
-                let own = name.rsplit_once('.').map_or(name.as_str(), |(s, _)| s);
+            None if is_its_own(local, &name, folders, alone) => {
                 if subtitle {
-                    // Keep only the language and tags of a subtitle named otherwise.
-                    let (language, tags) = subtitle_language(own);
-                    let mut parts: Vec<String> = Vec::new();
-                    if let Some(language) = &language {
-                        let code = mediarr_releases::language::Language::by_name(language)
-                            .map(|l| iso_code(l.name()))
-                            .unwrap_or_default();
-                        if !code.is_empty() {
-                            parts.push(code);
-                        }
-                    }
-                    parts.extend(tags);
-                    if parts.is_empty() { String::new() } else { format!(".{}", parts.join(".")) }
+                    language_suffix(&name)
                 } else {
                     String::new()
                 }
             }
             None => continue,
         };
-        let target = destination_folder.join(format!("{new_stem}{suffix}.{target_ext}"));
+        let mut target = destination_folder.join(format!("{new_stem}{suffix}.{target_ext}"));
+        // A second subtitle of the same language gets a number.
+        let mut copy = 1;
+        while taken.contains(&target) {
+            copy += 1;
+            target = destination_folder.join(format!("{new_stem}{suffix}.{copy}.{target_ext}"));
+        }
         if fs.exists(&target).await {
             continue;
         }
@@ -125,6 +252,7 @@ pub async fn import_extras(
             tracing::warn!(file = %entry.path.display(), %error, "an extra file could not be imported");
             continue;
         }
+        taken.insert(target.clone());
         let Some(relative) = relative_to(&pipeline_version_path(record), &target) else { continue };
         let (language, tags) = if subtitle { subtitle_language(&suffix) } else { (None, Vec::new()) };
         let new = NewExtraFile {
@@ -212,7 +340,7 @@ pub async fn rename_extras(pipeline: &Pipeline, old: &MediaFile, new_path: &Path
     for extra in extras.into_iter().filter(|e| e.media_file_id == Some(old.id) && e.consumer.is_none()) {
         let name =
             Path::new(&extra.path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let Some(suffix) = suffix_after(&old_stem, &name) else { continue };
+        let Some(suffix) = rest_after(&old_stem, &name) else { continue };
         let target = folder.join(format!("{new_stem}{suffix}.{}", extra.extension));
         if target == Path::new(&extra.path) {
             continue;
@@ -278,15 +406,23 @@ pub async fn discover_extras(
             continue;
         }
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let owner = files.iter().find(|f| {
-            let stem = stem_of(Path::new(&f.path));
-            suffix_after(&stem, &name).is_some() && Path::new(&f.path).parent() == path.parent()
+        let named_for =
+            |video: &Path| video.parent() == path.parent() && suffix_after(&stem_of(video), &name).is_some();
+        let owner = files
+            .iter()
+            .filter(|f| named_for(Path::new(&f.path)))
+            .max_by_key(|f| stem_of(Path::new(&f.path)).len());
+        // The only file of a version has every extra that is not named for another video.
+        let owner = owner.or_else(|| {
+            let of_another =
+                found.iter().any(|video| is_media(ReleaseKind::Movie, video) && named_for(video));
+            (files.len() == 1 && !of_another).then(|| &files[0])
         });
-        let Some(owner) = owner.or_else(|| (files.len() == 1).then(|| &files[0])) else { continue };
+        let Some(owner) = owner else { continue };
         let Some(relative) = relative_to(version_path, path) else { continue };
         let stem = stem_of(Path::new(&owner.path));
-        let suffix = suffix_after(&stem, &name).unwrap_or_default();
-        let (language, tags) = if subtitle { subtitle_language(&suffix) } else { (None, Vec::new()) };
+        let suffix = rest_after(&stem, &name).unwrap_or_default();
+        let (language, tags) = if subtitle { subtitle_language(suffix) } else { (None, Vec::new()) };
         let new = NewExtraFile {
             title_id: owner.title_id,
             version_id: owner.version_id,
