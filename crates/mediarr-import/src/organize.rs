@@ -245,9 +245,26 @@ impl Pipeline {
         let Some(root_id) = version.root_folder_id else { return Ok(None) };
         let root = self.core().root_folders().get(root_id).await?;
         let mut path = PathBuf::from(&root.path).join(name);
-        // A second version of a title keeps apart from the first.
-        if detail.title.versions.len() > 1 && version.position > 0 {
-            path = PathBuf::from(format!("{} ({})", path.display(), version.name));
+        if detail.title.versions.len() > 1 {
+            let apart = |open: char, close: char| {
+                PathBuf::from(format!("{} {open}{}{close}", path.display(), version.name))
+            };
+            // A folder that names its version keeps doing so, in either way of writing it.
+            if let Some(as_it_is) =
+                [apart('(', ')'), apart('[', ']')].into_iter().find(|p| p == Path::new(&version.path))
+            {
+                return Ok(Some(as_it_is));
+            }
+            // In one root folder a later version keeps apart from the first. A root folder of
+            // its own needs no such thing: there the folder has the title's name.
+            let is_later = detail
+                .title
+                .versions
+                .iter()
+                .any(|v| v.position < version.position && v.root_folder_id == version.root_folder_id);
+            if is_later {
+                path = apart('(', ')');
+            }
         }
         Ok(Some(path))
     }
