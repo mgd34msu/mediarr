@@ -1,12 +1,11 @@
-//! Quality parsing: Radarr's, Sonarr's and Lidarr's `QualityParser`, with the
-//! `QualityFinder` of each.
+//! Quality parsing: Radarr's, Sonarr's and Lidarr's `QualityParser`.
 
 use super::common::{contains_ignore_case, path_extension, quality_for_extension, re};
 use super::netre::{CS, I, IX};
 use crate::kind::ReleaseKind;
 use crate::quality::{
-    self, DetectionSource, Modifier, Quality, QualityModel, QualitySource, episode as e, movie as m,
-    music as a,
+    DetectionSource, Modifier, Quality, QualityModel, QualitySource, episode as e,
+    find_by_source_and_resolution, movie as m, music as a,
 };
 
 /// The quality a name gives a release of the kind.
@@ -629,58 +628,6 @@ fn parse_video_name(rules: VideoRules, name: &str) -> QualityModel {
     }
 
     result
-}
-
-/// `QualityFinder.FindBySourceAndResolution` of Radarr (with the modifier) and Sonarr.
-fn find_by_source_and_resolution(
-    kind: ReleaseKind,
-    source: QualitySource,
-    resolution: i32,
-    modifier: Modifier,
-) -> Quality {
-    let all = quality::catalog(kind);
-    let order = |s: QualitySource| s.upstream_id(kind);
-    match kind {
-        ReleaseKind::Movie => {
-            if let Some(found) = all
-                .iter()
-                .find(|q| q.source == source && q.resolution == resolution && q.modifier == modifier)
-            {
-                return *found;
-            }
-            let unknown_resolution: Vec<&Quality> = all
-                .iter()
-                .filter(|q| q.source == source && q.resolution == 0 && q.modifier == modifier && q.id != 0)
-                .collect();
-            if unknown_resolution.len() == 1 {
-                return *unknown_resolution[0];
-            }
-            if let Some(found) = unknown_resolution.iter().find(|q| order(q.source) >= order(source)) {
-                return **found;
-            }
-            let mut same: Vec<&Quality> =
-                all.iter().filter(|q| q.modifier == modifier && q.resolution == resolution).collect();
-            same.sort_by_key(|q| order(q.source));
-            same.iter().find(|q| order(q.source) >= order(source)).map_or(m::UNKNOWN, |q| **q)
-        }
-        _ => {
-            if let Some(found) = all.iter().find(|q| q.source == source && q.resolution == resolution) {
-                return *found;
-            }
-            // 576p releases of television or web sources are not rolled up to Blu-ray 576p.
-            if resolution < 720 {
-                match source {
-                    QualitySource::Television => return e::SDTV,
-                    QualitySource::Web => return e::WEBDL480P,
-                    QualitySource::WebRip => return e::WEBRIP480P,
-                    _ => {}
-                }
-            }
-            let mut same: Vec<&Quality> = all.iter().filter(|q| q.resolution == resolution).collect();
-            same.sort_by_key(|q| order(q.source));
-            same.iter().find(|q| order(q.source) >= order(source)).map_or(e::UNKNOWN, |q| **q)
-        }
-    }
 }
 
 // Lidarr.
