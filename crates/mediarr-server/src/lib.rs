@@ -459,7 +459,7 @@ pub fn set_tray_mode() {
 pub fn runtime_mode() -> &'static str {
     if TRAY.load(std::sync::atomic::Ordering::Relaxed) {
         "tray"
-    } else if std::path::Path::new("/.dockerenv").exists() {
+    } else if mediarr_core::host::in_container() {
         "docker"
     } else if std::env::var_os("INVOCATION_ID").is_some() || std::env::var_os("NOTIFY_SOCKET").is_some() {
         // systemd sets these for the services it starts.
