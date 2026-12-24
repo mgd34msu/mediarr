@@ -418,11 +418,7 @@ pub fn variable(ctx: &Ctx, notice: &RequestNotice, name: &str) -> String {
     // `_discordIds` stands for every id of the user, `_discordId` for the first.
     let discord = |user: &NoticeUser| {
         let ids = reached(user).map(|r| r.discord_ids.as_slice()).unwrap_or_default();
-        if name.ends_with("_discordIds") {
-            ids.join(",")
-        } else {
-            ids.first().cloned().unwrap_or_default()
-        }
+        if name.ends_with("_discordIds") { ids.join(",") } else { ids.first().cloned().unwrap_or_default() }
     };
     let telegram =
         |user: &NoticeUser| reached(user).and_then(|r| r.telegram_chat_id.clone()).unwrap_or_default();
