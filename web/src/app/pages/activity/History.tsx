@@ -143,7 +143,8 @@ export function ActivityHistoryPage() {
         );
       },
     },
-    { id: "event", header: t("Event"), width: "13rem", cell: (record) => <EventBadge record={record} /> },
+    // No wider: with the columns beside it the table just fits a page of full width.
+    { id: "event", header: t("Event"), width: "11.5rem", cell: (record) => <EventBadge record={record} /> },
     { id: "quality", header: t("Quality"), cell: (record) => (record.qualityName ? <Badge>{record.qualityName}</Badge> : "") },
     { id: "languages", header: t("Languages"), wideOnly: true, cell: (record) => record.languages.join(", ") },
     {
