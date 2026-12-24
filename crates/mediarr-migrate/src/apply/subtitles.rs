@@ -9,7 +9,7 @@ use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_subtitles::Subtitles;
 use mediarr_subtitles::entity::history as history_row;
 use mediarr_subtitles::model::SubtitleProviderInput;
-use mediarr_subtitles::profiles::{HiMode, SubtitleProfileInput, SubtitleProfileItem};
+use mediarr_subtitles::profiles::{ANY_CUTOFF, HiMode, SubtitleProfileInput, SubtitleProfileItem};
 use mediarr_subtitles::providers::FieldKind;
 use mediarr_subtitles::settings::SubtitleSettings;
 use serde_json::{Map, Value, json};
@@ -235,7 +235,17 @@ pub async fn profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 _ => Vec::new(),
             }
         };
-        let cutoff = v::i32_of(record, "cutoff").filter(|c| *c > 0 && items.iter().any(|i| i.id == *c));
+        let asked = v::i32_of(record, "cutoff").filter(|c| *c > 0);
+        let cutoff = asked.filter(|c| *c == ANY_CUTOFF || items.iter().any(|i| i.id == *c));
+        if let Some(asked) = asked.filter(|_| cutoff.is_none()) {
+            ctx.tally.unmapped(
+                &src.key,
+                format!("subtitle profile: {name}"),
+                "cutoff",
+                Some(asked.to_string()),
+                "none of its languages has this number, so it was imported without a cutoff",
+            );
+        }
         let input = SubtitleProfileInput {
             name: name.clone(),
             profile_type: Default::default(),
