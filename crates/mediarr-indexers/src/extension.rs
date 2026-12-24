@@ -478,16 +478,16 @@ impl HealthCheck for GlobalProxyCheck {
     async fn check(&self) -> Vec<HealthIssue> {
         let settings = self.core.settings().get::<mediarr_core::proxy::ProxySettings>();
         let Some(proxy) = settings.outbound() else { return Vec::new() };
-        // Safe mode looks up no name that is not registered and tries no indexer's site.
-        if self.indexers.safe_mode() {
-            return Vec::new();
-        }
         let address = proxy.host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_ok();
         if !address && self.core.http().policy().connect_addresses(&proxy.host).await.is_err() {
             return vec![HealthIssue::new(
                 Level::Error,
                 format!("The address of the proxy host {} could not be resolved", proxy.host),
             )];
+        }
+        // The proxy carries what safe mode allows as well, but no indexer's site is tried there.
+        if self.indexers.safe_mode() {
+            return Vec::new();
         }
         match self.indexers.check_outbound(&proxy, &[]).await {
             Ok(Some(result)) if !result.ok => {
