@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::ErrorKind;
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 
-use mediarr_core::files::{MediaFile, NewMediaFile};
+use mediarr_core::files::{MediaFile, MediaFiles, NewMediaFile};
 use mediarr_core::media::library::{
     Item, ItemChange, NewItem, NewTitle, NewVersion, TitleDetail, Version, VersionChange,
 };
@@ -1282,6 +1282,22 @@ fn flags(kind: ReleaseKind, record: &Value) -> Option<Vec<String>> {
     )
 }
 
+/// Whether a file was released as one episode, several or a season; `None` when the install does
+/// not know. Its interface names what its database has a number for.
+fn release_type(file: &Value) -> Option<String> {
+    let known = ["unknown", "singleEpisode", "multiEpisode", "seasonPack", "multiSeasonPack"];
+    let named = int_choice(v::get(file, "releaseType"), &known)?;
+    EpisodeReleaseType::by_name(named).map(|found| found.as_str().to_string())
+}
+
+/// A file that is here already with the type of its release, when that is not known here yet but
+/// at the install: custom formats that ask for it would take the file for one that lacks them.
+fn with_release_type(here: &MediaFile, file: &Value) -> Option<NewMediaFile> {
+    let known = here.release_type.as_deref().and_then(EpisodeReleaseType::by_name);
+    let found = release_type(file).filter(|_| known.is_none())?;
+    Some(NewMediaFile { release_type: Some(found), ..MediaFiles::as_new(here) })
+}
+
 /// The quality of a file as Mediarr stores it, with its name.
 fn file_quality(kind: ReleaseKind, record: &Value) -> (Value, String) {
     let id = quality_id(record).unwrap_or(0);
@@ -2192,6 +2208,7 @@ async fn adopt_files(
     };
     let root = lib.roots.iter().find(|(root, _)| inside(root, version.folder)).map(|(root, _)| root.clone());
     let mut listed = HashSet::new();
+    let mut typed = Vec::new();
     for file in source_files {
         let Some(file_id) = v::source_id(file) else { continue };
         listed.insert(file_id.clone());
@@ -2218,6 +2235,7 @@ async fn adopt_files(
             if ctx.dry_run {
                 ctx.planned_files.insert(at);
             }
+            typed.extend(with_release_type(kept, file).map(|new| (kept.id, new)));
             continue;
         }
         // A file the install names through a link is in the folder under the install's name for it.
@@ -2244,6 +2262,7 @@ async fn adopt_files(
             if let Some(again) = present.iter().find(|f| f.relative_path == relative_path) {
                 ctx.tally.unchanged(&src.key, "mediaFile");
                 ctx.remember_quietly(src, "mediaFile", &file_id, again.id, &print).await?;
+                typed.extend(with_release_type(again, file).map(|new| (again.id, new)));
                 continue;
             }
             // One that was deleted or replaced here is not at its place any more, and stays away.
@@ -2325,9 +2344,7 @@ async fn adopt_files(
             edition: v::s(file, "edition").filter(|e| !e.is_empty()),
             scene_name: v::s(file, "sceneName").filter(|s| !s.is_empty()),
             original_path: v::s(file, "originalFilePath").filter(|s| !s.is_empty()),
-            release_type: v::s(file, "releaseType")
-                .filter(|t| EpisodeReleaseType::by_name(t).is_some())
-                .or_else(|| existing.and_then(|f| f.release_type.clone())),
+            release_type: release_type(file).or_else(|| existing.and_then(|f| f.release_type.clone())),
             indexer_flags: flags(lib.kind, file)
                 .or_else(|| existing.map(|f| f.indexer_flags.clone()))
                 .unwrap_or_default(),
@@ -2358,6 +2375,9 @@ async fn adopt_files(
             }
             Err(e) => ctx.tally.failed(&src.key, "mediaFile", &relative_path, e.to_string()),
         }
+    }
+    if !typed.is_empty() && !ctx.dry_run {
+        ctx.core.files().update_many(typed).await?;
     }
     drop_replaced(ctx, src, version, &lib.brought, &present, &listed).await
 }
