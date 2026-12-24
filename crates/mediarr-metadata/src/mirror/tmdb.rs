@@ -226,6 +226,7 @@ async fn is_adult(store: &Store, kind: &str, title: &Found) -> Result<bool> {
 /// Keeps what TMDB answered: a title's details, its seasons, TMDB's configuration.
 pub(super) async fn keep(store: &Store, key: &str, body: &str) -> Result<()> {
     if let Some((kind, _)) = details_of(key) {
+        watch_changes(store, kind).await?;
         store.put_doc(key, body).await?;
         if let Some(item) = serde_json::from_str::<Value>(body).ok().and_then(|d| item_of(kind, &d)) {
             store.put_item(&item).await?;
@@ -384,13 +385,21 @@ async fn index(session: &Session, store: &Store, run: &Run<'_>, kind: &'static s
     Ok(format!("{} {kind} titles listed ({day}), {added} new, {gone} gone", entries.len()))
 }
 
+/// Notes the day from which TMDB's changes of a kind are to be read, unless one is noted. It
+/// is done before the first title of the kind is kept: what TMDB changes from then on is not
+/// in the copy, however long the first fill takes.
+async fn watch_changes(store: &Store, kind: &str) -> Result<()> {
+    let key = format!("changes_{kind}");
+    if store.state(&key).await?.is_none() {
+        store.set_state(&key, &today().to_string()).await?;
+    }
+    Ok(())
+}
+
 /// Reads again the titles TMDB says changed since the copy was last brought up to date.
 async fn changes(session: &Session, store: &Store, run: &Run<'_>, kind: &'static str) -> Result<Option<u64>> {
-    let Some(since) = store.state(&format!("changes_{kind}")).await? else {
-        store.set_state(&format!("changes_{kind}"), &today().to_string()).await?;
-        return Ok(Some(0));
-    };
-    let Ok(mut from) = since.parse::<NaiveDate>() else { return Ok(Some(0)) };
+    let since = store.state(&format!("changes_{kind}")).await?;
+    let Some(mut from) = since.and_then(|day| day.parse::<NaiveDate>().ok()) else { return Ok(Some(0)) };
     let mut read = 0;
     let end = today();
     while from <= end {
@@ -475,6 +484,9 @@ async fn fill(session: &Session, store: &Store, run: &Run<'_>, kind: &'static st
 pub(super) async fn sync(gateway: &Arc<Gateway>, store: &Store, run: &Run<'_>) -> Result<Option<String>> {
     let runtime = gateway.runtime("tmdb")?;
     let session = gateway.session(runtime, Mode::Normal);
+    for kind in [MOVIE, TV] {
+        watch_changes(store, kind).await?;
+    }
     run.report("reading TMDB's configuration", 0, 0);
     let configuration = configuration_ask()?;
     let body = session.fetch_raw(&configuration, true).await?;
