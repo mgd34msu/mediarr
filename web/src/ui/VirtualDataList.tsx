@@ -1,7 +1,7 @@
 import { type CSSProperties, type ReactNode, useEffect, useId } from "react";
 import { t } from "@/lib/i18n";
 import { cn } from "./cn";
-import type { Column, Selection } from "./DataList";
+import { type Column, SelectAll, type Selection, SelectRow } from "./DataList";
 import { useMediaQuery, useWindowVirtual } from "./virtual";
 
 export interface VirtualDataListProps<Row> {
@@ -24,8 +24,6 @@ export interface VirtualDataListProps<Row> {
   /** When it changes the rows are other rows (another search, another order). */
   resetKey?: string;
 }
-
-const box = "size-5 shrink-0 cursor-pointer accent-(--color-accent)";
 
 function Placeholder({ className }: { className?: string }) {
   return <span aria-hidden="true" className={cn("block h-4 animate-pulse rounded bg-surface-raised motion-reduce:animate-none", className)} />;
@@ -58,7 +56,7 @@ export function VirtualDataList<Row>({ label, columns, count, rowAt, rowKey, onR
   // Every row is here and left out: an empty table would not say why.
   const noneShown = count > 0 && items.length === 0 && before === 0 && after === 0 && hidden !== undefined;
   const selectAll = selection ? (
-    <SelectShown id={wide ? undefined : `${allId}-cards`} rows={drawn} rowKey={rowKey} selection={selection} />
+    <SelectAll id={wide ? undefined : `${allId}-cards`} label={t("Select the rows shown")} rows={drawn} rowKey={rowKey} selection={selection} />
   ) : null;
 
   if (wide) {
@@ -202,49 +200,5 @@ export function VirtualDataList<Row>({ label, columns, count, rowAt, rowKey, onR
         })}
       </ul>
     </>
-  );
-}
-
-/** Chooses every row drawn, or none; a dash while some are chosen. */
-function SelectShown<Row>({ id, rows, rowKey, selection }: { id?: string | undefined; rows: Row[]; rowKey: (row: Row) => string | number; selection: Selection<Row> }) {
-  const keys = rows.map(rowKey);
-  const chosen = keys.filter((key) => selection.selected.has(key)).length;
-  return (
-    <input
-      id={id}
-      type="checkbox"
-      className={box}
-      aria-label={t("Select the rows shown")}
-      checked={keys.length > 0 && chosen === keys.length}
-      ref={(element) => {
-        if (element) element.indeterminate = chosen > 0 && chosen < keys.length;
-      }}
-      onChange={(event) => {
-        const next = new Set(selection.selected);
-        for (const key of keys) {
-          if (event.target.checked) next.add(key);
-          else next.delete(key);
-        }
-        selection.onChange(next);
-      }}
-    />
-  );
-}
-
-function SelectRow<Row>({ row, rowKey, selection }: { row: Row; rowKey: (row: Row) => string | number; selection: Selection<Row> }) {
-  const key = rowKey(row);
-  return (
-    <input
-      type="checkbox"
-      className={box}
-      aria-label={selection.label(row)}
-      checked={selection.selected.has(key)}
-      onChange={(event) => {
-        const next = new Set(selection.selected);
-        if (event.target.checked) next.add(key);
-        else next.delete(key);
-        selection.onChange(next);
-      }}
-    />
   );
 }
