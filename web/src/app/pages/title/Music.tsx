@@ -4,7 +4,7 @@ import { QueryView } from "@/app/QueryView";
 import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
 import type { AlbumStatistics, ArtistStatistics, FileTags, MediaFile, RetagOutcome, RetagPreview } from "@/lib/api-types";
 import { formatBytes } from "@/lib/format";
-import { titleFilesQuery } from "@/lib/library";
+import { pictureSrc, titleFilesQuery } from "@/lib/library";
 import { type UiSettings, useUiSettings } from "@/lib/uiSettings";
 import type { Item, MediaTypeDescriptor, TitleDetail, Version } from "@/lib/shapes";
 import { useAction } from "@/lib/useAction";
@@ -58,7 +58,7 @@ function flag(item: Item, key: string): boolean {
   return data !== null && typeof data === "object" && !Array.isArray(data) && (data as Record<string, unknown>)[key] === true;
 }
 
-/** The address of a picture of an item, of a kind. */
+/** Where the provider has a picture of an item, of a kind; shown through `pictureSrc`. */
 function picture(item: Item, kind: string): string | undefined {
   const data = item.data;
   if (data === null || typeof data !== "object" || Array.isArray(data)) return undefined;
@@ -233,7 +233,7 @@ function AlbumCard({
       <button type="button" className="group cursor-pointer text-start" onClick={onOpen} aria-label={t("Open {name}", { name: album.name })}>
         <div className="aspect-square w-full bg-line/40">
           {cover ? (
-            <img src={cover} alt="" loading="lazy" className="size-full object-cover transition-opacity group-hover:opacity-90" />
+            <img src={pictureSrc(cover, 250)} alt="" loading="lazy" className="size-full object-cover transition-opacity group-hover:opacity-90" />
           ) : (
             <div className="flex size-full items-center justify-center text-ink-muted">
               <Icon name="music" className="size-10" />
@@ -353,7 +353,7 @@ function AlbumDialog({
     >
       <div className="flex flex-col gap-5">
         <div className="flex flex-col gap-4 sm:flex-row">
-          {cover ? <img src={cover} alt="" className="size-40 shrink-0 rounded-lg object-cover" /> : null}
+          {cover ? <img src={pictureSrc(cover, 500)} alt="" className="size-40 shrink-0 rounded-lg object-cover" /> : null}
           <div className="flex min-w-0 flex-col gap-2">
             <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
               {facts.map(([name, value]) => (
