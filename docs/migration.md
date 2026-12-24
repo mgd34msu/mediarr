@@ -118,8 +118,8 @@ mediarr_cli migrate --map-folder /movies=/srv/media/movies-4k \
   --from radarr-4k=http://192.168.1.10:7879,KEY --from prowlarr=http://192.168.1.10:9696,KEY
 ```
 
-(`mediarr_cli` is [the command line](#the-command-line) of a systemd install.) In the wizard,
-import the first install, then change the installs and the mapping and import
+(`mediarr_cli` is explained under [The command line](#the-command-line).) In the wizard, import
+the first install, then change the installs and the mapping and import
 again. Give each install the same instance name every time, and add Prowlarr to every run when
 the installs get their indexers from it, so that those are not imported a second time. To bring
 in recent changes later, repeat all of the runs.

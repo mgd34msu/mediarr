@@ -561,10 +561,10 @@ Updates › Source.
 
 ### Going back to an older version
 
-A newer version upgrades the database when it first starts, and an older one does not start on
-it: it stops with "the database was last used by a newer version of Mediarr" (and systemd or
-Docker start it over and over). There is then no System › Backups to restore from. Give the older
-version an empty database, and restore the backup made before the upgrade into that:
+Once a newer version has upgraded the database, an older one does not start on it: it stops with
+"the database was last used by a newer version of Mediarr" (and systemd or Docker start it over
+and over). There is then no System › Backups to restore from. Give the older version an empty
+database, and restore the backup made before the upgrade into that:
 
 1. Stop Mediarr (`sudo systemctl stop mediarr`, `docker compose stop mediarr`).
 2. Put the newer database aside, without deleting it.
