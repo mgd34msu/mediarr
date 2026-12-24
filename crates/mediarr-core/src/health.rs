@@ -10,6 +10,7 @@ use mediarr_fs::Fs;
 
 use crate::commands::{CommandContext, CommandHandler, Exclusivity};
 use crate::events::{Action, EventBus, Received};
+use crate::media::library::Library;
 use crate::root_folders::RootFolders;
 
 #[derive(
@@ -419,6 +420,56 @@ impl HealthCheck for MountCheck {
             Level::Error,
             format!("These root folders are on a filesystem mounted read-only: {}", found.join(", ")),
         )]
+    }
+}
+
+/// A recycle bin that is a folder of the library or contains one. While it is, the bin is not
+/// used, and nothing can be deleted or replaced. The settings refuse such a folder; this finds
+/// one that was stored before they did, that came with an import, or that a title moved into.
+#[derive(Debug)]
+pub struct RecycleBinPlaceCheck {
+    pub root_folders: RootFolders,
+    pub library: Library,
+}
+
+impl RecycleBinPlaceCheck {
+    async fn problem(&self) -> crate::error::Result<Option<String>> {
+        let Some(bin) = self.root_folders.recycle_bin() else { return Ok(None) };
+        if let Some(refusal) = self.root_folders.recycle_bin_refusal(&bin).await? {
+            return Ok(Some(format!("No file can be deleted, or replaced by a better one: {refusal}")));
+        }
+        let inside = self.library.versions_inside(&bin, None).await?;
+        Ok(inside.first().map(|other| {
+            format!(
+                "The recycle bin {} cannot be emptied or cleaned up: it {} {}, the folder of {}; choose \
+                 another folder for it",
+                bin.display(),
+                other.relation,
+                other.path,
+                other.title
+            )
+        }))
+    }
+}
+
+#[async_trait::async_trait]
+impl HealthCheck for RecycleBinPlaceCheck {
+    fn name(&self) -> &'static str {
+        "RecycleBinPlaceCheck"
+    }
+
+    fn triggers(&self) -> Vec<&'static str> {
+        vec!["rootFolder", "settings/mediaManagement"]
+    }
+
+    async fn check(&self) -> Vec<HealthIssue> {
+        match self.problem().await {
+            Ok(None) => Vec::new(),
+            Ok(Some(problem)) => vec![HealthIssue::new(Level::Error, problem)],
+            Err(e) => {
+                vec![HealthIssue::new(Level::Warning, format!("The recycle bin could not be checked: {e}"))]
+            }
+        }
     }
 }
 

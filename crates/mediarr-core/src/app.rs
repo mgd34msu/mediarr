@@ -360,6 +360,10 @@ impl Core {
             fs: fs.clone(),
             root_folders: root_folders.clone(),
         }));
+        health.register(Arc::new(crate::health::RecycleBinPlaceCheck {
+            root_folders: root_folders.clone(),
+            library: library.clone(),
+        }));
         health.register(Arc::new(crate::health::SqliteVersionCheck { db: db.clone() }));
         health.register(Arc::new(crate::health::PackageMessageCheck));
         housekeeping
