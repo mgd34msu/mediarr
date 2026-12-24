@@ -3,7 +3,11 @@
 //! `Jay-Z-The_Blueprint` (upstream Lidarr's `ParseAlbumTitleWithSearchCriteria`). A name is
 //! read only when the artist stands at its start and an album right after it, or after a year.
 
+use std::cmp::Reverse;
+use std::sync::LazyLock;
+
 use chrono::{Datelike, Utc};
+use regex::Regex;
 
 use crate::kind::ReleaseKind;
 use crate::parser::clean_title_for;
@@ -12,10 +16,13 @@ use crate::parser::model::ParsedAlbum;
 /// The most words of a name that are looked at as the artist's.
 const ARTIST_WORDS: usize = 12;
 
-/// The words of a text, each with the text after it. Apostrophes and combining accents are part
-/// of their word.
+/// Whether a character is part of a word. Apostrophes and combining accents are.
+fn in_word(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '\'' | '\u{2019}' | '\u{300}'..='\u{36f}')
+}
+
+/// The words of a text, each with the text after it.
 fn words_with_rest(text: &str) -> Vec<(&str, &str)> {
-    let in_word = |c: char| c.is_alphanumeric() || matches!(c, '\'' | '\u{2019}' | '\u{300}'..='\u{36f}');
     let mut out = Vec::new();
     let mut rest = text;
     while let Some(start) = rest.find(in_word) {
@@ -51,6 +58,10 @@ fn compared(word: &str) -> Option<String> {
     Some(clean_title_for(ReleaseKind::Music, word)).filter(|word| !word.is_empty() && word != "and")
 }
 
+fn compared_words(text: &str) -> impl Iterator<Item = String> {
+    words(text).into_iter().filter_map(compared)
+}
+
 fn year(word: &str) -> Option<i32> {
     let year = word.parse().ok().filter(|_| word.len() == 4)?;
     (1900..=Utc::now().year() + 1).contains(&year).then_some(year)
@@ -62,39 +73,59 @@ fn another_volume(word: &str) -> bool {
         || matches!(word.parse::<u8>(), Ok(2..=9) if word.len() == 1)
 }
 
-/// Words that say of what kind, edition, source or format a release is: an album's name is over
-/// before them.
-const ABOUT_THE_RELEASE: &str = "album ep lp single ost soundtrack remaster remastered deluxe expanded \
-    special limited anniversary collectors bonus edition version reissue retail promo proper repack \
-    explicit clean mono stereo web webrip digital cd cdda cds cdm cdep cdr disc vinyl dvd dvda sacd bluray \
-    flac alac wav ape wavpack lossless hires hi mp3 aac m4a ogg opus vbr cbr v0 v2 kbps khz bit";
+/// What the words after an album's name are when the name is over: they say of what kind, edition,
+/// source or format the release is. Each word has a space after it.
+static ABOUT_THE_RELEASE: LazyLock<Regex> = LazyLock::new(|| {
+    // Whatever follows them, with a number or without: `cd1`, `3xcd`, `24bit`, `10th`.
+    let clear = concat!(
+        "(?:(?:[0-9]+x?)?(?:album|ep|lp|single|ost|soundtrack|remaster|remastered|deluxe|expanded|special",
+        "|limited|anniversary|collectors|bonus|edition|version|reissue|retail|promo|proper|repack|explicit",
+        "|clean|mono|stereo|web|webrip|digital|cd|cdda|cds|cdm|cdep|cdr|cdrip|disc|vinyl|vinylrip|dvd|dvda",
+        "|sacd|bluray|boxset|digipak|digipack|shm|mfsl|mofi|dcc|hdcd|xrcd|eac|hdtracks|qobuz|deezer",
+        "|flac|alac|wav|ape|wavpack|lossless|hires|hi|mp3|aac|m4a|ogg|opus|mqa|dsd|dsf|dff|vbr|cbr|v0|v2",
+        "|kbps|khz|bit)[0-9]*|[0-9]+(?:st|nd|rd|th)|16|24|192|256|320) ",
+    );
+    // Only together: `Gold` and `Tour` can be the end of another album's name.
+    let together = concat!(
+        "(?:(?:platinum|gold|tour|target|walmart|best buy|legacy|fan|collector|exclusive|ultimate",
+        "|definitive|american|european|(?-i:US)) edition |(?-i:US) retail |blu ray ",
+        "|(?:gold|audio|super audio|mini|picture|(?-i:US)) (?:cd|lp|disc|vinyl) ",
+        "|(?:(?:the|with|super|ps3|xx[vx]?|original(?: recording| motion picture)?) )+",
+        "(?:[0-9]+(?:st|nd|rd|th) )?(?:remaster|remastered|deluxe|expanded|reissue|anniversary|bonus|edition",
+        "|soundtrack|cd|lp|sacd|vinyl|mono|stereo) |original score |box set |half speed master(?:ed)? ",
+        "|(?:44|48|88|96|176) [0-9]*khz )",
+    );
+    // Only when nothing else follows.
+    let alone = concat!(
+        "(?:japan|japanese|(?-i:UK|EU|INT)|import|advance|extended|complete|score|rip|log|cue|dirty",
+        "|uncensored|audiophile|itunes|tidal) ",
+    );
+    Regex::new(&format!("(?i)^(?:{alone})*(?:$|{clear}|{together})")).unwrap_or_else(|e| panic!("{e}"))
+});
 
 /// Whether an album's name is over where `rest` follows it. A name that goes on with other words
 /// is that of another album: `Night Walk` is not `Night`.
 fn is_over(rest: &str, scene: bool) -> bool {
-    let next = rest.trim_start_matches([' ', '_', '.']);
-    let Some(first) = next.chars().next() else { return true };
+    let (between, next) = rest.split_at(rest.find(in_word).unwrap_or(rest.len()));
     // Scene names write the spaces of a name as `_` and put `-` between its parts.
-    if matches!(first, '(' | '[' | '{') || (scene && first == '-') {
+    let dash = if scene { "-" } else { " - " };
+    // A name that has a part in brackets, as `Red (Taylor's Version)` has, ends with them.
+    if between.contains(['(', '[', '{', ')', ']', '}']) || (scene && between.contains(dash)) {
         return true;
     }
-    let Some(word) = words(rest).first().map(|word| word.to_lowercase().replace(['\'', '\u{2019}'], ""))
-    else {
-        return true;
-    };
-    let about = |word: &str| ABOUT_THE_RELEASE.split_whitespace().any(|known| known == word);
-    // `cd1`, `24bit`, `320kbps`, `10th` of an anniversary.
-    let bare = word.trim_matches(|c: char| c.is_ascii_digit());
-    year(&word).is_some()
-        || about(&word)
-        || matches!(word.as_str(), "16" | "24" | "192" | "256" | "320")
-        || (bare.len() < word.len() && (about(bare) || matches!(bare, "st" | "nd" | "rd" | "th")))
+    let part = next.split(['(', '[', '{']).next().and_then(|part| part.split(dash).next());
+    let about: String = words(part.unwrap_or(next))
+        .into_iter()
+        .take_while(|word| year(word).is_none())
+        .map(|word| word.replace(['\'', '\u{2019}'], "") + " ")
+        .collect();
+    ABOUT_THE_RELEASE.is_match(&about)
 }
 
 /// The artist and album a release's name holds: `is_artist` says whether a text is a name of
 /// the artist searched for, and `albums` are the names of all the artist's albums. Of several
-/// that fit, the longest is meant, so that a later album is not taken for the one its name
-/// starts with.
+/// that fit, the one that stands first is meant, and of those that start there the longest, so
+/// that a later album is not taken for the one its name starts with.
 pub(crate) fn read_album(
     title: &str,
     is_artist: impl Fn(&str) -> bool,
@@ -123,7 +154,7 @@ pub(crate) fn read_album(
     let (album, start, length) = albums
         .iter()
         .filter_map(|album| {
-            let wanted: Vec<String> = self::words(album).into_iter().filter_map(compared).collect();
+            let wanted: Vec<String> = compared_words(album).collect();
             let start = *starts.iter().find(|s| {
                 !wanted.is_empty()
                     && rest[**s..].starts_with(&wanted)
@@ -132,7 +163,7 @@ pub(crate) fn read_album(
             })?;
             Some((*album, start, wanted.len()))
         })
-        .max_by_key(|(album, _, length)| (*length, album.len()))?;
+        .max_by_key(|(album, start, length)| (Reverse(*start), *length, album.len()))?;
     let release_year = rest[start + length..]
         .iter()
         .find_map(|word| year(word))
@@ -144,4 +175,17 @@ pub(crate) fn read_album(
         release_year,
         ..ParsedAlbum::default()
     })
+}
+
+/// Those of the albums whose name is this one with more after it, as `Lover (Live From Paris)` is
+/// `Lover`.
+pub(crate) fn that_go_on<'a>(albums: &[&'a str], name: &str) -> Vec<&'a str> {
+    let short: Vec<String> = compared_words(name).collect();
+    let goes_on = |album: &str| {
+        let mut words = compared_words(album);
+        !short.is_empty()
+            && short.iter().all(|word| words.next().as_ref() == Some(word))
+            && words.next().is_some()
+    };
+    albums.iter().copied().filter(|album| goes_on(album)).collect()
 }

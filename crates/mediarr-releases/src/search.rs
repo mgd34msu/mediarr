@@ -27,7 +27,7 @@ use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 use utoipa::ToSchema;
 
-use crate::criteria::read_album;
+use crate::criteria::{read_album, that_go_on};
 use crate::custom_formats::{FileFormats, original_language_of};
 use crate::decision::lookups::ReleaseParsing;
 use crate::decision::{
@@ -1581,7 +1581,8 @@ impl ReleaseSearch {
         planner: Option<&dyn SearchPlanner>,
     ) -> std::result::Result<Candidate, Box<Decision>> {
         let title = resource.release.title.clone().unwrap_or_default();
-        let mut parsed = read_title(ctx.kind, &title);
+        let parsed = read_title(ctx.kind, &title);
+        let mut parsed = read_again(ctx.kind, detail, names, &parsed).unwrap_or(parsed);
         let indexer = candidate_indexer(ctx.kind, &resource, known.get(&resource.indexer_id), minimums);
         let languages = languages_of(&parsed, &resource, known.get(&resource.indexer_id));
         let mut mapped =
@@ -1590,13 +1591,6 @@ impl ReleaseSearch {
                 None => map_items(ctx.kind, detail, &ctx.target, names, scope, asked, &parsed, &resource)
                     .map(|items| (items, None)),
             };
-        if mapped.is_err()
-            && let Some(again) = read_again(ctx.kind, detail, names, &parsed)
-        {
-            mapped = map_items(ctx.kind, detail, &ctx.target, names, scope, asked, &again, &resource)
-                .map(|items| (items, None));
-            parsed = again;
-        }
         // Not the title of a season after all: the release does not say what it holds.
         if mapped.is_err() && parsed.episode.as_ref().is_some_and(|e| e.is_season_title) {
             parsed.episode = None;
@@ -2357,7 +2351,9 @@ fn map_items(
 }
 
 /// The release's name read again with the artist it is of, for a music release the patterns read
-/// as of nobody or of another artist, or as an album that the artist does not have.
+/// as of nobody or of another artist, or as an album that the artist does not have. They end a
+/// name at the first bracket, so an album whose name goes on in brackets is read again too:
+/// `Lover (Live From Paris)` is not `Lover`.
 fn read_again(
     kind: ReleaseKind,
     detail: &TitleDetail,
@@ -2367,17 +2363,27 @@ fn read_again(
     if kind != ReleaseKind::Music {
         return None;
     }
-    let albums: Vec<&str> =
+    let mut albums: Vec<&str> =
         detail.items.iter().filter(|i| i.kind == "album").map(|i| i.name.as_str()).collect();
-    let read = |album: &ParsedAlbum| {
-        album.discography
-            || names.has(kind, &album.artist_name)
-                && albums.iter().any(|name| same_title(kind, name, &album.album_title))
-    };
-    if parsed.album.as_ref().is_some_and(read) {
-        return None;
+    // The album the patterns read, when the artist has it.
+    let mut read = None;
+    if let Some(ParsedAlbum { artist_name, album_title, discography, .. }) = &parsed.album {
+        if *discography {
+            return None;
+        }
+        if names.has(kind, artist_name) && albums.iter().any(|name| same_title(kind, name, album_title)) {
+            albums = that_go_on(&albums, album_title);
+            if albums.is_empty() {
+                return None;
+            }
+            albums.push(album_title);
+            read = Some(album_title);
+        }
     }
     let album = read_album(&parsed.release_title, |name| names.has(kind, name), &albums)?;
+    if read == Some(&album.album_title) {
+        return None;
+    }
     Some(ParsedRelease { album: Some(album), ..parsed.clone() })
 }
 

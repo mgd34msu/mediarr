@@ -225,6 +225,26 @@ impl SubHd {
         Ok(out)
     }
 
+    /// What says which script a file is in: its own name, or the marks of the innermost folder
+    /// that has any when its own name has none. In lower case.
+    fn script_of(name: &str) -> String {
+        const MARKS: &[&str] = &[
+            "简", "簡", "chs", "gb", "gbk", "gb2312", "sc", "zh-cn", "zh-hans", "繁", "cht", "big5", "tc",
+            "zh-tw", "zh-hant",
+        ];
+        let name = name.replace('\\', "/").to_lowercase();
+        let base = base_name(&name);
+        if has_keyword(base, MARKS) {
+            return base.to_string();
+        }
+        name.rsplit('/')
+            .skip(1)
+            // In a release's name `TC` is a source, telecine.
+            .map(|folder| if matches!(folder, "sc" | "tc") { vec![folder] } else { variant_labels(folder) })
+            .find(|marks| !marks.is_empty())
+            .map_or_else(|| base.to_string(), |marks| marks.join(" "))
+    }
+
     /// The file of an archive for the language and episode asked for.
     fn pick(members: &[Member], code: &str, episode: Option<i64>) -> Option<Vec<u8>> {
         let mut best: Option<(&Member, i64)> = None;
@@ -254,10 +274,11 @@ impl SubHd {
                 }
             }
             let lower = base.to_lowercase();
+            let script = Self::script_of(&member.name);
             match code {
                 "zh" => {
                     if has_keyword(
-                        &lower,
+                        &script,
                         &["简", "簡", "chs", "gb", "gbk", "gb2312", "sc", "zh-cn", "zh-hans"],
                     ) {
                         score += 15;
@@ -265,23 +286,23 @@ impl SubHd {
                     if has_keyword(&lower, &["中英", "简英", "簡英", "双语", "雙語"]) {
                         score += 10;
                     }
-                    if has_keyword(&lower, &["繁体", "繁體", "cht", "big5", "tc", "zh-tw", "zh-hant"])
-                        && !has_keyword(&lower, &["简", "簡", "chs"])
+                    if has_keyword(&script, &["繁体", "繁體", "cht", "big5", "tc", "zh-tw", "zh-hant"])
+                        && !has_keyword(&script, &["简", "簡", "chs"])
                     {
                         score -= 10;
                     }
                 }
                 "zt" => {
-                    if has_keyword(&lower, &["繁", "cht", "big5", "tc", "zh-tw", "zh-hant"]) {
+                    if has_keyword(&script, &["繁", "cht", "big5", "tc", "zh-tw", "zh-hant"]) {
                         score += 15;
                     }
                     if has_keyword(&lower, &["繁英", "双语", "雙語"]) {
                         score += 10;
                     }
                     if has_keyword(
-                        &lower,
+                        &script,
                         &["简体", "簡體", "chs", "gb", "gbk", "gb2312", "sc", "zh-cn", "zh-hans"],
-                    ) && !has_keyword(&lower, &["繁", "cht"])
+                    ) && !has_keyword(&script, &["繁", "cht"])
                     {
                         score -= 10;
                     }
