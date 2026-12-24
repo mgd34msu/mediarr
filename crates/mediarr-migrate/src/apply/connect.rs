@@ -541,11 +541,12 @@ async fn save_unfinished_list(
     };
     let store = ListStore::new(ctx.core.db().clone());
     let row = store.get(id).await?.row;
-    let mut settings = row.settings;
+    let before = row.settings;
+    let mut settings = before.clone();
     v::put(&mut settings, missing, "");
     let stored =
         CheckedList { name: row.name, settings, monitor: row.monitor, version_data: row.version_data };
-    store.update(id, &input, stored).await?;
+    store.update(id, &input, stored, &before).await?;
     let view = service.list(id).await?;
     ctx.core.events().publish("importList", Action::Updated, Some(id), &view);
     Ok(view)
