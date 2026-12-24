@@ -354,6 +354,14 @@ async fn read_servarr(api: &Api, app: SourceApp, data: &mut SourceData, tell: Te
     take_object(api, data, "indexerConfig", "/config/indexer").await;
     match app {
         SourceApp::Radarr => {
+            take_object(api, data, "metadataConfig", "/config/metadata").await;
+            take_object(api, data, "uiConfig", "/config/ui").await;
+        }
+        SourceApp::Lidarr => take_object(api, data, "metadataConfig", "/config/metadataprovider").await,
+        _ => {}
+    }
+    match app {
+        SourceApp::Radarr => {
             take_list(api, data, "importListExclusion", "/exclusions", &[]).await;
             tell(&key, "title", 0, 0);
             take_list(api, data, "title", "/movie", &[]).await;

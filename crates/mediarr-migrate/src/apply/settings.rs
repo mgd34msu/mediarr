@@ -225,6 +225,59 @@ fn audio_tags(value: &Value) -> Option<Value> {
     one_of(value, &["no", "newFiles", "allFiles", "sync"])
 }
 
+fn lower_case(value: &Value) -> Option<Value> {
+    value.as_str().map(|s| json!(s.to_ascii_lowercase()))
+}
+
+/// Radarr's number of the language it shows movies in, as the code of that language.
+fn language_code(value: &Value) -> Option<Value> {
+    const CODES: &[(i64, &str)] = &[
+        (1, "en"),
+        (2, "fr"),
+        (3, "es"),
+        (4, "de"),
+        (5, "it"),
+        (6, "da"),
+        (7, "nl"),
+        (8, "ja"),
+        (9, "is"),
+        (10, "zh"),
+        (11, "ru"),
+        (12, "pl"),
+        (13, "vi"),
+        (14, "sv"),
+        (15, "no"),
+        (16, "fi"),
+        (17, "tr"),
+        (18, "pt"),
+        (19, "nl"),
+        (20, "el"),
+        (21, "ko"),
+        (22, "hu"),
+        (23, "he"),
+        (24, "lt"),
+        (25, "cs"),
+        (26, "hi"),
+        (27, "ro"),
+        (28, "th"),
+        (29, "bg"),
+        (30, "pt"),
+        (31, "ar"),
+        (32, "uk"),
+        (33, "fa"),
+        (35, "sk"),
+        (36, "lv"),
+        (38, "ca"),
+        (39, "hr"),
+        (40, "sr"),
+        (42, "et"),
+        (44, "id"),
+        (47, "sl"),
+    ];
+    let id = v::as_i64(value)?;
+    Some(CODES.iter().find(|(n, _)| *n == id).map_or_else(|| value.clone(), |(_, code)| json!(code)))
+}
+
 fn as_text(value: &Value) -> Option<Value> {
     match value {
         Value::String(s) => Some(json!(s)),
@@ -284,6 +337,7 @@ fn propers(value: &Value) -> Option<Value> {
 const MEDIA: &str = "mediaManagement";
 const DOWNLOADS: &str = "downloadHandling";
 const DECISIONS: &str = "releases";
+const WATCH: &str = "watchLibraryForChanges";
 
 const RULES: &[Rule] = &[
     Rule { from: &["recycleBin"], section: MEDIA, to: "recycleBin", convert: as_text },
@@ -391,13 +445,21 @@ const RULES: &[Rule] = &[
     },
     Rule { from: &["writeAudioTags"], section: "music", to: "writeAudioTags", convert: audio_tags },
     Rule { from: &["scrubAudioTags"], section: "music", to: "scrubAudioTags", convert: as_bool },
+    Rule { from: &["embedCoverArt"], section: "music", to: "embedCoverArt", convert: as_bool },
+    Rule { from: &[WATCH], section: MEDIA, to: WATCH, convert: as_bool },
+    Rule {
+        from: &["certificationCountry"],
+        section: "movie",
+        to: "certificationCountry",
+        convert: lower_case,
+    },
+    Rule { from: &["movieInfoLanguage"], section: "movie", to: "infoLanguage", convert: language_code },
 ];
 
 /// Settings the installs have that Mediarr keeps elsewhere or not at all, with why.
 const ELSEWHERE: &[(&str, &str)] = &[
     ("rssSyncInterval", "the RSS sync interval is a scheduled task in Mediarr; set it under System, Tasks"),
     ("checkForFinishedDownloadInterval", "Mediarr checks the download queue on its own schedule"),
-    ("watchLibraryForChanges", "Mediarr does not watch library folders; it rescans them on its schedule"),
     (
         "skipRedownload",
         "a removed failed download is searched for again according to the download handling settings",
@@ -500,7 +562,7 @@ pub async fn configuration(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         return Ok(());
     }
     let mut documents: Vec<&Value> = Vec::new();
-    for kind in ["mediaManagement", "downloadClientConfig", "indexerConfig"] {
+    for kind in ["mediaManagement", "downloadClientConfig", "indexerConfig", "metadataConfig", "uiConfig"] {
         if let Some(doc) = src.object(kind)
             && !documents.iter().any(|d| std::ptr::eq(*d, doc) || *d == doc)
         {
@@ -517,6 +579,11 @@ pub async fn configuration(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         if let Some(value) = value.as_ref().and_then(|v| (rule.convert)(v)) {
             wanted.push((rule.section, rule.to, value));
         }
+    }
+    // Lidarr watches its folders unless that was switched off, and a database says nothing of
+    // what was never changed.
+    if src.app == Some(SourceApp::Lidarr) && !wanted.iter().any(|(_, key, _)| *key == WATCH) {
+        wanted.push((MEDIA, WATCH, json!(true)));
     }
     recycle_bin(ctx, src, &mut wanted).await;
     for (key, why) in ELSEWHERE {
@@ -547,6 +614,8 @@ pub async fn configuration(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         let first = ctx.marks.insert(sort.clone());
         let mut changes = Vec::new();
         for (_, key, value) in wanted.iter().filter(|(s, _, _)| *s == section) {
+            // Only one of the applications has this one, so the others cannot have set it.
+            let first = if *key == WATCH { ctx.marks.insert(format!("{sort}:{key}")) } else { first };
             if doc.get(*key) == Some(value) {
                 continue;
             }
