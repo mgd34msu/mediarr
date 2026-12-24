@@ -102,23 +102,25 @@ pub async fn quick_connect_login(
 
 // ---- password resets ----
 
-/// The address of the application as the browser reached it, for links in mail.
-fn public_base(core: &Core, headers: &HeaderMap, secure: bool) -> String {
-    let ui = core.settings().get::<mediarr_core::ui::UiSettings>();
+/// The address the application is reached at, for links in mail. It comes only from the
+/// configured application URL, or, when none is set, from the address the server listens on,
+/// exactly as notifications build their links. A request header never decides where a reset
+/// link points: anyone may ask for a reset, so a host taken from the request would let the
+/// caller aim the mailed link at a server of their own.
+fn public_base(core: &Core) -> String {
+    let settings = core.settings();
+    let ui = settings.get::<mediarr_core::ui::UiSettings>();
     let configured = ui.application_url.trim().trim_end_matches('/');
     if !configured.is_empty() {
         return configured.to_string();
     }
-    let host = headers
-        .get("x-forwarded-host")
-        .or_else(|| headers.get(header::HOST))
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(',').next())
-        .map(str::trim)
-        .filter(|v| !v.is_empty() && !v.contains(['/', ' ', '@']))
-        .unwrap_or("localhost");
-    let base = core.config().url_base.trim_end_matches('/');
-    format!("{}://{host}{base}", if secure { "https" } else { "http" })
+    if let Some(url) = settings.get::<mediarr_core::host::HostSettings>().application_url() {
+        return url.to_string();
+    }
+    let config = core.config();
+    let host = if config.bind.is_unspecified() { "localhost".to_string() } else { config.bind.to_string() };
+    let host = if host.contains(':') { format!("[{host}]") } else { host };
+    format!("http://{host}:{}{}", config.port, config.url_base.trim_end_matches('/'))
 }
 
 /// Mails a link that sets a new password to the user with this email, when there is one and
@@ -141,7 +143,6 @@ fn public_base(core: &Core, headers: &HeaderMap, secure: bool) -> String {
 pub async fn password_reset(
     State(core): State<Core>,
     client: Client,
-    headers: HeaderMap,
     Body(input): Body<AuthPasswordResetRequest>,
 ) -> Result<StatusCode, ApiError> {
     let users = users(&core)?;
@@ -158,7 +159,7 @@ pub async fn password_reset(
     if let Some(reset) = users.start_password_reset(&input.email, &client.info).await? {
         let title = core.settings().get::<mediarr_core::ui::UiSettings>().application_title;
         let app = if title.trim().is_empty() { "Mediarr".to_string() } else { title };
-        let link = format!("{}/reset-password/{}", public_base(&core, &headers, client.secure), reset.token);
+        let link = format!("{}/reset-password/{}", public_base(&core), reset.token);
         let text = format!(
             "Hello {},\n\nSomeone asked to reset the password of your {app} account. Open this link within 24 hours to choose a new one:\n\n{link}\n\nIf it was not you, ignore this mail: your password stays as it is.",
             reset.username
