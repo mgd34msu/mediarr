@@ -176,13 +176,29 @@ impl Distance {
         if max > 0.0 { self.raw_of(skip) / max } else { 0.0 }
     }
 
+    /// The least penalty about `key`; none when nothing is known about it.
+    fn least(&self, key: &str) -> Option<f64> {
+        self.penalties.get(key).and_then(|v| v.iter().copied().reduce(f64::min))
+    }
+
     /// Whether anything in a file says that it is this track: its number, its recording or its
     /// title. That it lasts about as long does not, since many tracks do.
     pub fn points_at_track(&self) -> bool {
-        let least = |key| self.penalties.get(key).and_then(|v| v.iter().copied().reduce(f64::min));
-        least("track_index") == Some(0.0)
-            || least("recording_id") == Some(0.0)
-            || least("track_title").is_some_and(|penalty| penalty <= 0.5)
+        self.least("track_index") == Some(0.0)
+            || self.least("recording_id") == Some(0.0)
+            || self.least("track_title").is_some_and(|penalty| penalty <= 0.5)
+    }
+
+    /// Whether a file has the number of the track and lasts as long, as far as that is known.
+    fn fits_in_number_and_length(&self) -> bool {
+        self.least("track_index") == Some(0.0) && self.least("track_length").is_none_or(|p| p == 0.0)
+    }
+
+    /// The same distance of a release with these distances of its tracks.
+    pub fn with_tracks(&self, tracks: impl IntoIterator<Item = f64>) -> Self {
+        let mut out = self.clone();
+        out.penalties.insert("tracks", tracks.into_iter().collect());
+        out
     }
 
     /// What made the distance, as upstream lists it: `[album, track title]`.
@@ -527,6 +543,47 @@ pub fn map_tracks(locals: &[LocalTrack], tracks: &[CandidateTrack<'_>]) -> Track
     let paired: Vec<i64> = mapping.mapping.values().map(|(t, _)| *t).collect();
     mapping.release_extra = tracks.iter().map(|t| t.item.id).filter(|id| !paired.contains(id)).collect();
     mapping
+}
+
+/// How far files that lie in the library already are from the tracks they are paired with, by
+/// file index.
+///
+/// Many have poor titles and are the right files all the same: `Track 08`, `Hollow (2011
+/// Remaster)`, a title in another script. When the number and the length of a file are those of
+/// this one track of the release, its title or its recording may differ, but not both: MusicBrainz
+/// also gives a recording another id when it joins two of them.
+pub fn distances_in_library(
+    detail: &TitleDetail,
+    locals: &[LocalTrack],
+    found: &Match,
+) -> BTreeMap<usize, f64> {
+    let release = detail.items.iter().find(|i| i.id == found.release_id);
+    let tracks = release.map(|r| candidate_tracks(detail, r)).unwrap_or_default();
+    let number = |local: &LocalTrack| i32::try_from(local.tags.track_number).unwrap_or(0);
+    // Files with higher numbers than any disc has tracks are numbered over all discs.
+    let longest = tracks.iter().map(|t| data::medium_position(t.item)).max().unwrap_or(0);
+    let over_all = locals.iter().any(|l| number(l) > longest);
+    let is_only_fit = |local: &LocalTrack, paired: i64| {
+        let disc = own_disc(local, &tracks);
+        let mut fitting = tracks.iter().filter(|t| {
+            let may_be = match disc {
+                Some(disc) => t.medium == disc,
+                None => !over_all || number(local) == t.absolute,
+            };
+            may_be && track_distance(local, t, total_number(t, &tracks), false).fits_in_number_and_length()
+        });
+        fitting.next().is_some_and(|t| t.item.id == paired) && fitting.next().is_none()
+    };
+    let in_library = |(index, (track, distance)): (&usize, &(i64, Distance))| {
+        let value = if is_only_fit(&locals[*index], *track) {
+            let without = |key| distance.normalized_excluding(&[key]);
+            without("track_title").min(without("recording_id"))
+        } else {
+            distance.normalized()
+        };
+        (*index, value)
+    };
+    found.mapping.mapping.iter().map(in_library).collect()
 }
 
 /// Upstream `AlbumReleaseDistance`. `present` are tracks of the release that already have a

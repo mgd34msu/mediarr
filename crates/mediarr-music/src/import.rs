@@ -416,11 +416,18 @@ impl GroupImport for MusicImport {
                 })
                 .collect();
         };
+        // Files a scan found lie where they belong, which speaks for them as well.
+        let distances = if context.new_download || context.manual {
+            found.mapping.mapping.iter().map(|(index, (_, d))| (*index, d.normalized())).collect()
+        } else {
+            identify::distances_in_library(detail, &locals, &found)
+        };
         // Which album files are of is not doubted once a person has said it.
         let mut album_rejections = if album_said {
             Vec::new()
         } else {
-            self.album_rejections(detail, version, &found, files.len(), context).await
+            let distance = found.distance.with_tracks(distances.values().copied());
+            self.album_rejections(detail, version, &found, &distance, files.len(), context).await
         };
         if context.new_download {
             let new: Vec<i32> = files
@@ -451,7 +458,7 @@ impl GroupImport for MusicImport {
                 (None, Some((track, distance))) => {
                     // CloseTrackMatchSpecification. A file found in the library that is taken for
                     // another track is deleted once that track is imported.
-                    let value = distance.normalized();
+                    let value = distances.get(&index).copied().unwrap_or_else(|| distance.normalized());
                     if !by_hand && value > TRACK_THRESHOLD {
                         rejections.push(Rejection::permanent(
                             "trackMatchNotCloseEnough",
@@ -554,23 +561,24 @@ impl MusicImport {
         detail: &TitleDetail,
         version: &Version,
         found: &Match,
+        distance: &identify::Distance,
         file_count: usize,
         context: GroupContext,
     ) -> Vec<Rejection> {
         let mut out = Vec::new();
-        let distance = if context.new_download {
-            found.distance.normalized()
+        let value = if context.new_download {
+            distance.normalized()
         } else {
-            found.distance.normalized_excluding(&["missing_tracks", "unmatched_tracks"])
+            distance.normalized_excluding(&["missing_tracks", "unmatched_tracks"])
         };
-        if distance > ALBUM_THRESHOLD {
+        if value > ALBUM_THRESHOLD {
             out.push(Rejection::permanent(
                 "albumMatchNotCloseEnough",
                 format!(
                     "Album match is not close enough: {} vs {} {}",
-                    percent(distance),
+                    percent(value),
                     percent(ALBUM_THRESHOLD),
-                    found.distance.reasons()
+                    distance.reasons()
                 ),
             ));
         }
