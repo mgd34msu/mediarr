@@ -42,7 +42,7 @@ use mediarr_db::sea_orm::{
     ActiveValue::Set, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect,
 };
 use mediarr_http::{Request, StatusCode, Url};
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 
 use crate::cache::Class;
 use crate::entity::image as image_row;
@@ -80,6 +80,9 @@ const FAILURES_IN_A_ROW: usize = 3;
 const MOST_AT_ONCE: usize = 20;
 /// The most of them with those whose host has gone silent.
 const MOST_ON_THEIR_WAY: usize = 100;
+/// How many large pictures are made smaller at once. A poster needs more than 30 MB of memory
+/// meanwhile, and all that a silent host owes arrive together when it answers again.
+const RESIZED_AT_ONCE: usize = 4;
 /// The file name extensions a resized copy can have.
 const COPIES: [&str; 2] = ["jpg", "png"];
 
@@ -241,9 +244,20 @@ struct Smaller {
     extension: &'static str,
 }
 
+/// The width and height of a picture.
+fn dimensions(picture: &[u8]) -> image::ImageResult<(u32, u32)> {
+    image::ImageReader::new(Cursor::new(picture)).with_guessed_format()?.into_dimensions()
+}
+
 /// Copies of a picture at `heights`, the largest first, each made from the one before it.
 async fn smaller(picture: Bytes, heights: Vec<u32>) -> std::result::Result<Vec<Smaller>, String> {
+    static ROOM: Semaphore = Semaphore::const_new(RESIZED_AT_ONCE);
+    let (_, height) = dimensions(&picture).map_err(|error| error.to_string())?;
+    // What is made from the copy that is kept needs little memory, and a page waits for it.
+    let room = if height > KEPT { ROOM.acquire().await.ok() } else { None };
     let work = move || {
+        // Given back here: the work goes on when nobody waits for it any longer.
+        let _room = room;
         let mut picture = image::load_from_memory(&picture).map_err(|error| error.to_string())?;
         let mut copies = Vec::new();
         for height in heights {
@@ -636,11 +650,8 @@ impl Gateway {
             }
         };
         let asked = height;
-        let (width, height) = image::ImageReader::new(Cursor::new(&bytes))
-            .with_guessed_format()
-            .map_err(|error| unexpected(error.to_string()))?
-            .into_dimensions()
-            .map_err(|error| unexpected(format!("the picture cannot be read: {error}")))?;
+        let (width, height) =
+            dimensions(&bytes).map_err(|error| unexpected(format!("the picture cannot be read: {error}")))?;
         let bytes = Bytes::from(bytes);
         let mut copies = Vec::new();
         if let Some(asked) = asked.filter(|_| height > KEPT) {
