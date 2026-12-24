@@ -11,9 +11,15 @@ publish.workspace = true
 cap-fs-ext.workspace = true
 cap-std.workspace = true
 fs4.workspace = true
+# Sets a file's date without opening it for writing; cap-std uses it too.
+fs-set-times = "0.20"
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+# Ends a program together with everything it started.
+rustix = { version = "1", features = ["process"] }
 
 
 [lints]

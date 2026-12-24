@@ -9,8 +9,11 @@
 //! Finding nothing is the only way to have no guards. Something named `.env.live` that is not
 //! a readable file, and a file with a line that is not understood, stop every client from
 //! being built: the guard does not guess which services such a file was meant to protect.
-//! One case is passed over instead, with a warning: a directory of the build's source tree
-//! that this user may not search (see [`Start::BuiltFrom`]).
+//! One case is passed over instead, with a warning: a directory on the way that this user may
+//! not search. A file there is not this user's to read. A program started by hand as its
+//! service user, from a home directory closed to that user, is in that case, and so is one
+//! built under `/root` and run as a service account. The file named by `MEDIARR_LIVE_ENV` is
+//! never passed over.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -28,7 +31,8 @@ const BUILT_IN: &str = env!("CARGO_MANIFEST_DIR");
 #[derive(Debug)]
 pub(crate) struct Ambient {
     pub policy: Policy,
-    pub audit: Arc<dyn AuditSink>,
+    /// Where requests are recorded; `None` when no folder for the record was made.
+    pub audit: Option<Arc<dyn AuditSink>>,
 }
 
 /// Whether a live environment file is at `path`. Anything there that is not a file that can
@@ -75,23 +79,10 @@ struct Unknown {
     closed_to_us: bool,
 }
 
-/// Where the search for live environment files starts.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Start {
-    /// A place this process runs from: its working directory or the directory of its program.
-    /// Not being able to tell whether a file is above it is an error.
-    Running(PathBuf),
-    /// The source tree the program was built from. An installed copy runs as a user, and on
-    /// machines, the build never knew: there the directories of the build may exist and be
-    /// closed to this user (a program built under `/root` and run as a service account). A
-    /// directory this user may not search is then passed over, and said so, rather than
-    /// keeping the program from starting. Anything else that is wrong there is still an error.
-    BuiltFrom(PathBuf),
-}
-
-/// Finds every live environment file. `explicit` is the value of `MEDIARR_LIVE_ENV`, if set;
-/// it adds a file and never replaces the ones found by looking.
-pub(crate) fn discover(explicit: Option<PathBuf>, starts: &[Start]) -> Result<Vec<PathBuf>, String> {
+/// Finds every live environment file: in the directories of `starts` and those above them.
+/// `explicit` is the value of `MEDIARR_LIVE_ENV`, if set; it adds a file and never replaces the
+/// ones found by looking.
+pub(crate) fn discover(explicit: Option<PathBuf>, starts: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
     let mut found: Vec<PathBuf> = Vec::new();
     let mut add = |path: PathBuf| {
         let path = std::fs::canonicalize(&path).unwrap_or(path);
@@ -108,21 +99,17 @@ pub(crate) fn discover(explicit: Option<PathBuf>, starts: &[Start]) -> Result<Ve
             Err(unknown) => return Err(format!("{VARIABLE}: {}", unknown.problem)),
         }
     }
-    for start in starts {
-        let (from, built_from) = match start {
-            Start::Running(path) => (path, false),
-            Start::BuiltFrom(path) => (path, true),
-        };
+    for from in starts {
         for dir in from.ancestors() {
             let candidate = dir.join(FILE_NAME);
             match present(&candidate) {
                 Ok(true) => add(candidate),
                 Ok(false) => {}
-                Err(unknown) if built_from && unknown.closed_to_us => {
+                Err(unknown) if unknown.closed_to_us => {
                     tracing::warn!(
                         target: "mediarr::guard",
                         directory = %dir.display(),
-                        "the directory this program was built in is closed to this user: no live environment file is read from it"
+                        "this user may not search this directory: no live environment file is read from it"
                     );
                 }
                 Err(unknown) => return Err(unknown.problem),
@@ -178,7 +165,9 @@ fn warn_unfilled(keys: &[String]) {
 }
 
 /// Builds the guards of the files read. `Ok(None)` when together they list no services.
-/// The record of requests is kept beside the first file that lists any.
+/// The record of requests is kept beside the first file that lists any, in a folder `evidence`
+/// that whoever wants the record makes: the program makes no folder there, and a record that
+/// nobody asked for would grow without end.
 fn combine(envs: &[(PathBuf, LiveEnv)]) -> Result<Option<Ambient>, String> {
     let mut policy = Policy::new();
     let mut audit_dir: Option<PathBuf> = None;
@@ -191,7 +180,17 @@ fn combine(envs: &[(PathBuf, LiveEnv)]) -> Result<Option<Ambient>, String> {
         audit_dir.get_or_insert_with(|| path.parent().unwrap_or(Path::new(".")).to_path_buf());
     }
     let Some(dir) = audit_dir else { return Ok(None) };
-    let audit: Arc<dyn AuditSink> = Arc::new(FileAudit::new(dir.join("evidence").join("live-guard.jsonl")));
+    let folder = dir.join("evidence");
+    let audit: Option<Arc<dyn AuditSink>> = if folder.is_dir() {
+        Some(Arc::new(FileAudit::new(folder.join("live-guard.jsonl"))))
+    } else {
+        tracing::info!(
+            target: "mediarr::guard",
+            folder = %folder.display(),
+            "no record of requests is kept: make this folder to have one"
+        );
+        None
+    };
     Ok(Some(Ambient { policy, audit }))
 }
 
@@ -229,17 +228,17 @@ fn declare_from_environment(_live: Option<&Policy>) -> Result<(), String> {
 
 /// Where every process starts its search: its working directory, the directory of its program,
 /// and the source tree the program was built from.
-fn starts() -> Vec<Start> {
+fn starts() -> Vec<PathBuf> {
     let mut starts = Vec::new();
     if let Ok(cwd) = std::env::current_dir() {
-        starts.push(Start::Running(cwd));
+        starts.push(cwd);
     }
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
-        starts.push(Start::Running(dir.to_path_buf()));
+        starts.push(dir.to_path_buf());
     }
-    starts.push(Start::BuiltFrom(PathBuf::from(BUILT_IN)));
+    starts.push(PathBuf::from(BUILT_IN));
     starts
 }
 

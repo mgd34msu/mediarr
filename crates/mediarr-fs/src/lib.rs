@@ -295,6 +295,7 @@ pub struct Entry {
 
 impl Fs {
     pub fn new(config: FsConfig) -> Self {
+        process::note_own_program();
         // The data directory may not exist yet; what exists of it is resolved through links.
         let app_data = resolve(&config.app_data).unwrap_or_else(|_| config.app_data.clone());
         let app_data_usable = app_data.is_absolute() && app_data.parent().is_some();
@@ -737,22 +738,51 @@ impl Fs {
 
     /// Writes to a sibling temporary file and renames it over `path`, so readers never see a
     /// partially written file. If `path` is a symbolic link, the link is replaced, not followed.
+    ///
+    /// The new contents are forced to the disk before the rename: after a power cut the file
+    /// holds the old contents or the new ones, never nothing.
+    ///
+    /// A file that is replaced keeps its permissions, and its group and owner as far as this
+    /// process may set them.
     pub async fn write_atomic(&self, path: &Path, contents: impl AsRef<[u8]>) -> Result<()> {
         let contents = contents.as_ref().to_vec();
         let Some(rel) = self.entry(Mutation::Write, path)? else {
             let target = path.to_path_buf();
             return tokio::task::spawn_blocking(move || {
+                use copy::Place as _;
                 use std::io::Write as _;
+                let kept = std::fs::symlink_metadata(&target)
+                    .ok()
+                    .filter(std::fs::Metadata::is_file)
+                    .and_then(|old| copy::Access::of_file(&old));
                 // A file of this call's own making: one that is already there is not written
                 // through, whatever it is.
                 let (tmp, mut file) = temporary::new_beside(&target, |tmp| {
-                    std::fs::OpenOptions::new().write(true).create_new(true).open(tmp)
+                    let mut options = std::fs::OpenOptions::new();
+                    options.write(true).create_new(true);
+                    // What replaces a file is read by nobody else until it has that file's
+                    // rights.
+                    #[cfg(unix)]
+                    if kept.is_some() {
+                        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+                    }
+                    options.open(tmp)
                 })?;
-                let written = file.write_all(&contents).and_then(|()| file.flush());
+                // A disk that is full may say so only now.
+                let written = file.write_all(&contents).and_then(|()| {
+                    if let Some(kept) = kept {
+                        kept.give(&file);
+                    }
+                    copy::if_offered(file.sync_all())
+                });
                 drop(file);
                 written.and_then(|()| std::fs::rename(&tmp, &target)).inspect_err(|_| {
                     let _ = std::fs::remove_file(&tmp);
-                })
+                })?;
+                // The new name too, where the folder can be opened for it. The file is in
+                // place either way, so this is not an error.
+                let _ = copy::Anywhere.sync_names(&target);
+                Ok(())
             })
             .await
             .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())))
@@ -876,7 +906,32 @@ impl Fs {
         self.sandboxed(Mutation::CreateDir, "mkdir", path, move |dir| Ok(dir.create_dir(&rel)?)).await
     }
 
+    /// Creates a directory and whatever is missing above it.
+    ///
+    /// The data directory holds passwords and keys in plain text, in the database, its
+    /// backups and `config.toml`. When this call makes it, it is for its owner alone. One
+    /// that is there already keeps what its owner and group may do, and everybody else loses
+    /// their rights on it.
     pub async fn create_dir_all(&self, path: &Path) -> Result<()> {
+        if !self.inner.app_data_usable || path != self.inner.app_data {
+            return self.make_dirs(path).await;
+        }
+        let new = matches!(
+            tokio::fs::symlink_metadata(path).await,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound
+        );
+        self.make_dirs(path).await?;
+        if let Err(error) = self.take_away(path, if new { 0o077 } else { 0o007 }).await {
+            // It belongs to another account: nothing to do but say so.
+            tracing::warn!(
+                directory = %path.display(), %error,
+                "the data directory holds passwords and keys, and other accounts cannot be kept out of it"
+            );
+        }
+        Ok(())
+    }
+
+    async fn make_dirs(&self, path: &Path) -> Result<()> {
         let Some(rel) = self.target(Mutation::CreateDir, path, Last::Follow)? else {
             return tokio::fs::create_dir_all(path).await.map_err(io("mkdir", path));
         };
@@ -939,7 +994,9 @@ impl Fs {
             .await
     }
 
-    /// Copies a file: its contents and its permissions. Says how many bytes it has.
+    /// Copies a file: its contents, its permissions and the date it was last changed. Says how
+    /// many bytes it has. A disk that does not take the date leaves the copy with the present
+    /// one.
     ///
     /// When this succeeds, the whole copy is on the disk under the name `to`, as large as the
     /// original, and the original may be deleted. The copy is made beside the target under a
@@ -1089,12 +1146,40 @@ impl Fs {
         }
     }
 
+    /// Takes every right of the group and of others on a file or folder away, for what holds
+    /// passwords or keys in plain text. What the owner may do stays. Nothing is changed where
+    /// only the owner has rights already, and where there are no Unix permissions.
+    pub async fn keep_private(&self, path: &Path) -> Result<()> {
+        self.take_away(path, 0o077).await
+    }
+
+    /// Takes the permission bits in `rights` away from `path`.
+    async fn take_away(&self, path: &Path, rights: u32) -> Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = self.metadata(path).await?.permissions().mode() & 0o7777;
+            if mode & rights == 0 {
+                return Ok(());
+            }
+            self.set_mode(path, mode & !rights).await
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (path, rights);
+            Ok(())
+        }
+    }
+
+    /// Sets the date a file was last changed. The owner of a file may do this whatever its
+    /// permissions say. Who may write to it without owning it can only give it the present
+    /// time, and a `time` of a few seconds ago or ahead counts as that.
     pub async fn set_modified(&self, path: &Path, time: SystemTime) -> Result<()> {
         let Some(rel) = self.target(Mutation::SetModified, path, Last::Follow)? else {
             let owned = path.to_path_buf();
             return tokio::task::spawn_blocking(move || {
-                let f = std::fs::OpenOptions::new().write(true).open(&owned)?;
-                f.set_modified(time)
+                // By path: opening the file for writing is refused for a read-only one.
+                date(time, |atime, mtime| fs_set_times::set_times(&owned, atime, mtime))
             })
             .await
             .map_err(|e| std::io::Error::other(e.to_string()))
@@ -1129,6 +1214,31 @@ impl Fs {
             let _ = (uid, gid);
             self.check(Mutation::Chown, path)
         }
+    }
+}
+
+/// Sets the date of a file to `time` through `set`, which takes the times of the last access
+/// and the last change.
+fn date(
+    time: SystemTime,
+    set: impl Fn(
+        Option<fs_set_times::SystemTimeSpec>,
+        Option<fs_set_times::SystemTimeSpec>,
+    ) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use fs_set_times::SystemTimeSpec::{Absolute, SymbolicNow};
+    let now = |time: SystemTime| {
+        let apart = SystemTime::now().duration_since(time).unwrap_or_else(|ahead| ahead.duration());
+        apart < std::time::Duration::from_secs(10)
+    };
+    // A date before 1970 cannot be passed on; no media file is that old.
+    match set(None, Some(Absolute(time.max(SystemTime::UNIX_EPOCH)))) {
+        // A date of one's choosing is for the owner to give; "now" for everybody who may
+        // write to the file, as a shared library of a download client's files needs.
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && now(time) => {
+            set(Some(SymbolicNow), Some(SymbolicNow))
+        }
+        other => other,
     }
 }
 

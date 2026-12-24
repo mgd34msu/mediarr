@@ -115,7 +115,13 @@ fn to_ntp(time: SystemTime) -> u64 {
 }
 
 fn from_ntp(stamp: u64) -> f64 {
-    let seconds = (stamp >> 32) as f64 - NTP_TO_UNIX as f64;
+    // The 32 bits of the seconds start again at zero on 7 February 2036. A count with the top
+    // bit clear is of the time after that; before it, such a count meant a date before 1968.
+    let mut counted = stamp >> 32;
+    if counted < 1 << 31 {
+        counted += 1 << 32;
+    }
+    let seconds = counted as f64 - NTP_TO_UNIX as f64;
     let fraction = (stamp & 0xffff_ffff) as f64 / 4_294_967_296.0;
     seconds + fraction
 }

@@ -2824,6 +2824,7 @@ dependencies = [
  "async-trait",
  "chrono",
  "flate2",
+ "log",
  "mediarr-fs",
  "sea-orm",
  "sea-orm-migration",
@@ -2869,7 +2870,9 @@ version = "0.1.0"
 dependencies = [
  "cap-fs-ext",
  "cap-std",
+ "fs-set-times",
  "fs4",
+ "rustix",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -2888,6 +2891,7 @@ dependencies = [
  "regex",
  "reqwest",
  "rustls",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -2896,7 +2900,6 @@ dependencies = [
  "tracing",
  "url",
  "utoipa",
- "webpki-roots",
 ]
 
 [[package]]

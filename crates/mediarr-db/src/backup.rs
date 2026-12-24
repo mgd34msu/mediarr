@@ -416,7 +416,10 @@ impl Db {
                 let outcome = conn.execute_raw(statement).await;
                 let wanted = outcome.is_ok()
                     && state.compare_exchange(COPYING, COMPLETE, Ordering::SeqCst, Ordering::SeqCst).is_ok();
-                if !wanted {
+                if wanted {
+                    // It holds what the database holds, passwords and keys included.
+                    crate::keep_private(&fs, &dest).await;
+                } else {
                     remove_snapshot(&fs, &dest).await;
                 }
                 outcome.map(drop)

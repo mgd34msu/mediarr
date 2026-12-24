@@ -5,6 +5,9 @@
 //! journal, a write-ahead log or a shared-memory file beside it, and takes no locks. Nothing
 //! but reading whole tables is offered, and a table is named only when the file itself lists
 //! it, so no text from outside becomes part of a statement.
+//!
+//! An immutable file is read without the write-ahead log beside it, which may hold the newest
+//! records, so a file with a log is not read at all.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -31,6 +34,31 @@ fn plain(name: &str) -> bool {
     !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
+/// Refuses a database whose write-ahead log holds anything, with the way to fold the log
+/// into the file.
+async fn refuse_with_log(path: &Path) -> Result<(), Error> {
+    let unreadable =
+        |file: &Path, e: std::io::Error| Error::Source(format!("{} cannot be read: {e}", file.display()));
+    // SQLite keeps the log beside the file a link leads to.
+    let real = tokio::fs::canonicalize(path).await.map_err(|e| unreadable(path, e))?;
+    let mut log = real.into_os_string();
+    log.push("-wal");
+    let log = PathBuf::from(log);
+    match tokio::fs::metadata(&log).await {
+        Ok(meta) if meta.len() > 0 => Err(Error::Source(format!(
+            "{} has a write-ahead log beside it ({}) that holds its newest changes, and these would be \
+             missing. Put them into your copy of the file with: sqlite3 \"{}\" \"PRAGMA \
+             wal_checkpoint(TRUNCATE)\" (or stop the application cleanly and copy the file again).",
+            path.display(),
+            log.display(),
+            path.display(),
+        ))),
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(unreadable(&log, e)),
+    }
+}
+
 impl SourceDb {
     /// Opens the file at `path` for reading. A file that is not there is an error; nothing is
     /// ever created.
@@ -41,6 +69,7 @@ impl SourceDb {
         if !meta.is_file() {
             return Err(Error::Source(format!("{} is not a file", path.display())));
         }
+        refuse_with_log(path).await?;
         let options = SqliteConnectOptions::new()
             .filename(path)
             .read_only(true)

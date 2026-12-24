@@ -9,17 +9,32 @@
 //! - [`Fs::run_program`] starts anything else the user configured, such as a custom script for
 //!   notifications or for importing. In safe mode it is refused before anything is started.
 //!
-//! Every program is given a time limit and is killed when it runs over it or when the caller
-//! gives up waiting.
+//! Every program is given a time limit. When it runs over it, or when the caller gives up
+//! waiting, it is ended together with everything it started. What a program that ended by
+//! itself left running goes on.
+//!
+//! A program gets the environment of the application without the database password.
 
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
+
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt};
+use tokio::task::JoinHandle;
 
 use crate::{Fs, FsError, Mutation, Result};
 
 /// Names of programs that only read the files they are pointed at.
 const READERS: &[&str] = &["ffprobe", "ffprobe.exe", "mediainfo", "mediainfo.exe", "fpcalc", "fpcalc.exe"];
+
+/// Variables of the application's environment that hold the database password. Only Mediarr
+/// itself has a use for them; a script of somebody else's is not given them.
+const PASSWORD_VARIABLES: [&str; 2] = ["MEDIARR_POSTGRES_URL", "PGPASSWORD"];
+
+/// How long the output of a program that has ended is still waited for. Something it left
+/// running may hold the output open for as long as it likes.
+const OUTPUT_GRACE: Duration = Duration::from_secs(2);
 
 /// What a program printed and how it ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,7 +60,7 @@ impl ProgramOutput {
 }
 
 /// A program to run: the program, its arguments and the environment it gets on top of the
-/// application's own.
+/// application's own (see the module).
 #[derive(Debug, Clone, Default)]
 pub struct Program {
     pub args: Vec<OsString>,
@@ -120,8 +135,28 @@ impl Fs {
     }
 }
 
-async fn spawn(program: &Path, spec: Program) -> Result<ProgramOutput> {
-    let fail = |source: std::io::Error| FsError::Io { op: "run", path: program.to_path_buf(), source };
+/// The path this process was started from. An update puts the new program there, and runs it
+/// from there to see that it starts.
+fn own_program() -> Option<&'static Path> {
+    static STARTED_FROM: OnceLock<Option<PathBuf>> = OnceLock::new();
+    STARTED_FROM
+        .get_or_init(|| {
+            let path = std::env::current_exe().ok()?;
+            // A program replaced on disk while it runs is listed with this note on Linux.
+            match path.to_str().and_then(|text| text.strip_suffix(" (deleted)")) {
+                Some(stripped) => Some(PathBuf::from(stripped)),
+                None => Some(path),
+            }
+        })
+        .as_deref()
+}
+
+/// Notes where this process was started from while the file there is still the one it runs.
+pub(crate) fn note_own_program() {
+    let _ = own_program();
+}
+
+fn command(program: &Path, spec: &Program) -> tokio::process::Command {
     let mut command = tokio::process::Command::new(program);
     command
         .args(&spec.args)
@@ -129,24 +164,143 @@ async fn spawn(program: &Path, spec: Program) -> Result<ProgramOutput> {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
+    if own_program() != Some(program) {
+        for name in PASSWORD_VARIABLES {
+            command.env_remove(name);
+        }
+    }
     for (name, value) in &spec.env {
         command.env(name, value);
     }
     if let Some(dir) = &spec.working_dir {
         command.current_dir(dir);
     }
-    let child = command.spawn().map_err(fail)?;
-    let timeout = spec.timeout.unwrap_or(DEFAULT_TIMEOUT);
-    match tokio::time::timeout(timeout, child.wait_with_output()).await {
-        Ok(Ok(output)) => {
-            Ok(ProgramOutput { status: output.status.code(), stdout: output.stdout, stderr: output.stderr })
-        }
-        Ok(Err(e)) => Err(fail(e)),
-        Err(_) => Err(fail(std::io::Error::new(
-            std::io::ErrorKind::TimedOut,
-            format!("the program did not finish within {} seconds", timeout.as_secs()),
-        ))),
+    // A group of its own, so that what it starts can be ended with it.
+    #[cfg(unix)]
+    command.process_group(0);
+    command
+}
+
+/// A program that was started, with everything it starts. Dropped before the program has
+/// ended, it ends them all: `kill_on_drop` ends only the program itself.
+struct Running(Option<u32>);
+
+impl Running {
+    /// The program has ended by itself; what it left running stays.
+    fn ended(&mut self) {
+        self.0 = None;
     }
+
+    fn end(&mut self) {
+        let Some(id) = self.0.take() else { return };
+        #[cfg(unix)]
+        if let Some(group) = i32::try_from(id).ok().and_then(rustix::process::Pid::from_raw) {
+            // Fails only when nothing of the group is left.
+            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+        }
+        // Windows finds what a program started through the program, so this comes before the
+        // program itself is ended.
+        #[cfg(windows)]
+        {
+            let _ = std::process::Command::new("taskkill")
+                .args(["/T", "/F", "/PID", &id.to_string()])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+/// Reads a stream to its end in a task of its own and hands what comes to `take`. It reads on
+/// after the caller has what it waited for, because something left running that writes into a
+/// closed pipe would be ended by that.
+fn read_on(
+    stream: Option<impl AsyncRead + Unpin + Send + 'static>,
+    mut take: impl FnMut(&[u8]) + Send + 'static,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let Some(stream) = stream else { return };
+        let mut stream = tokio::io::BufReader::new(stream);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            // Line by line, and a part at a time of a line without end.
+            match (&mut stream).take(64 * 1024).read_until(b'\n', &mut line).await {
+                Ok(0) | Err(_) => return,
+                Ok(_) => take(&line),
+            }
+        }
+    })
+}
+
+/// Waits for the rest of the output of a program that has ended, for a short time.
+async fn rest_of(out: JoinHandle<()>, err: JoinHandle<()>) {
+    let _ = tokio::time::timeout(OUTPUT_GRACE, async {
+        let _ = tokio::join!(out, err);
+    })
+    .await;
+}
+
+/// Runs a started program to its end, or ends it when the time is up.
+async fn finish(
+    program: &Path,
+    mut child: tokio::process::Child,
+    mut running: Running,
+    timeout: Duration,
+) -> Result<std::process::ExitStatus> {
+    let fail = |source: std::io::Error| FsError::Io { op: "run", path: program.to_path_buf(), source };
+    match tokio::time::timeout(timeout, child.wait()).await {
+        Ok(status) => {
+            let status = status.map_err(fail)?;
+            running.ended();
+            Ok(status)
+        }
+        Err(_) => {
+            running.end();
+            // Waits until it is gone.
+            let _ = child.kill().await;
+            Err(fail(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("the program did not finish within {} seconds", timeout.as_secs()),
+            )))
+        }
+    }
+}
+
+/// What a program has printed so far; `None` once it has been taken.
+type Printed = Arc<Mutex<Option<Vec<u8>>>>;
+
+fn keep(stream: Option<impl AsyncRead + Unpin + Send + 'static>) -> (Printed, JoinHandle<()>) {
+    let printed: Printed = Arc::new(Mutex::new(Some(Vec::new())));
+    let into = printed.clone();
+    let reader = read_on(stream, move |part| {
+        if let Some(all) = into.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            all.extend_from_slice(part);
+        }
+    });
+    (printed, reader)
+}
+
+fn taken(printed: &Printed) -> Vec<u8> {
+    printed.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default()
+}
+
+async fn spawn(program: &Path, spec: Program) -> Result<ProgramOutput> {
+    let fail = |source: std::io::Error| FsError::Io { op: "run", path: program.to_path_buf(), source };
+    let mut child = command(program, &spec).spawn().map_err(fail)?;
+    // Declared after the child, so dropped before it.
+    let running = Running(child.id());
+    let (stdout, out) = keep(child.stdout.take());
+    let (stderr, err) = keep(child.stderr.take());
+    let status = finish(program, child, running, spec.timeout.unwrap_or(DEFAULT_TIMEOUT)).await?;
+    rest_of(out, err).await;
+    Ok(ProgramOutput { status: status.code(), stdout: taken(&stdout), stderr: taken(&stderr) })
 }
 
 impl Fs {
@@ -163,7 +317,23 @@ impl Fs {
         if self.safe_mode() {
             return Err(self.refuse(Mutation::Execute, opener));
         }
-        spawn(opener, Program::new().arg(url).timeout(Duration::from_secs(30))).await.map(|_| ())
+        // Not ended with its group, whatever happens: on some desktops the opener becomes the
+        // browser, or stays for as long as it is open.
+        let mut command = tokio::process::Command::new(opener);
+        command
+            .arg(url)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        for name in PASSWORD_VARIABLES {
+            command.env_remove(name);
+        }
+        let fail = |source: std::io::Error| FsError::Io { op: "run", path: opener.to_path_buf(), source };
+        let mut child = command.spawn().map_err(fail)?;
+        match tokio::time::timeout(Duration::from_secs(30), child.wait()).await {
+            Ok(status) => status.map(|_| ()).map_err(fail),
+            Err(_) => Ok(()),
+        }
     }
 }
 
@@ -178,60 +348,47 @@ impl Fs {
         spec: Program,
         lines: tokio::sync::mpsc::UnboundedSender<String>,
     ) -> Result<Option<i32>> {
-        use tokio::io::AsyncBufReadExt;
         if self.safe_mode() {
             return Err(self.refuse(Mutation::Execute, program));
         }
         let fail = |source: std::io::Error| FsError::Io { op: "run", path: program.to_path_buf(), source };
-        let mut command = tokio::process::Command::new(program);
-        command
-            .args(&spec.args)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true);
-        for (name, value) in &spec.env {
-            command.env(name, value);
-        }
-        if let Some(dir) = &spec.working_dir {
-            command.current_dir(dir);
-        }
-        let mut child = command.spawn().map_err(fail)?;
-        let forward = |stream: Option<Box<dyn tokio::io::AsyncRead + Unpin + Send>>| {
+        let mut child = command(program, &spec).spawn().map_err(fail)?;
+        let running = Running(child.id());
+        // Taken away at the end, so that nothing comes after this call has returned.
+        let lines = Arc::new(Mutex::new(Some(lines)));
+        let send = || {
             let lines = lines.clone();
-            async move {
-                let Some(stream) = stream else { return };
-                let mut reader = tokio::io::BufReader::new(stream).lines();
-                while let Ok(Some(line)) = reader.next_line().await {
-                    let _ = lines.send(line);
+            move |line: &[u8]| {
+                if let Some(lines) = lines.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                    let line = String::from_utf8_lossy(line);
+                    let _ = lines.send(line.trim_end_matches(['\r', '\n']).to_string());
                 }
             }
         };
-        let out =
-            forward(child.stdout.take().map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Unpin + Send>));
-        let err =
-            forward(child.stderr.take().map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Unpin + Send>));
-        let timeout = spec.timeout.unwrap_or(DEFAULT_TIMEOUT);
-        let run = async {
-            let ((), (), status) = tokio::join!(out, err, child.wait());
-            status
-        };
-        match tokio::time::timeout(timeout, run).await {
-            Ok(Ok(status)) => Ok(status.code()),
-            Ok(Err(e)) => Err(fail(e)),
-            Err(_) => Err(fail(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                format!("the program did not finish within {} seconds", timeout.as_secs()),
-            ))),
+        let out = read_on(child.stdout.take(), send());
+        let err = read_on(child.stderr.take(), send());
+        let status = finish(program, child, running, spec.timeout.unwrap_or(DEFAULT_TIMEOUT)).await;
+        if status.is_ok() {
+            rest_of(out, err).await;
         }
+        lines.lock().unwrap_or_else(|e| e.into_inner()).take();
+        Ok(status?.code())
     }
 }
 
+/// The exit code of a process that asks the service wrapper to start it again: any but zero,
+/// which the wrapper takes for an orderly stop.
+#[cfg(not(unix))]
+const RESTART_EXIT_CODE: i32 = 75;
+
 /// Starts this program again, with the arguments it was started with, in place of the running
 /// process: on Unix the process image is replaced, keeping its process id for the service
-/// manager; elsewhere a new process is started and this one ends. Returns only when the new
-/// program could not be started, with the reason. Called after the application has closed
-/// its database and let go of its data directory.
+/// manager; elsewhere a new process is started and this one ends. Run as a Windows service
+/// through WinSW, this process ends with an exit code that makes the service start again
+/// instead: a process started from here would run outside the service, which would count as
+/// stopped and could not stop it. Returns only when the new program could not be started, with
+/// the reason. Called after the application has closed its database and let go of its data
+/// directory.
 pub fn restart_current_process() -> std::io::Error {
     match std::env::current_exe() {
         Ok(program) => restart_as(&program),
@@ -253,6 +410,11 @@ pub fn restart_as(program: &Path) -> std::io::Error {
     }
     #[cfg(not(unix))]
     {
+        // Set by WinSW for the program it runs. The service starts the program it is set up
+        // for, which is this one's path, where an update puts the new program.
+        if std::env::var_os("WINSW_SERVICE_ID").is_some() {
+            std::process::exit(RESTART_EXIT_CODE);
+        }
         match command.spawn() {
             Ok(_) => std::process::exit(0),
             Err(error) => error,

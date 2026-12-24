@@ -46,6 +46,33 @@ pub use source::SourceDb;
 pub use time::{Timestamp, now};
 pub use write::{Txn, WRITE_ATTEMPTS, WriteError, engine_code, expect_rows, is_collision};
 
+/// A SQLite database holds passwords and keys in plain text, so its files are for the account
+/// Mediarr runs as alone. A database that is not there yet is made empty first, so that it is
+/// private before anything is in it; SQLite gives the files it makes beside a database the
+/// permissions of the database.
+async fn keep_database_private(fs: &Fs, file: &Path) {
+    // Fails when it is there already. When it cannot be made at all, opening it says why.
+    let _ = fs.create_new(file).await;
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let mut name = file.as_os_str().to_owned();
+        name.push(suffix);
+        keep_private(fs, Path::new(&name)).await;
+    }
+}
+
+/// [`Fs::keep_private`] for a database file that need not be there. One that belongs to
+/// another account is used as it is, and the log says that others can read it.
+pub(crate) async fn keep_private(fs: &Fs, file: &Path) {
+    match fs.keep_private(file).await {
+        Ok(()) => {}
+        Err(e) if e.io_kind() == Some(std::io::ErrorKind::NotFound) => {}
+        Err(error) => tracing::warn!(
+            file = %file.display(), %error,
+            "the database can be read by other accounts, and that cannot be changed"
+        ),
+    }
+}
+
 /// Ends a transaction of this crate's own according to how the work in it went: committed on
 /// success, rolled back on failure. Everything outside this crate uses [`Db::write`].
 ///
@@ -298,6 +325,8 @@ pub struct Db {
     /// The gate the database was opened through. Connections opened later on its behalf are
     /// recorded through the same one.
     fs: Fs,
+    /// Says when another process takes the database over (see [`Db::taken_over`]).
+    takeover: Option<tokio::sync::watch::Receiver<bool>>,
 }
 
 impl Db {
@@ -317,6 +346,7 @@ impl Db {
                 // says where the file really is and refuses, in safe mode, a location from
                 // which writing could reach a file outside the data directory.
                 let real = fs.database_file(path)?;
+                keep_database_private(fs, &real).await;
                 // The location is handed over as a path, never inside a URL: a URL is decoded
                 // before use, and `%2E%2E` in a file name would become `..`.
                 let mut options = ConnectOptions::new("sqlite://unused?mode=rwc");
@@ -357,11 +387,28 @@ impl Db {
         };
         let mut options = options;
         options
-            .sqlx_logging(false)
+            // Statements are reported as debug records, without their values; the log settings
+            // decide whether any of them is kept.
+            .sqlx_logging(true)
+            .sqlx_logging_level(log::LevelFilter::Debug)
             .connect_timeout(Duration::from_secs(15))
             .acquire_timeout(Duration::from_secs(30));
         let conn = Database::connect(options).await?;
-        let db = Self { conn, backend: config.backend(), config: config.clone(), fs: fs.clone() };
+        // Another process that takes the database over must find nothing still written to it
+        // from here, so the pool is closed: nothing can be read either, and so nothing that
+        // would change files is begun.
+        let takeover = instance::takeover_of(config);
+        if let Some(mut taken) = takeover.clone() {
+            let pool = conn.clone();
+            tokio::spawn(async move {
+                if taken.wait_for(|taken| *taken).await.is_ok()
+                    && let Err(error) = pool.close_by_ref().await
+                {
+                    tracing::warn!(%error, "the database connections did not close cleanly");
+                }
+            });
+        }
+        let db = Self { conn, backend: config.backend(), config: config.clone(), fs: fs.clone(), takeover };
         if connect_log().is_some() {
             let (engine, version) = db.server().await?;
             if engine != db.backend {

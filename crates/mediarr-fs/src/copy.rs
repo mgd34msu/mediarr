@@ -18,6 +18,7 @@ use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::SystemTime;
 
 use cap_fs_ext::MetadataExt as _;
 use cap_std::fs::{Dir, Metadata};
@@ -85,6 +86,7 @@ pub(crate) trait Place {
     fn existing(&self, path: &Path) -> Outcome<Option<File>>;
     fn create_new(&self, path: &Path) -> Outcome<File>;
     fn size(&self, path: &Path) -> io::Result<u64>;
+    fn set_modified(&self, path: &Path, time: SystemTime) -> io::Result<()>;
     fn rename(&self, from: &Path, to: &Path) -> Outcome<()>;
     fn remove(&self, path: &Path) -> io::Result<()>;
     /// Forces the names in the folder of `path` to the disk.
@@ -127,6 +129,12 @@ impl Place for Anywhere {
 
     fn size(&self, path: &Path) -> io::Result<u64> {
         Ok(std::fs::symlink_metadata(path)?.len())
+    }
+
+    fn set_modified(&self, path: &Path, time: SystemTime) -> io::Result<()> {
+        // A date before 1970 cannot be passed on; no media file is that old.
+        let time = time.max(SystemTime::UNIX_EPOCH);
+        fs_set_times::set_mtime(path, fs_set_times::SystemTimeSpec::Absolute(time))
     }
 
     fn rename(&self, from: &Path, to: &Path) -> Outcome<()> {
@@ -180,6 +188,10 @@ impl Place for Inside<'_> {
         Ok(self.0.symlink_metadata(path)?.len())
     }
 
+    fn set_modified(&self, path: &Path, time: SystemTime) -> io::Result<()> {
+        sandbox::set_times(self.0, path, None, Some(sandbox::at_time(time)))
+    }
+
     fn rename(&self, from: &Path, to: &Path) -> Outcome<()> {
         sandbox::rename(self.0, from, to)
     }
@@ -198,6 +210,74 @@ impl Place for Inside<'_> {
         {
             let _ = path;
             Ok(())
+        }
+    }
+}
+
+/// Who may do what with a file, kept when a new file is put in its place: the rename would
+/// otherwise leave it with the rights a new file gets, and as the property of this process.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Access {
+    #[cfg(unix)]
+    mode: u32,
+    #[cfg(unix)]
+    owner: u32,
+    #[cfg(unix)]
+    group: u32,
+}
+
+impl Access {
+    pub(crate) fn of_file(meta: &std::fs::Metadata) -> Option<Self> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            Some(Self { mode: meta.mode(), owner: meta.uid(), group: meta.gid() })
+        }
+        // Elsewhere a new file takes its rights from the folder it is made in.
+        #[cfg(not(unix))]
+        {
+            let _ = meta;
+            None
+        }
+    }
+
+    pub(crate) fn of_entry(meta: &Metadata) -> Option<Self> {
+        #[cfg(unix)]
+        {
+            use cap_std::fs::MetadataExt as _;
+            Some(Self { mode: meta.mode(), owner: meta.uid(), group: meta.gid() })
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = meta;
+            None
+        }
+    }
+
+    /// Gives `file` these rights as far as this process may. A file system that knows no
+    /// owners or modes refuses; the file is then as every file there, and that is no failure.
+    pub(crate) fn give(&self, file: &File) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, fchown};
+            let mut mode = self.mode & 0o777;
+            let new = file.metadata().ok().map(|meta| (meta.uid(), meta.gid()));
+            if new != Some((self.owner, self.group)) {
+                // Few accounts may give a file away; its group can be set by its members.
+                if fchown(file, Some(self.owner), Some(self.group)).is_err()
+                    && fchown(file, None, Some(self.group)).is_err()
+                {
+                    // Another group than the old one gets no more than everybody does.
+                    mode = (mode & !0o070) | ((mode & 0o007) << 3);
+                }
+            }
+            if let Err(error) = file.set_permissions(std::fs::Permissions::from_mode(mode)) {
+                tracing::debug!(%error, "a rewritten file could not be given the rights of the old one");
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = file;
         }
     }
 }
@@ -265,7 +345,7 @@ fn two_entries(a: &Path, b: &Path) -> io::Result<bool> {
 
 /// The outcome of forcing a file or folder to the disk. A file system that does not offer that
 /// says so, and then there is nothing to wait for.
-fn if_offered(result: io::Result<()>) -> io::Result<()> {
+pub(crate) fn if_offered(result: io::Result<()>) -> io::Result<()> {
     match result {
         Err(e) if matches!(e.kind(), io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput) => Ok(()),
         other => other,
@@ -290,8 +370,8 @@ impl<P: Place> Drop for Unfinished<'_, P> {
 }
 
 /// Copies the contents and the permissions of `source` to `target`, forces them to the disk
-/// and closes `target`. Says how many bytes the original has.
-fn fill(source: &File, target: File, turn: &Turn) -> io::Result<u64> {
+/// and closes `target`. Says how many bytes the original has and when it was last changed.
+fn fill(source: &File, target: File, turn: &Turn) -> io::Result<(u64, Option<SystemTime>)> {
     let mut copied = 0u64;
     loop {
         turn.check()?;
@@ -306,7 +386,7 @@ fn fill(source: &File, target: File, turn: &Turn) -> io::Result<u64> {
     if_offered(target.sync_all())?;
     same_size(original.len(), copied)?;
     same_size(original.len(), target.metadata()?.len())?;
-    Ok(original.len())
+    Ok((original.len(), original.modified().ok()))
 }
 
 fn same_size(original: u64, copy: u64) -> io::Result<()> {
@@ -330,7 +410,7 @@ pub(crate) fn copy(place: &impl Place, from: &Path, to: &Path, turn: &Turn) -> O
         Err(Stop::Refused) => Err(io::Error::other("a file that was just created has another name")),
     })?;
     let mut unfinished = Unfinished { place, path, finished: false };
-    let size = fill(&source, target, turn)?;
+    let (size, modified) = fill(&source, target, turn)?;
     // Once more now that it is closed: some shares store the last of it only then.
     same_size(size, place.size(&unfinished.path)?)?;
     if !turn.take(FINISHING) {
@@ -338,6 +418,13 @@ pub(crate) fn copy(place: &impl Place, from: &Path, to: &Path, turn: &Turn) -> O
     }
     place.rename(&unfinished.path, to)?;
     unfinished.finished = true;
+    // Only under its own name: under the temporary one an old date would make a copy that was
+    // cut off look like a file that was moved there (see `Fs::remove_leftover`).
+    if let Some(time) = modified
+        && let Err(error) = place.set_modified(to, time)
+    {
+        tracing::debug!(file = %to.display(), %error, "a copy could not be given the date of its original");
+    }
     // The caller may now delete the original, which can reach its disk before the new name
     // reaches this one. A folder that may be written but not read cannot be opened for this.
     match if_offered(place.sync_names(to)) {

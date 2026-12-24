@@ -28,7 +28,7 @@ pub struct LiveEnv {
 pub type AllowlistFn = fn() -> ReadAllowlist;
 
 /// Service name prefixes recognized in `.env.live` and the allowlist each one gets.
-pub const SERVICES: [(&str, AllowlistFn); 16] = [
+pub const SERVICES: [(&str, AllowlistFn); 17] = [
     ("SONARR", services::arr),
     ("RADARR", services::arr),
     ("LIDARR", services::arr),
@@ -44,6 +44,7 @@ pub const SERVICES: [(&str, AllowlistFn); 16] = [
     ("EMBY", services::jellyfin),
     ("JELLYSEERR", services::seerr),
     ("OVERSEERR", services::seerr),
+    ("TAUTULLI", services::tautulli),
     // A second spelling people use for the same thing.
     ("QBIT", services::qbittorrent),
 ];

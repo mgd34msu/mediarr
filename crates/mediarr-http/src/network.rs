@@ -76,8 +76,9 @@ pub(crate) fn dns_ttl(ttl: Duration) -> Duration {
     match network_options().dns_cache {
         None => ttl,
         Some(bounds) => {
+            // No upper bound leaves the time as it is; it does not keep a lookup for ever.
             let at_least = ttl.max(bounds.min_ttl);
-            bounds.max_ttl.map_or(Duration::MAX, |max| at_least.min(max))
+            bounds.max_ttl.map_or(at_least, |max| at_least.min(max))
         }
     }
 }

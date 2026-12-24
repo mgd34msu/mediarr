@@ -60,10 +60,11 @@
 //! Safe mode is on for a policy that was built so, and for every policy in the process from
 //! the moment the process is held to safe mode (`mediarr_fs::process_safe_mode`).
 //!
-//! A host name that pointed at one kind of destination and later points at another (a
-//! registered service, this machine, a private network, the internet) is refused from then on:
-//! a connection that is kept open still leads to the old place while a new check would judge
-//! the new one.
+//! While any destination is restricted, a host name that pointed at one kind of destination and
+//! later points at another (a registered service, this machine, a private network, the internet)
+//! is refused from then on: a connection that is kept open still leads to the old place while a
+//! new check would judge the new one. While nothing is restricted, the new address is simply
+//! used.
 //!
 //! # Web content
 //!
@@ -464,8 +465,8 @@ struct Resolved {
     at: Instant,
     ips: Vec<IpAddr>,
     class: Class,
-    /// The name has pointed at different kinds of destination. It is refused from then on: an
-    /// open connection may still lead to the old one.
+    /// The name has pointed at different kinds of destination while destinations were
+    /// restricted. It is refused from then on: an open connection may still lead to the old one.
     changed: bool,
 }
 
@@ -979,6 +980,13 @@ impl Policy {
         ips
     }
 
+    /// Labels of the protected services whose address cannot be looked up at the moment.
+    /// While there is one, nothing but the listed services is contacted: a destination cannot
+    /// be told apart from it. A name is looked up again as the cache of looked-up names says.
+    pub async fn unresolved_protected(&self) -> Vec<String> {
+        self.registered().await.unresolved_live
+    }
+
     /// Every machine that hosts a registered address service.
     async fn registered(&self) -> Registered {
         let mut out = Registered::default();
@@ -1025,6 +1033,15 @@ impl Policy {
         (entries, self.reach(ips))
     }
 
+    /// Whether any destination is restricted: in safe mode, while real services are protected,
+    /// or with a guarded host. Only then does it matter where a name leads before a request is
+    /// sent to it.
+    fn restricts(&self) -> bool {
+        self.safe_mode()
+            || self.protects_live
+            || self.entries.iter().any(|e| matches!(e.rule, Rule::Guarded(_)))
+    }
+
     /// Resolves a request host name and records what kind of destination it points at.
     async fn resolve_request_name(&self, name: &str, registered: &Registered) -> Resolved {
         let previous = self.cached(name);
@@ -1041,7 +1058,9 @@ impl Policy {
             return Resolved { at: Instant::now(), ips, class: (Vec::new(), None), changed: false };
         }
         let class = self.class(&ips, registered);
-        let changed = previous.as_ref().is_some_and(|p| p.class != class);
+        // With nothing restricted a new answer is simply the answer: a blocked name that was
+        // allowed again, or a VPN that came up, is not held against the name.
+        let changed = self.restricts() && previous.as_ref().is_some_and(|p| p.class != class);
         if changed {
             tracing::warn!(target: "mediarr::guard", host = name, "host name now points at a different kind of destination; it is refused until restart");
         }
@@ -1053,15 +1072,16 @@ impl Policy {
 
     /// The addresses a connection to `name` must use: the ones the most recent check saw.
     ///
-    /// Fails for a name that has pointed at different kinds of destination, so a request can
-    /// never be checked against one answer and connected to another. In safe mode it fails,
-    /// without a lookup, for a name that no registration names.
+    /// While destinations are restricted it fails for a name that has pointed at different
+    /// kinds of them, so a request can never be checked against one answer and connected to
+    /// another. In safe mode it fails, without a lookup, for a name that no registration names
+    /// and that is not the general proxy's.
     pub async fn connect_addresses(&self, name: &str) -> Result<Vec<SocketAddr>, String> {
         let name = clean_name(name);
         if let Some(domain) = servarr_domain(&name) {
             return Err(servarr_reason(domain));
         }
-        if self.safe_mode() && !self.names(&name) {
+        if self.safe_mode() && !self.names(&name) && !crate::is_general_proxy(&name) {
             return Err(UNREGISTERED_NAME.to_string());
         }
         let registered = self.registered().await;
@@ -1113,7 +1133,9 @@ impl Policy {
             return Decision::Rejected { guard: SERVARR_GUARD.into(), reason: servarr_reason(domain) };
         }
         let safe = self.safe_mode();
-        if self.entries.is_empty() && !safe && !self.protects_live {
+        // Nothing to judge, so the name is not looked up here: a request that goes through a
+        // proxy leaves it to the proxy, and this machine's name server does not learn of it.
+        if !self.restricts() {
             return Decision::Unrestricted;
         }
         let Some(host) = host_spec(url) else {

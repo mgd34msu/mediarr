@@ -1,8 +1,9 @@
-//! Cleanups of the housekeeping tasks that sweep across tables, and the reading of any one
-//! column, for the checks that look for names in stored settings. Their SQL is written as
-//! text, so it lives here.
+//! Cleanups of the housekeeping tasks and of one migration that sweep across tables, and the
+//! reading of any one column, for the checks that look for names in stored settings. Their SQL
+//! is written as text, so it lives here.
 
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement};
+use sea_orm::{ConnectionTrait, DbBackend, DbErr, QueryResult, Statement};
+use sea_orm_migration::{MigrationName, MigrationTrait, SchemaManager};
 
 use crate::{Db, Error, Txn};
 
@@ -106,6 +107,130 @@ pub async fn orphaned_pending_releases(txn: &Txn) -> Result<u64, DbErr> {
         .rows_affected())
 }
 
+/// What stands before the address in the text of a failed request.
+const BEFORE_ADDRESS: &str = " for url (http";
+
+/// Where the failure of a request to another service is kept as text: table and column.
+const KEPT_FAILURES: [(&str, &str); 13] = [
+    ("command", "message"),
+    ("indexer_status", "last_failure_message"),
+    ("indexer_history", "message"),
+    ("download_client_status", "last_error"),
+    ("blocklist", "message"),
+    ("import_list_status", "last_error"),
+    ("subtitle_provider_status", "last_error"),
+    ("notification_status", "last_error"),
+    ("media_server", "last_error"),
+    ("metadata_provider", "last_error"),
+    ("migration_run", "message"),
+    ("log", "message"),
+    ("log", "search"),
+];
+
+/// Where it is kept in one of the texts of a JSON value. The key of each table is `id`.
+const KEPT_FAILURES_IN_JSON: [(&str, &str); 6] = [
+    ("download_grab", "status_messages"),
+    ("history", "data"),
+    ("maintenance_run_item", "reasons"),
+    ("maintenance_run_item", "actions"),
+    ("migration_run", "report"),
+    ("log", "fields"),
+];
+
+/// How many rows of a table are read at a time.
+const ROWS_AT_A_TIME: usize = 500;
+
+/// Cuts every text in a JSON value off before the address of a failed request.
+fn cut_addresses(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::String(text) => {
+            if let Some(start) = text.find(BEFORE_ADDRESS) {
+                text.truncate(start);
+            }
+        }
+        serde_json::Value::Array(values) => values.iter_mut().for_each(cut_addresses),
+        serde_json::Value::Object(members) => members.values_mut().for_each(cut_addresses),
+        _ => {}
+    }
+}
+
+/// The migration that takes whole addresses out of kept failures. Such a text could end in
+/// ` for url (http://...?apikey=...)`, and the key in it would stay in the database and in
+/// every backup of it for as long as the row does. The text is cut off before the address.
+///
+/// It belongs at the end of the core's list. The tables are those of all parts of the
+/// application: in a new database they do not exist yet at that point and hold nothing, in
+/// one that has been used they do.
+#[derive(Debug)]
+pub struct AddressesInFailures;
+
+impl MigrationName for AddressesInFailures {
+    fn name(&self) -> &str {
+        "core_addresses_in_failures"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for AddressesInFailures {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        let conn = m.get_connection();
+        let backend = conn.get_database_backend();
+        let position = if backend == DbBackend::Postgres { "strpos" } else { "instr" };
+        for (table, column) in KEPT_FAILURES {
+            if !m.has_column(table, column).await? {
+                continue;
+            }
+            let (table, column) = (quote(table), quote(column));
+            let start = format!("{position}({column}, '{BEFORE_ADDRESS}')");
+            let sql =
+                format!("UPDATE {table} SET {column} = substr({column}, 1, {start} - 1) WHERE {start} > 0");
+            conn.execute_raw(Statement::from_string(backend, sql)).await?;
+        }
+        for (table, column) in KEPT_FAILURES_IN_JSON {
+            if !m.has_column(table, column).await? {
+                continue;
+            }
+            let (table, column) = (quote(table), quote(column));
+            let found = format!(
+                "SELECT id, {column} AS v FROM {table} WHERE id > $1 \
+                 AND {position}(CAST({column} AS TEXT), '{BEFORE_ADDRESS}') > 0 \
+                 ORDER BY id LIMIT {ROWS_AT_A_TIME}"
+            );
+            let changed = format!("UPDATE {table} SET {column} = $1 WHERE id = $2");
+            let mut last = i64::MIN;
+            loop {
+                let rows = conn
+                    .query_all_raw(Statement::from_sql_and_values(backend, found.as_str(), [last.into()]))
+                    .await?;
+                for row in &rows {
+                    last = row.try_get("", "id")?;
+                    let mut value = json_in(row, "v")?;
+                    cut_addresses(&mut value);
+                    let values = [value.into(), last.into()];
+                    conn.execute_raw(Statement::from_sql_and_values(backend, changed.as_str(), values))
+                        .await?;
+                }
+                if rows.len() < ROWS_AT_A_TIME {
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A column of a row as JSON: a JSON column as it is, a text column parsed as JSON, and null
+/// for an empty value or text that is not JSON.
+fn json_in(row: &QueryResult, column: &str) -> Result<serde_json::Value, DbErr> {
+    match row.try_get::<serde_json::Value>("", column) {
+        Ok(value) => Ok(value),
+        Err(_) => Ok(match row.try_get::<Option<String>>("", column)? {
+            Some(text) => serde_json::from_str(&text).unwrap_or(serde_json::Value::Null),
+            None => serde_json::Value::Null,
+        }),
+    }
+}
+
 impl Db {
     /// Every value of one column of one table, as JSON: a JSON column as it is, a text column
     /// parsed as JSON, and null for an empty value or text that is not JSON.
@@ -117,14 +242,7 @@ impl Db {
             .await?;
         let mut values = Vec::with_capacity(rows.len());
         for row in rows {
-            let value = match row.try_get::<serde_json::Value>("", "v") {
-                Ok(value) => value,
-                Err(_) => match row.try_get::<Option<String>>("", "v")? {
-                    Some(text) => serde_json::from_str(&text).unwrap_or(serde_json::Value::Null),
-                    None => serde_json::Value::Null,
-                },
-            };
-            values.push(value);
+            values.push(json_in(&row, "v")?);
         }
         Ok(values)
     }

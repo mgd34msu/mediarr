@@ -15,9 +15,10 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use cap_fs_ext::MetadataExt as _;
+use cap_fs_ext::{MetadataExt as _, SystemTimeSpec};
 use cap_std::fs::{Dir, Metadata, OpenOptions, Permissions};
 
+use crate::copy::{self, Access, Place as _};
 use crate::temporary::new_beside;
 
 /// Why a safe-mode operation did not happen.
@@ -199,17 +200,27 @@ pub(crate) fn rename(dir: &Dir, from: &Path, to: &Path) -> Outcome<()> {
 /// the application's to remove.
 pub(crate) fn write_atomic(dir: &Dir, rel: &Path, contents: &[u8]) -> Outcome<()> {
     entry_is_ours_alone(dir, rel)?;
+    let kept = match dir.symlink_metadata(rel) {
+        Ok(meta) if meta.is_file() => Access::of_entry(&meta),
+        _ => None,
+    };
     let (tmp, mut file) = new_beside(rel, |tmp| match open_write(dir, tmp, Open::New) {
         Ok(file) => Ok(file),
         Err(Stop::Io(e)) => Err(e),
         Err(Stop::Refused) => Err(io::Error::other("a file that was just created has another name")),
     })?;
-    let written = file.write_all(contents).and_then(|()| file.flush());
+    let written = file.write_all(contents).and_then(|()| {
+        if let Some(kept) = kept {
+            kept.give(&file);
+        }
+        copy::if_offered(file.sync_all())
+    });
     drop(file);
     if let Err(e) = written.and_then(|()| dir.rename(&tmp, dir, rel)) {
         let _ = dir.remove_file(&tmp);
         return Err(e.into());
     }
+    let _ = copy::Inside(dir).sync_names(rel);
     Ok(())
 }
 
@@ -275,11 +286,31 @@ pub(crate) fn set_permissions(dir: &Dir, rel: &Path, permissions: std::fs::Permi
 }
 
 pub(crate) fn set_modified(dir: &Dir, rel: &Path, time: SystemTime) -> Outcome<()> {
-    let file = dir.open_with(rel, OpenOptions::new().write(true))?;
-    if has_other_names(&file.metadata()?) {
+    if has_other_names(&dir.metadata(rel)?) {
         return Err(Stop::Refused);
     }
-    Ok(file.into_std().set_modified(time)?)
+    Ok(crate::date(time, |atime, mtime| set_times(dir, rel, atime.map(into_cap), mtime.map(into_cap)))?)
+}
+
+pub(crate) fn set_times(
+    dir: &Dir,
+    rel: &Path,
+    atime: Option<SystemTimeSpec>,
+    mtime: Option<SystemTimeSpec>,
+) -> io::Result<()> {
+    cap_fs_ext::DirExt::set_times(dir, rel, atime, mtime)
+}
+
+pub(crate) fn at_time(time: SystemTime) -> SystemTimeSpec {
+    // A date before 1970 cannot be passed on; no media file is that old.
+    SystemTimeSpec::Absolute(cap_std::time::SystemTime::from_std(time.max(SystemTime::UNIX_EPOCH)))
+}
+
+fn into_cap(spec: fs_set_times::SystemTimeSpec) -> SystemTimeSpec {
+    match spec {
+        fs_set_times::SystemTimeSpec::SymbolicNow => SystemTimeSpec::SymbolicNow,
+        fs_set_times::SystemTimeSpec::Absolute(time) => at_time(time),
+    }
 }
 
 #[cfg(unix)]

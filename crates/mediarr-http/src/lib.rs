@@ -20,11 +20,12 @@
 //! to build a client without those guards. If something by that name is present and is not a
 //! file that can be read, or has a line that is not understood, no client can be built at all:
 //! the error names the file and the line, never a value. A file whose values are all still
-//! empty guards nothing, and says so once in the log. While such services are listed, every request the client makes
-//! is written to `evidence/live-guard.jsonl` beside the file, and private destinations the
-//! files do not list are not contacted (see [`policy`]). A machine that hosts one of those
-//! services cannot be opened by anything registered in code. A record that cannot be written
-//! is logged as an error and counted ([`audit::unrecorded`]).
+//! empty guards nothing, and says so once in the log. While such services are listed, private
+//! destinations the files do not list are not contacted (see [`policy`]), and where there is a
+//! folder `evidence` beside the file, every request the client makes is written to
+//! `evidence/live-guard.jsonl` in it. A machine that hosts one of those services cannot be
+//! opened by anything registered in code. A record that cannot be written is logged as an
+//! error and counted ([`audit::unrecorded`]).
 //!
 //! # Safe mode
 //!
@@ -34,6 +35,8 @@
 //! network or on the public internet: a download client changes state on GET, and a host
 //! nobody registered may be one. A host name that no registration names is not even looked
 //! up. A client that was given no registrations therefore sends nothing at all in safe mode.
+//! What is sent goes through the general proxy, if one is set, whose own name is looked up
+//! without a registration.
 //!
 //! Safe mode is on for a client built with [`HttpClientBuilder::safe_mode`], and for every
 //! client in the process, however and whenever it was built, from the moment the process is
@@ -50,7 +53,8 @@
 //! # What a request cannot do
 //!
 //! A request cannot name its own `Host`, proxies from the environment are not used, and a
-//! redirect to another origin carries none of the caller's headers but the harmless ones.
+//! redirect to another origin carries none of the caller's headers but the harmless ones. A
+//! redirect from `http` to `https` on the same host and their usual ports is not one.
 //!
 //! # Cookies
 //!
@@ -58,13 +62,23 @@
 //! made with one client is therefore not seen by a client with a store of its own
 //! ([`HttpClient::with_own_cookies`], [`HttpClient::for_service`]).
 //!
+//! # Answers
+//!
+//! [`Response::bytes`], [`Response::text`] and [`Response::json`] hold the whole answer in
+//! memory, unpacked, and refuse one larger than [`LARGEST_ANSWER`] (or what the request allows,
+//! [`Request::largest_answer`]): a broken or hostile server can send a few kilobytes that
+//! unpack to gigabytes. [`Response::chunk`] hands over a part at a time and sets no limit.
+//!
 //! # Proxies
 //!
 //! A client can be given an HTTP, SOCKS4 or SOCKS5 proxy the user configured
 //! ([`HttpClient::via_proxy`]). Every hop is still judged by the policy on its own address
 //! before it is handed over; the proxy's own address is resolved through the policy like any
-//! other connection, and the target's name is resolved by the proxy (`socks4a`, `socks5h`), so
-//! no name is looked up behind the guard's back. In safe mode no proxy is used at all.
+//! other connection, and the target's name is resolved by the proxy (`socks4a`, `socks5h`). It
+//! is looked up on this machine as well only while destinations are restricted: in safe mode,
+//! while real services are protected, or with a guarded host. The general proxy
+//! ([`set_general_proxy`]) carries requests in safe mode too; a client is given no other proxy
+//! there.
 //!
 //! A refused request cannot be sent: the one place where a request is handed to the transport
 //! ([`HttpClient::hand_over`]) takes a value that only exists for a hop the policy let pass.
@@ -108,6 +122,15 @@ pub use policy::{
     WEB_LOGIN_BODY_LIMIT, WebContent, servarr_domain,
 };
 
+/// How large an answer may be that is read as a whole, unless the request says otherwise. A
+/// listing of a very large library is well over a hundred megabytes.
+pub const LARGEST_ANSWER: usize = 256 * 1024 * 1024;
+
+/// Why a request came to nothing.
+///
+/// These texts reach people: they are answers of the API, notifications and rows of the
+/// database. Of an address they name the scheme, the host and the port and nothing else,
+/// because the rest of it is where many services expect their key.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// The request targets a guarded host and is not on its read allowlist. Nothing was sent.
@@ -121,6 +144,9 @@ pub enum Error {
     TooManyRedirects(String),
     #[error("cannot encode request body: {0}")]
     Encode(String),
+    /// The answer was larger than is read into memory. `url` is the address without its path.
+    #[error("the answer of {url} is larger than {} MB and was not read", .limit >> 20)]
+    TooLarge { url: String, limit: usize },
     /// The live environment file exists but cannot be turned into guards. No client is built.
     #[error("live environment file: {0}")]
     LiveEnv(String),
@@ -128,7 +154,17 @@ pub enum Error {
     #[error("proxy not used: {0}")]
     ProxyRefused(String),
     #[error(transparent)]
-    Transport(#[from] reqwest::Error),
+    Transport(reqwest::Error),
+}
+
+impl From<reqwest::Error> for Error {
+    fn from(mut error: reqwest::Error) -> Self {
+        // It names the whole address it was sent to.
+        if let Some(url) = error.url_mut() {
+            *url = audit::address_of(url);
+        }
+        Error::Transport(error)
+    }
 }
 
 impl Error {
@@ -149,15 +185,27 @@ pub struct Request {
     pub timeout: Option<Duration>,
     /// Whether [`HttpClient::execute`] follows redirects (it does unless told otherwise).
     pub follow_redirects: bool,
+    /// How large an answer may be that is read as a whole ([`LARGEST_ANSWER`] unless told
+    /// otherwise).
+    pub largest_answer: usize,
 }
 
 impl Request {
     pub fn new(method: Method, url: &str) -> Result<Self> {
-        let url = Url::parse(url).map_err(|_| Error::InvalidUrl(url.to_string()))?;
+        let invalid = || Error::InvalidUrl(audit::address_in(url));
+        let url = Url::parse(url).map_err(|_| invalid())?;
         if !matches!(url.scheme(), "http" | "https") {
-            return Err(Error::InvalidUrl(url.to_string()));
+            return Err(invalid());
         }
-        Ok(Self { method, url, headers: HeaderMap::new(), body: None, timeout: None, follow_redirects: true })
+        Ok(Self {
+            method,
+            url,
+            headers: HeaderMap::new(),
+            body: None,
+            timeout: None,
+            follow_redirects: true,
+            largest_answer: LARGEST_ANSWER,
+        })
     }
 
     pub fn get(url: &str) -> Result<Self> {
@@ -221,6 +269,13 @@ impl Request {
         self
     }
 
+    /// Allows an answer of up to `bytes` to be read as a whole, for a download that is known
+    /// to be large.
+    pub fn largest_answer(mut self, bytes: usize) -> Self {
+        self.largest_answer = bytes;
+        self
+    }
+
     /// Hands back a redirect as it is instead of following it, for callers that must read
     /// what the redirect itself says (its cookies, where it points).
     pub fn without_redirects(mut self) -> Self {
@@ -233,6 +288,7 @@ impl Request {
 #[derive(Debug)]
 pub struct Response {
     inner: reqwest::Response,
+    limit: usize,
 }
 
 impl Response {
@@ -249,16 +305,48 @@ impl Response {
         self.inner.url()
     }
 
-    pub async fn bytes(self) -> Result<Bytes> {
-        Ok(self.inner.bytes().await?)
+    /// The whole body; an error when it is larger than the request allows.
+    pub async fn bytes(mut self) -> Result<Bytes> {
+        let limit = self.limit;
+        let too_large = Error::TooLarge { url: audit::address_of(self.inner.url()).to_string(), limit };
+        // Told beforehand, when the answer is not packed.
+        if self.inner.content_length().is_some_and(|length| length > limit as u64) {
+            return Err(too_large);
+        }
+        let mut body = Vec::new();
+        while let Some(part) = self.inner.chunk().await? {
+            if part.len() > limit - body.len() {
+                return Err(too_large);
+            }
+            body.extend_from_slice(&part);
+        }
+        Ok(body.into())
     }
 
+    /// The whole body as text; an error when it is larger than the request allows.
     pub async fn text(self) -> Result<String> {
-        Ok(self.inner.text().await?)
+        Ok(self.read().await?.text().await?)
     }
 
+    /// The whole body read as JSON; an error when it is larger than the request allows.
     pub async fn json<T: serde::de::DeserializeOwned>(self) -> Result<T> {
-        Ok(self.inner.json().await?)
+        let asked = self.inner.url().clone();
+        self.read().await?.json().await.map_err(|mut error| {
+            // The answer that was put together for decoding has no address of its own.
+            if let Some(url) = error.url_mut() {
+                *url = asked;
+            }
+            error.into()
+        })
+    }
+
+    /// The answer with its body read, within the limit, for the transport to decode.
+    async fn read(self) -> Result<reqwest::Response> {
+        let mut answer = http::Response::new(Bytes::new());
+        *answer.status_mut() = self.inner.status();
+        *answer.headers_mut() = self.inner.headers().clone();
+        *answer.body_mut() = self.bytes().await?;
+        Ok(answer.into())
     }
 
     /// Next chunk of the body, or `None` at the end.
@@ -347,13 +435,42 @@ impl OutboundProxy {
         }
         reqwest::NoProxy::from_string(&list.join(","))
     }
+
+    /// Whether `url` names a host of the local network that is to be reached directly. Local
+    /// addresses are on the list of [`OutboundProxy::no_proxy`], which cannot say "every name
+    /// without a dot".
+    fn keeps_local_name(&self, url: &Url) -> bool {
+        matches!(url.host(), Some(url::Host::Domain(name)) if self.bypass_local && is_local_name(name))
+    }
+
+    /// Whether `url` has a host name that the proxy is left to look up: one that is neither
+    /// kept local nor on the bypass list, matched as the transport matches it.
+    fn carries_name(&self, url: &Url) -> bool {
+        let Some(url::Host::Domain(name)) = url.host() else { return false };
+        let bypassed = self.bypass.iter().any(|entry| {
+            let entry = entry.trim().trim_start_matches('*').trim_start_matches('.').to_ascii_lowercase();
+            !entry.is_empty() && (name == entry || name.ends_with(&format!(".{entry}")))
+        });
+        !bypassed && !self.keeps_local_name(url)
+    }
+}
+
+/// Whether a host name is one of the local network by how it is written: a name without a dot,
+/// as containers and machines are called there, or one in a domain that is used for local
+/// networks only.
+fn is_local_name(name: &str) -> bool {
+    let name = name.trim_end_matches('.');
+    !name.contains('.')
+        || [".localhost", ".local", ".lan", ".home.arpa", ".internal"].iter().any(|end| name.ends_with(end))
 }
 
 static GENERAL_PROXY: std::sync::RwLock<Option<OutboundProxy>> = std::sync::RwLock::new(None);
 
 /// Sets the proxy every client sends through from the next request on, unless it was made
-/// with one of its own ([`HttpClient::via_proxy`]) or is in safe mode: the application's
-/// proxy setting, as upstream applies it to all of its outbound requests. `None` sends directly.
+/// with one of its own ([`HttpClient::via_proxy`]) or to read the installs data is imported
+/// from ([`HttpClient::for_import_sources`]): the application's proxy setting, as upstream
+/// applies it to all of its outbound requests. Safe mode uses it too: what may be sent is
+/// judged before the way it takes is chosen. `None` sends directly.
 pub fn set_general_proxy(proxy: Option<OutboundProxy>) {
     *GENERAL_PROXY.write().unwrap_or_else(|e| e.into_inner()) = proxy;
 }
@@ -361,6 +478,12 @@ pub fn set_general_proxy(proxy: Option<OutboundProxy>) {
 /// The proxy set with [`set_general_proxy`], if any.
 pub fn general_proxy() -> Option<OutboundProxy> {
     GENERAL_PROXY.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Whether `name` is the host of the general proxy. The person named it, so safe mode looks it
+/// up although nothing registers it; no request is judged by that.
+fn is_general_proxy(name: &str) -> bool {
+    general_proxy().is_some_and(|p| p.host.trim().trim_end_matches('.').eq_ignore_ascii_case(name))
 }
 
 /// What the transport of a client was built with, kept to build it again with a proxy.
@@ -461,7 +584,7 @@ impl HttpClientBuilder {
             // policy it was given, the live environment files are added to it.
             Ok(Some(live)) => {
                 self.policy.merge(&live.policy);
-                self.audit.push(live.audit.clone());
+                self.audit.extend(live.audit.clone());
             }
         }
         let policy = Arc::new(self.policy);
@@ -479,9 +602,11 @@ impl HttpClientBuilder {
             max_redirects: self.max_redirects,
             transport,
             proxy: None,
+            uses_general_proxy: true,
             cookies,
             lenient: Arc::default(),
             general: Arc::default(),
+            direct: Arc::default(),
         })
     }
 }
@@ -520,6 +645,20 @@ fn transport_client(
 /// place that makes one, and it makes none for a request it refuses.
 struct Cleared(());
 
+/// The address a `Location` header gives. A server may write letters outside ASCII into it
+/// unencoded; their bytes are encoded as they came, in whatever character set that was.
+fn address_in_header(value: &[u8]) -> String {
+    let mut address = String::with_capacity(value.len());
+    for &byte in value {
+        if byte.is_ascii() {
+            address.push(char::from(byte));
+        } else {
+            address.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    address
+}
+
 /// Resolves host names for connections through the policy, so a connection is made to the
 /// addresses the guard decision was based on.
 struct CheckedResolver {
@@ -549,6 +688,8 @@ pub struct HttpClient {
     max_redirects: usize,
     transport: Transport,
     proxy: Option<OutboundProxy>,
+    /// False for the client that reads the installs of an import, which goes to them directly.
+    uses_general_proxy: bool,
     /// The store every transport of this client uses, those made later included.
     cookies: Cookies,
     /// The same transport accepting certificates it cannot verify, made the first time the
@@ -557,6 +698,9 @@ pub struct HttpClient {
     /// Transports through the general proxy, made when it is first used and again when it
     /// changes: the strict one and the one accepting any certificate. Shared by clones.
     general: Arc<std::sync::Mutex<Option<GeneralTransports>>>,
+    /// For a client with a proxy of its own, the transports that go around it to local names:
+    /// the strict one and the one accepting any certificate. Shared by clones.
+    direct: Arc<[std::sync::OnceLock<reqwest::Client>; 2]>,
 }
 
 #[derive(Debug)]
@@ -618,19 +762,22 @@ impl HttpClient {
             max_redirects: self.max_redirects,
             transport,
             proxy,
+            uses_general_proxy: self.uses_general_proxy,
             cookies,
             lenient: Arc::default(),
             general: Arc::default(),
+            direct: Arc::default(),
         })
     }
 
     /// The same client (policy, audit, settings) sending its requests through a proxy. Every
-    /// hop is judged by the policy as before. Refused in safe mode, where nothing is sent but
-    /// to registered services, directly. Cookies and connections are its own; give it those of
-    /// this client with [`HttpClient::with_cookies`] to go on with its sessions.
+    /// hop is judged by the policy as before. In safe mode the only proxy used is the general
+    /// one ([`set_general_proxy`]): another one is refused. Cookies and connections are its
+    /// own; give it those of this client with [`HttpClient::with_cookies`] to go on with its
+    /// sessions.
     pub fn via_proxy(&self, proxy: &OutboundProxy) -> Result<HttpClient> {
-        if self.policy.safe_mode() {
-            return Err(Error::ProxyRefused("no proxy is used in safe mode".into()));
+        if self.policy.safe_mode() && general_proxy().as_ref() != Some(proxy) {
+            return Err(Error::ProxyRefused("in safe mode only the general proxy is used".into()));
         }
         if proxy.host.trim().is_empty() || proxy.port == 0 {
             return Err(Error::ProxyRefused("a proxy needs a host and a port".into()));
@@ -648,9 +795,9 @@ impl HttpClient {
         let mut policy = Policy::new().with_default(self.policy.default_access());
         policy.merge(&self.policy);
         if policy.safe_mode() {
-            policy.guard_service(label, service_url, allow).map_err(|_| {
-                Error::InvalidUrl(Url::parse(service_url).map(|url| audit::redact(&url)).unwrap_or_default())
-            })?;
+            policy
+                .guard_service(label, service_url, allow)
+                .map_err(|_| Error::InvalidUrl(audit::address_in(service_url)))?;
         }
         self.sibling(Arc::new(policy), self.transport.clone(), self.proxy.clone(), Cookies::new())
     }
@@ -665,21 +812,18 @@ impl HttpClient {
     pub fn for_import_sources(&self, sources: &[ImportSource]) -> Result<HttpClient> {
         let mut policy = Policy::new().with_default(DefaultAccess::RegisteredOnly);
         for source in sources {
-            policy.guard_live_service(source.label.clone(), &source.url, source.allow.clone()).map_err(
-                |_| {
-                    Error::InvalidUrl(
-                        Url::parse(&source.url).map(|url| audit::redact(&url)).unwrap_or_default(),
-                    )
-                },
-            )?;
+            policy
+                .guard_live_service(source.label.clone(), &source.url, source.allow.clone())
+                .map_err(|_| Error::InvalidUrl(audit::address_in(&source.url)))?;
         }
-        HttpClient::builder()
+        let client = HttpClient::builder()
             .policy(policy)
             .safe_mode(true)
             .user_agent(self.transport.user_agent.clone())
             .timeout(Duration::from_secs(120))
             .max_redirects(self.max_redirects)
-            .build()
+            .build()?;
+        Ok(HttpClient { uses_general_proxy: false, ..client })
     }
 
     /// The same client (policy, audit, proxy) accepting certificates it cannot verify, for a
@@ -692,12 +836,18 @@ impl HttpClient {
     /// The transport for a hop to `url`: the strict one, unless the application's
     /// certificate validation setting waives the check for this destination.
     async fn transport_for(&self, url: &Url) -> Result<reqwest::Client> {
-        let waived = self.waives_certificate(url).await;
-        if self.proxy.is_none()
-            && !self.policy.safe_mode()
-            && let Some(proxy) = general_proxy()
-        {
-            return self.general_transport(proxy, waived);
+        let general = match self.proxy {
+            None if self.uses_general_proxy => general_proxy(),
+            _ => None,
+        };
+        let proxy = self.proxy.as_ref().or(general.as_ref());
+        let local = proxy.is_some_and(|p| p.keeps_local_name(url));
+        let waived = self.waives_certificate(url, proxy.is_some_and(|p| p.carries_name(url))).await;
+        match general {
+            Some(proxy) if !local => return self.general_transport(proxy, waived),
+            // Otherwise the client's own transports have no proxy, unless it has one.
+            _ if local && self.proxy.is_some() => return self.direct_transport(waived),
+            _ => {}
         }
         if !waived {
             return Ok(self.inner.clone());
@@ -708,6 +858,18 @@ impl HttpClient {
         let transport = Transport { accept_invalid_certs: true, ..self.transport.clone() };
         let client = transport_client(&transport, &self.policy, self.proxy.as_ref(), &self.cookies)?;
         Ok(self.lenient.get_or_init(|| client).clone())
+    }
+
+    /// The transport that goes around the client's own proxy.
+    fn direct_transport(&self, waived: bool) -> Result<reqwest::Client> {
+        let slot = &self.direct[usize::from(waived)];
+        if let Some(client) = slot.get() {
+            return Ok(client.clone());
+        }
+        let accept_invalid_certs = self.transport.accept_invalid_certs || waived;
+        let transport = Transport { accept_invalid_certs, ..self.transport.clone() };
+        let client = transport_client(&transport, &self.policy, None, &self.cookies)?;
+        Ok(slot.get_or_init(|| client).clone())
     }
 
     /// The transport through the general proxy, made again when the proxy changed.
@@ -730,8 +892,9 @@ impl HttpClient {
     }
 
     /// Whether the application's certificate validation setting waives the check for a hop
-    /// to `url` on a transport that otherwise checks it.
-    async fn waives_certificate(&self, url: &Url) -> bool {
+    /// to `url` on a transport that otherwise checks it. `proxied` says that a proxy is left to
+    /// look the host name up, so where it leads is told by how it is written.
+    async fn waives_certificate(&self, url: &Url, proxied: bool) -> bool {
         if self.transport.accept_invalid_certs || url.scheme() != "https" {
             return false;
         }
@@ -741,6 +904,7 @@ impl HttpClient {
             CertificateValidation::DisabledForLocalAddresses => match url.host() {
                 Some(url::Host::Ipv4(ip)) => cert::is_local(std::net::IpAddr::V4(ip)),
                 Some(url::Host::Ipv6(ip)) => cert::is_local(std::net::IpAddr::V6(ip)),
+                Some(url::Host::Domain(name)) if proxied => is_local_name(name),
                 Some(url::Host::Domain(name)) => {
                     name.eq_ignore_ascii_case("localhost")
                         || match self.policy.connect_addresses(name).await {
@@ -817,7 +981,7 @@ impl HttpClient {
                 Err(Error::Refused {
                     guard,
                     method: req.method.clone(),
-                    url: audit::redact(&req.url),
+                    url: audit::address_of(&req.url).to_string(),
                     reason,
                 })
             }
@@ -832,7 +996,7 @@ impl HttpClient {
 
     /// Sends a request, following redirects. Each hop is checked against the policy first.
     pub async fn execute(&self, mut req: Request) -> Result<Response> {
-        let origin = audit::redact(&req.url);
+        let origin = audit::address_of(&req.url).to_string();
         for _ in 0..=self.max_redirects {
             if req.headers.contains_key(HOST) {
                 return Err(Error::InvalidHeader(HOST.to_string()));
@@ -853,16 +1017,17 @@ impl HttpClient {
             let response = self.hand_over(cleared, builder).await?;
 
             let status = response.status();
-            let location = response.headers().get(LOCATION).and_then(|v| v.to_str().ok()).map(str::to_string);
+            let location = response.headers().get(LOCATION).map(|value| address_in_header(value.as_bytes()));
+            let limit = req.largest_answer;
             let (true, true, Some(location)) = (req.follow_redirects, status.is_redirection(), location)
             else {
-                return Ok(Response { inner: response });
+                return Ok(Response { inner: response, limit });
             };
             let Ok(next) = req.url.join(&location) else {
-                return Ok(Response { inner: response });
+                return Ok(Response { inner: response, limit });
             };
             if !matches!(next.scheme(), "http" | "https") {
-                return Ok(Response { inner: response });
+                return Ok(Response { inner: response, limit });
             }
 
             // 303 always becomes GET; 301/302 become GET unless the request was GET/HEAD already.
@@ -879,7 +1044,12 @@ impl HttpClient {
             let same_origin = next.scheme() == req.url.scheme()
                 && next.host_str() == req.url.host_str()
                 && next.port_or_known_default() == req.url.port_or_known_default();
-            if !same_origin {
+            // The same host asking to be spoken to securely is the same service: without
+            // the key an address entered with http would be answered as if the key were wrong.
+            let secured = (req.url.scheme(), req.url.port_or_known_default()) == ("http", Some(80))
+                && (next.scheme(), next.port_or_known_default()) == ("https", Some(443))
+                && next.host_str() == req.url.host_str();
+            if !same_origin && !secured {
                 // Services carry credentials in headers of their own invention; rather than
                 // know them all, another origin gets only the headers that say nothing.
                 let harmless = [ACCEPT, ACCEPT_ENCODING, ACCEPT_LANGUAGE, USER_AGENT, CONTENT_TYPE];
