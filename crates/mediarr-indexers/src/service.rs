@@ -1567,7 +1567,7 @@ impl Indexers {
         for t in &input.tags {
             self.tags.get(*t).await?;
         }
-        let keep_caps = existing.settings == settings;
+        let keep_caps = same_service(&existing.settings, &settings);
         let mut active: indexer_row::ActiveModel = existing.clone().into();
         active.name = Set(name.clone());
         active.settings = Set(settings);
@@ -1905,8 +1905,18 @@ impl Indexers {
         if row.capabilities.as_ref() == Some(&value) {
             return Ok(());
         }
-        let first = row.capabilities.is_none();
-        let mut active: indexer_row::ActiveModel = row.clone().into();
+        // While it was asked, the indexer may have been deleted or given another address, or
+        // another search may have kept the same answer.
+        let Some(current) = indexer_row::Entity::find_by_id(row.id)
+            .one(self.db.conn())
+            .await?
+            .filter(|now| same_service(&now.settings, &row.settings))
+            .filter(|now| now.capabilities.as_ref() != Some(&value))
+        else {
+            return Ok(());
+        };
+        let first = current.capabilities.is_none();
+        let mut active: indexer_row::ActiveModel = current.into();
         active.capabilities = Set(Some(value));
         active.update(self.db.conn()).await?;
         self.add_history(indexer_history::ActiveModel {
@@ -2836,22 +2846,16 @@ impl Indexers {
         }
     }
 
-    /// The enabled indexers a media type with these categories can use.
+    /// The enabled indexers a media type with these categories can use. An indexer that has not
+    /// said yet which categories it has is one of them: it says so when it is first asked.
     pub async fn for_use(&self, usage: &IndexerUse) -> Result<Vec<IndexerResource>> {
-        let wanted: Vec<u32> = usage.categories.clone();
         Ok(self
             .list()
             .await?
             .into_iter()
             .filter(|i| i.enable)
             .filter(|i| {
-                i.capabilities.categories.iter().any(|c| {
-                    wanted.iter().any(|w| {
-                        *w == c.id
-                            || c.sub_categories.iter().any(|s| s.id == *w)
-                            || categories::parent_of(*w) == Some(c.id)
-                    })
-                })
+                capabilities_unknown(i) || categories::serve(&i.capabilities.categories, &usage.categories)
             })
             .collect())
     }
@@ -3101,6 +3105,23 @@ pub fn newznab_settings(fields: &[FieldValue]) -> NewznabSettings {
             .and_then(|f| f.value.as_bool())
             .unwrap_or(false),
     }
+}
+
+/// Whether two states of an indexer's settings reach the same service with the same account, so
+/// that what the indexer said it can do holds for both.
+fn same_service(a: &Json, b: &Json) -> bool {
+    let of = |settings: &Json| NewznabSettings {
+        remove_year: false,
+        ..newznab_settings(&fields_from_json(settings))
+    };
+    of(a) == of(b)
+}
+
+/// Whether an indexer that reports what it can do has not been asked yet. Every report has
+/// limits, if only the usual ones.
+fn capabilities_unknown(indexer: &IndexerResource) -> bool {
+    matches!(indexer.implementation.as_str(), "Newznab" | "Torznab")
+        && indexer.capabilities.limits_max.is_none()
 }
 
 fn known_caps(indexer: &dyn Indexer) -> Option<String> {

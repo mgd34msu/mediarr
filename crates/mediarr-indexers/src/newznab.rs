@@ -810,6 +810,10 @@ impl Indexer for Newznab {
         &self.info
     }
 
+    fn capabilities(&self) -> Capabilities {
+        self.current_caps().capabilities
+    }
+
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }

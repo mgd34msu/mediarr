@@ -108,6 +108,12 @@ pub struct SessionUpdate {
 pub trait Indexer: Send + Sync + 'static {
     fn info(&self) -> &IndexerInfo;
 
+    /// What the indexer can search for at the moment. An indexer that reports it itself says
+    /// it once [`Self::prepare`] has asked.
+    fn capabilities(&self) -> Capabilities {
+        self.info().capabilities.clone()
+    }
+
     /// The indexer as `Any`, to reach what only one implementation has.
     fn as_any(&self) -> &dyn std::any::Any;
 
@@ -393,11 +399,11 @@ pub async fn fetch(indexer: &dyn Indexer, session: &mut Session, query: &SearchQ
     if !info.supports_pagination && query.offset.is_some_and(|o| o > 0) {
         return result;
     }
-    if !query.supported_by(&info.capabilities) {
-        return result;
-    }
     if let Err(e) = indexer.prepare(session).await {
         result.error = Some(e);
+        return result;
+    }
+    if !query.supported_by(&indexer.capabilities()) {
         return result;
     }
     let tiers = match indexer.requests(query) {

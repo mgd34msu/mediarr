@@ -135,6 +135,15 @@ pub fn parent_of(id: u32) -> Option<u32> {
     Some(if id < 1000 { 0 } else { id / 1000 * 1000 })
 }
 
+/// Whether an indexer with these categories has one of the wanted ones, or the one above it.
+pub fn serve(categories: &[Category], wanted: &[u32]) -> bool {
+    categories.iter().any(|c| {
+        wanted
+            .iter()
+            .any(|w| *w == c.id || c.sub_categories.iter().any(|s| s.id == *w) || parent_of(*w) == Some(c.id))
+    })
+}
+
 /// A standard category by id.
 pub fn standard(id: u32) -> Option<Category> {
     STANDARD.iter().find(|(c, _)| *c == id).map(|(c, n)| Category::new(*c, n))
