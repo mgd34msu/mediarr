@@ -876,7 +876,32 @@ impl Fs {
         self.sandboxed(Mutation::CreateDir, "mkdir", path, move |dir| Ok(dir.create_dir(&rel)?)).await
     }
 
+    /// Creates a directory and whatever is missing above it.
+    ///
+    /// The data directory holds passwords and keys in plain text, in the database, its
+    /// backups and `config.toml`. When this call makes it, it is for its owner alone. One
+    /// that is there already keeps what its owner and group may do, and everybody else loses
+    /// their rights on it.
     pub async fn create_dir_all(&self, path: &Path) -> Result<()> {
+        if !self.inner.app_data_usable || path != self.inner.app_data {
+            return self.make_dirs(path).await;
+        }
+        let new = matches!(
+            tokio::fs::symlink_metadata(path).await,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound
+        );
+        self.make_dirs(path).await?;
+        if let Err(error) = self.take_away(path, if new { 0o077 } else { 0o007 }).await {
+            // It belongs to another account: nothing to do but say so.
+            tracing::warn!(
+                directory = %path.display(), %error,
+                "the data directory holds passwords and keys, and other accounts cannot be kept out of it"
+            );
+        }
+        Ok(())
+    }
+
+    async fn make_dirs(&self, path: &Path) -> Result<()> {
         let Some(rel) = self.target(Mutation::CreateDir, path, Last::Follow)? else {
             return tokio::fs::create_dir_all(path).await.map_err(io("mkdir", path));
         };
@@ -1086,6 +1111,31 @@ impl Fs {
         {
             let _ = mode;
             self.check(Mutation::SetPermissions, path)
+        }
+    }
+
+    /// Takes every right of the group and of others on a file or folder away, for what holds
+    /// passwords or keys in plain text. What the owner may do stays. Nothing is changed where
+    /// only the owner has rights already, and where there are no Unix permissions.
+    pub async fn keep_private(&self, path: &Path) -> Result<()> {
+        self.take_away(path, 0o077).await
+    }
+
+    /// Takes the permission bits in `rights` away from `path`.
+    async fn take_away(&self, path: &Path, rights: u32) -> Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = self.metadata(path).await?.permissions().mode() & 0o7777;
+            if mode & rights == 0 {
+                return Ok(());
+            }
+            self.set_mode(path, mode & !rights).await
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (path, rights);
+            Ok(())
         }
     }
 

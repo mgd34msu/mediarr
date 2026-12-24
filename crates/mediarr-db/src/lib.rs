@@ -46,6 +46,33 @@ pub use source::SourceDb;
 pub use time::{Timestamp, now};
 pub use write::{Txn, WRITE_ATTEMPTS, WriteError, engine_code, expect_rows, is_collision};
 
+/// A SQLite database holds passwords and keys in plain text, so its files are for the account
+/// Mediarr runs as alone. A database that is not there yet is made empty first, so that it is
+/// private before anything is in it; SQLite gives the files it makes beside a database the
+/// permissions of the database.
+async fn keep_database_private(fs: &Fs, file: &Path) {
+    // Fails when it is there already. When it cannot be made at all, opening it says why.
+    let _ = fs.create_new(file).await;
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let mut name = file.as_os_str().to_owned();
+        name.push(suffix);
+        keep_private(fs, Path::new(&name)).await;
+    }
+}
+
+/// [`Fs::keep_private`] for a database file that need not be there. One that belongs to
+/// another account is used as it is, and the log says that others can read it.
+pub(crate) async fn keep_private(fs: &Fs, file: &Path) {
+    match fs.keep_private(file).await {
+        Ok(()) => {}
+        Err(e) if e.io_kind() == Some(std::io::ErrorKind::NotFound) => {}
+        Err(error) => tracing::warn!(
+            file = %file.display(), %error,
+            "the database can be read by other accounts, and that cannot be changed"
+        ),
+    }
+}
+
 /// Ends a transaction of this crate's own according to how the work in it went: committed on
 /// success, rolled back on failure. Everything outside this crate uses [`Db::write`].
 ///
@@ -317,6 +344,7 @@ impl Db {
                 // says where the file really is and refuses, in safe mode, a location from
                 // which writing could reach a file outside the data directory.
                 let real = fs.database_file(path)?;
+                keep_database_private(fs, &real).await;
                 // The location is handed over as a path, never inside a URL: a URL is decoded
                 // before use, and `%2E%2E` in a file name would become `..`.
                 let mut options = ConnectOptions::new("sqlite://unused?mode=rwc");
