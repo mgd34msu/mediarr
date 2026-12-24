@@ -20,5 +20,7 @@ export default defineConfig({
   server: { proxy: { "/api": { target: backend, ws: true } } },
   // Relative links, so that one build works under any URL base; the server rewrites the page.
   base: "./",
-  build: { outDir: "dist", sourcemap: true },
+  // The whole folder is built into the program, where source maps would make up most of it.
+  // MEDIARR_SOURCEMAPS=1 has them for looking into the built interface with a browser's tools.
+  build: { outDir: "dist", sourcemap: process.env.MEDIARR_SOURCEMAPS === "1" },
 });
