@@ -6,7 +6,7 @@ use mediarr_db::sea_orm_migration::prelude::*;
 use mediarr_db::sea_orm_migration::schema::*;
 
 pub fn all() -> Vec<Box<dyn MigrationTrait>> {
-    vec![Box::new(Servers), Box::new(Watches)]
+    vec![Box::new(Servers), Box::new(Watches), Box::new(WatchSyncedAt)]
 }
 
 #[derive(Debug)]
@@ -173,6 +173,30 @@ impl MigrationTrait for Watches {
                 .table("media_server_watch")
                 .col("server_id")
                 .col("item_external_id")
+                .to_owned(),
+        )
+        .await
+    }
+}
+
+/// When the watch history of a server was last read. Empty until it was, so that a history
+/// nobody could read is not taken for one in which nothing was played.
+#[derive(Debug)]
+pub struct WatchSyncedAt;
+
+impl MigrationName for WatchSyncedAt {
+    fn name(&self) -> &str {
+        "mediaservers_0003_watch_synced_at"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for WatchSyncedAt {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.alter_table(
+            Table::alter()
+                .table("media_server")
+                .add_column(timestamp_with_time_zone_null("watch_synced_at"))
                 .to_owned(),
         )
         .await

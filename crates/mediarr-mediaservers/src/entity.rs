@@ -31,6 +31,8 @@ pub mod server {
         /// The administrator whose view watch status is read with (Jellyfin and Emby).
         pub admin_user_id: Option<String>,
         pub last_sync_at: Option<DateTimeUtc>,
+        /// When what its accounts watched was last read and kept. None while it is not known.
+        pub watch_synced_at: Option<DateTimeUtc>,
         #[sea_orm(column_type = "Text", nullable)]
         pub last_error: Option<String>,
         pub created_at: DateTimeUtc,

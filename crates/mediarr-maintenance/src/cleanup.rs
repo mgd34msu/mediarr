@@ -109,26 +109,28 @@ pub fn matches(
     if let Some(days) = conditions.added_days {
         checks.push((age > days).then(|| format!("added {age} days ago")));
     }
+    let watches = facts.watches.as_ref().filter(|w| w.watch_known && !w.accounts.is_empty());
     if let Some(by) = conditions.watched_by {
-        let check =
-            facts.watches.as_ref().filter(|w| w.watch_known && !w.accounts.is_empty()).and_then(|w| {
-                let done: Vec<&str> =
-                    w.accounts.iter().filter(|a| a.complete).map(|a| a.account_name.as_str()).collect();
-                match by {
-                    WatchedBy::All if done.len() == w.accounts.len() => {
-                        Some(format!("watched by all {} users of the media servers", done.len()))
-                    }
-                    WatchedBy::Any if !done.is_empty() => Some(format!("watched by {}", done.join(", "))),
-                    _ => None,
+        let check = watches.and_then(|w| {
+            let done: Vec<&str> =
+                w.accounts.iter().filter(|a| a.complete).map(|a| a.account_name.as_str()).collect();
+            match by {
+                // Of a server that was not read, nobody knows who has not watched it.
+                WatchedBy::All if done.len() == w.accounts.len() && w.unread.is_empty() => {
+                    Some(format!("watched by all {} users of the media servers", done.len()))
                 }
-            });
+                WatchedBy::Any if !done.is_empty() => Some(format!("watched by {}", done.join(", "))),
+                _ => None,
+            }
+        });
         checks.push(check);
     }
     if let Some(days) = conditions.unwatched_days {
         // Nobody could watch a file before it was there, so the days run from the newest one at
-        // the earliest. A title without files has nothing to be watched.
+        // the earliest. A title without files has nothing to be watched. And only when every
+        // server was read is a title without a play one that nobody played.
         let newest = facts.files.iter().map(|f| f.added_at).max();
-        let check = facts.watches.as_ref().filter(|w| w.watch_known).zip(newest).and_then(|(w, newest)| {
+        let check = watches.filter(|w| w.unread.is_empty()).zip(newest).and_then(|(w, newest)| {
             if now - newest <= Duration::days(days) {
                 return None;
             }
@@ -136,9 +138,7 @@ pub fn matches(
             match last {
                 Some(last) if now - last <= Duration::days(days) => None,
                 Some(last) => Some(format!("last played {} days ago", (now - last).num_days())),
-                None => {
-                    Some(format!("never played, newest file is {} days old", (now - newest).num_days()))
-                }
+                None => Some(format!("never played, newest file is {} days old", (now - newest).num_days())),
             }
         });
         checks.push(check);

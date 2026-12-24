@@ -102,8 +102,12 @@ pub struct AccountWatch {
 pub struct TitleWatches {
     /// The servers that have the title.
     pub on_servers: Vec<String>,
-    /// At least one of them syncs watch status, so `accounts` says something.
+    /// What was watched on at least one of them was read, so `accounts` says something.
     pub watch_known: bool,
+    /// The servers set to sync watch status whose accounts or history could not be read yet.
+    /// The title may have been played there, so not being in `accounts` does not mean that
+    /// nobody did.
+    pub unread: Vec<String>,
     pub accounts: Vec<AccountWatch>,
 }
 
@@ -418,6 +422,7 @@ impl MediaServers {
             version: existing.and_then(|e| e.version.clone()),
             admin_user_id: existing.and_then(|e| e.admin_user_id.clone()),
             last_sync_at: existing.and_then(|e| e.last_sync_at),
+            watch_synced_at: existing.and_then(|e| e.watch_synced_at),
             last_error: existing.and_then(|e| e.last_error.clone()),
             created_at: existing.map(|e| e.created_at).unwrap_or(now),
             updated_at: now,
@@ -460,6 +465,7 @@ impl MediaServers {
             version: Set(None),
             admin_user_id: Set(None),
             last_sync_at: Set(None),
+            watch_synced_at: Set(None),
             last_error: Set(None),
             created_at: Set(draft.created_at),
             updated_at: Set(draft.updated_at),
@@ -489,10 +495,10 @@ impl MediaServers {
             .filter(|t| !t.trim().is_empty())
             .map(|t| t.trim().to_string())
             .unwrap_or_else(|| existing.token.clone());
-        let moved = existing.host != input.host.trim()
+        let elsewhere = existing.host != input.host.trim()
             || existing.port != i32::from(input.port)
-            || existing.kind != input.kind.as_str()
-            || existing.token != token;
+            || existing.kind != input.kind.as_str();
+        let moved = elsewhere || existing.token != token;
         let draft = self.draft(&input, token, Some(&existing));
         let mut active: server::ActiveModel = existing.into();
         active.name = Set(draft.name);
@@ -508,6 +514,11 @@ impl MediaServers {
         active.scan_on_import = Set(draft.scan_on_import);
         if moved {
             active.admin_user_id = Set(None);
+        }
+        // The history of another server says nothing about this one, and one that is no longer
+        // read misses what is played from now on.
+        if elsewhere || !input.sync_watch_status || !input.enabled {
+            active.watch_synced_at = Set(None);
         }
         active.updated_at = Set(mediarr_db::now());
         active.update(self.inner.db.conn()).await?;
@@ -740,24 +751,27 @@ impl MediaServers {
                 continue;
             }
             result.servers += 1;
-            match self.sync_server(&row, recent, &mut result).await {
-                Ok(()) => self.note_synced(row.id, None).await?,
-                Err(error) => {
-                    result.failures.push(format!("{}: {error}", row.name));
-                    self.note_synced(row.id, Some(error.to_string())).await?;
-                }
+            let (synced, error) = match self.sync_server(&row, recent, &mut result).await {
+                Ok(unread) => (true, unread),
+                Err(error) => (false, Some(error.to_string())),
+            };
+            if let Some(error) = &error {
+                result.failures.push(format!("{}: {error}", row.name));
             }
+            self.note_synced(&row, synced, error).await?;
         }
         self.inner.events.publish("mediaServerItem", Action::Sync, None, &result);
         Ok(result)
     }
 
-    async fn note_synced(&self, id: i64, error: Option<String>) -> Result<()> {
-        let Some(row) = server::Entity::find_by_id(id).one(self.inner.db.conn()).await? else {
-            return Ok(());
-        };
+    /// Keeps how reading the server went: whether its libraries were read, and what went
+    /// wrong. Nothing is kept when its settings were changed meanwhile, for it was the server
+    /// of the old settings that was read.
+    async fn note_synced(&self, read: &server::Model, synced: bool, error: Option<String>) -> Result<()> {
+        let row = server::Entity::find_by_id(read.id).one(self.inner.db.conn()).await?;
+        let Some(row) = row.filter(|row| row.updated_at == read.updated_at) else { return Ok(()) };
         let mut active: server::ActiveModel = row.into();
-        if error.is_none() {
+        if synced {
             active.last_sync_at = Set(Some(mediarr_db::now()));
         }
         active.last_error = Set(error);
@@ -768,12 +782,13 @@ impl MediaServers {
         Ok(())
     }
 
+    /// Reads one server. Says why, when its libraries were read but not what was watched.
     async fn sync_server(
         &self,
         row: &server::Model,
         recent: bool,
         result: &mut MediaServerSyncResult,
-    ) -> Result<()> {
+    ) -> Result<Option<String>> {
         let api = self.api(row)?;
         let since = if recent { row.last_sync_at } else { None };
         let libraries = library::Entity::find()
@@ -795,29 +810,39 @@ impl MediaServers {
             result.items += items.len() as u64;
             self.store_items(row.id, &library, &items, since.is_none()).await?;
         }
-        // Who watched what is read whole, so only with a full read.
-        if row.sync_watch_status && since.is_none() {
-            match api.watches().await {
-                Ok((accounts, watches)) => self.store_watches(row.id, &accounts, &watches).await?,
-                Err(error) => {
-                    result.failures.push(format!("{}: watch status of its users: {error}", row.name))
-                }
-            }
+        // Who watched what is read whole, so only with a full read; but as long as it is not
+        // known, or the last sync had a problem, with every read.
+        let due = since.is_none() || row.watch_synced_at.is_none() || row.last_error.is_some();
+        if !row.sync_watch_status || !due {
+            return Ok(None);
         }
-        Ok(())
+        let read = match api.watches().await {
+            Ok((accounts, watches)) => self.store_watches(row, &accounts, &watches).await,
+            Err(error) => Err(error),
+        };
+        Ok(read.err().map(|error| format!("what its users watched could not be read: {error}")))
     }
 
     /// Keeps what each account of a server watched, replacing what was known.
     async fn store_watches(
         &self,
-        server_id: i64,
+        read: &server::Model,
         accounts: &[MediaServerAccount],
         watches: &[UserWatch],
     ) -> Result<()> {
         let now = mediarr_db::now();
+        let server_id = read.id;
         self.inner
             .db
             .write(|txn| async move {
+                // Settings changed meanwhile may be those of another server, or turn this off.
+                let row = server::Entity::find_by_id(server_id).one(&*txn).await?;
+                let Some(row) = row.filter(|row| row.updated_at == read.updated_at) else {
+                    return Ok(());
+                };
+                let mut active: server::ActiveModel = row.into();
+                active.watch_synced_at = Set(Some(now));
+                active.update(&*txn).await?;
                 account::Entity::delete_many()
                     .filter(account::Column::ServerId.eq(server_id))
                     .exec(&*txn)
@@ -897,20 +922,42 @@ impl MediaServers {
             .collect())
     }
 
+    /// The enabled servers set to sync watch status whose history was never read, or not since
+    /// their settings were changed.
+    pub async fn unread_histories(&self) -> Result<Vec<String>> {
+        Ok(server::Entity::find()
+            .filter(server::Column::Enabled.eq(true))
+            .filter(server::Column::SyncWatchStatus.eq(true))
+            .filter(server::Column::WatchSyncedAt.is_null())
+            .order_by_asc(server::Column::Id)
+            .all(self.inner.db.conn())
+            .await?
+            .into_iter()
+            .map(|row| row.name)
+            .collect())
+    }
+
     /// What every account of the servers that have the title watched of it. Only servers set
     /// to sync watch status count; the rest are left out.
     pub async fn watched(&self, ids: &TitleIds, kind: MediaServerLibraryKind) -> Result<TitleWatches> {
-        let mut out = TitleWatches::default();
+        // Such a server is named whether or not it is known to have the title: a server that
+        // could not be read has titles nobody knows of.
+        let mut out = TitleWatches { unread: self.unread_histories().await?, ..TitleWatches::default() };
         for (row, entry) in self.items_of(ids, kind).await? {
             out.on_servers.push(row.name.clone());
-            if !row.sync_watch_status {
+            if !row.sync_watch_status || row.watch_synced_at.is_none() {
                 continue;
             }
-            out.watch_known = true;
             let accounts = account::Entity::find()
                 .filter(account::Column::ServerId.eq(row.id))
                 .all(self.inner.db.conn())
                 .await?;
+            // A server that names nobody who could have watched has not said that nobody did.
+            if accounts.is_empty() {
+                out.unread.push(row.name.clone());
+                continue;
+            }
+            out.watch_known = true;
             let watches: HashMap<String, watch::Model> = watch::Entity::find()
                 .filter(watch::Column::ServerId.eq(row.id))
                 .filter(watch::Column::ItemExternalId.eq(entry.external_id.clone()))
