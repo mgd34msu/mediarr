@@ -991,7 +991,9 @@ fn delay(s: &Subject<'_>) -> Check {
                     return accept();
                 }
             }
-            _ => {
+            // For episodes this is only so where propers are to be preferred and upgraded to;
+            // for albums it always is.
+            kind if kind == ReleaseKind::Music || s.propers() == ProperDownloadType::PreferAndUpgrade => {
                 for file in s.files() {
                     let same_quality = s.ctx.profile.compare_qualities(
                         s.quality().quality.id,
@@ -1003,6 +1005,7 @@ fn delay(s: &Subject<'_>) -> Check {
                     }
                 }
             }
+            _ => {}
         }
     }
     if profile.bypass_if_highest_quality
