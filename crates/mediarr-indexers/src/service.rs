@@ -2752,6 +2752,30 @@ impl Indexers {
         }
     }
 
+    /// The address a grab is sent on to in place of the file, for an indexer set to redirect:
+    /// the asking program then fetches the file from the site itself, and so sees what the
+    /// address holds, the indexer's key included. `None` when Mediarr is to fetch the file.
+    pub async fn redirect(
+        &self,
+        indexer_id: i64,
+        link: &str,
+        source: &str,
+        title: Option<&str>,
+    ) -> Result<Option<String>> {
+        let row = self.row(indexer_id).await?;
+        if !row.redirect {
+            return Ok(None);
+        }
+        let (address, title) = self.asked_for(indexer_id, link, title)?;
+        let Ok(url) = Url::parse(&address) else { return Ok(None) };
+        if !matches!(url.scheme(), "http" | "https") || !self.live(&row)?.info().supports_redirect {
+            return Ok(None);
+        }
+        self.check_grab(&row, &address).await?;
+        self.record_grab(row.id, source, title, None, None).await;
+        Ok(Some(url.to_string()))
+    }
+
     /// Fetches a release's file through its indexer.
     pub async fn download(&self, indexer_id: i64, link: &str, source: &str) -> Result<Download> {
         self.download_titled(indexer_id, link, source, None).await

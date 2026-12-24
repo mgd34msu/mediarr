@@ -449,11 +449,12 @@ pub struct DownloadParams {
     pub apikey: Option<String>,
 }
 
-/// Fetches a release's file through its indexer. A magnet link is answered with a redirect.
+/// Fetches a release's file through its indexer. A magnet link is answered with a redirect, and
+/// so is every link of an indexer that is set to redirect.
 #[utoipa::path(get, path = "/indexer/{id}/download", operation_id = "downloadRelease", tag = "Search",
     params(("id", description = "Id of the indexer"), DownloadParams),
     responses((status = 200, description = "The torrent or NZB file", content_type = "application/octet-stream", body = Vec<u8>),
-        (status = 302, description = "A redirect to the magnet link"),
+        (status = 302, description = "A redirect to the magnet link, or to the indexer when it is set to redirect"),
         answers::Invalid, answers::NotFound, answers::Conflict, answers::Internal))]
 pub async fn download(
     State(core): State<Core>,
@@ -464,6 +465,9 @@ pub async fn download(
     let indexers = service(&core)?;
     let link = indexers.open_link(id, &p.link, &p.sig)?;
     let source = headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or("API").to_string();
+    if let Some(address) = indexers.redirect(id, &link, &source, p.file.as_deref()).await? {
+        return Ok((StatusCode::FOUND, [(header::LOCATION, address)]).into_response());
+    }
     match indexers.download_titled(id, &link, &source, p.file.as_deref()).await? {
         Download::Magnet(m) => Ok((StatusCode::FOUND, [(header::LOCATION, m)]).into_response()),
         Download::File { data, content_type, file_name } => {
