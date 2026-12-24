@@ -10,6 +10,7 @@ pub mod import;
 pub mod service;
 pub mod settings;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -310,15 +311,25 @@ impl HealthCheck for CollectionRootFolderCheck {
     }
 
     async fn check(&self) -> Vec<HealthIssue> {
-        let Ok(collections) = self.0.collections.list().await else { return Vec::new() };
+        let Ok(collections) = self.0.collections.monitored_roots().await else { return Vec::new() };
         let mut missing = Vec::new();
-        for collection in collections.iter().filter(|c| c.monitored) {
-            let ok = match collection.root_folder_id {
-                Some(id) => self.0.core().root_folders().get(id).await.map(|r| r.accessible).unwrap_or(false),
+        // Many collections share a root folder, which is looked at once.
+        let mut reachable: HashMap<i64, bool> = HashMap::new();
+        for (title, root_folder_id) in collections {
+            let ok = match root_folder_id {
+                Some(id) => match reachable.get(&id) {
+                    Some(ok) => *ok,
+                    None => {
+                        let folder = self.0.core().root_folders().get(id).await;
+                        let ok = folder.map(|r| r.accessible).unwrap_or(false);
+                        reachable.insert(id, ok);
+                        ok
+                    }
+                },
                 None => false,
             };
             if !ok {
-                missing.push(collection.title.clone());
+                missing.push(title);
             }
         }
         if missing.is_empty() {

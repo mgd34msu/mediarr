@@ -2,12 +2,15 @@
 //! with their own settings so that the films of a monitored collection are added by
 //! themselves.
 
+use std::collections::{HashMap, HashSet};
+
 use chrono::{DateTime, Utc};
+use mediarr_core::files::TitleStats;
 use mediarr_core::media::library::AddFromSource;
 use mediarr_core::{Core, Error, Result};
 use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::entity::prelude::*;
-use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
+use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 use mediarr_db::sea_orm_migration::prelude::*;
 use mediarr_db::sea_orm_migration::schema::*;
 use mediarr_metadata::Gateway;
@@ -210,6 +213,45 @@ fn checked_availability(value: &str) -> Result<String> {
     }
 }
 
+/// The films of a collection, as last read from TMDB.
+fn parts(row: &entity::Model) -> Vec<CollectionMovie> {
+    serde_json::from_value(row.movies.clone()).unwrap_or_default()
+}
+
+/// A collection as it is shown, its films marked with what the library has of them.
+fn view_of(
+    row: entity::Model,
+    links: &HashMap<String, i64>,
+    stats: &HashMap<i64, TitleStats>,
+) -> Collection {
+    let mut movies = parts(&row);
+    for movie in &mut movies {
+        movie.title_id = links.get(&movie.tmdb_id.to_string()).copied();
+        movie.has_file = movie.title_id.is_some_and(|id| stats.get(&id).is_some_and(|s| s.file_count > 0));
+    }
+    movies.sort_by(|a, b| a.release_date.cmp(&b.release_date));
+    let missing = movies.iter().filter(|m| m.title_id.is_none()).count();
+    Collection {
+        id: row.id,
+        tmdb_id: row.tmdb_id,
+        title: row.title,
+        sort_title: row.sort_title,
+        overview: row.overview,
+        poster: image(&row.images, "poster"),
+        fanart: image(&row.images, "fanart"),
+        monitored: row.monitored,
+        root_folder_id: row.root_folder_id,
+        profile_id: row.profile_id,
+        minimum_availability: row.minimum_availability,
+        search_on_add: row.search_on_add,
+        tags: serde_json::from_value(row.tags).unwrap_or_default(),
+        movies,
+        missing,
+        added_at: row.added_at,
+        last_info_sync: row.last_info_sync,
+    }
+}
+
 fn meta_error(error: mediarr_metadata::Error) -> Error {
     match error {
         mediarr_metadata::Error::NotFound(what) => Error::not_found(what),
@@ -228,48 +270,45 @@ impl Collections {
         Self { core }
     }
 
+    /// One collection, with only its own films looked up in the library.
     async fn view(&self, row: entity::Model) -> Result<Collection> {
-        let links = self.core.library().links_of(MEDIA_TYPE, "tmdb").await?;
-        let mut movies: Vec<CollectionMovie> = serde_json::from_value(row.movies.clone()).unwrap_or_default();
-        let ids: Vec<i64> =
-            movies.iter().filter_map(|m| links.get(&m.tmdb_id.to_string()).copied()).collect();
-        let stats = self.core.files().stats(&ids).await?;
-        for movie in &mut movies {
-            movie.title_id = links.get(&movie.tmdb_id.to_string()).copied();
-            movie.has_file =
-                movie.title_id.is_some_and(|id| stats.get(&id).is_some_and(|s| s.file_count > 0));
+        let mut links = HashMap::new();
+        for movie in parts(&row) {
+            let tmdb = movie.tmdb_id.to_string();
+            if let Some(title) = self.core.library().find_by_link(MEDIA_TYPE, "tmdb", &tmdb).await? {
+                links.insert(tmdb, title);
+            }
         }
-        movies.sort_by(|a, b| a.release_date.cmp(&b.release_date));
-        let missing = movies.iter().filter(|m| m.title_id.is_none()).count();
-        Ok(Collection {
-            id: row.id,
-            tmdb_id: row.tmdb_id,
-            title: row.title,
-            sort_title: row.sort_title,
-            overview: row.overview,
-            poster: image(&row.images, "poster"),
-            fanart: image(&row.images, "fanart"),
-            monitored: row.monitored,
-            root_folder_id: row.root_folder_id,
-            profile_id: row.profile_id,
-            minimum_availability: row.minimum_availability,
-            search_on_add: row.search_on_add,
-            tags: serde_json::from_value(row.tags).unwrap_or_default(),
-            movies,
-            missing,
-            added_at: row.added_at,
-            last_info_sync: row.last_info_sync,
-        })
+        let ids: Vec<i64> = links.values().copied().collect();
+        let stats = self.core.files().stats(&ids).await?;
+        Ok(view_of(row, &links, &stats))
     }
 
     pub async fn list(&self) -> Result<Vec<Collection>> {
         let rows =
             entity::Entity::find().order_by_asc(entity::Column::SortTitle).all(self.core.db().conn()).await?;
-        let mut out = Vec::with_capacity(rows.len());
-        for row in rows {
-            out.push(self.view(row).await?);
-        }
-        Ok(out)
+        // What the library has is read once for all of them.
+        let links = self.core.library().links_of(MEDIA_TYPE, "tmdb").await?;
+        let ids: HashSet<i64> = rows
+            .iter()
+            .flat_map(parts)
+            .filter_map(|m| links.get(&m.tmdb_id.to_string()).copied())
+            .collect();
+        let stats = self.core.files().stats(&ids.into_iter().collect::<Vec<_>>()).await?;
+        Ok(rows.into_iter().map(|row| view_of(row, &links, &stats)).collect())
+    }
+
+    /// The monitored collections, by their title and root folder alone.
+    pub(crate) async fn monitored_roots(&self) -> Result<Vec<(String, Option<i64>)>> {
+        Ok(entity::Entity::find()
+            .select_only()
+            .column(entity::Column::Title)
+            .column(entity::Column::RootFolderId)
+            .filter(entity::Column::Monitored.eq(true))
+            .order_by_asc(entity::Column::SortTitle)
+            .into_tuple()
+            .all(self.core.db().conn())
+            .await?)
     }
 
     pub async fn get(&self, id: i64) -> Result<Collection> {
