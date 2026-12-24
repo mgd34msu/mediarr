@@ -289,9 +289,7 @@ pub(crate) fn set_modified(dir: &Dir, rel: &Path, time: SystemTime) -> Outcome<(
     if has_other_names(&dir.metadata(rel)?) {
         return Err(Stop::Refused);
     }
-    Ok(crate::date(time, |atime, mtime| {
-        set_times(dir, rel, atime.map(into_cap), mtime.map(into_cap))
-    })?)
+    Ok(crate::date(time, |atime, mtime| set_times(dir, rel, atime.map(into_cap), mtime.map(into_cap)))?)
 }
 
 pub(crate) fn set_times(

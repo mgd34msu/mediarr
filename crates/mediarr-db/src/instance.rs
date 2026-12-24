@@ -203,7 +203,10 @@ enum Held {
     File(FileLock),
     /// The session that holds the advisory lock is kept by the task that looks after it,
     /// which closes it when `release` is sent or dropped.
-    Session { release: oneshot::Sender<()>, keeper: tokio::task::JoinHandle<()> },
+    Session {
+        release: oneshot::Sender<()>,
+        keeper: tokio::task::JoinHandle<()>,
+    },
 }
 
 impl std::fmt::Debug for InstanceLock {
