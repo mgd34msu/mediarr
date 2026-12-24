@@ -1058,7 +1058,7 @@ function Wizard({
       <Step number={4} title={t("Import")} done={false}>
         <p className="text-sm text-ink-muted">
           {t(
-            "Imports what the dry run reported. Files stay where they are and are adopted as they are: nothing is moved, renamed or downloaded again. Importing again later adds what is new and leaves what was imported before. Before it starts, this instance is put into safe mode, and stays so until you lift it.",
+            "Imports what the dry run reported. Files stay where they are and are adopted as they are: nothing is moved, renamed or downloaded again. Importing again later adds what is new and brings what was imported before up to date. Before it starts, this instance is put into safe mode, and stays so until you lift it.",
           )}
         </p>
         {running && status.progress && !status.progress.dryRun ? (
