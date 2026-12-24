@@ -1,0 +1,325 @@
+//! Copying a file so that the copy can be relied on.
+//!
+//! Many callers copy a file and then delete the original: moves between disks, the recycle
+//! bin, imports. So a copy is reported as done only when it is whole and on the disk:
+//!
+//! - it is written to a new file beside the target, under a temporary name, and gets the
+//!   target's name as the last step, so that a cut-off copy never carries that name and an
+//!   existing target stays as it is until there is something to replace it with;
+//! - it is forced to the disk through the handle that wrote it. A network share may say only
+//!   then that it is full, and says so to nobody who opens the file later;
+//! - its size is compared with the original's.
+//!
+//! A copy runs on a thread of its own, which goes on when the caller is gone. The two settle
+//! between them who has the last word (see [`Turn`]).
+
+use std::fs::File;
+use std::io::{self, Read as _};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
+
+use cap_fs_ext::MetadataExt as _;
+use cap_std::fs::{Dir, Metadata};
+
+use crate::resolve::{Last, resolve_with};
+use crate::sandbox::{self, Outcome, Stop};
+use crate::temporary::new_beside;
+
+/// How much is copied before looking again whether the caller is still there. Every part is
+/// handed to the operating system whole, which on many file systems shares the data between
+/// the two files instead of copying it.
+const PART: u64 = 16 * 1024 * 1024;
+
+const COPYING: u8 = 0;
+const GIVEN_UP: u8 = 1;
+const FINISHING: u8 = 2;
+
+/// Whether a copy is still wanted. It starts as being copied; then either the caller gives it
+/// up, or the thread that copies begins to finish it, never both.
+#[derive(Debug)]
+pub(crate) struct Turn(AtomicU8);
+
+impl Turn {
+    fn take(&self, state: u8) -> bool {
+        self.0.compare_exchange(COPYING, state, Ordering::SeqCst, Ordering::SeqCst).is_ok()
+    }
+
+    fn check(&self) -> io::Result<()> {
+        if self.0.load(Ordering::SeqCst) == GIVEN_UP { Err(given_up()) } else { Ok(()) }
+    }
+}
+
+fn given_up() -> io::Error {
+    io::Error::new(io::ErrorKind::Interrupted, "the copy was given up")
+}
+
+/// Held by whoever waits for a copy. When it is dropped before the copy is finished, the copy
+/// is given up.
+#[derive(Debug)]
+pub(crate) struct Caller(Arc<Turn>);
+
+impl Caller {
+    pub(crate) fn new() -> Self {
+        Self(Arc::new(Turn(AtomicU8::new(COPYING))))
+    }
+
+    pub(crate) fn turn(&self) -> Arc<Turn> {
+        self.0.clone()
+    }
+}
+
+impl Drop for Caller {
+    fn drop(&mut self) {
+        self.0.take(GIVEN_UP);
+    }
+}
+
+/// Where a copy is put. All paths are of files in one folder: the target and what is written
+/// beside it.
+pub(crate) trait Place {
+    /// The file that is at `path` now, opened for writing but not changed, so that a target
+    /// that may not be written is refused before anything is copied. `None` when there is
+    /// nothing; an error when there is something other than a file.
+    fn existing(&self, path: &Path) -> Outcome<Option<File>>;
+    fn create_new(&self, path: &Path) -> Outcome<File>;
+    fn size(&self, path: &Path) -> io::Result<u64>;
+    fn rename(&self, from: &Path, to: &Path) -> Outcome<()>;
+    fn remove(&self, path: &Path) -> io::Result<()>;
+    /// Forces the names in the folder of `path` to the disk.
+    fn sync_names(&self, path: &Path) -> io::Result<()>;
+}
+
+fn not_a_file(is_dir: bool) -> io::Error {
+    if is_dir {
+        io::Error::new(io::ErrorKind::IsADirectory, "the target is a folder")
+    } else {
+        io::Error::new(io::ErrorKind::InvalidInput, "the target is not a regular file")
+    }
+}
+
+/// Anywhere, by path.
+pub(crate) struct Anywhere;
+
+impl Place for Anywhere {
+    fn existing(&self, path: &Path) -> Outcome<Option<File>> {
+        match std::fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_file() => match std::fs::OpenOptions::new().write(true).open(path) {
+                Ok(file) => Ok(Some(file)),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e.into()),
+            },
+            Ok(meta) => Err(not_a_file(meta.is_dir()).into()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn create_new(&self, path: &Path) -> Outcome<File> {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        // Until the copy has the permissions of the original, nobody else reads it.
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        Ok(options.open(path)?)
+    }
+
+    fn size(&self, path: &Path) -> io::Result<u64> {
+        Ok(std::fs::symlink_metadata(path)?.len())
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> Outcome<()> {
+        Ok(std::fs::rename(from, to)?)
+    }
+
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        std::fs::remove_file(path)
+    }
+
+    fn sync_names(&self, path: &Path) -> io::Result<()> {
+        #[cfg(unix)]
+        match path.parent().filter(|folder| !folder.as_os_str().is_empty()) {
+            Some(folder) => File::open(folder)?.sync_all(),
+            None => File::open(".")?.sync_all(),
+        }
+        // Elsewhere a folder cannot be opened as a file.
+        #[cfg(not(unix))]
+        {
+            let _ = path;
+            Ok(())
+        }
+    }
+}
+
+/// Below the data directory, relative to the handle on it: the rules of safe mode.
+pub(crate) struct Inside<'a>(pub(crate) &'a Dir);
+
+impl Place for Inside<'_> {
+    fn existing(&self, path: &Path) -> Outcome<Option<File>> {
+        match self.0.symlink_metadata(path) {
+            Ok(meta) if meta.is_file() => match sandbox::open_write(self.0, path, sandbox::Open::Existing) {
+                Err(Stop::Io(e)) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+                opened => opened.map(Some),
+            },
+            Ok(meta) => Err(not_a_file(meta.is_dir()).into()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn create_new(&self, path: &Path) -> Outcome<File> {
+        let mut options = cap_std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        cap_std::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        Ok(self.0.open_with(path, &options)?.into_std())
+    }
+
+    fn size(&self, path: &Path) -> io::Result<u64> {
+        Ok(self.0.symlink_metadata(path)?.len())
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> Outcome<()> {
+        sandbox::rename(self.0, from, to)
+    }
+
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        self.0.remove_file(path)
+    }
+
+    fn sync_names(&self, path: &Path) -> io::Result<()> {
+        #[cfg(unix)]
+        match path.parent().filter(|folder| !folder.as_os_str().is_empty()) {
+            Some(folder) => self.0.open(folder)?.sync_all(),
+            None => self.0.open(".")?.sync_all(),
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = path;
+            Ok(())
+        }
+    }
+}
+
+/// The file a copy to `path` ends up in: `path`, or what it leads to when it is a link. The
+/// link itself stays as it is.
+pub(crate) fn behind_links(path: &Path) -> io::Result<PathBuf> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_symlink() => resolve_with(path, Last::Follow),
+        _ => Ok(path.to_path_buf()),
+    }
+}
+
+fn open_source(from: &Path) -> io::Result<File> {
+    let refused =
+        || io::Error::new(io::ErrorKind::InvalidInput, "is not a regular file or a link that leads to one");
+    // Asked before opening, because opening a named pipe waits for someone to write to it.
+    if !std::fs::metadata(from)?.is_file() {
+        return Err(refused());
+    }
+    let source = File::open(from)?;
+    if !source.metadata()?.is_file() {
+        return Err(refused());
+    }
+    Ok(source)
+}
+
+/// Refuses when `from` and `to` are one file under one name. A copy could do nothing there,
+/// and a caller who then deleted the original would delete the only one. Two names of one
+/// file (hard links) are fine: the target becomes a file of its own.
+fn refuse_onto_itself(from: &Path, source: &File, to: &Path, target: &File) -> io::Result<()> {
+    let (source, target) = (Metadata::from_file(source)?, Metadata::from_file(target)?);
+    if source.dev() != target.dev() || source.ino() != target.ino() {
+        return Ok(());
+    }
+    // Where upper and lower case are the same to the disk, one name can be written two ways.
+    let written = |path: &Path| std::fs::canonicalize(path).map(|p| p.to_string_lossy().to_lowercase());
+    if source.nlink() > 1 && written(from)? != written(to)? {
+        return Ok(());
+    }
+    Err(io::Error::new(io::ErrorKind::InvalidInput, "the original and the copy would be the same file"))
+}
+
+/// The outcome of forcing a file or folder to the disk. A file system that does not offer that
+/// says so, and then there is nothing to wait for.
+fn if_offered(result: io::Result<()>) -> io::Result<()> {
+    match result {
+        Err(e) if matches!(e.kind(), io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput) => Ok(()),
+        other => other,
+    }
+}
+
+/// What is written under a temporary name; removed again unless it was given its own name.
+struct Unfinished<'a, P: Place> {
+    place: &'a P,
+    path: PathBuf,
+    finished: bool,
+}
+
+impl<P: Place> Drop for Unfinished<'_, P> {
+    fn drop(&mut self) {
+        if !self.finished
+            && let Err(error) = self.place.remove(&self.path)
+        {
+            tracing::warn!(file = %self.path.display(), %error, "an unfinished copy could not be removed");
+        }
+    }
+}
+
+/// Copies the contents and the permissions of `source` to `target`, forces them to the disk
+/// and closes `target`. Says how many bytes the original has.
+fn fill(source: &File, target: File, turn: &Turn) -> io::Result<u64> {
+    let mut copied = 0u64;
+    loop {
+        turn.check()?;
+        let part = io::copy(&mut source.take(PART), &mut &target)?;
+        if part == 0 {
+            break;
+        }
+        copied += part;
+    }
+    let original = source.metadata()?;
+    target.set_permissions(original.permissions())?;
+    if_offered(target.sync_all())?;
+    same_size(original.len(), copied)?;
+    same_size(original.len(), target.metadata()?.len())?;
+    Ok(original.len())
+}
+
+fn same_size(original: u64, copy: u64) -> io::Result<()> {
+    if original == copy {
+        return Ok(());
+    }
+    Err(io::Error::other(format!("the copy has {copy} bytes and the original {original}")))
+}
+
+/// Copies the file at `from` (anywhere; it is only read) to `to`, a path in `place` that is
+/// not a link. Nothing is left behind when it fails or `turn` says that it is given up.
+pub(crate) fn copy(place: &impl Place, from: &Path, to: &Path, turn: &Turn) -> Outcome<u64> {
+    turn.check()?;
+    let source = open_source(from)?;
+    if let Some(target) = place.existing(to)? {
+        refuse_onto_itself(from, &source, to, &target)?;
+    }
+    let (path, target) = new_beside(to, |path| match place.create_new(path) {
+        Ok(file) => Ok(file),
+        Err(Stop::Io(e)) => Err(e),
+        Err(Stop::Refused) => Err(io::Error::other("a file that was just created has another name")),
+    })?;
+    let mut unfinished = Unfinished { place, path, finished: false };
+    let size = fill(&source, target, turn)?;
+    // Once more now that it is closed: some shares store the last of it only then.
+    same_size(size, place.size(&unfinished.path)?)?;
+    if !turn.take(FINISHING) {
+        return Err(given_up().into());
+    }
+    place.rename(&unfinished.path, to)?;
+    unfinished.finished = true;
+    // The caller may now delete the original, which can reach its disk before the new name
+    // reaches this one. A folder that may be written but not read cannot be opened for this.
+    match if_offered(place.sync_names(to)) {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {}
+        other => other?,
+    }
+    Ok(size)
+}
