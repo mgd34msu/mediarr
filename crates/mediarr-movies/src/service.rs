@@ -508,7 +508,15 @@ impl MovieService {
             tracing::warn!(%error, "the folder of a refreshed movie could not be renamed");
         }
         if rescan && let Some(pipeline) = self.pipeline() {
-            pipeline.rescan_title(title_id).await?;
+            match pipeline.rescan_title(title_id).await {
+                // The files are being worked on; the film itself is up to date.
+                Err(Error::Conflict(why)) => {
+                    tracing::warn!(movie = %title.name, %why, "a refreshed movie was not scanned")
+                }
+                scanned => {
+                    scanned?;
+                }
+            }
         } else if let Err(error) = self.core.apply_auto_tags(&[title_id]).await {
             tracing::debug!(%error, "auto tags could not be applied to a refreshed movie");
         }

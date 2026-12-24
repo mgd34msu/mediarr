@@ -788,7 +788,15 @@ impl SeriesService {
             tracing::warn!(%error, "the folder of a refreshed series could not be renamed");
         }
         if rescan && let Some(pipeline) = self.pipeline() {
-            pipeline.rescan_title(title_id).await?;
+            match pipeline.rescan_title(title_id).await {
+                // The files are being worked on; the series itself is up to date.
+                Err(Error::Conflict(why)) => {
+                    tracing::warn!(series = %series.title, %why, "a refreshed series was not scanned")
+                }
+                scanned => {
+                    scanned?;
+                }
+            }
         } else if let Err(error) = self.core.apply_auto_tags(&[title_id]).await {
             tracing::debug!(%error, "auto tags could not be applied to a refreshed series");
         }
