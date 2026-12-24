@@ -42,6 +42,19 @@ pub(crate) fn albums_were_read(event: &serde_json::Value) -> bool {
         && !["queued", "started"].contains(&text("status"))
 }
 
+/// Asked between two requests whether to stop there.
+pub type Stop<'a> = &'a (dyn Fn() -> bool + Send + Sync);
+
+/// How a look at many requests went.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Looked {
+    /// Requests whose status changed.
+    pub changed: u64,
+    /// Requests looked at, of `all` that were to be.
+    pub done: usize,
+    pub all: usize,
+}
+
 /// A request that was put into the library.
 #[derive(Debug)]
 pub(crate) struct Placed {
@@ -885,7 +898,7 @@ impl Users {
     /// Looks again at the requested albums that waited for their tracks, as far as those are
     /// known now, and searches for them. Without the length of its tracks every release of an
     /// album is refused.
-    pub(crate) async fn search_read_albums(&self) -> Result<()> {
+    pub(crate) async fn search_read_albums(&self, stop: Stop<'_>) -> Result<()> {
         let requests: Vec<i64> = request_item::Entity::find()
             .select_only()
             .column(request_item::Column::RequestId)
@@ -896,6 +909,9 @@ impl Users {
             .all(self.conn())
             .await?;
         for id in requests {
+            if stop() {
+                break;
+            }
             match self.search_albums_of(id).await {
                 // It was removed meanwhile.
                 Ok(()) | Err(Error::NotFound(_)) => {}
@@ -1164,16 +1180,16 @@ impl Users {
 
     /// Follows every approved request: what has arrived, and what was fulfilled and has been
     /// removed since.
-    pub async fn refresh_availability(&self) -> Result<u64> {
+    pub async fn refresh_availability(&self, stop: Stop<'_>) -> Result<Looked> {
         let rows = self.requests_in(&FOLLOWED).await?;
-        Ok(self.refresh_all(rows).await)
+        Ok(self.refresh_all(rows, stop).await)
     }
 
     /// Follows the requests still waiting for something, for the many times a media server
     /// sync reports.
     pub(crate) async fn refresh_waiting(&self) -> Result<u64> {
         let rows = self.requests_in(&["approved", "partiallyAvailable"]).await?;
-        Ok(self.refresh_all(rows).await)
+        Ok(self.refresh_all(rows, &|| false).await.changed)
     }
 
     /// The status of a title was set or cleared by hand: its requests are looked at again at
@@ -1190,7 +1206,7 @@ impl Users {
             let ids: BTreeMap<String, String> = serde_json::from_value(row.ids.clone()).unwrap_or_default();
             row.media_type == media_type && ids.get(source).is_some_and(|id| id == foreign_id)
         });
-        self.refresh_all(rows).await;
+        self.refresh_all(rows, &|| false).await;
     }
 
     async fn requests_in(&self, statuses: &[&str]) -> Result<Vec<request::Model>> {
@@ -1200,10 +1216,14 @@ impl Users {
             .await?)
     }
 
-    /// Looks at some requests again, and says how many of them changed.
-    async fn refresh_all(&self, rows: Vec<request::Model>) -> u64 {
-        let mut changed = 0;
+    /// Looks at some requests again, one after the other until `stop`.
+    async fn refresh_all(&self, rows: Vec<request::Model>, stop: Stop<'_>) -> Looked {
+        let mut looked = Looked { all: rows.len(), ..Looked::default() };
         for row in rows {
+            if stop() {
+                break;
+            }
+            looked.done += 1;
             let before = row.status.clone();
             let id = row.id;
             if let Err(error) = self.refresh_request(id).await {
@@ -1211,10 +1231,10 @@ impl Users {
                 continue;
             }
             if self.request_row(id).await.map(|r| r.status != before).unwrap_or(false) {
-                changed += 1;
+                looked.changed += 1;
             }
         }
-        changed
+        looked
     }
 
     /// Files of a library title were imported: its requests are looked at again at once.

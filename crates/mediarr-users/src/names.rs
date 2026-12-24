@@ -10,6 +10,7 @@ use mediarr_db::sea_orm::{ColumnTrait, Condition, EntityTrait, IntoActiveModel, 
 use crate::entity::{issue, request};
 use crate::error::{Error, Result};
 use crate::media::Summary;
+use crate::placement::Stop;
 use crate::service::Users;
 
 /// So many titles in a row that cannot be looked up end a run: TMDB is away, or has no key.
@@ -32,8 +33,9 @@ struct Seen {
 
 impl Users {
     /// Gives requests and issues without a name or a picture those of their title, and returns
-    /// how many got something. What cannot be looked up now is tried again the next time.
-    pub async fn name_titles(&self) -> Result<u64> {
+    /// how many got something. What cannot be looked up now is tried again the next time, and so
+    /// is what is left at a `stop`.
+    pub async fn name_titles(&self, stop: Stop<'_>) -> Result<u64> {
         let mut seen = Seen::default();
         let mut named = 0;
         let bare =
@@ -46,6 +48,9 @@ impl Users {
             .all(self.conn())
             .await?;
         for row in requests {
+            if stop() {
+                return Ok(named);
+            }
             let Some(found) = self.look_up(&mut seen, &row.media_type, &row.foreign_id).await else {
                 continue;
             };
@@ -89,6 +94,9 @@ impl Users {
             .all(self.conn())
             .await?;
         for row in issues {
+            if stop() {
+                break;
+            }
             let Some(found) = self.look_up(&mut seen, &row.media_type, &row.foreign_id).await else {
                 continue;
             };

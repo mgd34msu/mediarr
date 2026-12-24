@@ -953,7 +953,7 @@ impl Users {
                 if !placed.search_due.is_empty() {
                     self.set_search_due(&placed.search_due, true).await?;
                     // The refresh that reads them may have ended before they were noted.
-                    if let Err(error) = self.search_read_albums().await {
+                    if let Err(error) = self.search_read_albums(&|| false).await {
                         tracing::warn!(request = id, %error, "the albums of the request could not be searched for");
                     }
                 }
