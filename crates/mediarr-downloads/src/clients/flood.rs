@@ -70,7 +70,12 @@ fn settings_fields(scopes: &[Scope]) -> Vec<Field> {
             &[],
         )
         .per_media(scopes, |scope| json!([scope.default_category])),
-        Field::text_list("postImportTags", "Post-import tags", "Tags added to a torrent once Mediarr imported it.", &[])
+        Field::text_list(
+            "postImportTags",
+            "Post-import tags",
+            "Tags added to a torrent once Mediarr imported it. Mediarr leaves a torrent with all of them alone: it is not listed, imported again or removed.",
+            &[],
+        )
             .advanced()
             .per_media_same(scopes),
         Field::checkbox("tagQuality", "Tag with the quality", "Also tag torrents with the quality of the release.", false)
@@ -266,6 +271,17 @@ impl Flood {
         })
     }
 
+    /// Whether a torrent carries all of its scope's post-import tags. Tags the scope's torrents
+    /// are added with anyway do not tell an imported one from the others.
+    fn is_done_with(&self, scope: &str, tags: &[String]) -> bool {
+        let Some(after) = self.settings.post_import_tags.get(Some(scope)).filter(|t| !t.is_empty()) else {
+            return false;
+        };
+        let own = self.settings.tags.get(Some(scope));
+        after.iter().all(|t| tags.contains(t))
+            && !after.iter().all(|t| own.is_some_and(|own| own.contains(t)))
+    }
+
     fn tags_for(&self, request: &AddRequest<'_>) -> Vec<String> {
         let mut tags: Vec<String> = self.settings.tags.get(request.media_type).cloned().unwrap_or_default();
         let release = request.release;
@@ -331,7 +347,10 @@ impl DownloadClient for Flood {
     async fn items(&self) -> Result<Vec<ClientItem>> {
         let mut out = Vec::new();
         for (hash, torrent) in self.torrents().await? {
-            let Some((_, category)) = self.scope_of(&torrent.tags) else { continue };
+            let Some((scope, category)) = self.scope_of(&torrent.tags) else { continue };
+            if self.is_done_with(&scope, &torrent.tags) {
+                continue;
+            }
             let hash = hash.to_uppercase();
             let mut item = ClientItem::new(hash.clone(), torrent.name.clone(), ItemStatus::Queued);
             item.output_path = self.context.local_path(&self.settings.host, &torrent.directory);
