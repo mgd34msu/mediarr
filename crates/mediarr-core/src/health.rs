@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use mediarr_fs::Fs;
 
+use crate::backups::Backups;
 use crate::commands::{CommandContext, CommandHandler, Exclusivity};
 use crate::events::{Action, EventBus, Received};
 use crate::media::library::Library;
@@ -469,6 +470,42 @@ impl HealthCheck for RecycleBinPlaceCheck {
             Err(e) => {
                 vec![HealthIssue::new(Level::Warning, format!("The recycle bin could not be checked: {e}"))]
             }
+        }
+    }
+}
+
+/// A restore that the start could not put in place. Registered only by such a start.
+#[derive(Debug)]
+pub struct RestoreWaitingCheck {
+    pub backups: Backups,
+    /// The backup, and why the start could not restore it.
+    pub backup: String,
+    pub reason: String,
+}
+
+#[async_trait::async_trait]
+impl HealthCheck for RestoreWaitingCheck {
+    fn name(&self) -> &'static str {
+        "RestoreWaitingCheck"
+    }
+
+    fn triggers(&self) -> Vec<&'static str> {
+        vec!["backup"]
+    }
+
+    async fn check(&self) -> Vec<HealthIssue> {
+        // Cancelled, or replaced by another restore: nothing to report any more.
+        match self.backups.pending_restore().await {
+            Ok(Some(pending)) if pending.backup == self.backup => vec![HealthIssue::new(
+                Level::Error,
+                format!(
+                    "The backup {} has not been restored: {}. Mediarr runs on the database as it was. The \
+                     restore is tried again at every start; cancel it under System, Backups if it is no \
+                     longer wanted",
+                    self.backup, self.reason
+                ),
+            )],
+            _ => Vec::new(),
         }
     }
 }

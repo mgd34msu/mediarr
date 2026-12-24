@@ -347,6 +347,9 @@ pub enum StartupRestore {
     /// The waiting file was not a SQLite database. It and the record were removed; the
     /// database was left as it is.
     Discarded { backup: String, reason: String },
+    /// The waiting database could not be brought to the database's place, for want of room
+    /// for example. Nothing was touched; the restore goes on waiting for the next start.
+    Deferred { backup: String, reason: String },
 }
 
 /// Produces the migrations this build knows, in order. Called whenever the list is needed,
@@ -1218,14 +1221,23 @@ impl Backups {
         fs.create_dir_all(&dir).await?;
         self.remove_leftovers(&dir).await;
         // The archive says how much room the database takes; believing a number that the
-        // disk cannot hold only ends in a full disk.
-        let room = fs.disk_space(&dir).await?;
-        if size > room.free {
-            return Err(Error::conflict(format!(
-                "the database in this backup takes {size} bytes and only {} are free in {}",
-                room.free,
-                dir.display()
-            )));
+        // disk cannot hold only ends in a full disk. The next start puts a copy beside the
+        // database, which may be on another disk than the data directory.
+        let database = match self.inner.db.config() {
+            DbConfig::Sqlite { path } => {
+                path.parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf)
+            }
+            DbConfig::Postgres { .. } => None,
+        };
+        for place in std::iter::once(dir.clone()).chain(database) {
+            let room = fs.disk_space(&place).await?;
+            if size > room.free {
+                return Err(Error::conflict(format!(
+                    "the database in this backup takes {size} bytes and only {} are free in {}",
+                    room.free,
+                    place.display()
+                )));
+            }
         }
         let partial = dir.join(format!("{STAGED_DATABASE}{PARTIAL_SUFFIX}"));
         let scratch = Scratch::new(self, vec![partial.clone()]);
@@ -1481,7 +1493,17 @@ async fn apply_restore(fs: &Fs, database: &DbConfig, rename: bool) -> Result<Sta
         }
         // First the one step that can fail for reasons of its own (the database may be
         // on another disk than the data directory); nothing has been touched yet.
-        bring_beside(fs, &staged, &incoming, rename).await?;
+        if let Err(error) = bring_beside(fs, &staged, &incoming, rename).await {
+            // Unless an earlier start stopped half way, the database is where it belongs
+            // and the application can run on it.
+            if !present(fs, database).await? || !present(fs, &staged).await? {
+                return Err(error);
+            }
+            // What is left of the attempt takes room the database needs.
+            remove_if_present(fs, &beside(&incoming, PARTIAL_SUFFIX)).await;
+            remove_if_present(fs, &incoming).await;
+            return Ok(StartupRestore::Deferred { backup, reason: error.to_string() });
+        }
     }
     if !present(fs, &incoming).await? {
         fs.remove_file(&marker).await?;
@@ -1537,6 +1559,19 @@ async fn bring_beside(fs: &Fs, staged: &Path, incoming: &Path, rename: bool) -> 
     let partial = beside(incoming, PARTIAL_SUFFIX);
     // Left by a start that died while copying.
     remove_if_present(fs, &partial).await;
+    remove_if_present(fs, incoming).await;
+    // Asked before a byte is written: a disk that is filled to the last one cannot even be
+    // read by the database that lies on it.
+    let size = fs.metadata(staged).await?.len();
+    let folder = incoming.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let free = fs.disk_space(folder).await?.free;
+    if free < size {
+        return Err(Error::conflict(format!(
+            "there is no room beside the database: the restored one takes {size} bytes and only {free} \
+             are free in {}",
+            folder.display()
+        )));
+    }
     let mut from = fs.open(staged).await?;
     let mut to = fs.create_new(&partial).await?;
     let mut block = vec![0; COPY_BLOCK];

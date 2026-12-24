@@ -269,6 +269,8 @@ impl Core {
         // the database it replaces.
         // The restore that was just put in place, and where the database before it is.
         let mut restored = None;
+        // A restore that could not be put in place and still waits, with the reason.
+        let mut waiting = None;
         match Backups::apply_pending_restore(&fs, &database).await? {
             StartupRestore::Nothing => {}
             StartupRestore::Applied { backup, previous } => {
@@ -284,6 +286,10 @@ impl Core {
             }
             StartupRestore::Discarded { backup, reason } => {
                 tracing::error!(%backup, %reason, "the restore that was waiting could not be used; nothing was changed");
+            }
+            StartupRestore::Deferred { backup, reason } => {
+                tracing::error!(%backup, %reason, "the restore that is waiting could not be put in place; starting on the database as it was");
+                waiting = Some((backup, reason));
             }
         }
         let db = Db::connect(&database, &fs).await?;
@@ -379,6 +385,13 @@ impl Core {
             library: library.clone(),
         }));
         health.register(Arc::new(crate::health::SqliteVersionCheck { db: db.clone() }));
+        if let Some((backup, reason)) = waiting {
+            health.register(Arc::new(crate::health::RestoreWaitingCheck {
+                backups: backups.clone(),
+                backup,
+                reason,
+            }));
+        }
         health.register(Arc::new(crate::health::PackageMessageCheck));
         housekeeping
             .register(Arc::new(CommandHistoryJob { commands: commands.clone(), settings: settings.clone() }));
