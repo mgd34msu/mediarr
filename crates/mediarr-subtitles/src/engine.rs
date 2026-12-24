@@ -10,6 +10,7 @@ use chrono::{Duration as ChronoDuration, Utc};
 use futures_util::FutureExt;
 use mediarr_core::commands::CommandContext;
 use mediarr_core::events::Action;
+use mediarr_fs::Mutation;
 use mediarr_db::sea_orm::sea_query::Expr;
 use mediarr_db::sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, NotSet, QueryFilter, QueryOrder,
@@ -379,6 +380,14 @@ impl Subtitles {
         self.inner.files.file(media_file_id).await?.ok_or_else(|| {
             Error::not_found(format!("media file {media_file_id} (or its media type has no subtitles)"))
         })
+    }
+
+    /// Refuses while safe mode is on what would end in writing a subtitle for this media file,
+    /// before a provider or a translator is asked: what they give counts against the account's
+    /// allowance, which another program may still be using.
+    fn writable(&self, media: &SubtitleMedia) -> Result<()> {
+        self.core().fs().check(Mutation::Write, &media.path)?;
+        Ok(())
     }
 
     // ----- what media files have ------------------------------------------------------------
@@ -1123,6 +1132,7 @@ impl Subtitles {
         }
         let (profile, _) = self.profile_of(media).await?;
         let Some(profile) = profile else { return Ok((Vec::new(), Reached::NothingMissing)) };
+        self.writable(media)?;
         let settings = self.settings();
         let video = Video::from_media(media, settings.use_scene_name);
         let (downloaded, reached) =
@@ -1426,6 +1436,10 @@ impl Subtitles {
         ctx: &CommandContext,
         kind: Option<MediaKind>,
     ) -> Result<(usize, usize, Option<&'static str>)> {
+        if self.safe_mode() {
+            let why = "Safe mode is on, so no subtitle can be written and no provider was asked";
+            return Ok((0, 0, Some(why)));
+        }
         let settings = self.settings();
         let mut select = wanted::Entity::find().order_by_asc(wanted::Column::MediaFileId);
         if let Some(kind) = kind {
@@ -1505,7 +1519,7 @@ impl Subtitles {
     /// Looks for better subtitles than those downloaded lately (Bazarr's upgrade task).
     pub async fn upgrade(&self, ctx: &CommandContext) -> Result<(usize, usize)> {
         let settings = self.settings();
-        if !settings.upgrade_subs {
+        if !settings.upgrade_subs || self.safe_mode() {
             return Ok((0, 0));
         }
         let since = Utc::now() - ChronoDuration::days(i64::from(settings.days_to_upgrade_subs));
@@ -1710,6 +1724,7 @@ impl Subtitles {
             return Err(Error::invalid("that search result is for another media file"));
         }
         let media = self.media(media_file_id).await?;
+        self.writable(&media)?;
         let settings = self.settings();
         let video = Video::from_media(&media, settings.use_scene_name);
         let (profile, _) = self.profile_of(&media).await?;
@@ -2480,6 +2495,7 @@ impl Subtitles {
         if from.code2 == target.language.code2 {
             return Err(Error::invalid("the subtitle is already in that language"));
         }
+        self.writable(&media)?;
         let (mut doc, _) = self.read_doc(&path, Some(&from), media.fps).await?;
         let settings = self.settings();
         let target_path = output::subtitle_path(&media.path, &target, SubFormat::Srt, &settings);
