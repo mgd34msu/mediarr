@@ -341,12 +341,18 @@ impl MovieService {
         drop(reserved);
         let title_id = detail.title.id;
         tracing::info!(movie = %movie.title, title_id, "added a movie");
-        match self.collections.ensure_for(title_id).await {
-            Ok(Some(collection)) if monitor == "movieAndCollection" => {
+        match self.collections.record_for(title_id).await {
+            // Turning it on reads a collection whose films are not known yet.
+            Ok(Some((collection, _))) if monitor == "movieAndCollection" => {
                 let change =
                     crate::collections::CollectionChange { monitored: Some(true), ..Default::default() };
                 if let Err(error) = self.collections.update(collection, change).await {
                     tracing::warn!(%error, "the collection of an added movie could not be monitored");
+                }
+            }
+            Ok(Some((collection, true))) => {
+                if let Err(error) = self.collections.queue_refresh(collection).await {
+                    tracing::warn!(%error, "the films of a new collection could not be read");
                 }
             }
             Ok(_) => {}

@@ -5,6 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
+use mediarr_core::commands::{Priority, Trigger};
 use mediarr_core::files::TitleStats;
 use mediarr_core::media::library::AddFromSource;
 use mediarr_core::{Core, Error, Result};
@@ -351,16 +352,41 @@ impl Collections {
             .await?)
     }
 
-    /// Makes sure the collection a film of the library belongs to is known, taking the film's
-    /// settings for it when it is new (upstream adds collections the same way).
+    /// Makes sure the collection a film of the library belongs to is known, and has a new one
+    /// read from TMDB right away (upstream's `MovieCollectionAddedHandler`).
     pub async fn ensure_for(&self, title_id: i64) -> Result<Option<i64>> {
+        let Some((id, new)) = self.record_for(title_id).await? else { return Ok(None) };
+        if new {
+            self.queue_refresh(id).await?;
+        }
+        Ok(Some(id))
+    }
+
+    /// Has a collection read from TMDB in the background, which also adds the films of a
+    /// monitored one.
+    pub(crate) async fn queue_refresh(&self, id: i64) -> Result<()> {
+        self.core
+            .commands()
+            .push(
+                crate::commands::REFRESH_COLLECTIONS,
+                json!({ "collectionIds": [id] }),
+                Priority::Normal,
+                Trigger::System,
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Records the collection of a film of the library, taking the film's settings for it when
+    /// it is new (upstream adds collections the same way). Says whether it was new.
+    pub(crate) async fn record_for(&self, title_id: i64) -> Result<Option<(i64, bool)>> {
         let detail = self.core.library().get_title(title_id).await?;
         let Some(collection) = detail.title.data.get("collection").filter(|c| !c.is_null()) else {
             return Ok(None);
         };
         let Some(tmdb_id) = collection.get("tmdbId").and_then(Value::as_i64) else { return Ok(None) };
         if let Some(row) = self.by_tmdb(tmdb_id).await? {
-            return Ok(Some(row.id));
+            return Ok(Some((row.id, false)));
         }
         let version = detail.title.versions.iter().min_by_key(|v| v.position);
         let title = collection.get("title").and_then(Value::as_str).unwrap_or("Collection").to_string();
@@ -392,7 +418,7 @@ impl Collections {
             Some(row.id),
             &json!({ "id": row.id }),
         );
-        Ok(Some(row.id))
+        Ok(Some((row.id, true)))
     }
 
     pub async fn update(&self, id: i64, change: CollectionChange) -> Result<Collection> {
@@ -434,7 +460,12 @@ impl Collections {
             &view,
         );
         if turned_on {
-            self.add_missing(id).await?;
+            // Which films there are is not known before the collection was read once.
+            if view.movies.is_empty() {
+                self.queue_refresh(id).await?;
+            } else {
+                self.add_missing(id).await?;
+            }
         }
         Ok(view)
     }
@@ -520,7 +551,6 @@ impl Collections {
         if let Some(fanart) = picture(&found["backdrop_path"]) {
             images.push(json!({ "kind": "fanart", "url": fanart }));
         }
-        let monitored = row.monitored;
         let mut active: entity::ActiveModel = row.into();
         if let Some(name) = found.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()) {
             active.title = Set(name.to_string());
@@ -541,9 +571,8 @@ impl Collections {
             Some(id),
             &view,
         );
-        if monitored {
-            self.add_missing(id).await?;
-        }
+        // Looks at the collection as it is now: it may have been monitored while TMDB answered.
+        self.add_missing(id).await?;
         Ok(view)
     }
 
@@ -600,7 +629,8 @@ impl Collections {
             .collect();
         for (tmdb_id, title_id) in self.referred().await? {
             if !known.contains(&tmdb_id) {
-                self.ensure_for(title_id).await?;
+                // Read below with all the others.
+                self.record_for(title_id).await?;
             }
         }
         let rows = entity::Entity::find().all(self.core.db().conn()).await?;
