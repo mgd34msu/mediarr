@@ -33,7 +33,7 @@ macro_rules! radarr_not_group {
 
 macro_rules! sonarr_not_group {
     () => {
-        r"(?<!(?:WEB-DL|Blu-Ray|480p|576p|720p|1080p|2160p|DTS-HD|DTS-X|DTS-MA|DTS-ES|-ES|-EN|-CAT|[ ._]\d{4}-\d{2}|-\d{2}))"
+        r"(?<!(?:HDTV|SDTV|WEB-DL|Blu-Ray|480p|576p|720p|1080p|2160p|DTS-HD|DTS-X|DTS-MA|DTS-ES|-ES|-EN|-CAT|-GER|-FRA|-FRE|-ITA|\d{1,2}-bit|[ ._]\d{4}-\d{2}|-\d{2}))"
     };
 }
 
@@ -70,27 +70,34 @@ re!(
     SONARR_RELEASE_GROUP,
     I,
     concat!(
-        r"-(?<releasegroup>[a-z0-9]+(?<part2>",
+        r"-(?<releasegroup>[A-Za-zÀ-ÖØ-öø-ÿ0-9]+(?<part2>",
         sonarr_not_group!(),
-        r"-[a-z0-9]+)?(?!.+?(?:480p|576p|720p|1080p|2160p)))",
+        r"-[A-Za-zÀ-ÖØ-öø-ÿ0-9]+)?(?!.+?(?:HDTV|SDTV|480p|576p|720p|1080p|2160p)))",
         sonarr_not_group!(),
-        r"(?:\b|[-._ ]|$)|[-._ ]\[(?<releasegroup>[a-z0-9]+)\]$"
+        r"(?:\b|[-._ ]|$)|[-._ ]\[(?<releasegroup>[A-Za-zÀ-ÖØ-öø-ÿ0-9]+)\]$"
     )
 );
 re!(
     SONARR_EXCEPTION_EXACT,
     I,
-    r"(?<releasegroup>(?:D\-Z0N3|Fight-BB|VARYG|E\.N\.D|KRaLiMaRKo|BluDragon|DarQ|KCRT|BEN[_. ]THE[_. ]MEN)\b)"
+    r"(?<releasegroup>(?:D\-Z0N3|Fight-BB|VARYG|E\.N\.D|KRaLiMaRKo|BluDragon|DarQ|KCRT|BEN[_. ]THE[_. ]MEN|TAoE|QxR|Vialle)\b)"
 );
 re!(
     SONARR_EXCEPTION,
     I,
-    r"(?<=[._ \[])(?<releasegroup>(Silence|afm72|Panda|Ghost|MONOLITH|Tigole|Joy|ImE|UTR|t3nzin|Anime Time|Project Angel|Hakata Ramen|HONE|Vyndros|SEV|Garshasp|Kappa|Natty|RCVR|SAMPA|YOGI|r00t|EDGE2020|RZeroX)(?=\]|\)))"
+    r"(?<=[._ \[])(?<releasegroup>(Joy|ImE|UTR|t3nzin|Anime Time|Project Angel|Hakata Ramen|HONE|Vyndros|SEV|Garshasp|Kappa|Natty|RCVR|SAMPA|YOGI|r00t|EDGE2020|Celdra)(?=\]|\)))"
+);
+// Encoders who release through QxR or another group. Their name stands for the release only
+// where the group itself is not named.
+re!(
+    SONARR_EXCEPTION_MEMBER,
+    I,
+    r"(?<=[._ \[])(?<releasegroup>(Silence|afm72|Panda|Ghost|MONOLITH|Tigole|RZeroX)(?=\]|\)))"
 );
 re!(
     SONARR_CLEAN_RELEASE_GROUP,
     I,
-    r"^(.*?[-._ ](S\d+E\d+)[-._ ])|(-(RP|1|NZBGeek|Obfuscated|Scrambled|sample|Pre|postbot|xpost|Rakuv[a-z0-9]*|WhiteRev|BUYMORE|AsRequested|AlternativeToRequested|GEROV|Z0iDS3N|Chamele0n|4P|4Planet|AlteZachen|RePACKPOST))+$"
+    r"^(.*?[-._ ](S\d+E\d+)[-._ ])|(-(RP|1|NZBGeek|\[N-Z-B\]|Obfuscated|Scrambled|sample|Pre|postbot|xpost|Rakuv[a-z0-9]*|WhiteRev|BUYMORE|AsRequested|AlternativeToRequested|GEROV|Z0iDS3N|Chamele0n|4P|4Planet|AlteZachen|RePACKPOST))+$"
 );
 
 re!(
@@ -171,6 +178,9 @@ pub(crate) fn sonarr_release_group(title: &str) -> Option<String> {
         return Some(group);
     }
     if let Some(group) = last_exception(&SONARR_EXCEPTION_EXACT, &title) {
+        return Some(group);
+    }
+    if let Some(group) = last_exception(&SONARR_EXCEPTION_MEMBER, &title) {
         return Some(group);
     }
     last_group(&SONARR_RELEASE_GROUP, &title, true)
