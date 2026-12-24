@@ -92,6 +92,35 @@ fn either(a: &Triggers, b: &Triggers) -> Triggers {
     serde_json::from_value(both).unwrap_or_else(|_| a.clone())
 }
 
+/// Whether any of the switches is about titles, rather than about the program itself.
+fn of_titles(t: &Triggers) -> bool {
+    t.on_grab
+        || t.on_download
+        || t.on_upgrade
+        || t.on_rename
+        || t.on_title_added
+        || t.on_title_delete
+        || t.on_file_delete
+        || t.on_file_delete_for_upgrade
+        || t.on_manual_interaction_required
+        || t.on_import_complete
+        || t.on_item_delete
+        || t.on_retag
+        || t.on_download_failure
+        || t.on_import_failure
+}
+
+/// The media types a notification hears of that is made of two: those of both. One without any
+/// hears of all, and one that is told of no title says nothing about them.
+fn media_of_both(a: (&Triggers, &[String]), b: (&Triggers, &[String])) -> Vec<String> {
+    match (of_titles(a.0), of_titles(b.0)) {
+        (true, false) => a.1.to_vec(),
+        (false, true) => b.1.to_vec(),
+        _ if a.1.is_empty() || b.1.is_empty() => Vec::new(),
+        _ => a.1.iter().chain(b.1).cloned().collect::<BTreeSet<_>>().into_iter().collect(),
+    }
+}
+
 /// Whether an import is announced file by file and as a whole.
 fn twice(triggers: &Triggers) -> bool {
     triggers.on_download && triggers.on_import_complete
@@ -176,6 +205,8 @@ struct Here {
     settings: Value,
     triggers: Triggers,
     tags: Vec<i64>,
+    /// The media types it hears of; none for every one.
+    media_types: Vec<String>,
 }
 
 impl From<Stored> for Here {
@@ -183,6 +214,7 @@ impl From<Stored> for Here {
         Here {
             triggers: stored.triggers(),
             tags: stored.tags(),
+            media_types: stored.media_types(),
             id: stored.row.id,
             name: stored.row.name,
             implementation: stored.row.implementation,
@@ -227,7 +259,7 @@ fn join(
     all.dedup();
     if all.len() != tags.len() || all.len() != theirs.len() {
         let why = if all.is_empty() {
-            "it was merged with a notification of which one has no tags, so it hears of every title"
+            "it was merged with a notification of which one has no tags, so tags do not limit it any more"
         } else {
             "it was merged with another notification and now has the tags of both"
         };
@@ -265,41 +297,6 @@ async fn save_unfinished_notification(
     let view = service.get(id).await?;
     ctx.core.events().publish("notification", Action::Updated, Some(id), &view);
     Ok(view)
-}
-
-/// Says that a notification, which heard of the titles of its own install alone, now hears of
-/// those of every other one too: Mediarr has no choice of media for them.
-pub fn report_wider_notifications(ctx: &mut Ctx, all: &[&SourceData]) {
-    let media: BTreeSet<&str> = all.iter().filter_map(|s| s.app?.media_type()).collect();
-    if media.len() < 2 {
-        return;
-    }
-    for src in all {
-        let own = match src.app {
-            Some(SourceApp::Radarr) => "movies",
-            Some(SourceApp::Sonarr) => "series",
-            Some(SourceApp::Lidarr) => "music",
-            _ => continue,
-        };
-        // One that is limited to tags still hears of the titles with these alone.
-        let wider: Vec<String> = src
-            .list("notification")
-            .iter()
-            .filter(|n| v::ids(n, "tags").is_empty())
-            .filter(|n| v::source_id(n).is_some_and(|id| ctx.mapped(src, "notification", &id).is_some()))
-            .map(v::name_of)
-            .collect();
-        if !wider.is_empty() {
-            ctx.tally.unmapped(
-                &src.key,
-                format!("notifications: {}", wider.join(", ")),
-                "media",
-                Some(format!("only {own}")),
-                "Mediarr's notifications hear of movies, series and music alike, so what goes to several \
-                 channels or scripts now goes to each of them; keep one of them, or give them tags",
-            );
-        }
-    }
 }
 
 /// What is remembered of the sign-in of a notification or a list that is renewed by itself.
@@ -350,6 +347,13 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     }
     let service = notifications(ctx)?;
     let kinds = service.kinds();
+    // An install tells of its own titles alone; Prowlarr of what is grabbed for any of them.
+    let media: Vec<String> = app
+        .media_type()
+        .filter(|media_type| ctx.core.library().registry().get(media_type).is_some())
+        .map(str::to_string)
+        .into_iter()
+        .collect();
     let mut existing: Vec<Here> = match ctx.planned("notification") {
         Some(here) => here,
         None => service.store().all().await?.into_iter().map(Here::from).collect(),
@@ -393,6 +397,7 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                         settings: Value::Object(settings),
                         triggers: current.triggers.clone(),
                         tags: current.tags.clone(),
+                        media_types: None,
                     };
                     if !ctx.dry_run
                         && let Err(e) = service.update(target, input).await
@@ -487,9 +492,9 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     name: current.name.clone(),
                     implementation: kind.id.clone(),
                     settings: Value::Object(settings),
+                    media_types: Some(media_of_both((&was, &current.media_types), (&triggers, &media))),
                     triggers: both,
                     tags: all_tags,
-                    media_types: None,
                 }
             }
             None => {
@@ -503,7 +508,7 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     settings: Value::Object(filled.settings),
                     triggers,
                     tags,
-                    media_types: None,
+                    media_types: Some(media.clone()),
                 }
             }
         };
@@ -560,6 +565,7 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 settings: input.settings,
                 triggers: input.triggers,
                 tags: input.tags,
+                media_types: input.media_types.unwrap_or_default(),
             });
             continue;
         }
