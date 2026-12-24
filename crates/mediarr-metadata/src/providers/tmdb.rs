@@ -68,7 +68,9 @@ fn pictures(value: &Value, poster: Option<String>, backdrop: Option<String>) -> 
         [("posters", ImageKind::Poster), ("backdrops", ImageKind::Fanart), ("logos", ImageKind::Logo)]
     {
         for entry in each(&value["images"], list) {
-            let Some(mut image) = picture(kind, text(entry, "file_path")) else { continue };
+            // Some logos are drawings in SVG, which is not a picture that can be stored here.
+            let path = text(entry, "file_path").filter(|path| !path.ends_with(".svg"));
+            let Some(mut image) = picture(kind, path) else { continue };
             if out.iter().any(|known| known.url == image.url) {
                 continue;
             }
