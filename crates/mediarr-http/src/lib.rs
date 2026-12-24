@@ -579,6 +579,20 @@ fn transport_client(
 /// place that makes one, and it makes none for a request it refuses.
 struct Cleared(());
 
+/// The address a `Location` header gives. A server may write letters outside ASCII into it
+/// unencoded; their bytes are encoded as they came, in whatever character set that was.
+fn address_in_header(value: &[u8]) -> String {
+    let mut address = String::with_capacity(value.len());
+    for &byte in value {
+        if byte.is_ascii() {
+            address.push(char::from(byte));
+        } else {
+            address.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    address
+}
+
 /// Resolves host names for connections through the policy, so a connection is made to the
 /// addresses the guard decision was based on.
 struct CheckedResolver {
@@ -936,7 +950,7 @@ impl HttpClient {
             let response = self.hand_over(cleared, builder).await?;
 
             let status = response.status();
-            let location = response.headers().get(LOCATION).and_then(|v| v.to_str().ok()).map(str::to_string);
+            let location = response.headers().get(LOCATION).map(|value| address_in_header(value.as_bytes()));
             let (true, true, Some(location)) = (req.follow_redirects, status.is_redirection(), location)
             else {
                 return Ok(Response { inner: response });
