@@ -1,6 +1,6 @@
 //! Notifications, import lists and import list exclusions.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use mediarr_core::{Error, Result};
@@ -8,11 +8,13 @@ use mediarr_importlists::ImportLists;
 use mediarr_importlists::exclusions::ExclusionInput;
 use mediarr_importlists::store::ListInput;
 use mediarr_notifications::Notifications;
+use mediarr_notifications::store::Stored;
 use mediarr_notifications::types::{Input, Triggers};
 use serde_json::{Map, Value, json};
 
 use super::basics::{real, tags_of};
-use super::fields::{described, fill};
+use super::fields::{Filled, described, fill};
+use super::free_name;
 use crate::ctx::Ctx;
 use crate::model::SourceApp;
 use crate::source::SourceData;
@@ -84,6 +86,121 @@ fn twice(triggers: &Triggers) -> bool {
     triggers.on_download && triggers.on_import_complete
 }
 
+/// The settings that say where a kind of notification goes. For a kind not listed all of them
+/// do.
+fn destination(kind: &str) -> Option<&'static [&'static str]> {
+    Some(match kind {
+        "Apprise" => &["serverUrl", "configurationKey", "statelessUrls"],
+        "Bark" => &["server", "deviceKey"],
+        "CustomScript" => &["path", "arguments"],
+        "Discord" => &["webHookUrl", "threadId"],
+        "Email" => &["server", "port", "from", "to", "cc", "bcc"],
+        "GoogleChat" => &["webHookUrl", "threadKey"],
+        "Gotify" => &["server", "appToken"],
+        "HomeAssistant" => &["server", "service"],
+        "Join" => &["apiKey", "deviceIds", "deviceNames"],
+        "MailGun" => &["senderDomain", "from", "recipients", "apiKey"],
+        "Mastodon" => &["server", "accessToken"],
+        "Matrix" => &["homeserver", "roomId"],
+        "Mattermost" | "RocketChat" | "Slack" => &["webHookUrl", "channel"],
+        "MediaBrowser" | "PlexServer" | "Subsonic" | "Xbmc" => &["host", "port", "urlBase"],
+        "MicrosoftTeams" => &["webHookUrl"],
+        "Notifiarr" | "Prowl" => &["apiKey"],
+        "Ntfy" => &["serverUrl", "topics"],
+        "PushBullet" => &["apiKey", "deviceIds", "channelTags"],
+        "Pushcut" => &["notificationName", "apiKey"],
+        "Pushover" => &["apiKey", "userKey", "devices"],
+        "Pushsafer" => &["apiKey", "deviceIds"],
+        "SendGrid" => &["from", "recipients", "apiKey"],
+        "Signal" => &["host", "port", "senderNumber", "receiverId"],
+        "Simplepush" => &["key", "event"],
+        "Telegram" => &["botToken", "chatId", "topicId"],
+        "Trakt" => &["clientId", "authUser", "accessToken"],
+        "Twitter" => &["consumerKey", "accessToken", "mention"],
+        "Webhook" => &["url", "method"],
+        _ => return None,
+    })
+}
+
+/// A record's settings as they go into Mediarr's kind.
+struct Record<'a> {
+    kind: &'a str,
+    source: &'a Map<String, Value>,
+    filled: &'a Filled,
+}
+
+/// Whether the record goes where a notification with the settings `stored` goes; `None` when
+/// the source kept back everything that would tell.
+fn same_place(record: &Record<'_>, stored: &Value) -> Option<bool> {
+    let keys: Vec<&str> = match destination(record.kind) {
+        Some(keys) => keys.to_vec(),
+        None => record.source.keys().map(String::as_str).collect(),
+    };
+    let (mut agreed, mut hidden) = (false, false);
+    for key in keys {
+        if record.filled.masked.iter().any(|m| m.eq_ignore_ascii_case(key)) {
+            hidden = true;
+            continue;
+        }
+        let empty = || record.source.iter().any(|(k, v)| k.eq_ignore_ascii_case(key) && v.is_null());
+        let new = match record.filled.settings.get(key) {
+            Some(value) => v::comparable(value),
+            None if empty() => String::new(),
+            None => continue,
+        };
+        if new != stored.get(key).map(v::comparable).unwrap_or_default() {
+            return Some(false);
+        }
+        agreed |= !new.is_empty();
+    }
+    (agreed || !hidden).then_some(true)
+}
+
+/// The settings and tags of a notification that another install, or a person, set up too:
+/// what it lacks is filled in, and what both have differently stays. A notification without
+/// tags hears of every title, so either of the two having none leaves none.
+fn join(
+    ctx: &mut Ctx,
+    src: &SourceData,
+    current: &Stored,
+    record: Map<String, Value>,
+    tags: &[i64],
+) -> (Map<String, Value>, Vec<i64>) {
+    let area = format!("notification: {}", current.row.name);
+    let mut settings = current.row.settings.as_object().cloned().unwrap_or_default();
+    for (key, value) in record {
+        let old = settings.get(&key).map(v::comparable).unwrap_or_default();
+        if old.is_empty() {
+            settings.insert(key, value);
+        } else if old != v::comparable(&value) {
+            ctx.tally.unmapped(
+                &src.key,
+                area.clone(),
+                key.clone(),
+                v::shown(&key, &value),
+                "it was merged with the notification there already, which keeps its own",
+            );
+        }
+    }
+    let theirs = current.tags();
+    let mut all = if tags.is_empty() || theirs.is_empty() {
+        Vec::new()
+    } else {
+        tags.iter().chain(&theirs).copied().collect()
+    };
+    all.sort_unstable();
+    all.dedup();
+    if all.len() != tags.len() || all.len() != theirs.len() {
+        let why = if all.is_empty() {
+            "it was merged with a notification of which one has no tags, so it hears of every title"
+        } else {
+            "it was merged with another notification and now has the tags of both"
+        };
+        ctx.tally.unmapped(&src.key, area, "tags", None, why);
+    }
+    (settings, all)
+}
+
 pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     let Some(app) = src.app else { return Ok(()) };
     let records = src.list("notification");
@@ -93,7 +210,9 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     }
     let service = notifications(ctx)?;
     let kinds = service.kinds();
-    let mut existing = service.list().await?;
+    let mut existing = service.store().all().await?;
+    // The notifications records of this install became in this run.
+    let mut given: HashSet<i64> = HashSet::new();
     for record in records {
         let Some(id) = v::source_id(record) else { continue };
         let name = v::name_of(record);
@@ -107,7 +226,8 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             );
             continue;
         };
-        let filled = fill(app, &kind.id, &described(&kind.fields), &v::settings_of(record));
+        let source = v::settings_of(record);
+        let filled = fill(app, &kind.id, &described(&kind.fields), &source);
         for field in &filled.masked {
             ctx.tally.masked(&src.key, format!("notification: {name}"), field.clone());
         }
@@ -122,41 +242,75 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         }
         let triggers = triggers_of(record);
         let tags = real(tags_of(ctx, src, record));
-        let target = ctx
-            .mapped(src, "notification", &id)
-            .filter(|t| existing.iter().any(|n| n.id == *t))
+        let settings = Record { kind: &kind.id, source: &source, filled: &filled };
+        let before = ctx.mapped(src, "notification", &id);
+        // The same kind going elsewhere is another notification, whatever it is called. One
+        // only this install has put there follows its record.
+        let fits = |n: &Stored| {
+            let alone = ctx.other_owners(src, "notification", n.row.id).is_empty();
+            !given.contains(&n.row.id)
+                && n.row.implementation.eq_ignore_ascii_case(&kind.id)
+                && match same_place(&settings, &n.row.settings) {
+                    Some(true) => true,
+                    Some(false) => alone && before == Some(n.row.id),
+                    None => alone,
+                }
+        };
+        let numbered = format!("{} (", name.to_lowercase());
+        let current = before
+            .and_then(|t| existing.iter().find(|n| n.row.id == t && fits(n)))
+            .or_else(|| existing.iter().find(|n| n.row.name.eq_ignore_ascii_case(&name) && fits(n)))
             .or_else(|| {
-                existing
-                    .iter()
-                    .find(|n| {
-                        n.implementation.eq_ignore_ascii_case(&kind.id) && n.name.eq_ignore_ascii_case(&name)
-                    })
-                    .map(|n| n.id)
-            });
+                existing.iter().find(|n| n.row.name.to_lowercase().starts_with(&numbered) && fits(n))
+            })
+            .cloned();
+        let new_name = free_name(
+            |wanted| existing.iter().any(|n| n.row.name.eq_ignore_ascii_case(wanted)),
+            &name,
+            &src.key,
+        );
+        if current.is_none() && new_name != name {
+            ctx.tally.unmapped(
+                &src.key,
+                format!("notification: {name}"),
+                "name",
+                Some(new_name.clone()),
+                "there is a notification of that name that goes elsewhere, so this one was added under this name",
+            );
+        }
         if ctx.dry_run {
-            let stand_in = match target {
-                Some(t) => {
+            let stand_in = match &current {
+                Some(n) => {
                     ctx.tally.merged(&src.key, "notification");
-                    t
+                    n.row.id
                 }
                 None => {
                     ctx.tally.imported(&src.key, "notification");
                     ctx.placeholder()
                 }
             };
+            given.insert(stand_in);
             ctx.remember(src, "notification", &id, stand_in).await?;
             continue;
         }
-        let outcome = match target.and_then(|t| existing.iter().find(|n| n.id == t)) {
+        let outcome = match &current {
             Some(current) => {
-                let mut settings = current.settings.as_object().cloned().unwrap_or_default();
-                settings.extend(filled.settings);
-                let mut all_tags = current.tags.clone();
-                all_tags.extend(tags);
-                all_tags.sort_unstable();
-                all_tags.dedup();
-                let both = either(&current.triggers, &triggers);
-                if twice(&both) && !twice(&current.triggers) && !twice(&triggers) {
+                let own = before == Some(current.row.id)
+                    && ctx.other_owners(src, "notification", current.row.id).is_empty();
+                let (settings, all_tags) = if own {
+                    let mut settings = current.row.settings.as_object().cloned().unwrap_or_default();
+                    settings.extend(filled.settings);
+                    let mut all_tags = current.tags();
+                    all_tags.extend(tags);
+                    all_tags.sort_unstable();
+                    all_tags.dedup();
+                    (settings, all_tags)
+                } else {
+                    join(ctx, src, current, filled.settings, &tags)
+                };
+                let was = current.triggers();
+                let both = either(&was, &triggers);
+                if twice(&both) && !twice(&was) && !twice(&triggers) {
                     ctx.tally.unmapped(
                         &src.key,
                         format!("notification: {name}"),
@@ -167,17 +321,17 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     );
                 }
                 let input = Input {
-                    name: current.name.clone(),
+                    name: current.row.name.clone(),
                     implementation: kind.id.clone(),
                     settings: Value::Object(settings),
                     triggers: both,
                     tags: all_tags,
                 };
-                service.update(current.id, input).await.map(|n| (n, false))
+                service.update(current.row.id, input).await.map(|n| (n, false))
             }
             None => {
                 let input = Input {
-                    name: name.clone(),
+                    name: new_name,
                     implementation: kind.id.clone(),
                     settings: Value::Object(filled.settings),
                     triggers,
@@ -193,9 +347,10 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 } else {
                     ctx.tally.merged(&src.key, "notification");
                 }
-                existing.retain(|n| n.id != view.id);
+                given.insert(view.id);
                 ctx.remember(src, "notification", &id, view.id).await?;
-                existing.push(view);
+                existing.retain(|n| n.row.id != view.id);
+                existing.push(service.store().get(view.id).await?);
             }
             Err(e) => ctx.tally.failed(&src.key, "notification", &name, e.to_string()),
         }

@@ -165,6 +165,21 @@ pub fn is_masked(v: &Value) -> bool {
     matches!(v, Value::String(s) if s == MASK || (s.len() >= 4 && s.chars().all(|c| c == '*')))
 }
 
+/// A setting's value in one form, for telling whether two are the same: without regard to
+/// spaces around it, a closing slash or the order of a list.
+pub fn comparable(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::String(s) => s.trim().trim_end_matches('/').to_string(),
+        Value::Array(items) => {
+            let mut items: Vec<String> = items.iter().map(comparable).collect();
+            items.sort();
+            items.join(",")
+        }
+        other => other.to_string(),
+    }
+}
+
 /// Whether a settings key names a secret.
 pub fn is_secret_key(key: &str) -> bool {
     let k = key.to_ascii_lowercase();

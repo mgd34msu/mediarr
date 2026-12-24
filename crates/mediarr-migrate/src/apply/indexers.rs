@@ -458,20 +458,6 @@ impl Present {
 /// The category lists; an empty one searches every category.
 const CATEGORY_LISTS: &[&str] = &["movieCategories", "tvCategories", "animeCategories", "musicCategories"];
 
-/// A setting's value in one form, for telling whether two are the same.
-fn comparable(value: &Value) -> String {
-    match value {
-        Value::Null => String::new(),
-        Value::String(s) => s.trim().trim_end_matches('/').to_string(),
-        Value::Array(items) => {
-            let mut items: Vec<String> = items.iter().map(comparable).collect();
-            items.sort();
-            items.join(",")
-        }
-        other => other.to_string(),
-    }
-}
-
 /// What joining one install's settings into an indexer goes by.
 struct Joining<'a> {
     /// The indexer's settings as they are, those nobody set at their default.
@@ -511,12 +497,12 @@ fn join_fields(joining: &Joining<'_>, fields: Vec<FieldValue>) -> (Vec<FieldValu
             }
             continue;
         }
-        let (old, new) = (comparable(current), comparable(&field.value));
+        let (old, new) = (v::comparable(current), v::comparable(&field.value));
         if old == new || v::is_masked(current) {
             continue;
         }
         let unset = old.is_empty()
-            || joining.schema.fields.iter().any(|f| f.name == field.name && comparable(&f.value) == old);
+            || joining.schema.fields.iter().any(|f| f.name == field.name && v::comparable(&f.value) == old);
         if unset || joining.leads {
             out.push(field);
         } else {
