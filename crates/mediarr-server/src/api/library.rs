@@ -189,27 +189,13 @@ pub(crate) async fn titles_named(
     Ok(out)
 }
 
-/// The titles an editor is to change, which all have to be there: nothing is changed when one
-/// of them is not, when a tag is not, or when it is not said how tags are applied.
+/// The titles that are asked for, which all have to be there: nothing is changed when one of
+/// them is not.
 pub(crate) async fn titles_to_change(
     core: &Core,
     media_type: &str,
     ids: &[i64],
-    tags: Option<&[i64]>,
-    apply_tags: Option<&str>,
 ) -> Result<Vec<(i64, String)>, ApiError> {
-    if let Some(tags) = tags {
-        let way = apply_tags.unwrap_or("replace");
-        if !matches!(way, "add" | "remove" | "replace") {
-            return Err(ApiError::invalid(format!(
-                "{way:?} is not a way to apply tags (add, remove, replace)"
-            )));
-        }
-        let known: HashSet<i64> = core.tags().list().await?.into_iter().map(|tag| tag.id).collect();
-        if let Some(unknown) = tags.iter().find(|tag| !known.contains(tag)) {
-            return Err(ApiError::invalid(format!("tag {unknown} does not exist")));
-        }
-    }
     titles_named(core, media_type, ids)
         .await?
         .into_iter()
