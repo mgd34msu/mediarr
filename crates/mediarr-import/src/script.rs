@@ -1,12 +1,13 @@
 //! What goes with an import script (upstream's `ImportScriptService`) besides running it: the
 //! old files are out of its way while it runs, and what it says on its output is read.
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use mediarr_core::files::{MediaFile, relative_to};
 use mediarr_core::media::library::Version;
 use mediarr_core::{Error, Result};
-use mediarr_fs::Fs;
+use mediarr_fs::{Fs, FsError};
 use mediarr_releases::ReleaseKind;
 
 use crate::local::is_media;
@@ -89,8 +90,9 @@ fn is_in_the_way(path: &Path, destination: &Path) -> bool {
     bare(path) == bare(destination)
 }
 
-/// Puts those of the files to be replaced aside that are in the way of the script.
-pub async fn set_aside(fs: &Fs, replaced: &[MediaFile], destination: &Path) -> Result<()> {
+/// Puts those of the files to be replaced aside that are in the way of the script. Says whether
+/// nothing is at its destination then, so that what is there later came from the script.
+pub async fn set_aside(fs: &Fs, replaced: &[MediaFile], destination: &Path) -> Result<bool> {
     for (nth, file) in replaced.iter().enumerate() {
         let (path, aside) = (Path::new(&file.path), aside(file));
         if !is_in_the_way(path, destination) || fs.symlink_metadata(path).await.is_err() {
@@ -113,20 +115,33 @@ pub async fn set_aside(fs: &Fs, replaced: &[MediaFile], destination: &Path) -> R
             return Err(error);
         }
     }
-    Ok(())
+    Ok(is_gone(fs, destination).await)
 }
 
-/// Gives the files that were set aside their names back. What the script put there of `source`
-/// is taken back first.
-pub async fn put_back(fs: &Fs, replaced: &[MediaFile], source: &Path, destination: &Path) {
+/// Undoes what a script did with `source` when the import cannot be finished, and gives the files
+/// that were set aside their names back. The script made the file it `named`, if any, and what
+/// lies at its destination if nothing was there before (`was_free`). A part of a file there
+/// would be in the way of every later import, or be taken for the whole.
+pub async fn put_back(
+    fs: &Fs,
+    replaced: &[MediaFile],
+    source: &Path,
+    destination: &Path,
+    was_free: bool,
+    named: Option<&Path>,
+) {
+    let mut made: Vec<&Path> = named.into_iter().collect();
+    if was_free {
+        made.push(destination);
+    }
     for file in replaced {
         let path = Path::new(&file.path);
-        if is_in_the_way(path, destination)
-            && fs.symlink_metadata(&aside(file)).await.is_ok()
-            && fs.symlink_metadata(path).await.is_ok()
-        {
-            take_back(fs, source, path).await;
+        if is_in_the_way(path, destination) && fs.symlink_metadata(&aside(file)).await.is_ok() {
+            made.push(path);
         }
+    }
+    take_back(fs, source, &made).await;
+    for file in replaced {
         give_name_back(fs, file).await;
     }
 }
@@ -177,14 +192,55 @@ async fn give_name_back(fs: &Fs, file: &MediaFile) {
     }
 }
 
-/// Undoes what an import script did with a file whose import cannot be finished. Whether it
-/// moved or copied shows in whether the original is still there.
-pub async fn take_back(fs: &Fs, source: &Path, made: &Path) {
-    let undone =
-        if fs.exists(source).await { fs.remove_file(made).await } else { fs.rename(made, source).await };
-    if let Err(error) = undone {
-        tracing::warn!(file = %made.display(), %error, "a file whose import failed could not be taken back");
+/// Takes back what a script made of `source`. A script that copied left the original where it
+/// was, and its copies are removed. Otherwise the first of `made` goes to where the original
+/// was, and the others stay: any of them can be all there is.
+async fn take_back(fs: &Fs, source: &Path, made: &[&Path]) {
+    let is_copied = is_original_there(fs, source, made).await;
+    let mut is_back = false;
+    for made in made {
+        if fs.symlink_metadata(made).await.is_err() {
+            continue;
+        }
+        if !is_copied && is_back {
+            tracing::warn!(file = %made.display(), "a file that an import script made of one that is gone stays");
+            continue;
+        }
+        is_back = true;
+        let undone = if is_copied { fs.remove_file(made).await } else { move_back(fs, made, source).await };
+        if let Err(error) = undone {
+            tracing::warn!(file = %made.display(), %error, "a file whose import failed could not be taken back");
+        }
     }
+}
+
+/// Whether a script left the original where it was. A link in its place to where the script
+/// moved it is not the original.
+async fn is_original_there(fs: &Fs, source: &Path, made: &[&Path]) -> bool {
+    let is_link = |path| async move { fs.symlink_metadata(path).await.is_ok_and(|meta| meta.is_symlink()) };
+    if is_link(source).await {
+        let Ok(original) = fs.identity(source).await else { return false };
+        for made in made {
+            if !is_link(made).await && fs.identity(made).await.is_ok_and(|made| made == original) {
+                return false;
+            }
+        }
+    }
+    fs.exists(source).await
+}
+
+/// Moves a file back to where it was, also to another disk.
+async fn move_back(fs: &Fs, made: &Path, source: &Path) -> std::result::Result<(), FsError> {
+    match fs.rename(made, source).await {
+        Err(error) if error.io_kind() == Some(ErrorKind::CrossesDevices) => {}
+        done => return done,
+    }
+    // A copy would go to where a link leads.
+    if fs.symlink_metadata(source).await.is_ok() {
+        fs.remove_file(source).await?;
+    }
+    fs.copy(made, source).await?;
+    fs.remove_file(made).await
 }
 
 impl Pipeline {

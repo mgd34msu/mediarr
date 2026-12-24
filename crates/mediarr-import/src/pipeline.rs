@@ -1639,9 +1639,9 @@ impl Pipeline {
         // import script puts the file at its final place itself: an old file that is in its way
         // there is set aside until the script is done.
         let fs = self.core.fs();
-        let mut scripted = None;
+        let (mut scripted, mut was_free) = (None, false);
         if settings.use_script_import && !settings.script_import_path.trim().is_empty() {
-            script::set_aside(fs, &replaced, &destination).await?;
+            was_free = script::set_aside(fs, &replaced, &destination).await?;
             let placing = Placing {
                 handler,
                 detail,
@@ -1656,7 +1656,7 @@ impl Pipeline {
             };
             let done = self.script_import(&placing).await;
             if !matches!(done, Ok(Some(_))) {
-                script::put_back(fs, &replaced, &source, &destination).await;
+                script::put_back(fs, &replaced, &source, &destination, was_free, None).await;
             }
             scripted = done?;
         }
@@ -1668,8 +1668,8 @@ impl Pipeline {
                 {
                     Ok(gone) => deleted = gone,
                     Err(error) => {
-                        script::take_back(fs, &source, &done.file).await;
-                        script::put_back(fs, &replaced, &source, &destination).await;
+                        let made = Some(done.file.as_path());
+                        script::put_back(fs, &replaced, &source, &destination, was_free, made).await;
                         return Err(error);
                     }
                 }
