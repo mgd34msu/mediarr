@@ -10,7 +10,8 @@
 //! 3. the library is cleaned of titles on no list, as `listSyncLevel` says, but only in a round
 //!    of all lists, and of a media type only when all that its lists hold is known: a list
 //!    that was down, was not read whole or has titles nobody could identify cannot make the
-//!    library look abandoned;
+//!    library look abandoned. A title is only taken for one on no list when each title of the
+//!    lists has an id at a provider it has one at too: without that, the two can be the same;
 //! 4. what the lists that add automatically returned is added: not what is in the library
 //!    already, not what is excluded, each title once. An album they name of an artist the
 //!    library has is monitored, or added.
@@ -87,6 +88,18 @@ pub(crate) const SCHEMES: [&str; 7] = ["tvdb", "tmdb", "imdb", "tvmaze", "mal", 
 /// The providers whose ids the titles of the library carry. A title of a list that has one of
 /// them is told from those of the library by it.
 pub(crate) const CARRIED: [&str; 5] = ["tvdb", "tmdb", "imdb", "tvmaze", "musicbrainz"];
+
+/// What the providers of ids are called.
+fn provider_name(scheme: &str) -> &str {
+    match scheme {
+        "tvdb" => "TheTVDB",
+        "tmdb" => "TMDb",
+        "imdb" => "IMDb",
+        "tvmaze" => "TVmaze",
+        "musicbrainz" => "MusicBrainz",
+        other => other,
+    }
+}
 
 /// How a title is told apart from the others in one round.
 fn key_of(links: &BTreeMap<String, String>, title: &str, year: Option<i32>) -> String {
@@ -642,12 +655,17 @@ impl ImportLists {
                 continue;
             }
             let mut listed: HashMap<String, HashSet<String>> = HashMap::new();
+            // The sets of providers that the titles of the lists have ids at.
+            let mut told_by: BTreeSet<BTreeSet<String>> = BTreeSet::new();
             for item in items.iter().filter(|i| i.media_type == media_type) {
-                for (scheme, id) in links_of(&item.links) {
+                let links = links_of(&item.links);
+                told_by.insert(links.keys().filter(|s| CARRIED.contains(&s.as_str())).cloned().collect());
+                for (scheme, id) in links {
                     listed.entry(scheme).or_default().insert(id);
                 }
             }
             let mut kept: Vec<String> = Vec::new();
+            let mut uncompared: Vec<String> = Vec::new();
             for title in self.inner.library.all_titles(media_type).await? {
                 if stopped(ctx) {
                     return Ok(());
@@ -656,6 +674,16 @@ impl ImportLists {
                     continue;
                 }
                 if same_title(&title.links, &listed) {
+                    continue;
+                }
+                // A title of the lists that has ids only at other providers can be this one, also
+                // when their names differ: those can be in two languages.
+                let foreign = |schemes: &&BTreeSet<String>| {
+                    !schemes.iter().any(|scheme| title.links.contains_key(scheme))
+                };
+                if let Some(others) = told_by.iter().find(foreign) {
+                    let others: Vec<&str> = others.iter().map(|scheme| provider_name(scheme)).collect();
+                    uncompared.push(format!("{} (no id at {})", title.name, others.join(" or ")));
                     continue;
                 }
                 if let Err(error) = self.clean_title(level, &title, report).await {
@@ -669,6 +697,15 @@ impl ImportLists {
                     kept.len(),
                     a_few(&kept)
                 ));
+            }
+            if !uncompared.is_empty() {
+                let said = format!(
+                    "{label}: {} could not be compared with every title on the lists and were left as they are: {}",
+                    uncompared.len(),
+                    a_few(&uncompared)
+                );
+                tracing::info!("{said}");
+                report.not_cleaned.push(said);
             }
         }
         Ok(())
