@@ -1771,7 +1771,7 @@
   "Only the latest album": "Only the latest album",
   "Only these download clients": "Only these download clients",
   "Only titles first made in": "Only titles first made in",
-  "Only titles first made in this language. Empty: all.": "Only titles first made in this language. Empty: all.",
+  "Only titles first made in it: ISO 639-1 codes separated by |. Empty: the server's.": "Only titles first made in it: ISO 639-1 codes separated by |. Empty: the server's.",
   "Only torrents": "Only torrents",
   "Only unmonitored titles": "Only unmonitored titles",
   "Only usenet": "Only usenet",
