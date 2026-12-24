@@ -14,13 +14,13 @@ use mediarr_core::media::library::{ItemChange, TitleChange};
 use mediarr_core::{Core, Error, Result};
 use mediarr_metadata::Gateway;
 use mediarr_metadata::gateway::Mappings;
-use mediarr_metadata::model::SceneNumber;
+use mediarr_metadata::model::{Outcome, SceneNumber};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use utoipa::ToSchema;
 
-use crate::MEDIA_TYPE;
 use crate::data::{self, EpisodeView};
+use crate::{MEDIA_TYPE, TITLE_DATA};
 
 /// The scene numbers a person sets for an episode; all left out takes the person's numbers
 /// away again.
@@ -85,11 +85,29 @@ pub async fn update_title(core: &Core, title_id: i64) -> Result<bool> {
     let Some(tvdb) = data::tvdb_id(&detail.title) else {
         return Ok(false);
     };
-    let (mappings, _) = gateway(core)?
+    let (mappings, freshness) = gateway(core)?
         .mappings(MEDIA_TYPE, "tvdb", &tvdb.to_string())
         .await
         .map_err(|e| Error::Conflict(e.to_string()))?;
-    apply(core, title_id, &mappings).await
+    let unanswered = |provider: &str| {
+        freshness.sources.iter().any(|r| {
+            r.provider == provider
+                && matches!(r.outcome, Outcome::Unreachable | Outcome::RateLimited | Outcome::KeyRejected)
+        })
+    };
+    let kept = Kept { scene: unanswered(THEXEM), anime: unanswered(ANIME_LISTS_PROVIDER) };
+    store(core, title_id, &mappings, kept).await
+}
+
+/// The sources of the mappings among the metadata providers.
+const THEXEM: &str = "thexem";
+const ANIME_LISTS_PROVIDER: &str = "animelists";
+
+/// What stays as the series has it, because its source did not answer.
+#[derive(Debug, Clone, Copy, Default)]
+struct Kept {
+    scene: bool,
+    anime: bool,
 }
 
 /// The names the scene and AniDB give a series, with the season each is for.
@@ -139,12 +157,39 @@ fn anime_of(mappings: &Mappings, tvdb: i64) -> Vec<Value> {
 
 /// Keeps what the mappings say with the series and its episodes.
 pub async fn apply(core: &Core, title_id: i64, mappings: &Mappings) -> Result<bool> {
+    store(core, title_id, mappings, Kept::default()).await
+}
+
+async fn store(core: &Core, title_id: i64, mappings: &Mappings, kept: Kept) -> Result<bool> {
+    let writing = TITLE_DATA.lock().await;
     let detail = core.library().get_title(title_id).await?;
     let tvdb = data::tvdb_id(&detail.title).unwrap_or(0);
     let mut title_data = detail.title.data.clone();
-    let names = Value::Array(names_of(mappings, tvdb));
-    let anime = Value::Array(anime_of(mappings, tvdb));
-    let numbered = !mappings.scene_numbers.is_empty();
+    let mut names = names_of(mappings, tvdb);
+    let old_names = title_data.get("sceneNames").and_then(Value::as_array).into_iter().flatten();
+    names.extend(
+        old_names
+            .filter(|n| {
+                if n.get("source").and_then(Value::as_str) == Some(ANIME_LISTS) {
+                    kept.anime
+                } else {
+                    kept.scene
+                }
+            })
+            .filter(|n| !names.contains(n))
+            .cloned()
+            .collect::<Vec<_>>(),
+    );
+    let names = Value::Array(names);
+    let anime = match title_data.get("animeMappings") {
+        Some(old) if kept.anime => old.clone(),
+        _ => Value::Array(anime_of(mappings, tvdb)),
+    };
+    let numbered = if kept.scene {
+        data::flag(&title_data, "useSceneNumbering")
+    } else {
+        !mappings.scene_numbers.is_empty()
+    };
     let mut changed = false;
     if title_data.get("sceneNames") != Some(&names)
         || title_data.get("animeMappings") != Some(&anime)
@@ -157,6 +202,10 @@ pub async fn apply(core: &Core, title_id: i64, mappings: &Mappings) -> Result<bo
             .update_title(title_id, TitleChange { data: Some(title_data), ..Default::default() })
             .await?;
         changed = true;
+    }
+    drop(writing);
+    if kept.scene {
+        return Ok(changed);
     }
     let episodes = data::episodes(&detail);
     let numbers = scene_numbers(&episodes, &mappings.scene_numbers);
