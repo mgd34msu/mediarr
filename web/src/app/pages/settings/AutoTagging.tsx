@@ -259,8 +259,14 @@ function RuleForm({ rule, kinds, onClose }: { rule: AutoTag | undefined; kinds: 
 
 function describe(spec: AutoTagSpecification): string {
   const value = spec.value;
-  const text = Array.isArray(value) ? value.join(", ") : value !== null && typeof value === "object" ? [rangeOf(value).min, rangeOf(value).max].map((n) => n ?? "any").join(" to ") : "";
-  return `${(spec.negate ?? false) ? "Not " : ""}${spec.name}${text ? `: ${text}` : ""}`;
+  let text = "";
+  if (Array.isArray(value)) text = value.join(", ");
+  else if (value !== null && typeof value === "object") {
+    const { min, max } = rangeOf(value);
+    text = t("{min} to {max}", { min: String(min ?? t("any")), max: String(max ?? t("any")) });
+  }
+  const condition = `${spec.name}${text ? `: ${text}` : ""}`;
+  return spec.negate ? t("Not {condition}", { condition }) : condition;
 }
 
 /** Rules that tag titles by themselves: cards, an editor and a way to apply them now. */

@@ -382,7 +382,7 @@ function ProfileForm({ media, catalog, profile, onClose }: { media: ReleaseMedia
                         type="number"
                         step={1}
                         inputMode="numeric"
-                        aria-label={t("Score of {value}", { value: format.name ?? `format ${format.format}` })}
+                        aria-label={t("Score of {value}", { value: format.name ?? t("Format {format}", { format: format.format }) })}
                         defaultValue={draft.scores[format.format] ?? 0}
                         onChange={(event) => {
                           const score = Number.parseInt(event.target.value, 10);
