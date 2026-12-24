@@ -755,6 +755,12 @@ function Exclusions({ schema }: { schema: ImportListSchema }) {
   const [selected, setSelected] = useState<Set<string | number>>(new Set());
   const [removing, setRemoving] = useState<number[] | null>(null);
   const exclusions = useQuery(importListExclusionsQuery({ page, search }));
+  // A later page whose last entry was removed leads back to the last page there is.
+  const found = exclusions.data;
+  const lastPage = found && found.records.length === 0 ? Math.max(1, Math.ceil(found.total / found.pageSize)) : null;
+  useEffect(() => {
+    if (lastPage !== null && lastPage < page) setPage(lastPage);
+  }, [lastPage, page]);
   const remove = useAction((ids: number[]) => (ids.length === 1 ? apiDelete(`/exclusions/${ids[0]}`) : apiDelete("/exclusions/bulk", { ids })), {
     refresh: ["importListExclusion"],
     done: (_, ids) => (ids.length === 1 ? t("The exclusion was removed") : t("{length} exclusions were removed", { length: ids.length })),
@@ -819,7 +825,15 @@ function Exclusions({ schema }: { schema: ImportListSchema }) {
                 rows={result.records}
                 rowKey={(row) => row.id}
                 actions={(row) => <IconButton icon="trash" label={t("Remove the exclusion of {title}", { title: row.title })} onClick={() => setRemoving([row.id])} />}
-                selection={{ selected, onChange: setSelected, label: (row) => t("Select {title}", { title: row.title }) }}
+                selection={{
+                  selected,
+                  // What is ticked on other pages stays ticked, also when all of this one are chosen or cleared.
+                  onChange: (chosen) => {
+                    const shown = new Set<string | number>(result.records.map((row) => row.id));
+                    setSelected(new Set([...[...selected].filter((id) => !shown.has(id)), ...chosen]));
+                  },
+                  label: (row) => t("Select {title}", { title: row.title }),
+                }}
               />
               <Pagination page={result.page} pageSize={result.pageSize} total={result.total} onPage={setPage} />
             </>
