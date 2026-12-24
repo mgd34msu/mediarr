@@ -18,7 +18,7 @@ use mediarr_downloads::Downloads;
 use mediarr_downloads::import::{ImportJob, ImportOutcome, ImportedFile, Importer};
 use mediarr_fs::Program;
 use mediarr_releases::ReleaseKind;
-use mediarr_releases::custom_formats::{CustomFormat, original_language_of};
+use mediarr_releases::custom_formats::{CustomFormat, FileFormats, original_language_of};
 use mediarr_releases::decision::DecisionSettings;
 use mediarr_releases::language::Language;
 use mediarr_releases::naming::{NamingCustomFormat, NamingFile, NamingMediaInfo, build_file_name};
@@ -575,19 +575,36 @@ impl Pipeline {
         let settings = self.settings();
         let working_folders =
             self.core.service::<Downloads>().map(|d| d.handling().working_folders()).unwrap_or_default();
-        let overlapping: Vec<&MediaFile> = existing
+        let mut overlapping: Vec<MediaFile> = existing
             .iter()
             .filter(|f| {
                 items.is_empty() || f.item_ids.is_empty() || f.item_ids.iter().any(|i| items.contains(i))
             })
+            .cloned()
             .collect();
+        // What was noted of their formats is of the day they were imported; the new file is
+        // scored with the formats there are now.
+        if !overlapping.is_empty() {
+            match FileFormats::load(&self.core, &detail.title.media_type).await {
+                Ok(formats) => {
+                    for file in &mut overlapping {
+                        file.custom_formats = formats.ids(file, &detail.title);
+                    }
+                }
+                Err(error) => {
+                    let message =
+                        format!("The custom formats of the existing files could not be read: {error}");
+                    return vec![Rejection::temporary("customFormats", message)];
+                }
+            }
+        }
         let folder = PathBuf::from(&version.path);
         let ctx = SpecContext {
             kind: handler.kind(),
             fs: self.core.fs(),
             profile: profile.as_ref(),
             propers: decision.download_propers_and_repacks,
-            existing: overlapping,
+            existing: overlapping.iter().collect(),
             history: &history,
             working_folders,
             destination_folder: &folder,
@@ -907,13 +924,21 @@ impl Pipeline {
         }
         let relative = self.file_name_for(detail, &version, &items, &local, &formats).await?;
         let destination = PathBuf::from(mediarr_core::files::join_path(&version.path, &relative));
-        let replaced: Vec<MediaFile> = existing
+        let mut replaced: Vec<MediaFile> = existing
             .iter()
             .filter(|f| {
                 items.is_empty() || f.item_ids.is_empty() || f.item_ids.iter().any(|i| items.contains(i))
             })
             .cloned()
             .collect();
+        // History and announcements tell the formats they were compared by, not those noted when
+        // they were imported.
+        let current = FileFormats::new(handler.kind(), formats.iter().cloned());
+        let profile = self.profile_of(&detail.title.media_type, &version).await;
+        for old in &mut replaced {
+            old.custom_formats = current.ids(old, &detail.title);
+            old.custom_format_score = profile.as_ref().map_or(0, |p| p.format_score(&old.custom_formats));
+        }
         if self.core.fs().exists(&destination).await
             && !replaced.iter().any(|f| Path::new(&f.path) == destination)
             && destination != source
