@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use mediarr_core::announce::{Body, DeleteReason};
 use mediarr_core::files::{MediaFile, MediaFiles, NewMediaFile, relative_to};
@@ -37,6 +38,9 @@ pub struct ScanResult {
     /// The folder does not exist.
     pub folder_missing: bool,
 }
+
+/// How old an unfinished file is before it counts as left behind. No copy takes that long.
+const UNFINISHED_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Whether the files in a folder below a title's folder can be its media.
 fn holds_media(name: &str) -> bool {
@@ -167,11 +171,22 @@ impl Pipeline {
     }
 
     /// Every file below a version's folder, without the folders that hold no media of the title
-    /// and without hidden files.
+    /// and without hidden files. Unfinished files that were left behind are removed.
     async fn files_in(&self, folder: &Path) -> Result<Vec<PathBuf>> {
-        let mut files = self.core().fs().files_below(folder, holds_media).await?.files;
-        files.retain(|path| !path.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.')));
-        Ok(files)
+        let fs = self.core().fs();
+        let mut out = Vec::new();
+        for path in fs.files_below(folder, holds_media).await?.files {
+            if mediarr_fs::is_temporary(&path) {
+                match fs.remove_leftover(&path, UNFINISHED_FOR).await {
+                    Ok(true) => tracing::info!(file = %path.display(), "removed an unfinished file"),
+                    Ok(false) => {}
+                    Err(error) => tracing::debug!(%error, "an unfinished file could not be removed"),
+                }
+            } else if !path.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.')) {
+                out.push(path);
+            }
+        }
+        Ok(out)
     }
 
     /// Forgets the recorded files that are no longer on disk, and says which are left.
