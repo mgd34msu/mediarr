@@ -3,10 +3,8 @@ import { useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { TagPicker } from "@/app/TagPicker";
 import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
-import { useCan } from "@/lib/auth";
-import { formatRelative } from "@/lib/format";
 import { mediaTypesQuery, rootFoldersQuery, settingsQuery, withQuery } from "@/lib/queries";
-import { requestBlocklistQuery, requestRulesQuery, SLIDER_LABEL, slidersQuery } from "@/lib/requests";
+import { requestRulesQuery, SLIDER_LABEL, slidersQuery } from "@/lib/requests";
 import type {
   AuthSettings,
   DiscoverSlider,
@@ -683,41 +681,6 @@ function Rules() {
   );
 }
 
-function Blocklist() {
-  const can = useCan();
-  const blocked = useQuery(requestBlocklistQuery());
-  const unblock = useAction((id: number) => apiDelete(`/request/blocklist/${id}`), { refresh: ["mediaRequestBlock"], done: () => t("It can be requested again"), failed: t("It was not taken off the blocklist.") });
-  return (
-    <Section title={t("Request blocklist")} about={t("Titles nobody can request. Titles are put here from their page on Discover.")}>
-      <QueryView query={blocked} loading={t("Loading the blocklist")} failure={t("The blocklist could not be loaded.")} compact>
-        {(all) =>
-          all.length === 0 ? (
-            <p className="text-sm text-ink-muted">{t("Nothing is blocklisted.")}</p>
-          ) : (
-            <ul className="divide-y divide-line rounded-xl border border-line bg-surface">
-              {all.map((entry) => (
-                <li key={entry.id} className="flex flex-wrap items-center gap-3 px-4 py-3">
-                  <div className="min-w-0 flex-1">
-                    <p className="font-medium">{entry.title}</p>
-                    <p className="text-xs text-ink-muted">
-                      {[entry.mediaType, entry.user ? t("by {name}", { name: entry.user.displayName }) : null, formatRelative(entry.createdAt), entry.reason].filter(Boolean).join(" · ")}
-                    </p>
-                  </div>
-                  {can("MANAGE_BLOCKLIST") ? (
-                    <Button variant="quiet" onClick={() => unblock.mutate(entry.id)}>
-                      {t("Allow again")}
-                    </Button>
-                  ) : null}
-                </li>
-              ))}
-            </ul>
-          )
-        }
-      </QueryView>
-    </Section>
-  );
-}
-
 const CUSTOM_KINDS: DiscoverSliderKind[] = ["movieKeyword", "seriesKeyword", "movieGenre", "seriesGenre", "studio", "network", "search", "movieStreaming", "seriesStreaming"];
 
 const DATA_HELP: Partial<Record<DiscoverSliderKind, string>> = {
@@ -919,12 +882,11 @@ function TautulliFields({ stored }: { stored: TautulliSettings }) {
   );
 }
 
-/** Settings › Users: signing in, what new users may do, requests, rules, blocklist and Discover. */
+/** Settings › Users: signing in, what new users may do, requests, rules and Discover. */
 export function UsersSettingsPage() {
   usePageTitle(t("Users"), t("Settings"));
   const auth = useQuery(settingsQuery<AuthSettings>("auth"));
   const requests = useQuery(settingsQuery<MediaRequestSettings>("requests"));
-  const can = useCan();
   return (
     <div className="flex flex-col gap-10">
       <Section title={t("Signing in")}>
@@ -943,7 +905,6 @@ export function UsersSettingsPage() {
         </QueryView>
       </Section>
       <Rules />
-      {can("MANAGE_BLOCKLIST", "VIEW_BLOCKLIST") ? <Blocklist /> : null}
       <Sliders />
       <Section title={t("Tautulli")} about={t("Tautulli's watch history of Plex users is shown in their profiles.")}>
         <TautulliForm />
