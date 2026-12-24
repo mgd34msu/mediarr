@@ -3070,7 +3070,9 @@ impl Indexers {
 
     pub async fn clear_history(&self) -> Result<u64> {
         self.events.allow_change()?;
-        Ok(indexer_history::Entity::delete_many().exec(self.db.conn()).await?.rows_affected)
+        let cleared = indexer_history::Entity::delete_many().exec(self.db.conn()).await?.rows_affected;
+        self.history_changed();
+        Ok(cleared)
     }
 
     /// Removes history older than the retention period.
@@ -3080,11 +3082,20 @@ impl Indexers {
             return Ok(0);
         }
         let before = Utc::now() - chrono::Duration::days(i64::from(days));
-        Ok(indexer_history::Entity::delete_many()
+        let removed = indexer_history::Entity::delete_many()
             .filter(indexer_history::Column::Date.lt(before))
             .exec(self.db.conn())
             .await?
-            .rows_affected)
+            .rows_affected;
+        if removed > 0 {
+            self.history_changed();
+        }
+        Ok(removed)
+    }
+
+    /// Has the pages that show the history read it again.
+    fn history_changed(&self) {
+        self.events.publish("indexerHistory", Action::Sync, None, &Json::Null);
     }
 
     /// Removes the status and history of indexers that no longer exist.
