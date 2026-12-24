@@ -374,12 +374,7 @@ impl PendingQueue {
         Some(eta.max(now))
     }
 
-    fn item(
-        pending: &Pending,
-        names: &HashMap<i64, String>,
-        waits: &Waits,
-        now: DateTime<Utc>,
-    ) -> QueueItem {
+    fn item(pending: &Pending, names: &HashMap<i64, String>, waits: &Waits, now: DateTime<Utc>) -> QueueItem {
         let release = pending.grab.as_ref().map(|g| &g.release);
         let eta = Self::grabbed_at(pending, waits, now);
         let size = release.and_then(|r| r.size).unwrap_or(0);

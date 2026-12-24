@@ -497,10 +497,8 @@ impl TitleIndex {
                 let info = &episode.series_title_info;
                 // A name such as "Serie / Series" holds several, and a year after the name may
                 // be no part of it (upstream's `ParsingService.GetSeries`).
-                let names: Vec<String> = std::iter::once(&episode.series_title)
-                    .chain(&info.all_titles)
-                    .cloned()
-                    .collect();
+                let names: Vec<String> =
+                    std::iter::once(&episode.series_title).chain(&info.all_titles).cloned().collect();
                 self.by_names(kind, &names, None).or_else(|| {
                     let year = Some(info.year?);
                     self.by_names(kind, std::slice::from_ref(&info.title_without_year), year)
@@ -668,8 +666,7 @@ impl ReleaseSearch {
     ) -> Result<AutomaticSearchResult> {
         let detail = self.core.library().get_title(request.title_id).await?;
         let versions = versions_to_grab(&detail, request)?;
-        let Searched { decided, found, .. } =
-            self.search(request, &detail, &versions, source, false).await?;
+        let Searched { decided, found, .. } = self.search(request, &detail, &versions, source, false).await?;
         let mut result = AutomaticSearchResult { found, ..Default::default() };
         for (ctx, decisions) in decided {
             self.grab_best(&ctx, &decisions, source, &mut result).await?;
@@ -902,8 +899,7 @@ impl ReleaseSearch {
                 // What waits for a version that is not monitored (any more), or is no longer
                 // of anything in the title, is never decided on again: it would stay in the
                 // queue for good.
-                let monitored: Vec<&Version> =
-                    detail.title.versions.iter().filter(|v| v.monitored).collect();
+                let monitored: Vec<&Version> = detail.title.versions.iter().filter(|v| v.monitored).collect();
                 let mut stranded: Vec<i64> = waiting
                     .iter()
                     .filter(|p| p.title_id == title_id && !monitored.iter().any(|v| v.id == p.version_id))
@@ -1701,11 +1697,7 @@ fn is_recent(ctx: &DecisionContext, item_ids: &[i64]) -> bool {
         ReleaseKind::Movie => ctx.target.availability.is_some_and(|a| {
             within(a.in_cinemas, 120) || within(a.physical_release, 21) || within(a.digital_release, 21)
         }),
-        _ => ctx
-            .target
-            .items
-            .iter()
-            .any(|i| item_ids.contains(&i.id) && within(i.air_date, RECENT_DAYS)),
+        _ => ctx.target.items.iter().any(|i| item_ids.contains(&i.id) && within(i.air_date, RECENT_DAYS)),
     }
 }
 
