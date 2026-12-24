@@ -1508,17 +1508,9 @@ impl Backups {
     ///
     /// With PostgreSQL there is nothing to do: a restore there is complete when it returns.
     pub async fn apply_pending_restore(fs: &Fs, database: &DbConfig) -> Result<StartupRestore> {
-        apply_restore(fs, database, true).await
+        apply_restore(fs, database).await
     }
 
-    /// [`Backups::apply_pending_restore`] as it goes when the waiting database is on another
-    /// filesystem than the live one: the file is never renamed into place but copied beside
-    /// it, put on disk, and then renamed. A start takes this way only when renaming fails;
-    /// it is offered on its own so that it can be checked from every state a start that died
-    /// on the way leaves behind, on any machine.
-    pub async fn apply_pending_restore_by_copy(fs: &Fs, database: &DbConfig) -> Result<StartupRestore> {
-        apply_restore(fs, database, false).await
-    }
     /// The command that makes a backup, to register with the command queue.
     pub fn command(&self) -> Arc<dyn CommandHandler> {
         Arc::new(BackupCommand { backups: self.clone() })
@@ -1557,10 +1549,8 @@ impl Backups {
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// [`Backups::apply_pending_restore`]. `rename` is whether the waiting file is first tried to
-/// be renamed to its place beside the database; without it, it is brought there the way it is
-/// when the two are on different filesystems.
-async fn apply_restore(fs: &Fs, database: &DbConfig, rename: bool) -> Result<StartupRestore> {
+/// [`Backups::apply_pending_restore`].
+async fn apply_restore(fs: &Fs, database: &DbConfig) -> Result<StartupRestore> {
     let DbConfig::Sqlite { path: database } = database else {
         return Ok(StartupRestore::Nothing);
     };
@@ -1592,7 +1582,7 @@ async fn apply_restore(fs: &Fs, database: &DbConfig, rename: bool) -> Result<Sta
         }
         // First the one step that can fail for reasons of its own (the database may be
         // on another disk than the data directory); nothing has been touched yet.
-        if let Err(error) = bring_beside(fs, &staged, &incoming, rename).await {
+        if let Err(error) = bring_beside(fs, &staged, &incoming).await {
             // Unless an earlier start stopped half way, the database is where it belongs
             // and the application can run on it.
             if !present(fs, database).await? || !present(fs, &staged).await? {
@@ -1647,13 +1637,11 @@ async fn apply_restore(fs: &Fs, database: &DbConfig, rename: bool) -> Result<Sta
 /// an unfinished name, put on disk, and only then given the name `incoming`; the waiting file
 /// is removed last. Until then the waiting file is whole, and whatever stands under the
 /// unfinished name is written again from it.
-async fn bring_beside(fs: &Fs, staged: &Path, incoming: &Path, rename: bool) -> Result<()> {
-    if rename {
-        match fs.rename(staged, incoming).await {
-            Ok(()) => return Ok(()),
-            Err(e) if e.io_kind() == Some(std::io::ErrorKind::CrossesDevices) => {}
-            Err(e) => return Err(e.into()),
-        }
+async fn bring_beside(fs: &Fs, staged: &Path, incoming: &Path) -> Result<()> {
+    match fs.rename(staged, incoming).await {
+        Ok(()) => return Ok(()),
+        Err(e) if e.io_kind() == Some(std::io::ErrorKind::CrossesDevices) => {}
+        Err(e) => return Err(e.into()),
     }
     let partial = beside(incoming, PARTIAL_SUFFIX);
     // Left by a start that died while copying.

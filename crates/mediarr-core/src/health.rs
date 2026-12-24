@@ -180,11 +180,6 @@ impl Health {
         self.issues()
     }
 
-    /// Runs the checks that asked to be run again after a change to `resource`.
-    pub async fn run_triggered_by(&self, resource: &str) {
-        self.run_where(|check| check.triggers().iter().any(|watched| covers(watched, resource))).await;
-    }
-
     /// Runs the checks `wanted` picks, each once, and announces the issues if they changed.
     /// The checks run side by side, each under the time limit, so the whole round takes no
     /// longer than the limit however many checks hang.
