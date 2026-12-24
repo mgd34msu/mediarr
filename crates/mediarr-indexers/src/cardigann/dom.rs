@@ -227,24 +227,26 @@ impl Dom {
     }
 
     fn write(&self, id: NodeId, out: &mut String) {
-        match &self.nodes[id].kind {
-            Kind::Text(t) => out.push_str(&escape(t)),
-            Kind::Other => {}
-            Kind::Document => {
-                for c in &self.nodes[id].children {
-                    self.write(*c, out);
+        // A stack of its own, not a call for every child: how deep a page nests its tags is up
+        // to the site. A node comes back once its children are written, to be closed.
+        let mut stack = vec![(id, false)];
+        while let Some((id, close)) = stack.pop() {
+            match &self.nodes[id].kind {
+                Kind::Text(t) => out.push_str(&escape(t)),
+                Kind::Other => {}
+                Kind::Document => stack.extend(self.nodes[id].children.iter().rev().map(|c| (*c, false))),
+                Kind::Element { name, .. } if close => {
+                    let _ = write!(out, "</{name}>");
                 }
-            }
-            Kind::Element { name, attrs } => {
-                let _ = write!(out, "<{name}");
-                for (k, v) in attrs {
-                    let _ = write!(out, " {k}=\"{}\"", escape(v).replace('"', "&quot;"));
+                Kind::Element { name, attrs } => {
+                    let _ = write!(out, "<{name}");
+                    for (k, v) in attrs {
+                        let _ = write!(out, " {k}=\"{}\"", escape(v).replace('"', "&quot;"));
+                    }
+                    out.push('>');
+                    stack.push((id, true));
+                    stack.extend(self.nodes[id].children.iter().rev().map(|c| (*c, false)));
                 }
-                out.push('>');
-                for c in &self.nodes[id].children {
-                    self.write(*c, out);
-                }
-                let _ = write!(out, "</{name}>");
             }
         }
     }
