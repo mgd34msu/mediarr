@@ -364,6 +364,21 @@ impl OutboundProxy {
         }
         reqwest::NoProxy::from_string(&list.join(","))
     }
+
+    /// Whether `url` names a host of the local network that is to be reached directly: a name
+    /// without a dot, as containers and machines are called there, or one in a domain that is
+    /// used for local networks only. Local addresses are on the list of
+    /// [`OutboundProxy::no_proxy`], which cannot say "every name without a dot".
+    fn keeps_local_name(&self, url: &Url) -> bool {
+        let (true, Some(url::Host::Domain(name))) = (self.bypass_local, url.host()) else {
+            return false;
+        };
+        let name = name.trim_end_matches('.');
+        !name.contains('.')
+            || [".localhost", ".local", ".lan", ".home.arpa", ".internal"]
+                .iter()
+                .any(|end| name.ends_with(end))
+    }
 }
 
 static GENERAL_PROXY: std::sync::RwLock<Option<OutboundProxy>> = std::sync::RwLock::new(None);
@@ -499,6 +514,7 @@ impl HttpClientBuilder {
             cookies,
             lenient: Arc::default(),
             general: Arc::default(),
+            direct: Arc::default(),
         })
     }
 }
@@ -574,6 +590,9 @@ pub struct HttpClient {
     /// Transports through the general proxy, made when it is first used and again when it
     /// changes: the strict one and the one accepting any certificate. Shared by clones.
     general: Arc<std::sync::Mutex<Option<GeneralTransports>>>,
+    /// For a client with a proxy of its own, the transports that go around it to local names:
+    /// the strict one and the one accepting any certificate. Shared by clones.
+    direct: Arc<[std::sync::OnceLock<reqwest::Client>; 2]>,
 }
 
 #[derive(Debug)]
@@ -638,6 +657,7 @@ impl HttpClient {
             cookies,
             lenient: Arc::default(),
             general: Arc::default(),
+            direct: Arc::default(),
         })
     }
 
@@ -706,11 +726,16 @@ impl HttpClient {
     /// certificate validation setting waives the check for this destination.
     async fn transport_for(&self, url: &Url) -> Result<reqwest::Client> {
         let waived = self.waives_certificate(url).await;
-        if self.proxy.is_none()
-            && !self.policy.safe_mode()
-            && let Some(proxy) = general_proxy()
-        {
-            return self.general_transport(proxy, waived);
+        let general = match self.proxy {
+            None if !self.policy.safe_mode() => general_proxy(),
+            _ => None,
+        };
+        let local = self.proxy.as_ref().or(general.as_ref()).is_some_and(|p| p.keeps_local_name(url));
+        match general {
+            Some(proxy) if !local => return self.general_transport(proxy, waived),
+            // Otherwise the client's own transports have no proxy, unless it has one.
+            _ if local && self.proxy.is_some() => return self.direct_transport(waived),
+            _ => {}
         }
         if !waived {
             return Ok(self.inner.clone());
@@ -721,6 +746,18 @@ impl HttpClient {
         let transport = Transport { accept_invalid_certs: true, ..self.transport.clone() };
         let client = transport_client(&transport, &self.policy, self.proxy.as_ref(), &self.cookies)?;
         Ok(self.lenient.get_or_init(|| client).clone())
+    }
+
+    /// The transport that goes around the client's own proxy.
+    fn direct_transport(&self, waived: bool) -> Result<reqwest::Client> {
+        let slot = &self.direct[usize::from(waived)];
+        if let Some(client) = slot.get() {
+            return Ok(client.clone());
+        }
+        let accept_invalid_certs = self.transport.accept_invalid_certs || waived;
+        let transport = Transport { accept_invalid_certs, ..self.transport.clone() };
+        let client = transport_client(&transport, &self.policy, None, &self.cookies)?;
+        Ok(slot.get_or_init(|| client).clone())
     }
 
     /// The transport through the general proxy, made again when the proxy changed.
