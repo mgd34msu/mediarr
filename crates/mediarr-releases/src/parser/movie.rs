@@ -15,7 +15,7 @@ use crate::quality::QualityModel;
 
 macro_rules! edition {
     () => {
-        r"\(?\b(?<edition>(((Recut.|Extended.|Ultimate.)?(Director.?s|Collector.?s|Theatrical|Ultimate|Extended|Despecialized|(Special|Rouge|Final|Assembly|Imperial|Diamond|Signature|Hunter|Rekall)(?=(.(Cut|Edition|Version)))|\d{2,3}(th)?.Anniversary)(?:.(Cut|Edition|Version))?(.(Extended|Uncensored|Remastered|Unrated|Uncut|Open.?Matte|IMAX|Fan.?Edit))?|((Uncensored|Remastered|Unrated|Uncut|Open?.Matte|IMAX|Fan.?Edit|Restored|((2|3|4)in1))))))\b\)?"
+        r"\(?\b(?<edition>(((Recut.|Extended.|Ultimate.)?(Director.?s|Collector.?s|Theatrical|Ultimate|Extended|Despecialized|(Special|Rouge|Final|Assembly|Imperial|Diamond|Signature|Hunter|Rekall)(?=(.(Cut|Edition|Version)))|\d{2,3}(th)?.Anniversary)(?:.(Cut|Edition|Version))?(.(Extended|Uncensored|Remastered|Unrated|Uncut|Open.?Matte|IMAX|Fan.?Edit))?|((Uncensored|Remastered|Unrated|Uncut|Open?.Matte|IMAX|Fan.?Edit|Restored|Encore|Redux|((2|3|4)in1))))))\b\)?"
     };
 }
 
@@ -68,7 +68,7 @@ re_list!(
         // The usual format: Mission.Impossible.3.2011.
         (
             I,
-            r"^(?<title>(?![(\[]).+?)?(?:(?:[-_\W](?<![)\[!]))*(?<year>(1(8|9)|20)\d{2}(?!p|i|(1(8|9)|20)\d{2}|\]|\W(1(8|9)|20)\d{2})))+(\W+|_|$)(?!\\)"
+            r"^(?<title>(?![(\[]).+?)?(?:(?:[-_\W](?<![)\[!]))*(?<year>(1(8|9)|20)\d{2}(?!p|i|(1(8|9)|20)\d{2}|\]|\W+(1(8|9)|20)\d{2})))+(\W+|_|$)(?!\\)"
         ),
         // PassThePopcorn torrent names: Star.Wars[PassThePopcorn].
         (I, r"^(?<title>.+?)?(?:(?:[-_\W](?<![()\[!]))*(?<year>(\[\w *\])))+(\W+|_|$)(?!\\)"),
@@ -82,6 +82,10 @@ re_list!(
             I,
             r"^(?<title>.+?)?(?:(?:[-_\W](?<![)\[!]))*(?<year>(1(8|9)|20)\d{2}(?!p|i|\d+|\]|\W\d+)))+(\W+|_|$)(?!\\)"
         ),
+        // Folders named with the year first: (1995) Movie Name. Only a year in brackets is taken
+        // for one, so that 2001 A Space Odyssey keeps its number.
+        // The empty brackets are what is left of a quality named there.
+        (I, r"^[\(\[](?<year>(19|20)\d{2})[\)\]](\W|_)+(?<title>.+?)(\s*\[\])*$"),
     ]
 );
 
@@ -114,7 +118,7 @@ re!(REPORT_TMDB_ID, I, r"tmdb(id)?-(?<tmdbid>\d+)");
 re!(
     SIMPLE_TITLE,
     I,
-    r"(?:(480|540|576|720|1080|2160)[ip]|[xh][\W_]?26[45]|DD\W?5\W1|[<>?*]|848x480|1280x720|1920x1080|3840x2160|4096x2160|(8|10)b(it)?|10-bit)\s*?(?![a-b0-9])"
+    r"(?:(480|540|576|720|1080|2160)[ip]|[xh][\W_]?26[456]|DD\W?5\W1|[<>?*]|848x480|1280x720|1920x1080|3840x2160|4096x2160|(8|10)b(it)?|10-bit)\s*?(?![a-b0-9])"
 );
 re!(SIMPLE_RELEASE_TITLE, I, r"\s*(?:[<>?*|])");
 re!(CLEAN_QUALITY_BRACKETS, I, r"\[[a-z0-9 ._-]+\]$");
@@ -180,7 +184,10 @@ pub(crate) fn parse_movie_title(original_title: &str) -> Option<MovieParse> {
             continue;
         };
 
-        let mut simple_release_title = SIMPLE_RELEASE_TITLE.replace(&release_title, "");
+        // A site's name in front says nothing about the film, and reads as a language or a
+        // part of the title.
+        let simple_release_title = SIMPLE_RELEASE_TITLE.replace(&release_title, "");
+        let mut simple_release_title = WEBSITE_PREFIX.replace(&simple_release_title, "");
         let title_group = found.get("title");
         let replace_with = match title_group {
             Some(group) => group.text.to_string(),
@@ -190,15 +197,16 @@ pub(crate) fn parse_movie_title(original_title: &str) -> Option<MovieParse> {
             let stand_in = if replace_with.contains('.') { "A.Movie" } else { "A Movie" };
             match title_group {
                 Some(group) => {
-                    // Radarr cuts at the offsets of the cleaned title; out of range, it fails.
-                    let (start, end) = (group.start, group.end);
-                    if end > simple_release_title.len()
-                        || !simple_release_title.is_char_boundary(start)
-                        || !simple_release_title.is_char_boundary(end)
-                    {
-                        return None;
+                    // The offsets are those of the cleaned title. Where more was removed
+                    // from that one, the title stands elsewhere here, or not at all.
+                    let at = if simple_release_title.get(group.start..group.end) == Some(group.text) {
+                        Some(group.start)
+                    } else {
+                        simple_release_title.find(group.text)
+                    };
+                    if let Some(at) = at {
+                        simple_release_title.replace_range(at..at + group.text.len(), stand_in);
                     }
-                    simple_release_title.replace_range(start..end, stand_in);
                 }
                 None => simple_release_title = simple_release_title.replace(&replace_with, stand_in),
             }

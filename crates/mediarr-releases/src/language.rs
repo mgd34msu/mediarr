@@ -1,9 +1,14 @@
-//! Languages, numbered as Radarr numbers them (its list is the largest; Sonarr's and Lidarr's
-//! are within it under the same names). Reference:
-//! reference/radarr/src/NzbDrone.Core/Languages/Language.cs.
+//! Languages, numbered as Radarr numbers them; Lidarr's numbers are the first of the same
+//! list. Sonarr numbers the languages from 26 on in an order of its own, so a number read
+//! from or written for a series application goes through [`Language::from_upstream_id`] and
+//! [`Language::upstream_id`]. The languages only Sonarr has are numbered from 101 here, out
+//! of the way of the numbers Radarr may still give out. Reference:
+//! reference/*/src/NzbDrone.Core/Languages/Language.cs.
 
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
+
+use crate::kind::ReleaseKind;
 
 /// How a language is written in the API.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -19,6 +24,45 @@ pub struct LanguageResource {
 pub struct Language {
     pub id: i32,
 }
+
+/// The first number at which Sonarr's list differs.
+const SONARR_REORDERED_FROM: i32 = 26;
+
+/// Sonarr's languages from [`SONARR_REORDERED_FROM`] on, in the order of its numbers.
+const SONARR_REORDERED: [Language; 28] = [
+    Language::ARABIC,
+    Language::HINDI,
+    Language::BULGARIAN,
+    Language::MALAYALAM,
+    Language::UKRAINIAN,
+    Language::SLOVAK,
+    Language::THAI,
+    Language::PORTUGUESE_BR,
+    Language::SPANISH_LATINO,
+    Language::ROMANIAN,
+    Language::LATVIAN,
+    Language::PERSIAN,
+    Language::CATALAN,
+    Language::CROATIAN,
+    Language::SERBIAN,
+    Language::BOSNIAN,
+    Language::ESTONIAN,
+    Language::TAMIL,
+    Language::INDONESIAN,
+    Language::MACEDONIAN,
+    Language::SLOVENIAN,
+    Language::AZERBAIJANI,
+    Language::UZBEK,
+    Language::MALAY,
+    Language::URDU,
+    Language::ROMANSH,
+    Language::GEORGIAN,
+    Language::IRISH,
+];
+
+/// A language Sonarr has no number for is written for it as this plus Mediarr's number, which
+/// Sonarr refuses instead of taking it for another language.
+const NO_SONARR_NUMBER: i32 = 1000;
 
 const TABLE: &[(i32, &str)] = &[
     (0, "Unknown"),
@@ -80,8 +124,74 @@ const TABLE: &[(i32, &str)] = &[
     (56, "Mongolian"),
     (57, "Georgian"),
     (58, "Irish"),
+    (101, "Azerbaijani"),
+    (102, "Uzbek"),
+    (103, "Malay"),
     (-1, "Any"),
     (-2, "Original"),
+];
+
+/// The ISO 639-1 and 639-2 codes of each language, with the two codes of its own that TMDB
+/// uses: `cn` for Cantonese and `mo` for Moldovan (upstream's `IsoLanguages`).
+const ISO_CODES: &[(Language, &str)] = &[
+    (Language::ENGLISH, "en eng"),
+    (Language::FRENCH, "fr fra fre"),
+    (Language::SPANISH, "es spa"),
+    (Language::GERMAN, "de deu ger"),
+    (Language::ITALIAN, "it ita"),
+    (Language::DANISH, "da dan"),
+    (Language::DUTCH, "nl nld dut"),
+    (Language::JAPANESE, "ja jpn"),
+    (Language::ICELANDIC, "is isl ice"),
+    (Language::CHINESE, "zh zho chi cn"),
+    (Language::RUSSIAN, "ru rus"),
+    (Language::POLISH, "pl pol"),
+    (Language::VIETNAMESE, "vi vie"),
+    (Language::SWEDISH, "sv swe"),
+    (Language::NORWEGIAN, "no nor nb nob nn nno"),
+    (Language::FINNISH, "fi fin"),
+    (Language::TURKISH, "tr tur"),
+    (Language::PORTUGUESE, "pt por"),
+    (Language::GREEK, "el ell gre"),
+    (Language::KOREAN, "ko kor"),
+    (Language::HUNGARIAN, "hu hun"),
+    (Language::HEBREW, "he heb"),
+    (Language::LITHUANIAN, "lt lit"),
+    (Language::CZECH, "cs ces cze"),
+    (Language::HINDI, "hi hin"),
+    (Language::ROMANIAN, "ro ron rum mo"),
+    (Language::THAI, "th tha"),
+    (Language::BULGARIAN, "bg bul"),
+    (Language::ARABIC, "ar ara"),
+    (Language::UKRAINIAN, "uk ukr"),
+    (Language::PERSIAN, "fa fas per"),
+    (Language::BENGALI, "bn ben"),
+    (Language::SLOVAK, "sk slk slo"),
+    (Language::LATVIAN, "lv lav"),
+    (Language::CATALAN, "ca cat"),
+    (Language::CROATIAN, "hr hrv"),
+    (Language::SERBIAN, "sr srp"),
+    (Language::BOSNIAN, "bs bos"),
+    (Language::ESTONIAN, "et est"),
+    (Language::TAMIL, "ta tam"),
+    (Language::INDONESIAN, "id ind"),
+    (Language::TELUGU, "te tel"),
+    (Language::MACEDONIAN, "mk mkd mac"),
+    (Language::SLOVENIAN, "sl slv"),
+    (Language::MALAYALAM, "ml mal"),
+    (Language::KANNADA, "kn kan"),
+    (Language::ALBANIAN, "sq sqi alb"),
+    (Language::AFRIKAANS, "af afr"),
+    (Language::MARATHI, "mr mar"),
+    (Language::TAGALOG, "tl tgl fil"),
+    (Language::URDU, "ur urd"),
+    (Language::ROMANSH, "rm roh"),
+    (Language::MONGOLIAN, "mn mon"),
+    (Language::GEORGIAN, "ka kat geo"),
+    (Language::IRISH, "ga gle"),
+    (Language::AZERBAIJANI, "az aze"),
+    (Language::UZBEK, "uz uzb"),
+    (Language::MALAY, "ms msa may"),
 ];
 
 impl Language {
@@ -144,6 +254,9 @@ impl Language {
     pub const MONGOLIAN: Language = Language { id: 56 };
     pub const GEORGIAN: Language = Language { id: 57 };
     pub const IRISH: Language = Language { id: 58 };
+    pub const AZERBAIJANI: Language = Language { id: 101 };
+    pub const UZBEK: Language = Language { id: 102 };
+    pub const MALAY: Language = Language { id: 103 };
     /// In a profile: any language is accepted.
     pub const ANY: Language = Language { id: -1 };
     /// In a profile or custom format: the title's original language.
@@ -154,6 +267,31 @@ impl Language {
         TABLE.iter().any(|(i, _)| *i == id).then_some(Language { id })
     }
 
+    /// The language the upstream application of this kind means by `id`: Sonarr for
+    /// episodes, Radarr for films, Lidarr for music.
+    pub fn from_upstream_id(kind: ReleaseKind, id: i32) -> Option<Language> {
+        if kind != ReleaseKind::Episode || id < SONARR_REORDERED_FROM {
+            return Language::find(id);
+        }
+        if id >= NO_SONARR_NUMBER {
+            let found = Language::find(id - NO_SONARR_NUMBER)?;
+            return (found.upstream_id(kind) == id).then_some(found);
+        }
+        SONARR_REORDERED.get(usize::try_from(id - SONARR_REORDERED_FROM).ok()?).copied()
+    }
+
+    /// The number the upstream application of this kind has for the language.
+    pub fn upstream_id(self, kind: ReleaseKind) -> i32 {
+        if kind != ReleaseKind::Episode {
+            return self.id;
+        }
+        match SONARR_REORDERED.iter().zip(SONARR_REORDERED_FROM..).find(|(l, _)| **l == self) {
+            Some((_, id)) => id,
+            None if self.id < SONARR_REORDERED_FROM => self.id,
+            None => NO_SONARR_NUMBER + self.id,
+        }
+    }
+
     /// The language with this name, compared without regard to case.
     pub fn by_name(name: &str) -> Option<Language> {
         TABLE
@@ -162,6 +300,15 @@ impl Language {
                 n.eq_ignore_ascii_case(name) || n.replace(['(', ')', ' '], "").eq_ignore_ascii_case(name)
             })
             .map(|(id, _)| Language { id: *id })
+    }
+
+    /// The language with this two- or three-letter code, compared without regard to case.
+    pub fn by_code(code: &str) -> Option<Language> {
+        let code = code.trim();
+        ISO_CODES
+            .iter()
+            .find(|(_, codes)| codes.split(' ').any(|c| c.eq_ignore_ascii_case(code)))
+            .map(|(language, _)| *language)
     }
 
     pub fn name(self) -> &'static str {

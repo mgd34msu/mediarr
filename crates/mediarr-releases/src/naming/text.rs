@@ -115,6 +115,13 @@ pub fn title_without_year(title: &str) -> String {
     YEAR_SUFFIX.replace(title, "").into_owned()
 }
 
+/// Where the year at the end of the title begins, with the space before it, or the end of the
+/// title when it has none.
+pub fn year_at_end(title: &str) -> usize {
+    static YEAR_AT_END: LazyLock<regex::Regex> = LazyLock::new(|| re(r" (?:\(\d{4}\)|\d{4})$"));
+    YEAR_AT_END.find(title).map_or(title.len(), |m| m.start())
+}
+
 /// The first letter or digit of the title among its first two characters, upper case and
 /// without accent, or `_`.
 pub fn title_first_character(title: &str) -> String {

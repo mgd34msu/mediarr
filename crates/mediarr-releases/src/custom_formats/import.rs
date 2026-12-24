@@ -10,6 +10,8 @@ use super::model::{
     Condition, ConditionKind, CustomFormat, LanguageField, NumberField, PatternField, RangeField,
     Specification, YearField,
 };
+use crate::kind::ReleaseKind;
+use crate::language::Language;
 
 /// A custom format read from an export, not stored yet.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -22,14 +24,35 @@ pub struct CustomFormatDraft {
     pub specifications: Vec<Specification>,
 }
 
-/// Reads one format (an object) or several (an array). Keys Mediarr does not use, such as
-/// `id` or `trash_id`, are ignored. The message names the format and condition at fault.
+/// Reads one format (an object) or several (an array) whose language numbers are Mediarr's,
+/// which are Radarr's and Lidarr's. Keys Mediarr does not use, such as `id` or `trash_id`,
+/// are ignored. The message names the format and condition at fault.
 pub fn import_json(value: &Value) -> Result<Vec<CustomFormatDraft>, String> {
     match value {
         Value::Array(items) => items.iter().map(import_one).collect(),
         Value::Object(_) => Ok(vec![import_one(value)?]),
         _ => Err("expected a custom format object or an array of them".into()),
     }
+}
+
+/// Reads formats as the upstream application of the kind writes them: [`import_json`] with
+/// the application's language numbers turned into Mediarr's.
+pub fn import_json_for(value: &Value, kind: ReleaseKind) -> Result<Vec<CustomFormatDraft>, String> {
+    let mut drafts = import_json(value)?;
+    for draft in &mut drafts {
+        for spec in &mut draft.specifications {
+            if let Condition::Language(field) = &mut spec.condition {
+                let language = Language::from_upstream_id(kind, field.value).ok_or_else(|| {
+                    format!(
+                        "{}: condition {}: {} is not a known language",
+                        draft.name, spec.name, field.value
+                    )
+                })?;
+                field.value = language.id;
+            }
+        }
+    }
+    Ok(drafts)
 }
 
 fn import_one(value: &Value) -> Result<CustomFormatDraft, String> {
@@ -187,7 +210,22 @@ fn export_fields(condition: &Condition) -> Value {
     Value::Array(list)
 }
 
-/// A format in upstream's export shape, which [`import_json`] and upstream both read.
+/// A format in the export shape of the upstream application of the kind, with its language
+/// numbers, which [`import_json_for`] and that application both read.
+pub fn export_json_for(format: &CustomFormat, kind: ReleaseKind) -> Value {
+    let mut format = format.clone();
+    for spec in &mut format.specifications {
+        if let Condition::Language(field) = &mut spec.condition
+            && let Some(language) = Language::find(field.value)
+        {
+            field.value = language.upstream_id(kind);
+        }
+    }
+    export_json(&format)
+}
+
+/// A format in upstream's export shape with Mediarr's language numbers, which [`import_json`]
+/// reads, and Radarr and Lidarr too.
 pub fn export_json(format: &CustomFormat) -> Value {
     let specifications: Vec<Value> = format
         .specifications

@@ -279,5 +279,5 @@ pub fn indexer_flags(kind: ReleaseKind) -> Vec<(i32, &'static str)> {
 }
 
 /// The release types custom formats of episodes can name (Sonarr's `ReleaseType`).
-pub const RELEASE_TYPES: [(i32, &str); 4] =
-    [(0, "Unknown"), (1, "SingleEpisode"), (2, "MultiEpisode"), (3, "SeasonPack")];
+pub const RELEASE_TYPES: [(i32, &str); 5] =
+    [(0, "Unknown"), (1, "SingleEpisode"), (2, "MultiEpisode"), (3, "SeasonPack"), (4, "MultiSeasonPack")];

@@ -207,6 +207,7 @@ fn release_type_id(t: EpisodeReleaseType) -> i32 {
         EpisodeReleaseType::SingleEpisode => 1,
         EpisodeReleaseType::MultiEpisode => 2,
         EpisodeReleaseType::SeasonPack => 3,
+        EpisodeReleaseType::MultiSeasonPack => 4,
     }
 }
 
@@ -323,13 +324,10 @@ pub fn validate_specifications(specs: &[Specification], kind: ReleaseKind) -> Re
                 if QualitySource::from_upstream_id(kind, f.value).is_none() {
                     return Err(format!("{}: {} is not a source", what(), f.value));
                 }
-                if kind == ReleaseKind::Episode && f.value == 0 {
-                    return Err(format!("{}: choose a source", what()));
-                }
             }
             Condition::Resolution(f) => {
                 let known = f.value == 0 || quality::resolutions().iter().any(|(r, _)| *r == f.value);
-                if !known || (kind == ReleaseKind::Episode && f.value == 0) {
+                if !known {
                     return Err(format!("{}: {} is not a resolution", what(), f.value));
                 }
             }

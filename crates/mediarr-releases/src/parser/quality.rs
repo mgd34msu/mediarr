@@ -1,12 +1,11 @@
-//! Quality parsing: Radarr's, Sonarr's and Lidarr's `QualityParser`, with the
-//! `QualityFinder` of each.
+//! Quality parsing: Radarr's, Sonarr's and Lidarr's `QualityParser`.
 
 use super::common::{contains_ignore_case, path_extension, quality_for_extension, re};
 use super::netre::{CS, I, IX};
 use crate::kind::ReleaseKind;
 use crate::quality::{
-    self, DetectionSource, Modifier, Quality, QualityModel, QualitySource, episode as e, movie as m,
-    music as a,
+    DetectionSource, Modifier, Quality, QualityModel, QualitySource, episode as e,
+    find_by_source_and_resolution, movie as m, music as a,
 };
 
 /// The quality a name gives a release of the kind.
@@ -47,7 +46,7 @@ re!(
     IX,
     r"\b(?:
         (?<bluray>M?Blu[-_. ]?Ray|HD[-_. ]?DVD|BD(?!$)|UHD2?BD|BDISO|BDMux|BD25|BD50|BR[-_. ]?DISK)|
-        (?<webdl>WEB[-_. ]?DL(?:mux)?|AmazonHD|AmazonSD|iTunesHD|MaxdomeHD|NetflixU?HD|WebHD|HBOMaxHD|DisneyHD|[. ]WEB[. ](?:[xh][ .]?26[45]|AVC|HEVC|DDP?5[. ]1)|[. ](?-i:WEB)$|(?:\d{3,4}0p)[-. ](?:Hybrid[-_. ]?)?WEB[-. ]|[-. ]WEB[-. ]\d{3,4}0p|\b\s\/\sWEB\s\/\s\b|(?:AMZN|NF|DP)[. -]WEB[. -](?!Rip))|
+        (?<webdl>WEB[-_. ]?DL(?:mux)?|AmazonHD|AmazonSD|iTunesHD|MaxdomeHD|NetflixU?HD|WebHD|HBOMaxHD|DisneyHD|[. ]WEB[. ](?:[xh][ .]?26[456]|AVC|HEVC|DDP?5[. ]1)|[. ](?-i:WEB)$|(?:\d{3,4}0p)[-. ](?:Hybrid[-_. ]?)?WEB[-. ]|[-. ]WEB[-. ]\d{3,4}0p|\b\s\/\sWEB\s\/\s\b|(?:AMZN|NF|DP)[. -]WEB[. -](?!Rip))|
         (?<webrip>WebRip|Web-Rip|WEBMux)|
         (?<hdtv>HDTV)|
         (?<bdrip>BDRip|BDLight|HD[-_. ]?DVDRip|UHDBDRip)|
@@ -72,7 +71,7 @@ re!(
     IX,
     r"\b(?:
         (?<bluray>BluRay|Blu-Ray|HD-?DVD|BDMux|BD(?!$))|
-        (?<webdl>WEB[-_. ]DL(?:mux)?|WEBDL|AmazonHD|AmazonSD|iTunesHD|MaxdomeHD|NetflixU?HD|WebHD|HBOMaxHD|DisneyHD|[. ]WEB[. ](?:[xh][ .]?26[45]|AVC|HEVC|DDP?5[. ]1)|[. ](?-i:WEB)$|(?:720|1080|2160)p[-. ]WEB[-. ]|[-. ]WEB[-. ](?:720|1080|2160)p|\b\s\/\sWEB\s\/\s\b|(?:AMZN|NF|DP)[. -]WEB[. -](?!Rip))|
+        (?<webdl>WEB[-_. ]DL(?:mux)?|WEBDL|AmazonHD|AmazonSD|iTunesHD|MaxdomeHD|NetflixU?HD|WebHD|HBOMaxHD|DisneyHD|[. ]WEB[. ](?:[xh][ .]?26[456]|AVC|HEVC|EAC3|DDP?[ .]?5[. ]1)|[. ](?-i:WEB)$|(?:720|1080|2160)p[-. ]WEB[-. ]|[-. ]WEB[-. ](?:720|1080|2160)p|\b\s\/\sWEB\s\/\s\b|(?:AMZN|ATVP|DP|NF)[. -]WEB[. -](?!Rip))|
         (?<webrip>WebRip|Web-Rip|WEBMux)|
         (?<hdtv>HDTV)|
         (?<bdrip>BDRip|BDLight)|
@@ -90,7 +89,7 @@ re!(MPEG2, CS, r"\b(?<mpeg2>MPEG[-_. ]?2)\b");
 re!(
     BRDISK,
     I,
-    r"^(?!.*\b((?<!HD[._ -]|HD)DVD|BDRip|720p|MKV|XviD|WMV|d3g|(BD)?REMUX|^(?=.*1080p)(?=.*HEVC)|[xh][-_. ]?26[45]|German.*[DM]L|((?<=\d{4}).*German.*([DM]L)?)(?=.*\b(AVC|HEVC|VC[-_. ]?1|MVC|MPEG[-_. ]?2)\b))\b)(((?=.*\b(Blu[-_. ]?ray|BD|HD[-_. ]?DVD)\b)(?=.*\b(AVC|HEVC|VC[-_. ]?1|MVC|MPEG[-_. ]?2|BDMV|ISO)\b))|^((?=.*\b(((?=.*\b((.*_)?COMPLETE.*|Dis[ck])\b)(?=.*(Blu[-_. ]?ray|HD[-_. ]?DVD)))|3D[-_. ]?BD|BR[-_. ]?DISK|Full[-_. ]?Blu[-_. ]?ray|^((?=.*((BD|UHD)[-_. ]?(25|50|66|100|ISO)))))))).*"
+    r"^(?!.*\b((?<!HD[._ -]|HD)DVD|BDRip|720p|MKV|XviD|WMV|d3g|(BD)?REMUX|^(?=.*1080p)(?=.*HEVC)|[xh][-_. ]?26[456]|German.*[DM]L|((?<=\d{4}).*German.*([DM]L)?)(?=.*\b(AVC|HEVC|VC[-_. ]?1|MVC|MPEG[-_. ]?2)\b))\b)(((?=.*\b(Blu[-_. ]?ray|BD|HD[-_. ]?DVD)\b)(?=.*\b(AVC|HEVC|VC[-_. ]?1|MVC|MPEG[-_. ]?2|BDMV|ISO)\b))|^((?=.*\b(((?=.*\b((.*_)?COMPLETE.*|Dis[ck])\b)(?=.*(Blu[-_. ]?ray|HD[-_. ]?DVD)))|3D[-_. ]?BD|BR[-_. ]?DISK|Full[-_. ]?Blu[-_. ]?ray|^((?=.*((BD|UHD)[-_. ]?(25|50|66|100|ISO)))))))).*"
 );
 re!(PROPER, I, r"\b(?<proper>proper)\b");
 re!(REPACK, I, r"\b(?<repack>repack\d?|rerip\d?)\b");
@@ -108,12 +107,12 @@ re!(REAL, CS, r"\b(?<real>REAL)\b");
 re!(
     RADARR_RESOLUTION,
     I,
-    r"\b(?:(?<R360p>360p)|(?<R480p>480p|480i|640x480|848x480)|(?<R540p>540p)|(?<R576p>576p)|(?<R720p>720p|1280x720|960p)|(?<R1080p>1080p|1920x1080|1440p|FHD|1080i|4kto1080p)|(?<R2160p>2160p|3840x2160|4k[-_. ](?:UHD|HEVC|BD|H\.?265)|(?:UHD|HEVC|BD|H\.?265)[-_. ]4k))\b"
+    r"\b(?:(?<R360p>360p)|(?<R480p>480p|480i|640x480|848x480)|(?<R540p>540p)|(?<R576p>576p)|(?<R720p>720p|1280x720|960p)|(?<R1080p>1080p|1920x1080|1440p|FHD|1080i|4kto1080p)|(?<R2160p>2160p|3840x2160|4k[-_. ](?:UHD|HEVC|BD|H\.?26[56])|(?:UHD|HEVC|BD|H\.?26[56])[-_. ]4k))\b"
 );
 re!(
     SONARR_RESOLUTION,
     I,
-    r"\b(?:(?<R360p>360p)|(?<R480p>480p|480i|640x480|848x480)|(?<R540p>540p)|(?<R576p>576p)|(?<R720p>720p|1280x720|960p)|(?<R1080p>1080p|1920x1080|1440p|FHD|1080i|4kto1080p)|(?<R2160p>2160p|3840x2160|4k[-_. ](?:UHD|HEVC|BD|H265)|(?:UHD|HEVC|BD|H265)[-_. ]4k))\b"
+    r"\b(?:(?<R360p>360p)|(?<R480p>480p|480i|640x480|848x480)|(?<R540p>540p)|(?<R576p>576p)|(?<R720p>720p|1280x720|960p)|(?<R1080p>1080p|1920x1080|1440p|FHD|1080i|4kto1080p)|(?<R2160p>2160p|3840x2160|4k[-_. ](?:UHD|HEVC|BD|H26[56])|(?:UHD|HEVC|BD|H26[56])[-_. ]4k))\b"
 );
 re!(ALTERNATIVE_RESOLUTION, I, r"\b(?<R2160p>UHD)\b|(?<R2160p>\[4K\])");
 re!(RADARR_CODEC, I, r"\b(?:(?<x264>x264)|(?<h264>h264)|(?<xvidhd>XvidHD)|(?<xvid>X-?vid)|(?<divx>divx))\b");
@@ -629,58 +628,6 @@ fn parse_video_name(rules: VideoRules, name: &str) -> QualityModel {
     }
 
     result
-}
-
-/// `QualityFinder.FindBySourceAndResolution` of Radarr (with the modifier) and Sonarr.
-fn find_by_source_and_resolution(
-    kind: ReleaseKind,
-    source: QualitySource,
-    resolution: i32,
-    modifier: Modifier,
-) -> Quality {
-    let all = quality::catalog(kind);
-    let order = |s: QualitySource| s.upstream_id(kind);
-    match kind {
-        ReleaseKind::Movie => {
-            if let Some(found) = all
-                .iter()
-                .find(|q| q.source == source && q.resolution == resolution && q.modifier == modifier)
-            {
-                return *found;
-            }
-            let unknown_resolution: Vec<&Quality> = all
-                .iter()
-                .filter(|q| q.source == source && q.resolution == 0 && q.modifier == modifier && q.id != 0)
-                .collect();
-            if unknown_resolution.len() == 1 {
-                return *unknown_resolution[0];
-            }
-            if let Some(found) = unknown_resolution.iter().find(|q| order(q.source) >= order(source)) {
-                return **found;
-            }
-            let mut same: Vec<&Quality> =
-                all.iter().filter(|q| q.modifier == modifier && q.resolution == resolution).collect();
-            same.sort_by_key(|q| order(q.source));
-            same.iter().find(|q| order(q.source) >= order(source)).map_or(m::UNKNOWN, |q| **q)
-        }
-        _ => {
-            if let Some(found) = all.iter().find(|q| q.source == source && q.resolution == resolution) {
-                return *found;
-            }
-            // 576p releases of television or web sources are not rolled up to Blu-ray 576p.
-            if resolution < 720 {
-                match source {
-                    QualitySource::Television => return e::SDTV,
-                    QualitySource::Web => return e::WEBDL480P,
-                    QualitySource::WebRip => return e::WEBRIP480P,
-                    _ => {}
-                }
-            }
-            let mut same: Vec<&Quality> = all.iter().filter(|q| q.resolution == resolution).collect();
-            same.sort_by_key(|q| order(q.source));
-            same.iter().find(|q| order(q.source) >= order(source)).map_or(e::UNKNOWN, |q| **q)
-        }
-    }
 }
 
 // Lidarr.

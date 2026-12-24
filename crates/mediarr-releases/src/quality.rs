@@ -402,9 +402,10 @@ pub fn unknown(kind: ReleaseKind) -> Quality {
     catalog(kind)[0]
 }
 
-/// The quality of the kind with this source and resolution and no modifier, when there is
-/// exactly one (upstream's `QualityFinder.FindBySourceAndResolution`); otherwise the closest
-/// one of that source by resolution, else unknown.
+/// The quality of the kind with this source, resolution and modifier; where there is none,
+/// the nearest one (upstream's `QualityFinder.FindBySourceAndResolution` of Radarr and
+/// Sonarr). A source whose quality states no resolution (DVD, CAM, TELESYNC) keeps it.
+/// Unknown for music.
 pub fn find_by_source_and_resolution(
     kind: ReleaseKind,
     source: QualitySource,
@@ -412,15 +413,51 @@ pub fn find_by_source_and_resolution(
     modifier: Modifier,
 ) -> Quality {
     let all = catalog(kind);
-    if let Some(found) =
-        all.iter().find(|q| q.source == source && q.resolution == resolution && q.modifier == modifier)
-    {
-        return *found;
+    let order = |s: QualitySource| s.upstream_id(kind);
+    match kind {
+        ReleaseKind::Movie => {
+            if let Some(found) = all
+                .iter()
+                .find(|q| q.source == source && q.resolution == resolution && q.modifier == modifier)
+            {
+                return *found;
+            }
+            let unknown_resolution: Vec<&Quality> = all
+                .iter()
+                .filter(|q| q.source == source && q.resolution == 0 && q.modifier == modifier && q.id != 0)
+                .collect();
+            if unknown_resolution.len() == 1 {
+                return *unknown_resolution[0];
+            }
+            if let Some(found) = unknown_resolution.iter().find(|q| order(q.source) >= order(source)) {
+                return **found;
+            }
+            let mut same: Vec<&Quality> =
+                all.iter().filter(|q| q.modifier == modifier && q.resolution == resolution).collect();
+            same.sort_by_key(|q| order(q.source));
+            same.iter().find(|q| order(q.source) >= order(source)).map_or(movie::UNKNOWN, |q| **q)
+        }
+        ReleaseKind::Episode => {
+            if let Some(found) = all.iter().find(|q| q.source == source && q.resolution == resolution) {
+                return *found;
+            }
+            // Standard definition of television, web or DVD sources is not rolled up to
+            // Blu-ray 576p.
+            if resolution < 720 {
+                match source {
+                    QualitySource::Television => return episode::SDTV,
+                    QualitySource::Web => return episode::WEBDL480P,
+                    QualitySource::WebRip => return episode::WEBRIP480P,
+                    QualitySource::Dvd => return episode::DVD,
+                    _ => {}
+                }
+            }
+            let mut same: Vec<&Quality> = all.iter().filter(|q| q.resolution == resolution).collect();
+            same.sort_by_key(|q| order(q.source));
+            same.iter().find(|q| order(q.source) >= order(source)).map_or(episode::UNKNOWN, |q| **q)
+        }
+        ReleaseKind::Music => unknown(kind),
     }
-    // Upstream falls back to the quality of the same resolution whose source is the closest.
-    let mut same_resolution: Vec<&Quality> = all.iter().filter(|q| q.resolution == resolution).collect();
-    same_resolution.sort_by_key(|q| (q.source as i32 - source as i32).abs());
-    same_resolution.first().map(|q| **q).unwrap_or_else(|| unknown(kind))
 }
 
 /// How a part of a quality was found.
