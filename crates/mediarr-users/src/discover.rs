@@ -25,7 +25,7 @@ use crate::model::{
     DiscoverTitle, MediaAvailability, MediaRequestStatus,
 };
 use crate::permissions as p;
-use crate::placement::{library_title_by_ids, part_status};
+use crate::placement::{followed_parts, library_title_by_ids, part_status, same_album};
 use crate::service::{Identity, Users};
 
 /// What is known of one title for its marks.
@@ -61,6 +61,17 @@ fn from_request(status: MediaRequestStatus) -> MediaAvailability {
         MediaRequestStatus::PartiallyAvailable => MediaAvailability::PartiallyAvailable,
         MediaRequestStatus::Available => MediaAvailability::Available,
         MediaRequestStatus::Declined | MediaRequestStatus::Failed => MediaAvailability::Unknown,
+    }
+}
+
+/// What a request says of its title. One for some seasons or albums says nothing of the
+/// others, so when it is fulfilled only a part of the title is known to be there.
+fn from_row(kind: Kind, row: &request::Model) -> MediaAvailability {
+    match from_request(MediaRequestStatus::parse(&row.status)) {
+        MediaAvailability::Available if kind != Kind::Movie && !row.whole => {
+            MediaAvailability::PartiallyAvailable
+        }
+        other => other,
     }
 }
 
@@ -104,7 +115,7 @@ impl Users {
             .await?;
         for row in requests {
             let marks = out.entry(row.foreign_id.clone()).or_default();
-            let availability = from_request(MediaRequestStatus::parse(&row.status));
+            let availability = from_row(kind, &row);
             if row.is_4k {
                 raise(&mut marks.four_k, availability)
             } else {
@@ -462,19 +473,26 @@ impl Users {
         let mut standard = MediaAvailability::Unknown;
         let mut four_k = MediaAvailability::Unknown;
         for row in &all_rows {
-            let availability = from_request(MediaRequestStatus::parse(&row.status));
+            let availability = from_row(kind, row);
             if row.is_4k { raise(&mut four_k, availability) } else { raise(&mut standard, availability) }
         }
         if title_id.is_some() {
             raise(&mut standard, MediaAvailability::Processing);
         }
-        // Parts: what the servers have of each season or album, and what is requested of it.
+        // Parts: what the servers have of each season or album, what is requested of it, and
+        // whether the library follows it without a request.
         let items = request_item::Entity::find()
             .filter(request_item::Column::RequestId.is_in(all_rows.iter().map(|r| r.id).collect::<Vec<_>>()))
             .all(self.conn())
             .await?;
         let four_k_of: HashMap<i64, bool> = all_rows.iter().map(|r| (r.id, r.is_4k)).collect();
         let forms = [false, true].map(|four_k| self.form(media_type, four_k));
+        let settings = self.request_settings();
+        let defaults = settings.of(media_type);
+        let followed = match title_id {
+            Some(id) if !summary.parts.is_empty() => followed_parts(self, id).await?,
+            _ => Vec::new(),
+        };
         let mut parts = Vec::new();
         for part in &summary.parts {
             let mut status = DiscoverPartStatus {
@@ -493,6 +511,21 @@ impl Users {
                     raise(&mut status.availability, availability);
                 }
             }
+            for (version, _) in followed.iter().filter(|(_, item)| match part.number {
+                Some(number) => item.kind == "season" && item.number == Some(number),
+                None => {
+                    item.kind == "album" && same_album(item.foreign_id.as_deref(), part.foreign_id.as_deref())
+                }
+            }) {
+                let in_4k = version.trim().eq_ignore_ascii_case(defaults.four_k_version_name.trim());
+                if in_4k {
+                    raise(&mut status.availability_4k, MediaAvailability::Processing);
+                    raise(&mut four_k, MediaAvailability::Processing);
+                }
+                if !in_4k || !defaults.four_k_enabled {
+                    raise(&mut status.availability, MediaAvailability::Processing);
+                }
+            }
             for form in forms {
                 let foreign_id = part.foreign_id.as_deref();
                 let have = match part_status(kind, form, part.number, foreign_id, part.expected, &presence) {
@@ -509,17 +542,21 @@ impl Users {
             parts.push(status);
         }
         for form in forms {
-            if !presence.iter().any(|server| form.on(kind, server)) {
-                continue;
-            }
-            let there = |part: &DiscoverPartStatus| {
-                let availability = if form.four_k { part.availability_4k } else { part.availability };
-                availability == MediaAvailability::Available
-            };
-            let have = if kind == Kind::Movie || (!parts.is_empty() && parts.iter().all(there)) {
+            // Specials that cannot be asked for do not keep a series from being complete.
+            let mut counted =
+                parts.iter().filter(|p| settings.allow_specials || p.number != Some(0)).peekable();
+            let complete = counted.peek().is_some()
+                && counted.all(|p| {
+                    let availability = if form.four_k { p.availability_4k } else { p.availability };
+                    availability == MediaAvailability::Available
+                });
+            let on_server = presence.iter().any(|server| form.on(kind, server));
+            let have = if complete || (on_server && kind == Kind::Movie) {
                 MediaAvailability::Available
-            } else {
+            } else if on_server {
                 MediaAvailability::PartiallyAvailable
+            } else {
+                continue;
             };
             if form.four_k { raise(&mut four_k, have) } else { raise(&mut standard, have) }
         }
@@ -527,7 +564,6 @@ impl Users {
             standard = MediaAvailability::Blocklisted;
             four_k = MediaAvailability::Blocklisted;
         }
-        let defaults = self.request_settings().of(media_type);
         let four_k_allowed = defaults.four_k_enabled
             && kind != Kind::Music
             && who.has_any(&[

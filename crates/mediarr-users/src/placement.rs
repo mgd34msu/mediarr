@@ -1,13 +1,14 @@
 //! An approved request in the library: the title and version it targets, monitoring what was
 //! asked for, a search; and the request's status following what the media servers have.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use mediarr_core::Action;
 use mediarr_core::commands::{Priority, Trigger};
+use mediarr_core::entity::{item, title_version, version_item};
 use mediarr_core::media::library::{Item, ItemChange, NewVersion};
 use mediarr_db::sea_orm::ActiveValue::Set;
-use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter};
+use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QuerySelect};
 use mediarr_mediaservers::model::{MediaServerLibraryKind, MediaServerPresence};
 use mediarr_mediaservers::service::TitleIds;
 use mediarr_metadata::Kind;
@@ -512,7 +513,7 @@ fn by_name(data: &mut serde_json::Value) {
 }
 
 /// Whether two MusicBrainz ids are of the same album.
-fn same_album(a: Option<&str>, b: Option<&str>) -> bool {
+pub(crate) fn same_album(a: Option<&str>, b: Option<&str>) -> bool {
     matches!((a, b), (Some(a), Some(b)) if a.eq_ignore_ascii_case(b))
 }
 
@@ -537,4 +538,34 @@ pub(crate) async fn library_title_by_ids(
         .one(users.conn())
         .await?
         .map(|row| row.id))
+}
+
+/// The seasons and albums the library follows of a title, each with the name of the version
+/// that follows it. A version that is not monitored follows nothing.
+pub(crate) async fn followed_parts(users: &Users, title_id: i64) -> Result<Vec<(String, item::Model)>> {
+    let versions = title_version::Entity::find()
+        .filter(title_version::Column::TitleId.eq(title_id))
+        .filter(title_version::Column::Monitored.eq(true))
+        .all(users.conn())
+        .await?;
+    let parts = item::Entity::find()
+        .filter(item::Column::TitleId.eq(title_id))
+        .filter(item::Column::ParentId.is_null())
+        .all(users.conn())
+        .await?;
+    let mut out = Vec::new();
+    for version in versions {
+        let on: HashSet<i64> = version_item::Entity::find()
+            .filter(version_item::Column::VersionId.eq(version.id))
+            .filter(version_item::Column::Monitored.eq(true))
+            .select_only()
+            .column(version_item::Column::ItemId)
+            .into_tuple()
+            .all(users.conn())
+            .await?
+            .into_iter()
+            .collect();
+        out.extend(parts.iter().filter(|p| on.contains(&p.id)).map(|p| (version.name.clone(), p.clone())));
+    }
+    Ok(out)
 }
