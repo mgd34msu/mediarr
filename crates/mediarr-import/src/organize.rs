@@ -17,6 +17,7 @@ use crate::announce::{file_info, item_infos, title_info};
 use crate::local::LocalFile;
 use crate::pipeline::{Pipeline, format_names, pick_version};
 use crate::transfer;
+use crate::turns::Work;
 
 /// A file whose name differs from what the naming settings make of it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
@@ -82,6 +83,10 @@ impl Pipeline {
     /// Renames files of a title as the naming settings say; all of them when `file_ids` is
     /// empty. Says how many were renamed.
     pub async fn rename_files(&self, title_id: i64, file_ids: &[i64]) -> Result<usize> {
+        self.for_title(title_id, Work::Renaming, self.rename_files_in_turn(title_id, file_ids)).await
+    }
+
+    async fn rename_files_in_turn(&self, title_id: i64, file_ids: &[i64]) -> Result<usize> {
         let detail = self.core().library().get_title(title_id).await?;
         let previews = self.rename_preview(title_id, None).await?;
         let formats = self.releases().custom_formats(&detail.title.media_type).await?;
@@ -185,15 +190,7 @@ impl Pipeline {
     pub async fn rename_folders(&self, title_ids: &[i64]) -> Result<usize> {
         let mut moved = 0;
         for title_id in title_ids {
-            let detail = self.core().library().get_title(*title_id).await?;
-            for version in &detail.title.versions {
-                let Some(target) = self.folder_for(&detail, version).await? else { continue };
-                if target == Path::new(&version.path) {
-                    continue;
-                }
-                self.move_version(*title_id, version.id, &target.display().to_string(), true).await?;
-                moved += 1;
-            }
+            moved += self.for_title(*title_id, Work::Moving, self.follow_naming(*title_id, true)).await?;
         }
         Ok(moved)
     }
@@ -207,9 +204,16 @@ impl Pipeline {
         if !settings.auto_rename_folders || settings.paths_default_static {
             return Ok(0);
         }
+        self.for_title(title_id, Work::Moving, self.follow_naming(title_id, false)).await
+    }
+
+    /// Moves the versions of a title to the folders the naming settings make for them; those
+    /// without a folder yet only when `without_folder` is set. The caller has the turn of the
+    /// title. Says how many moved.
+    async fn follow_naming(&self, title_id: i64, without_folder: bool) -> Result<usize> {
         let detail = self.core().library().get_title(title_id).await?;
         let mut moved = 0;
-        for version in detail.title.versions.iter().filter(|v| !v.path.is_empty()) {
+        for version in detail.title.versions.iter().filter(|v| without_folder || !v.path.is_empty()) {
             let Some(target) = self.folder_for(&detail, version).await? else { continue };
             if target == Path::new(&version.path) {
                 continue;
@@ -218,7 +222,7 @@ impl Pipeline {
             moved += 1;
         }
         if moved > 0 {
-            tracing::info!(title = %detail.title.name, moved, "renamed the folders of a refreshed title");
+            tracing::info!(title = %detail.title.name, moved, "renamed the folders of a title");
         }
         Ok(moved)
     }
@@ -226,6 +230,21 @@ impl Pipeline {
     /// Moves a version to another folder (upstream's `MoveMovie`): its files go along when
     /// `move_files` is set and the old folder exists; the version's path changes either way.
     pub async fn move_version(
+        &self,
+        title_id: i64,
+        version_id: i64,
+        destination: &str,
+        move_files: bool,
+    ) -> Result<Version> {
+        self.for_title(
+            title_id,
+            Work::Moving,
+            self.move_version_in_turn(title_id, version_id, destination, move_files),
+        )
+        .await
+    }
+
+    async fn move_version_in_turn(
         &self,
         title_id: i64,
         version_id: i64,
@@ -333,6 +352,11 @@ impl Pipeline {
     /// Deletes a media file (into the recycle bin when one is set) with its extra files, and
     /// forgets it.
     pub async fn delete_file(&self, file_id: i64, reason: DeleteReason) -> Result<()> {
+        let title_id = self.core().files().get(file_id).await?.title_id;
+        self.for_title(title_id, Work::Deleting, self.delete_file_in_turn(file_id, reason)).await
+    }
+
+    async fn delete_file_in_turn(&self, file_id: i64, reason: DeleteReason) -> Result<()> {
         let file = self.core().files().get(file_id).await?;
         let (title, version) = self.core().library().version(file.version_id).await?;
         let detail = self.core().library().get_title(title.id).await?;
@@ -389,8 +413,14 @@ impl Pipeline {
     }
 
     /// Deletes the folders of every version of a title (into the recycle bin when one is
-    /// set). Says how many bytes of media files went with them.
+    /// set). Says how many bytes of media files went with them. Whoever also takes the title
+    /// out of the library does both inside one [`Pipeline::for_title`], or a download can be
+    /// imported into a new folder in between.
     pub async fn delete_title_folders(&self, title_id: i64) -> Result<i64> {
+        self.for_title(title_id, Work::Deleting, self.delete_title_folders_in_turn(title_id)).await
+    }
+
+    async fn delete_title_folders_in_turn(&self, title_id: i64) -> Result<i64> {
         let detail = self.core().library().get_title(title_id).await?;
         let mut size = 0;
         for version in &detail.title.versions {
