@@ -62,11 +62,23 @@ function draftOf(profile: QualityProfile): Draft {
   };
 }
 
+/**
+ * What the profile stops upgrading at. With upgrades off there is nothing to choose, but the
+ * server still wants an allowed quality or group: the lowest one then stands in for a cutoff
+ * that is not allowed.
+ */
+function cutoffOf(draft: Draft): number {
+  const allowed = draft.items.filter((item) => item.allowed);
+  const lowest = allowed[allowed.length - 1];
+  if (draft.upgradeAllowed || !lowest || allowed.some((item) => cutoffIdOf(item) === draft.cutoff)) return draft.cutoff;
+  return cutoffIdOf(lowest);
+}
+
 function inputOf(draft: Draft, catalog: ReleaseCatalog): QualityProfileInput {
   return {
     name: draft.name.trim(),
     upgradeAllowed: draft.upgradeAllowed,
-    cutoff: draft.cutoff,
+    cutoff: cutoffOf(draft),
     // Qualities in a group share the group's allowance.
     items: [...draft.items].reverse().map((item) =>
       isGroup(item)
@@ -244,7 +256,7 @@ function ProfileForm({ media, catalog, profile, onClose }: { media: ReleaseMedia
     },
   );
   const allowed = draft.items.filter((item) => item.allowed);
-  const cutoffValid = allowed.some((item) => cutoffIdOf(item) === draft.cutoff);
+  const cutoffValid = allowed.some((item) => cutoffIdOf(item) === input.cutoff);
   const problem =
     input.name === ""
       ? t("The profile needs a name.")
@@ -292,7 +304,7 @@ function ProfileForm({ media, catalog, profile, onClose }: { media: ReleaseMedia
         <SelectField
           label={t("Upgrade until")}
           help={t("Once a file of this quality (or better) is there, better qualities are no longer looked for.")}
-          value={cutoffValid ? String(draft.cutoff) : ""}
+          value={cutoffValid ? String(input.cutoff) : ""}
           disabled={!draft.upgradeAllowed}
           onChange={(event) => setDraft((d) => ({ ...d, cutoff: Number(event.target.value) }))}
         >
