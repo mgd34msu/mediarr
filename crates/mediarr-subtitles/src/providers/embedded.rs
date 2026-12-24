@@ -73,6 +73,7 @@ impl Provider for Embedded {
             None
         };
         let mut streams: Vec<(embedded::Stream, SubLang)> = Vec::new();
+        let mut untagged = Vec::new();
         for stream in &probe.subtitles {
             let codec = if stream.codec == "srt" { "subrip" } else { stream.codec.as_str() };
             if !codecs.iter().any(|c| c == codec) || !embedded::is_text(&stream.codec) {
@@ -80,15 +81,21 @@ impl Provider for Embedded {
             }
             let Some(lang) = embedded::stream_language(stream, fallback) else { continue };
             let unknown = stream.language.is_empty() || stream.language == "und";
-            // A track with no language counts only where no other track has the same marks.
-            if unknown
-                && streams
-                    .iter()
-                    .any(|(_, l)| l.language == lang.language && l.forced == lang.forced && l.hi == lang.hi)
-            {
-                continue;
+            if unknown {
+                untagged.push((stream.clone(), lang));
+            } else {
+                streams.push((stream.clone(), lang));
             }
-            streams.push((stream.clone(), lang));
+        }
+        // A track with no language counts only where no other track has the same marks, also
+        // one that comes after it in the file.
+        for (stream, lang) in untagged {
+            if !streams
+                .iter()
+                .any(|(_, l)| l.language == lang.language && l.forced == lang.forced && l.hi == lang.hi)
+            {
+                streams.push((stream, lang));
+            }
         }
         let mut streams = embedded::drop_incomplete(streams, probe.duration);
         if cx.flag("hi_fallback") {
