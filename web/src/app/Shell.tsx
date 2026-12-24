@@ -424,6 +424,8 @@ export function Shell() {
   const auth = useQuery(authStatusQuery());
   const ui = useQuery(settingsQuery<UiSettings>("ui"));
   const instanceName = useInstanceName();
+  // The frame writes times too, such as when a running command started.
+  useUiSettings();
   const emailMissing = auth.data?.userEmailRequired === true && !me.user.email;
   useEffect(() => {
     if (ui.data) {
