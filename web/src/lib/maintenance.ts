@@ -2,7 +2,8 @@
 // first part of each key is the realtime resource name.
 
 import { keepPreviousData, queryOptions } from "@tanstack/react-query";
-import { apiGet } from "./api";
+import { ApiError, apiGet } from "./api";
+import { type PagedSource, serverList } from "./paged";
 import { withQuery } from "./queries";
 import type {
   MaintenanceAction,
@@ -15,6 +16,7 @@ import type {
   MaintenanceRuleInput,
   MaintenanceRuleKind,
   MaintenanceRunDetail,
+  MaintenanceRunItem,
   MaintenanceRunSummary,
   MaintenanceStatus,
   Page,
@@ -46,8 +48,24 @@ export const maintenanceRunsQuery = (view: RunView) =>
     placeholderData: keepPreviousData,
   });
 
-export const maintenanceRunQuery = (id: number) =>
-  queryOptions({ queryKey: ["maintenanceRun", "one", id], queryFn: ({ signal }) => apiGet<MaintenanceRunDetail>(`/maintenance/run/${id}`, signal) });
+/** What a run found and did, by page. */
+export function maintenanceRunItems(id: number): PagedSource<MaintenanceRunItem> {
+  const pages = serverList<MaintenanceRunItem>(["maintenanceRun", "items", id], `/maintenance/run/${id}/items`);
+  return {
+    ...pages,
+    fetch: async (page, pageSize, signal) => {
+      try {
+        return await pages.fetch(page, pageSize, signal);
+      } catch (error) {
+        // A server without this address gives all of a run at once.
+        if (!(error instanceof ApiError) || error.status !== 404) throw error;
+        const { items } = await apiGet<MaintenanceRunDetail>(`/maintenance/run/${id}`, signal);
+        const start = (page - 1) * pageSize;
+        return { page, pageSize, total: items.length, records: items.slice(start, start + pageSize) };
+      }
+    },
+  };
+}
 
 export const KIND_LABEL: Record<MaintenanceRuleKind, string> = {
   stalled: t("Stalled downloads"),

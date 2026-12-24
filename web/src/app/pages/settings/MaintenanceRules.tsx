@@ -10,7 +10,7 @@ import {
   draftOf,
   KIND_LABEL,
   maintenanceRulesQuery,
-  maintenanceRunQuery,
+  maintenanceRunItems,
   maintenanceRunsQuery,
   maintenanceStatusQuery,
   newRule,
@@ -18,6 +18,7 @@ import {
   type RuleDraft,
   type RunView,
 } from "@/lib/maintenance";
+import { usePagedRows } from "@/lib/paged";
 import { downloadClientsQuery, libraryQuery, rootFoldersQuery, tagListQuery, titleQuery, withQuery } from "@/lib/queries";
 import type {
   MaintenanceAction,
@@ -429,18 +430,19 @@ function RunItem({ item }: { item: MaintenanceRunItem }) {
 }
 
 function RunDetail({ id }: { id: number }) {
-  const detail = useQuery(maintenanceRunQuery(id));
+  // A run can have found every title of the library.
+  const found = usePagedRows(maintenanceRunItems(id));
   return (
-    <QueryView query={detail} loading={t("Loading the run")} failure={t("The run could not be loaded.")} compact>
-      {(data: MaintenanceRunDetail) =>
-        data.items.length === 0 ? (
+    <QueryView query={found.first} loading={t("Loading the run")} failure={t("The run could not be loaded.")} compact>
+      {() =>
+        found.total === 0 ? (
           <p className="text-sm text-ink-muted">{t("Nothing matched.")}</p>
         ) : (
-          // A run can have found every title of the library.
           <VirtualList
             label={t("What the run found")}
-            count={data.items.length}
-            rowAt={(index) => data.items[index]}
+            count={found.total ?? 0}
+            rowAt={found.rowAt}
+            onRange={found.setRange}
             rowKey={(item) => item.id}
             render={(item) => <RunItem item={item} />}
             estimate={70}
