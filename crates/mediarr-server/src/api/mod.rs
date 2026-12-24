@@ -404,6 +404,7 @@ pub fn described() -> OpenApiRouter<Core> {
         .routes(routes!(users::import))
         .routes(routes!(users::list_requests, users::create_request))
         .routes(routes!(users::count_requests))
+        .routes(routes!(users::list_request_users))
         .routes(routes!(users::list_rules, users::create_rule))
         .routes(routes!(users::update_rule, users::delete_rule))
         .routes(routes!(users::list_blocked, users::block))
