@@ -276,7 +276,9 @@ impl Migrator {
             .iter()
             .find(|p| p.plan.id == id)
             .cloned()
-            .ok_or_else(|| Error::not_found(format!("plan {id}; plans are forgotten when Mediarr restarts")))
+            .ok_or_else(|| {
+                Error::not_found(format!("import plan {id} (plans are forgotten when Mediarr restarts)"))
+            })
     }
 
     pub fn plan(&self, id: &str) -> Result<Plan> {
