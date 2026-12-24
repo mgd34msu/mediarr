@@ -137,6 +137,10 @@ pub fn absolute(ctx: &Ctx, path: &str) -> String {
     if path.starts_with('/') { format!("{base}{path}") } else { format!("{base}/{path}") }
 }
 
+/// Where TMDB serves posters as they were uploaded, and in the size a message has use for.
+const TMDB_ORIGINAL: &str = "https://image.tmdb.org/t/p/original/";
+const TMDB_POSTER: &str = "https://image.tmdb.org/t/p/w600_and_h900_bestv2/";
+
 /// The poster of the notice, at an address a service can fetch.
 pub fn image(ctx: &Ctx, notice: &RequestNotice) -> Option<String> {
     let image = notice.image.as_deref().filter(|i| !i.is_empty())?;
@@ -151,6 +155,10 @@ pub fn image(ctx: &Ctx, notice: &RequestNotice) -> Option<String> {
             .filter(|url| url.starts_with("http://") || url.starts_with("https://")),
         None => Some(absolute(ctx, image)),
     }
+    .map(|url| match url.strip_prefix(TMDB_ORIGINAL) {
+        Some(file) => format!("{TMDB_POSTER}{file}"),
+        None => url,
+    })
 }
 
 /// The page of the notice in the interface.
