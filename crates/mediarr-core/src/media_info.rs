@@ -290,16 +290,23 @@ fn video_codec(format: &str, profile: Option<&str>, codec_tag: Option<&str>, rel
 fn audio_codec(format: &str, profile: Option<&str>) -> String {
     let profile = profile.unwrap_or("").to_ascii_lowercase();
     match format.to_ascii_lowercase().as_str() {
-        "dts" if profile.contains("ma") => "DTS-HD MA".into(),
-        "dts" if profile.contains("hra") || profile.contains("hd hra") => "DTS-HD HRA".into(),
-        "dts" if profile.contains("x") => "DTS-X".into(),
-        "dts" if profile.contains("es") => "DTS-ES".into(),
-        "dts" => "DTS".into(),
+        // The whole name of the profile: `DTS-HD MA + DTS:X` is DTS-X and `DTS Express` is not.
+        "dts" => match profile.as_str() {
+            "dts:x" | "dts-hd ma + dts:x" | "dts-hd ma + dts:x imax" => "DTS-X",
+            "dts-hd ma" => "DTS-HD MA",
+            "dts-hd hra" => "DTS-HD HRA",
+            "dts-es" => "DTS-ES",
+            "dts express" => "DTS Express",
+            "dts 96/24" => "DTS 96/24",
+            _ => "DTS",
+        }
+        .into(),
         "truehd" if profile.contains("atmos") => "TrueHD Atmos".into(),
         "truehd" => "TrueHD".into(),
         "eac3" if profile.contains("atmos") => "EAC3 Atmos".into(),
         "eac3" => "EAC3".into(),
         "ac3" => "AC3".into(),
+        "aac" if profile.contains("xhe") => "xHE-AAC".into(),
         "aac" if profile.contains("he") => "HE-AAC".into(),
         "aac" => "AAC".into(),
         "mp3" => "MP3".into(),
