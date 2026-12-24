@@ -208,6 +208,10 @@ pub(super) async fn answer(
                 store.by_external(MOVIE, scheme, value).await?.into_iter().map(|f| f.1).collect();
             let series: Vec<Value> =
                 store.by_external(TV, scheme, value).await?.into_iter().map(|f| f.1).collect();
+            // Only titles read whole carry these identifiers: that none does is no answer.
+            if movies.is_empty() && series.is_empty() && !only {
+                return Ok(None);
+            }
             Ok(Some((
                 body_of(&json!({ "movie_results": movies, "tv_results": series, "person_results": [],
                     "tv_episode_results": [], "tv_season_results": [] })),
