@@ -7,12 +7,10 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Utc};
 use mediarr_core::events::{Action, EventBus};
 use mediarr_core::paging::{Page, Paging};
+use mediarr_core::text::fold;
 use mediarr_db::Db;
 use mediarr_db::sea_orm::ActiveValue::Set;
-use mediarr_db::sea_orm::sea_query::ExprTrait;
-use mediarr_db::sea_orm::{
-    ActiveModelTrait, ColumnTrait, EntityTrait, Order, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect,
-};
+use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 use serde_json::Value;
 
 use crate::entity::exclusion;
@@ -179,35 +177,34 @@ impl Exclusions {
         Ok(self.rows(media_type).await?.into_iter().map(Into::into).collect())
     }
 
+    /// A page of the exclusions. Searched and ordered here rather than in the database:
+    /// SQLite lower-cases only A to Z, and the two engines order text, and titles without a
+    /// year, each in their own way.
     pub async fn page(&self, paging: Paging, query: &ExclusionQuery) -> Result<Page<ExclusionView>> {
-        let mut find = exclusion::Entity::find();
-        if let Some(media_type) = &query.media_type {
-            find = find.filter(exclusion::Column::MediaType.eq(media_type.as_str()));
-        }
-        if let Some(search) = query.search.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            let pattern = format!("%{}%", search.to_lowercase().replace('%', "\\%").replace('_', "\\_"));
-            find = find.filter(
-                mediarr_db::sea_orm::sea_query::Expr::expr(mediarr_db::sea_orm::sea_query::Func::lower(
-                    mediarr_db::sea_orm::sea_query::Expr::col(exclusion::Column::Title),
-                ))
-                .like(mediarr_db::sea_orm::sea_query::LikeExpr::new(pattern).escape('\\')),
-            );
-        }
-        let order = if query.descending { Order::Desc } else { Order::Asc };
-        let column = match query.sort_by.as_deref() {
-            Some("year") => exclusion::Column::Year,
-            Some("createdAt") => exclusion::Column::CreatedAt,
-            _ => exclusion::Column::Title,
-        };
-        let total = find.clone().count(self.db.conn()).await?;
-        let rows = find
-            .order_by(column, order)
-            .order_by_asc(exclusion::Column::Id)
-            .offset(paging.offset())
-            .limit(paging.page_size())
-            .all(self.db.conn())
-            .await?;
-        Ok(paging.page_of(total, rows.into_iter().map(Into::into).collect()))
+        let wanted = fold(query.search.as_deref().unwrap_or("").trim());
+        let mut found: Vec<(String, exclusion::Model)> = self
+            .rows(query.media_type.as_deref())
+            .await?
+            .into_iter()
+            .map(|row| (fold(&row.title), row))
+            .filter(|(title, _)| title.contains(&wanted))
+            .collect();
+        found.sort_by(|(a_title, a), (b_title, b)| {
+            let order = match query.sort_by.as_deref() {
+                Some("year") => a.year.cmp(&b.year),
+                Some("createdAt") => a.created_at.cmp(&b.created_at),
+                _ => a_title.cmp(b_title),
+            };
+            (if query.descending { order.reverse() } else { order }).then(a.id.cmp(&b.id))
+        });
+        let total = found.len() as u64;
+        let records = found
+            .into_iter()
+            .skip(usize::try_from(paging.offset()).unwrap_or(usize::MAX))
+            .take(usize::try_from(paging.page_size()).unwrap_or(usize::MAX))
+            .map(|(_, row)| row.into())
+            .collect();
+        Ok(paging.page_of(total, records))
     }
 
     pub async fn get(&self, id: i64) -> Result<ExclusionView> {
