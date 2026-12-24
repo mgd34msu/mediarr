@@ -8,7 +8,7 @@ use chrono::{DateTime, Utc};
 use mediarr_http::Url;
 
 use crate::cardigann::template::Variables;
-use crate::categories::CategoryMap;
+use crate::categories::{self, CategoryMap};
 use crate::http::{HttpError, HttpRequest, HttpResponse, IndexerHttp};
 use crate::model::{Capabilities, IndexerFlag, Privacy, Protocol, Release};
 use crate::search::SearchQuery;
@@ -283,6 +283,19 @@ pub struct FetchResult {
     pub queries: Vec<QueryRecord>,
     pub error: Option<IndexerError>,
     pub session: SessionUpdate,
+    /// Why the indexer was not asked, when nothing was sent to it.
+    pub skipped: Option<String>,
+}
+
+/// The reason for leaving out an indexer that cannot answer a search.
+pub const UNSUPPORTED_SEARCH: &str = "it cannot search by what was asked for";
+/// The reason for leaving out an indexer that has one page of results, when another is wanted.
+pub const NO_MORE_PAGES: &str = "it has no further pages";
+
+impl FetchResult {
+    fn skipped(why: &str) -> Self {
+        Self { skipped: Some(why.into()), ..Self::default() }
+    }
 }
 
 /// Sends a request, retrying twice on server errors and timeouts, as the indexers do.
@@ -389,39 +402,106 @@ fn redacted_url(url: &url::Url) -> String {
     shown.to_string()
 }
 
-/// Runs a search on one indexer, page by page and tier by tier.
+/// What the library adds to a search of its own.
+#[derive(Debug, Clone, Default)]
+pub struct LibrarySearch {
+    /// The categories the media type is searched in. An indexer that turns out to have none of
+    /// them is not asked.
+    pub categories: Vec<u32>,
+}
+
+/// Runs a search on one indexer as it is asked for, or not at all when it asks by something the
+/// indexer does not know.
 pub async fn fetch(indexer: &dyn Indexer, session: &mut Session, query: &SearchQuery) -> FetchResult {
     let mut result = FetchResult::default();
-    let info = indexer.info();
-    if !info.supports_search && !info.supports_rss {
-        return result;
-    }
-    if !info.supports_pagination && query.offset.is_some_and(|o| o > 0) {
-        return result;
-    }
-    if let Err(e) = indexer.prepare(session).await {
-        result.error = Some(e);
+    if !ready(indexer, session, query, &mut result).await {
         return result;
     }
     if !query.supported_by(&indexer.capabilities()) {
+        return FetchResult::skipped(UNSUPPORTED_SEARCH);
+    }
+    result.releases = ask(indexer, session, query, &mut result).await;
+    result.skipped = not_asked(&result);
+    result
+}
+
+/// Runs a search of the library on one indexer: with what the indexer can be asked by, one way
+/// after the other until one finds something.
+pub async fn fetch_for_library(
+    indexer: &dyn Indexer,
+    session: &mut Session,
+    query: &SearchQuery,
+    search: &LibrarySearch,
+) -> FetchResult {
+    let mut result = FetchResult::default();
+    if !ready(indexer, session, query, &mut result).await {
         return result;
     }
+    let capabilities = indexer.capabilities();
+    if !capabilities.categories.is_empty() && !categories::serve(&capabilities.categories, &search.categories)
+    {
+        return FetchResult::skipped("it has none of the categories searched in");
+    }
+    for query in query.for_indexer(&capabilities) {
+        result.releases = ask(indexer, session, &query, &mut result).await;
+        if !result.releases.is_empty() || result.error.is_some() {
+            break;
+        }
+    }
+    result.skipped = not_asked(&result);
+    result
+}
+
+/// Whether the indexer can be asked now. When it cannot, the result says why.
+async fn ready(
+    indexer: &dyn Indexer,
+    session: &Session,
+    query: &SearchQuery,
+    result: &mut FetchResult,
+) -> bool {
+    let info = indexer.info();
+    if !info.supports_search && !info.supports_rss {
+        *result = FetchResult::skipped(UNSUPPORTED_SEARCH);
+        return false;
+    }
+    if !info.supports_pagination && query.offset.is_some_and(|o| o > 0) {
+        *result = FetchResult::skipped(NO_MORE_PAGES);
+        return false;
+    }
+    if let Err(e) = indexer.prepare(session).await {
+        result.error = Some(e);
+        return false;
+    }
+    true
+}
+
+/// The reason to give when a search ended without a request.
+fn not_asked(result: &FetchResult) -> Option<String> {
+    (result.queries.is_empty() && result.error.is_none()).then(|| UNSUPPORTED_SEARCH.into())
+}
+
+/// Sends the requests of one search, page by page and tier by tier.
+async fn ask(
+    indexer: &dyn Indexer,
+    session: &mut Session,
+    query: &SearchQuery,
+    result: &mut FetchResult,
+) -> Vec<Release> {
     let tiers = match indexer.requests(query) {
         Ok(t) => t,
         Err(e) => {
             result.error = Some(e);
-            return result;
+            return Vec::new();
         }
     };
     let mut releases: Vec<Release> = Vec::new();
-    let mut update = SessionUpdate::default();
     'tiers: for tier in &tiers {
         for pageable in tier {
             let mut paged: Vec<Release> = Vec::new();
             let mut page_size = indexer.page_size();
             for request in pageable {
                 let started = std::time::Instant::now();
-                let response = match fetch_response(indexer, session, &mut update, request).await {
+                let response = match fetch_response(indexer, session, &mut result.session, request).await {
                     Ok(r) => r,
                     Err(e) => {
                         result.queries.push(QueryRecord {
@@ -472,7 +552,5 @@ pub async fn fetch(indexer: &dyn Indexer, session: &mut Session, query: &SearchQ
             break;
         }
     }
-    result.session = update;
-    result.releases = indexer.cleanup(releases, query);
-    result
+    indexer.cleanup(releases, query)
 }

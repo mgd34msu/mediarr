@@ -6,7 +6,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::model::{Capabilities, Protocol};
+use crate::model::{Capabilities, Protocol, SearchParam};
 
 /// The kind of search, in Newznab's terms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, ToSchema)]
@@ -177,6 +177,18 @@ impl SearchQuery {
         }
     }
 
+    /// The season and episode as words of a search; specials are named `S00E05`.
+    pub fn episode_words(&self) -> String {
+        if self.season != Some(0) {
+            return self.episode_search_string();
+        }
+        let episode = self.episode.as_deref().unwrap_or("").trim();
+        match crate::parse_util::coerce_int(episode) {
+            Some(e) => format!("S00E{e:02}"),
+            None => "S00".into(),
+        }
+    }
+
     /// The term with only the characters trackers search well, dashes and quotes made plain.
     pub fn sanitized_term(&self) -> String {
         static DASHES: LazyLock<Regex> =
@@ -189,6 +201,124 @@ impl SearchQuery {
         term.chars()
             .filter(|c| c.is_alphanumeric() || c.is_whitespace() || "-._()@/'[]+%".contains(*c))
             .collect()
+    }
+
+    /// The searches that look for a title of the library on an indexer that can do this much,
+    /// in the order they are tried: by the best id the indexer knows, then by the title's name.
+    /// The library fills in all it knows about a title, and few indexers take all of it, so each
+    /// search holds only what the indexer takes. None when there is nothing it can be asked.
+    pub fn for_indexer(&self, caps: &Capabilities) -> Vec<SearchQuery> {
+        if self.is_rss() || matches!(self.kind, SearchType::Search | SearchType::Book) {
+            return if self.supported_by(caps) { vec![self.clone()] } else { Vec::new() };
+        }
+        self.by_id(caps).into_iter().chain(self.by_name(caps)).collect()
+    }
+
+    /// What the search is, without anything it could be found by.
+    fn bare(&self) -> SearchQuery {
+        SearchQuery {
+            kind: self.kind,
+            categories: self.categories.clone(),
+            limit: self.limit,
+            offset: self.offset,
+            interactive: self.interactive,
+            anime: self.anime,
+            protocol: self.protocol,
+            ..SearchQuery::default()
+        }
+    }
+
+    /// The search by the first id the indexer knows, or by artist and album. More than one id
+    /// at once would leave out releases the site gave only one of them.
+    fn by_id(&self, caps: &Capabilities) -> Option<SearchQuery> {
+        use SearchParam as P;
+        let mut out = self.bare();
+        match self.kind {
+            SearchType::Movie => {
+                let has = |p: P| caps.movie_search.contains(&p);
+                if self.tmdb_id.is_some() && has(P::TmdbId) {
+                    out.tmdb_id = self.tmdb_id;
+                } else if present(&self.imdb_id) && has(P::ImdbId) {
+                    out.imdb_id = self.imdb_id.clone();
+                } else {
+                    return None;
+                }
+            }
+            SearchType::Tv => {
+                let has = |p: P| caps.tv_search.contains(&p);
+                // By the id alone, without the season, the answer is the whole series.
+                if (self.season.is_some() && !has(P::Season)) || (present(&self.episode) && !has(P::Ep)) {
+                    return None;
+                }
+                out.season = self.season;
+                out.episode = self.episode.clone();
+                if self.tvdb_id.is_some() && has(P::TvdbId) {
+                    out.tvdb_id = self.tvdb_id;
+                } else if present(&self.imdb_id) && has(P::ImdbId) {
+                    out.imdb_id = self.imdb_id.clone();
+                } else if self.rage_id.is_some() && has(P::RId) {
+                    out.rage_id = self.rage_id;
+                } else if self.tvmaze_id.is_some() && has(P::TvMazeId) {
+                    out.tvmaze_id = self.tvmaze_id;
+                } else if self.tmdb_id.is_some() && has(P::TmdbId) {
+                    out.tmdb_id = self.tmdb_id;
+                } else {
+                    return None;
+                }
+            }
+            SearchType::Music => {
+                let has = |p: P| caps.music_search.contains(&p);
+                if !present(&self.artist) || !has(P::Artist) || (present(&self.album) && !has(P::Album)) {
+                    return None;
+                }
+                out.artist = self.artist.clone();
+                out.album = self.album.clone();
+            }
+            SearchType::Search | SearchType::Book => return None,
+        }
+        Some(out)
+    }
+
+    /// The search by the title's name: a movie's with its year, a series' with the season and
+    /// episode.
+    fn by_name(&self, caps: &Capabilities) -> Option<SearchQuery> {
+        let takes_words = |list: &[SearchParam]| list.contains(&SearchParam::Q);
+        let name = self.term().trim();
+        if name.is_empty() {
+            return None;
+        }
+        let mut out = self.bare();
+        let own_kind = match self.kind {
+            SearchType::Movie => &caps.movie_search,
+            SearchType::Tv => &caps.tv_search,
+            SearchType::Music => &caps.music_search,
+            SearchType::Search | SearchType::Book => return None,
+        };
+        if self.kind == SearchType::Tv && self.season.is_some() && takes_words(own_kind) {
+            out.term = Some(name.to_string());
+            out.season = self.season;
+            out.episode = self.episode.clone();
+            return Some(out);
+        }
+        if takes_words(&caps.search) {
+            out.kind = SearchType::Search;
+        } else if !takes_words(own_kind) {
+            return None;
+        }
+        let mut words = name.to_string();
+        let addition = match self.kind {
+            SearchType::Movie => {
+                self.year.map(|y| y.to_string()).filter(|y| !name.contains(y.as_str())).unwrap_or_default()
+            }
+            SearchType::Tv => self.episode_words(),
+            _ => String::new(),
+        };
+        if !addition.is_empty() {
+            words.push(' ');
+            words.push_str(&addition);
+        }
+        out.term = Some(words);
+        Some(out)
     }
 
     /// Whether the indexer can answer the search at all: a search by an id or a field the

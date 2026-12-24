@@ -686,6 +686,8 @@ impl Newznab {
         let mut kind = query.kind;
         // The id is sent without its "tt", seven digits at least, as the APIs expect it.
         let imdb_short = query.full_imdb_id().map(|i| i.trim_start_matches("tt").to_string());
+        // The season and episode of a search on an indexer that takes no numbers for them.
+        let mut episode_words = String::new();
 
         let mode_available = match query.kind {
             SearchType::Movie => {
@@ -725,11 +727,22 @@ impl Newznab {
                 if let Some(id) = query.rage_id.filter(|_| has(&c.tv_search, SearchParam::RId)) {
                     set(&mut params, "rid", id.to_string());
                 }
-                if let Some(season) = query.season.filter(|_| has(&c.tv_search, SearchParam::Season)) {
-                    set(&mut params, "season", if season == 0 { "00".into() } else { season.to_string() });
-                }
-                if present(&query.episode) && has(&c.tv_search, SearchParam::Ep) {
-                    set(&mut params, "ep", query.episode.clone().unwrap_or_default());
+                if (query.season.is_some() && !has(&c.tv_search, SearchParam::Season))
+                    || (present(&query.episode) && !has(&c.tv_search, SearchParam::Ep))
+                {
+                    if !query.term().trim().is_empty()
+                        || (query.is_id_search() && has(&c.tv_search, SearchParam::Q))
+                    {
+                        episode_words = query.episode_words();
+                    }
+                } else {
+                    if let Some(season) = query.season {
+                        let season = if season == 0 { "00".into() } else { season.to_string() };
+                        set(&mut params, "season", season);
+                    }
+                    if present(&query.episode) {
+                        set(&mut params, "ep", query.episode.clone().unwrap_or_default());
+                    }
                 }
                 c.tv_search_available()
             }
@@ -745,6 +758,9 @@ impl Newznab {
             SearchType::Search => !c.search.is_empty(),
         };
         let mut term = query.term().replace('+', " ");
+        if !episode_words.is_empty() {
+            term = format!("{} {episode_words}", term.trim()).trim().to_string();
+        }
         if params.is_empty() {
             // A movie searched by its name only is told apart by its year, unless the indexer
             // is set to leave it out.
@@ -755,8 +771,19 @@ impl Newznab {
             {
                 term = format!("{} {year}", term.trim());
             }
-            kind = SearchType::Search;
-            if !term.trim().is_empty() && !c.search.is_empty() {
+            // An indexer without a plain search takes the words in the one for the kind.
+            let own = match kind {
+                SearchType::Search => &c.search,
+                SearchType::Tv => &c.tv_search,
+                SearchType::Movie => &c.movie_search,
+                SearchType::Music => &c.music_search,
+                SearchType::Book => &c.book_search,
+            };
+            let own_words = c.search.is_empty() && has(own, SearchParam::Q);
+            if !own_words {
+                kind = SearchType::Search;
+            }
+            if !term.trim().is_empty() && (own_words || !c.search.is_empty()) {
                 set(&mut params, "q", term);
             }
         } else if !term.trim().is_empty() && mode_available {

@@ -26,7 +26,7 @@ use crate::cardigann::engine::{Cardigann, CardigannSettings, SettingValue, defin
 use crate::cardigann::{self, Entry};
 use crate::categories::{self, Category};
 use crate::http::{FlareSolverr, HttpRequest, IndexerHttp};
-use crate::indexer::{self, FetchResult, Indexer, IndexerError, IndexerInfo, Session};
+use crate::indexer::{self, FetchResult, Indexer, IndexerError, IndexerInfo, LibrarySearch, Session};
 use crate::model::{Capabilities, Privacy, Protocol, Release, SearchParam};
 use crate::native::{self, NativeSettings};
 use crate::newznab::{self, Newznab, NewznabSettings};
@@ -2058,13 +2058,25 @@ impl Indexers {
             .map(|p| i64::from(p.minimum_seeders)))
     }
 
-    /// Searches indexers in parallel.
+    /// Searches indexers in parallel. An indexer that does not know something the search asks by
+    /// is left out.
     pub async fn search(&self, request: SearchRequest, source: &str) -> Result<SearchResults> {
+        self.run_search(request, source, None).await
+    }
+
+    /// Searches indexers in parallel: as asked, or for the library, which asks each indexer in
+    /// the ways that one knows.
+    async fn run_search(
+        &self,
+        request: SearchRequest,
+        source: &str,
+        library: Option<LibrarySearch>,
+    ) -> Result<SearchResults> {
         let source = text::fitted(source, 100);
         let (rows, mut outcomes) = self.candidates(&request).await?;
         let mut tasks = Vec::new();
         for row in rows {
-            let query = request.query.clone();
+            let mut query = request.query.clone();
             let built = match self.live(&row) {
                 Ok(b) => b,
                 Err(e) => {
@@ -2083,23 +2095,32 @@ impl Indexers {
             if request.query.protocol.is_some_and(|wanted| built.info().protocol != wanted) {
                 continue;
             }
+            if library.is_some() && remove_year(&fields_from_json(&row.settings)) {
+                query.year = None;
+            }
+            let library = library.clone();
             let session = self.session(&row).await?;
             let timeout = Duration::from_secs(u64::from(self.settings().search_timeout_secs));
             tasks.push(tokio::spawn(async move {
                 let mut session = session;
                 let started = std::time::Instant::now();
-                let fetched =
-                    match tokio::time::timeout(timeout, indexer::fetch(built.as_ref(), &mut session, &query))
-                        .await
-                    {
-                        Ok(f) => f,
-                        Err(_) => FetchResult {
-                            error: Some(IndexerError::Http(crate::http::HttpError::Timeout(
-                                "the search took too long".into(),
-                            ))),
-                            ..FetchResult::default()
-                        },
-                    };
+                let fetch = async {
+                    match &library {
+                        Some(library) => {
+                            indexer::fetch_for_library(built.as_ref(), &mut session, &query, library).await
+                        }
+                        None => indexer::fetch(built.as_ref(), &mut session, &query).await,
+                    }
+                };
+                let fetched = match tokio::time::timeout(timeout, fetch).await {
+                    Ok(f) => f,
+                    Err(_) => FetchResult {
+                        error: Some(IndexerError::Http(crate::http::HttpError::Timeout(
+                            "the search took too long".into(),
+                        ))),
+                        ..FetchResult::default()
+                    },
+                };
                 (row, built, session, fetched, started.elapsed())
             }));
         }
@@ -2115,7 +2136,7 @@ impl Indexers {
                 releases: fetched.releases.len(),
                 elapsed_ms,
                 error,
-                skipped: None,
+                skipped: fetched.skipped,
             });
             let info = built.info();
             let minimum_seeders =
@@ -2159,6 +2180,11 @@ impl Indexers {
         }
         if let Some(caps) = known_caps(built) {
             self.store_caps(row, &caps).await?;
+        }
+        // An indexer nothing was asked of neither worked nor failed.
+        if let Some(why) = &fetched.skipped {
+            tracing::debug!(indexer = %row.name, query = %describe_query(&request.query), %why, "indexer not asked");
+            return Ok(());
         }
         match &fetched.error {
             None => self.record_success(row.id).await?,
@@ -2861,7 +2887,8 @@ impl Indexers {
     }
 
     /// Searches the indexers a media type can use, in its categories: each indexer in the
-    /// categories it is set to search for the media type, when it is set to any.
+    /// categories it is set to search for the media type, when it is set to any. The query says
+    /// all that is known about what is looked for; each indexer is asked by what it takes.
     pub async fn search_for(
         &self,
         usage: &IndexerUse,
@@ -2919,10 +2946,12 @@ impl Indexers {
             }
         }
         let mut out = SearchResults { releases: Vec::new(), indexers: Vec::new() };
+        let library = LibrarySearch { categories: usage.categories.clone() };
         for (categories, indexer_ids) in groups {
             let mut query = query.clone();
             query.categories = categories;
-            let found = self.search(SearchRequest { query, indexer_ids, mode }, source).await?;
+            let request = SearchRequest { query, indexer_ids, mode };
+            let found = self.run_search(request, source, Some(library.clone())).await?;
             out.releases.extend(found.releases);
             out.indexers.extend(found.indexers);
         }
@@ -3099,12 +3128,13 @@ pub fn newznab_settings(fields: &[FieldValue]) -> NewznabSettings {
             .unwrap_or_else(|| "/api".into()),
         api_key: field_text(fields, "apiKey").filter(|k| !k.trim().is_empty()),
         additional_parameters: field_text(fields, "additionalParameters").filter(|k| !k.trim().is_empty()),
-        remove_year: fields
-            .iter()
-            .find(|f| f.name == "removeYear")
-            .and_then(|f| f.value.as_bool())
-            .unwrap_or(false),
+        remove_year: remove_year(fields),
     }
+}
+
+/// Whether an indexer is set to leave the year out of searches by name.
+fn remove_year(fields: &[FieldValue]) -> bool {
+    fields.iter().find(|f| f.name == "removeYear").and_then(|f| f.value.as_bool()).unwrap_or(false)
 }
 
 /// Whether two states of an indexer's settings reach the same service with the same account, so
