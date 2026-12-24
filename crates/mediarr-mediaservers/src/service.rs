@@ -532,6 +532,8 @@ impl MediaServers {
             .unwrap_or_else(|| existing.token.clone());
         let elsewhere = existing.host != input.host.trim()
             || existing.port != i32::from(input.port)
+            || existing.use_ssl != input.use_ssl
+            || existing.url_base != input.url_base.trim()
             || existing.kind != input.kind.as_str();
         let moved = elsewhere || existing.token != token;
         let draft = self.draft(&input, token, Some(&existing));
@@ -558,6 +560,10 @@ impl MediaServers {
         // read misses what is played from now on.
         if elsewhere || !input.sync_watch_status || !input.enabled {
             active.watch_synced_at = Set(None);
+        }
+        // Nothing was read at the new address, so the next sync reads all of it.
+        if elsewhere {
+            active.last_sync_at = Set(None);
         }
         active.updated_at = Set(mediarr_db::now());
         active.update(self.inner.db.conn()).await?;
@@ -673,19 +679,43 @@ impl MediaServers {
     /// of films, series and music start enabled; libraries that are gone are forgotten.
     pub async fn refresh_libraries(&self, id: i64) -> Result<MediaServerView> {
         let row = self.row(id).await?;
-        let api = self.api(&row)?;
+        self.read_libraries(&row, true).await?;
+        let saved = self.get(id).await?;
+        self.announce(&saved, Action::Updated);
+        Ok(saved)
+    }
+
+    /// Reads which libraries a server has. Only when somebody `asked` for it does an answer
+    /// without any library forget those that are known, and with them which are to be synced:
+    /// a server that is starting, or a token that sees nothing, can answer like that too.
+    async fn read_libraries(&self, row: &server::Model, asked: bool) -> Result<()> {
+        let id = row.id;
+        let api = self.api(row)?;
         let identity = api.identity().await?;
         let found = api.libraries().await?;
-        let admin = match kind_of(&row)? {
+        let admin = match kind_of(row)? {
             MediaServerKind::Plex => None,
-            _ => Some(self.jellyfin_of(&row)?.admin_user_id().await?),
+            _ => Some(self.jellyfin_of(row)?.admin_user_id().await?),
         };
         let (found, identity, admin) = (&found, &identity, &admin);
         self.inner
             .db
             .write(|txn| async move {
+                let stored = server::Entity::find_by_id(id)
+                    .one(&*txn)
+                    .await?
+                    .ok_or_else(|| Error::not_found(format!("media server {id}")))?;
+                if stored.updated_at != row.updated_at {
+                    return Err(Error::Conflict("its settings were changed while it was read".into()));
+                }
                 let known =
                     library::Entity::find().filter(library::Column::ServerId.eq(id)).all(&*txn).await?;
+                if found.is_empty() && !known.is_empty() && !asked {
+                    return Err(Error::server(
+                        &row.name,
+                        "the server lists no libraries any more; if that is right, have them read again",
+                    ));
+                }
                 for gone in known.iter().filter(|k| found.iter().all(|f| f.key != k.key)) {
                     item::Entity::delete_many()
                         .filter(item::Column::ServerId.eq(id))
@@ -721,11 +751,7 @@ impl MediaServers {
                         }
                     }
                 }
-                let row = server::Entity::find_by_id(id)
-                    .one(&*txn)
-                    .await?
-                    .ok_or_else(|| Error::not_found(format!("media server {id}")))?;
-                let mut active: server::ActiveModel = row.into();
+                let mut active: server::ActiveModel = stored.into();
                 active.server_id = Set(identity.server_id.clone());
                 active.server_name = Set(identity.server_name.clone());
                 active.version = Set(identity.version.clone());
@@ -736,10 +762,7 @@ impl MediaServers {
                 active.update(&*txn).await?;
                 Ok::<_, Error>(())
             })
-            .await?;
-        let saved = self.get(id).await?;
-        self.announce(&saved, Action::Updated);
-        Ok(saved)
+            .await
     }
 
     /// Turns syncing (and scanning) of one library on or off.
@@ -757,6 +780,9 @@ impl MediaServers {
             .ok_or_else(|| Error::not_found(format!("library {library_id} of media server {id}")))?;
         let mut active: library::ActiveModel = row.into();
         active.enabled = Set(enabled);
+        if !enabled {
+            active.last_scan_at = Set(None);
+        }
         active.update(self.inner.db.conn()).await?;
         if !enabled {
             self.inner
@@ -785,10 +811,16 @@ impl MediaServers {
     pub async fn sync(&self, recent: bool, only: Option<i64>) -> Result<MediaServerSyncResult> {
         let _one_at_a_time = self.inner.syncing.lock().await;
         let mut result = MediaServerSyncResult::default();
-        for row in self.rows().await? {
-            if !row.enabled || only.is_some_and(|only| only != row.id) {
+        for listed in self.rows().await? {
+            if only.is_some_and(|only| only != listed.id) {
                 continue;
             }
+            // Reading the servers before it can take long: what it is set to counts now.
+            let row = match self.row(listed.id).await {
+                Ok(row) if row.enabled => row,
+                Ok(_) | Err(Error::NotFound(_)) => continue,
+                Err(error) => return Err(error),
+            };
             result.servers += 1;
             let (synced, error) = match self.sync_server(&row, recent, &mut result).await {
                 Ok(unread) => (true, unread),
@@ -830,6 +862,11 @@ impl MediaServers {
     ) -> Result<Option<String>> {
         let api = self.api(row)?;
         let since = if recent { row.last_sync_at } else { None };
+        // A server that did not answer when it was saved, or that came from another program,
+        // has no libraries here yet.
+        if since.is_none() || self.libraries_of(row.id).await?.is_empty() {
+            self.read_libraries(row, false).await?;
+        }
         let libraries = library::Entity::find()
             .filter(library::Column::ServerId.eq(row.id))
             .filter(library::Column::Enabled.eq(true))
@@ -837,6 +874,8 @@ impl MediaServers {
             .await?;
         for library in libraries {
             let kind = MediaServerLibraryKind::parse(&library.kind);
+            // Of a library that was never read, everything is new.
+            let since = since.filter(|_| library.last_scan_at.is_some());
             let mut items = api.items(&library.key, kind, since).await?;
             if !row.sync_watch_status {
                 for found in &mut items {
