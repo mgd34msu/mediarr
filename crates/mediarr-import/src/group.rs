@@ -211,7 +211,9 @@ impl ByAlbum {
                 .arg(file.path.as_os_str())
                 .timeout(Duration::from_secs(60));
             let tags = match self.core.fs().run_reader(&ffprobe, asked).await {
-                Ok(answer) => serde_json::from_slice(&answer.stdout).map(|p| album_tags(&p)).unwrap_or_default(),
+                Ok(answer) => {
+                    serde_json::from_slice(&answer.stdout).map(|p| album_tags(&p)).unwrap_or_default()
+                }
                 Err(error) => {
                     tracing::debug!(file = %file.path.display(), %error, "the tags could not be read");
                     AlbumTags::default()

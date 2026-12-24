@@ -286,7 +286,7 @@ fn record_of(
         media_info: local.media_info.clone(),
         release_group: local.release_group.clone(),
         edition: local.edition.clone(),
-        scene_name: local.scene_name.clone(),
+        scene_name: local.recorded_name(),
         original_path: None,
         indexer_flags: local.grab.as_ref().map(|g| g.indexer_flags.clone()).unwrap_or_default(),
     }
@@ -844,7 +844,11 @@ impl Pipeline {
             existing: local.existing_file,
             quality: Some(local.quality),
             quality_title: None,
-            scene_name: local.scene_name.clone(),
+            // A pack's name, recorded with each of its files, is no file's own.
+            scene_name: local
+                .scene_name
+                .clone()
+                .filter(|name| !(local.existing_file && is_pack(handler.kind(), name))),
             relative_path: None,
             path: Some(local.path.display().to_string()),
             release_group: local.release_group.clone(),
@@ -1702,10 +1706,16 @@ impl Pipeline {
     }
 }
 
+fn is_pack(kind: ReleaseKind, name: &str) -> bool {
+    kind == ReleaseKind::Episode
+        && mediarr_releases::parser::parse(kind, name).episode.is_some_and(|e| e.full_season)
+}
+
 /// The folder of the download or release a file came in: the nearest one above it with the name
 /// given for it, else its own.
 fn download_folder<'a>(path: &'a Path, folder_name: Option<&str>) -> &'a Path {
-    let named = |folder: &&Path| folder.file_name().is_some_and(|n| Some(&*n.to_string_lossy()) == folder_name);
+    let named =
+        |folder: &&Path| folder.file_name().is_some_and(|n| Some(&*n.to_string_lossy()) == folder_name);
     path.ancestors().skip(1).find(named).or_else(|| path.parent()).unwrap_or(path)
 }
 
