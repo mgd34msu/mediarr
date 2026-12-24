@@ -100,6 +100,7 @@ pub enum EpisodeReleaseType {
     SingleEpisode,
     MultiEpisode,
     SeasonPack,
+    MultiSeasonPack,
 }
 
 /// What an episode release says about the episodes in it.
@@ -154,6 +155,8 @@ impl ParsedEpisode {
             EpisodeReleaseType::MultiEpisode
         } else if self.episode_numbers.len() == 1 || self.absolute_episode_numbers.len() == 1 {
             EpisodeReleaseType::SingleEpisode
+        } else if self.full_season && self.is_multi_season {
+            EpisodeReleaseType::MultiSeasonPack
         } else if self.full_season {
             EpisodeReleaseType::SeasonPack
         } else {
