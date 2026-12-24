@@ -208,6 +208,14 @@ impl Jellyfin {
     async fn new_music(&self, key: &str, since: DateTime<Utc>) -> Result<Vec<SyncedItem>> {
         let new = self.new_entries(key, "MusicArtist,MusicAlbum", since).await?;
         let mut out: Vec<SyncedItem> = new.iter().filter_map(item).collect();
+        self.add_album_artists(&mut out).await?;
+        Ok(out)
+    }
+
+    /// Adds the artists that albums in `out` name and that are not in it: of what is new,
+    /// those whose counts changed; of a whole library, those the server does not list as
+    /// being in it, which have no folder of their own there.
+    async fn add_album_artists(&self, out: &mut Vec<SyncedItem>) -> Result<()> {
         let listed: BTreeSet<&str> =
             out.iter().filter(|i| i.kind == "artist").map(|i| i.external_id.as_str()).collect();
         let ids: BTreeSet<String> = out
@@ -219,7 +227,7 @@ impl Jellyfin {
         if !ids.is_empty() {
             out.extend(self.by_ids(&ids, "MusicArtist").await?.iter().filter_map(item));
         }
-        Ok(out)
+        Ok(())
     }
 
     /// The items with these ids that are of the given type.
@@ -581,6 +589,9 @@ impl ServerApi for Jellyfin {
                 })
                 .collect();
             count_episodes(&mut out, &episodes, &wide);
+        }
+        if kind == MediaServerLibraryKind::Artist {
+            self.add_album_artists(&mut out).await?;
         }
         Ok(out)
     }
