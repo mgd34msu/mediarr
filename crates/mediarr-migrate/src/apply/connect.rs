@@ -665,15 +665,6 @@ pub async fn import_lists(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             .await
             .filter(|r| r.media_type == media_type)
             .map(|r| r.id);
-        if root.is_none() && !root_path.is_empty() {
-            ctx.tally.unmapped(
-                &src.key,
-                format!("import list: {name}"),
-                "rootFolderPath",
-                Some(root_path.clone()),
-                "the root folder was not imported; the media type's first is used",
-            );
-        }
         let profile = v::i(record, "qualityProfileId")
             .or_else(|| v::i(record, "profileId"))
             .and_then(|p| ctx.mapped(src, "qualityProfile", &p.to_string()));
@@ -745,6 +736,40 @@ pub async fn import_lists(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             given.insert(shared);
             ctx.remember(src, "importList", &id, shared).await?;
             continue;
+        }
+        // A list cannot add without a folder to add to. One whose folder is not here keeps
+        // the folder it has, else takes the media type's first; with none it adds nothing.
+        if input.root_folder_id.is_none() {
+            let kept = current.and_then(|l| l.root_folder_id);
+            let first = roots.iter().find(|r| r.media_type == media_type);
+            input.root_folder_id = kept.or_else(|| first.map(|r| r.id));
+            if !root_path.is_empty() && kept.is_none() {
+                let why = match first {
+                    Some(first) => {
+                        format!("this root folder was not imported, so the list adds to {}", first.path)
+                    }
+                    None => "this root folder was not imported and there is no other for the list to use"
+                        .to_string(),
+                };
+                ctx.tally.unmapped(
+                    &src.key,
+                    format!("import list: {name}"),
+                    "rootFolderPath",
+                    Some(root_path.clone()),
+                    why,
+                );
+            }
+            if input.root_folder_id.is_none() && input.enable_auto {
+                input.enable_auto = false;
+                ctx.tally.unmapped(
+                    &src.key,
+                    format!("import list: {name}"),
+                    "enableAutomaticAdd",
+                    Some("true".into()),
+                    "it has no root folder here, so it was saved without adding by itself; choose a folder and \
+                     switch automatic add on",
+                );
+            }
         }
         if ctx.dry_run {
             let stand_in = match target {
