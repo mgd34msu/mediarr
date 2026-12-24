@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use mediarr_core::files::{ExtraKind, MediaFile, NewExtraFile, relative_to};
 use mediarr_fs::{Entry, Fs};
 use mediarr_releases::ReleaseKind;
+use mediarr_releases::parser::model::ParsedEpisode;
 
 use crate::local::{LocalFile, SUBTITLE_EXTENSIONS, is_media, is_subtitle, language_of_code};
 use crate::moving;
@@ -127,8 +128,7 @@ fn names_a_subtitle_only(name: &str) -> bool {
 
 /// Whether a name is of the episode the media file is: `None` when the name or the file do not
 /// say which episode they are.
-fn is_same_episode(local: &LocalFile, name: &str) -> Option<bool> {
-    let ours = local.file_info.episode.as_ref()?;
+fn is_same_episode(ours: &ParsedEpisode, name: &str) -> Option<bool> {
     let theirs = mediarr_releases::parser::parse(ReleaseKind::Episode, name).episode?;
     let shared = |a: &[i32], b: &[i32]| {
         (!a.is_empty() && !b.is_empty()).then(|| a.iter().any(|number| b.contains(number)))
@@ -151,7 +151,7 @@ fn is_its_own(local: &LocalFile, name: &str, folders: &[String], alone: bool) ->
             .iter()
             .map(String::as_str)
             .chain((!names_a_subtitle_only(own)).then_some(own))
-            .filter_map(|part| is_same_episode(local, part))
+            .filter_map(|part| is_same_episode(local.file_info.episode.as_ref()?, part))
             .collect();
         if !said.is_empty() {
             return said.iter().all(|same| *same);
@@ -448,6 +448,13 @@ pub async fn discover_extras(
         let owner = owner.or_else(|| {
             let of_another =
                 found.iter().any(|video| is_media(ReleaseKind::Movie, video) && named_for(video));
+            // Nor one of another episode, also when that episode's video is not there.
+            let of_another = of_another
+                || files.len() == 1 && {
+                    let video = stem_of(Path::new(&files[0].path));
+                    let ours = mediarr_releases::parser::parse(ReleaseKind::Episode, &video).episode;
+                    ours.is_some_and(|ours| is_same_episode(&ours, &name) == Some(false))
+                };
             (files.len() == 1 && !of_another).then(|| &files[0])
         });
         let Some(owner) = owner else { continue };
