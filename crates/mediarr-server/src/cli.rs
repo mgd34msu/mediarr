@@ -6,6 +6,7 @@
 use std::net::IpAddr;
 use std::path::PathBuf;
 
+use clap::builder::{OsStringValueParser, TypedValueParser};
 use mediarr_core::config::{LogLevel, Overrides};
 
 /// Mediarr: movies, series, music, indexers, subtitles and requests in one application.
@@ -47,7 +48,12 @@ pub struct Cli {
     pub postgres_schema: Option<String>,
 
     /// SQLite database file [default: mediarr.db in the data directory].
-    #[arg(long, env = "MEDIARR_SQLITE_PATH", value_name = "FILE")]
+    #[arg(
+        long,
+        env = "MEDIARR_SQLITE_PATH",
+        value_name = "FILE",
+        value_parser = OsStringValueParser::new().map(PathBuf::from)
+    )]
     pub sqlite_path: Option<PathBuf>,
 
     /// Lowest level shown on the console: trace, debug, info, warn or error [default: info].
@@ -174,7 +180,8 @@ impl Cli {
             data_dir: self.data_dir.clone(),
             postgres_url: self.postgres_url.clone(),
             postgres_schema: self.postgres_schema.clone(),
-            sqlite_path: self.sqlite_path.clone(),
+            // Empty is what a compose file gives that passes on every variable it knows.
+            sqlite_path: self.sqlite_path.clone().filter(|path| !path.as_os_str().is_empty()),
             log_level: self.log_level,
             safe_mode: self.safe_mode,
             workers: self.workers,
