@@ -77,17 +77,19 @@ impl Env {
         env
     }
 
+    /// The names are in lower case, as upstream passes them: `radarr_movie_title`. Outside
+    /// Windows a script written for upstream finds a variable under no other spelling.
     fn put(&mut self, name: &str, value: &str) {
-        self.list.push((format!("{}_{name}", self.prefix), value.to_string()));
+        self.list.push((format!("{}_{name}", self.prefix).to_lowercase(), value.to_string()));
     }
 
-    /// `Radarr_Movie_<name>`.
+    /// `radarr_movie_<name>`.
     fn title_var(&mut self, name: &str, value: &str) {
         let key = format!("{}_{name}", self.title);
         self.put(&key, value);
     }
 
-    /// `Radarr_MovieFile_<name>`.
+    /// `radarr_moviefile_<name>`.
     fn file_var(&mut self, name: &str, value: &str) {
         let key = format!("{}File_{name}", self.file);
         self.put(&key, value);
@@ -126,8 +128,8 @@ impl Env {
         self.put("Release_Size", &release.size.map(|s| s.to_string()).unwrap_or_default());
     }
 
-    /// The items a release or file holds: `Sonarr_Release_EpisodeCount`,
-    /// `Sonarr_EpisodeFile_EpisodeNumbers` and the like, for media types that name them.
+    /// The items a release or file holds: `sonarr_release_episodecount`,
+    /// `sonarr_episodefile_episodenumbers` and the like, for media types that name them.
     fn items(&mut self, usage: &NotificationUse, group: &str, items: &[ItemInfo], ids: bool) {
         let Some(names) = usage.items else { return };
         let item = names.env;
