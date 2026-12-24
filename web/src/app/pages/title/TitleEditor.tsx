@@ -1,13 +1,14 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { TagPicker } from "@/app/TagPicker";
-import { apiDelete, apiPost, apiPut } from "@/lib/api";
-import type { MediaTypeDescriptor, SettingField, Title } from "@/lib/api-types";
+import { ApiError, apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
+import type { Command, MediaTypeDescriptor, SettingField, Title } from "@/lib/api-types";
 import { rootFoldersQuery } from "@/lib/queries";
 import { useAction } from "@/lib/useAction";
 import { Button } from "@/ui/Button";
 import { Dialog } from "@/ui/Dialog";
 import { SelectField, Switch } from "@/ui/form";
+import { useToast } from "@/ui/toast";
 import { qualityProfilesQuery } from "../settings/profiles/common";
 import { metadataProfilesQuery } from "../settings/profiles/MetadataProfiles";
 import { t, tn } from "@/lib/i18n";
@@ -29,6 +30,16 @@ function KeepOrSet({ field, value, onChange }: { field: SettingField; value: str
       ))}
     </SelectField>
   );
+}
+
+/** The commands that move the files of titles to another root folder, the newest first. */
+async function bulkMoves(): Promise<Command[]> {
+  const commands = await apiGet<Command[]>("/command");
+  return commands.filter((command) => command.name.startsWith("BulkMove")).sort((a, b) => b.id - a.id);
+}
+
+function isUnderWay(command: Command): boolean {
+  return command.status === "queued" || command.status === "started";
 }
 
 /** What a chosen value of a setting is sent as. */
@@ -68,14 +79,29 @@ export function TitleEditor({ type, ids, onClose, onDone }: { type: MediaTypeDes
     onClose();
   };
   const queryClient = useQueryClient();
-  // A removal that fails part way has removed some of the titles: the lists are read again and
-  // nothing stays chosen, so that the next try does not ask for titles that are gone.
-  const removeFailed = () => {
+  // The server does what it can: when it could not do it for some of the titles, others are
+  // changed or gone, and the lists are read again.
+  const readAgain = () => {
     for (const key of ["title", "mediaFile"]) void queryClient.invalidateQueries({ queryKey: [key] });
+  };
+  // Nothing stays chosen, so that the next try does not ask for titles that are gone.
+  const removeFailed = () => {
+    readAgain();
     finish();
   };
+  const saveFailed = (error: Error) => {
+    readAgain();
+    // One of the titles is gone, and as long as it is chosen none of them can be changed.
+    if (error instanceof ApiError && error.status === 404) finish();
+  };
+  const toast = useToast();
   const save = useAction(
     async () => {
+      // Files may take hours to move, so the server may do that after its answer, in a command.
+      // One that had ended before is not that command. One under way may be: the same move is not
+      // queued twice.
+      const moves = root !== KEEP && moveFiles;
+      const before = moves ? (await bulkMoves()).filter((command) => !isUnderWay(command)).map((command) => command.id) : [];
       const changed = await apiPut<Title[]>(`/${type.api}/editor`, {
         titleIds: ids,
         ...(metadataProfile === KEEP ? {} : { metadataProfileId: Number(metadataProfile) }),
@@ -89,19 +115,38 @@ export function TitleEditor({ type, ids, onClose, onDone }: { type: MediaTypeDes
       });
       // Which albums the library keeps follows the profile when the artists are read again.
       if (metadataProfile !== KEEP) await apiPost("/command", { name: "BulkRefreshArtist", body: { artistIds: ids } });
-      return changed;
+      const after = moves ? await bulkMoves().catch(() => []) : [];
+      let move = after.find((command) => !before.includes(command.id));
+      if (move && isUnderWay(move)) {
+        // A move that cannot be done, as to a folder that cannot be written, fails within a moment.
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        move = await apiGet<Command>(`/command/${move.id}`).catch(() => move);
+      }
+      return { count: changed.length, move };
     },
     {
       refresh: ["title", "mediaFile", "command"],
-      done: (list) => tn("{count} {titleLabel} was changed", "{length} {plural} were changed", list.length, { length: list.length, titleLabel: singular, plural }),
-      failed: one ? t("The {titleLabel} was not changed.", { titleLabel: singular }) : t("The {plural} were not changed.", { plural }),
-      onDone: finish,
+      done: ({ count, move }) => {
+        if (move?.status === "failed") return undefined;
+        return move && isUnderWay(move)
+          ? tn("{count} {titleLabel} was changed. Its files are being moved; System, Queue shows how far that is.", "{length} {plural} were changed. Their files are being moved; System, Queue shows how far that is.", count, {
+              length: count,
+              titleLabel: singular,
+              plural,
+            })
+          : tn("{count} {titleLabel} was changed", "{length} {plural} were changed", count, { length: count, titleLabel: singular, plural });
+      },
+      failed: one ? t("The {titleLabel} was not changed.", { titleLabel: singular }) : t("Not all of the {plural} were changed.", { plural }),
+      onDone: ({ move }) => {
+        if (move?.status !== "failed") finish();
+        else toast.show("danger", [t("Not all files were moved to the new root folder; any other change was saved."), move.message].filter(Boolean).join(" "));
+      },
     },
   );
   const remove = useAction(() => apiDelete(`/${type.api}/editor`, { titleIds: ids, deleteFiles, addImportExclusion: exclude }), {
     refresh: ["title", "mediaFile"],
     done: () => tn("{count} {titleLabel} was removed", "{length} {plural} were removed", ids.length, { length: ids.length, titleLabel: singular, plural }),
-    failed: one ? t("The {titleLabel} was not removed.", { titleLabel: singular }) : t("The {plural} were not removed.", { plural }),
+    failed: one ? t("The {titleLabel} was not removed.", { titleLabel: singular }) : t("Not all of the {plural} were removed.", { plural }),
     onDone: finish,
   });
   if (removing) {
@@ -137,7 +182,7 @@ export function TitleEditor({ type, ids, onClose, onDone }: { type: MediaTypeDes
             {t("Remove")}
           </Button>
           <Button onClick={onClose}>{t("Cancel")}</Button>
-          <Button variant="primary" busy={save.isPending} onClick={() => save.mutate(undefined)}>
+          <Button variant="primary" busy={save.isPending} onClick={() => save.mutate(undefined, { onError: saveFailed })}>
             {t("Save")}
           </Button>
         </>

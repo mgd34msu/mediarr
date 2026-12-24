@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
-import { type ReactNode, useId, useMemo, useState } from "react";
+import { type ReactNode, useId, useMemo, useRef, useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { releaseMediaTypesQuery } from "@/app/pages/releaseMediaTypes";
 import { apiDelete, apiGet, apiPost, apiPut, urlBase } from "@/lib/api";
@@ -18,6 +18,7 @@ import type {
   SubtitleSettings,
   SubtitleTestResult,
 } from "@/lib/api-types";
+import { copyText } from "@/lib/clipboard";
 import {
   subtitleLanguagesQuery,
   subtitleModsQuery,
@@ -1211,7 +1212,16 @@ function PlexWebhook() {
 
 /** The autopulse configuration for the first Plex server, written from autopulse's template. */
 function AutopulseConfigPanel() {
+  const toast = useToast();
   const [config, setConfig] = useState<AutopulseConfig | null>(null);
+  const field = useRef<HTMLTextAreaElement>(null);
+  const copy = async (text: string) => {
+    if (await copyText(text)) toast.show("ok", t("The configuration was copied"));
+    else {
+      field.current?.select();
+      toast.show("info", t("The browser did not let the configuration be copied. It is selected: copy it by hand."));
+    }
+  };
   const make = useAction(() => apiGet<AutopulseConfig>("/subtitle/plex/autopulse"), {
     refresh: [],
     failed: t("The autopulse configuration could not be written:"),
@@ -1230,9 +1240,9 @@ function AutopulseConfigPanel() {
             {t("{info}, for {server}. Saved settings are used.", { info: config.templateInfo, server: config.serverName })}
           </p>
           {config.rewriteSuggestion ? <Banner tone="warn" title={t("Folders are rewritten")}>{config.rewriteSuggestion}</Banner> : null}
-          <textarea readOnly aria-label={t("Autopulse configuration")} className="h-64 w-full rounded-lg border border-line bg-canvas px-3 py-2 font-mono text-xs text-ink" value={config.config} />
+          <textarea ref={field} readOnly aria-label={t("Autopulse configuration")} className="h-64 w-full rounded-lg border border-line bg-canvas px-3 py-2 font-mono text-xs text-ink" value={config.config} />
           <div>
-            <Button onClick={() => void navigator.clipboard.writeText(config.config)}>{t("Copy")}</Button>
+            <Button onClick={() => void copy(config.config)}>{t("Copy")}</Button>
           </div>
         </>
       ) : null}

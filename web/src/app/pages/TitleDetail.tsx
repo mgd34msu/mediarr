@@ -25,6 +25,7 @@ import { PageHeader } from "@/ui/PageHeader";
 import { defaultsOf, VersionFieldInput } from "./AddToLibrary";
 import { AreaUnknown, useArea } from "./Library";
 import { NotFound } from "./NotFound";
+import { isOut, releaseOf } from "./releaseDay";
 import { ReleaseSearch } from "./ReleaseSearch";
 import { qualityProfilesQuery } from "./settings/profiles/common";
 import { TitleSubtitles } from "./subtitles/TitleSubtitles";
@@ -330,11 +331,9 @@ function VersionForm({
   );
 }
 
-/** The name of the quality profile a version is held to, for those who may read the profiles. */
+/** The name of the quality profile a version is held to. */
 function VersionProfile({ version, mediaType }: { version: Version; mediaType: string }) {
-  const allowed = useCan()("MANAGE_SETTINGS");
-  const profiles = useQuery({ ...qualityProfilesQuery(mediaType), enabled: allowed });
-  if (!allowed) return null;
+  const profiles = useQuery(qualityProfilesQuery(mediaType));
   return (
     <QueryView
       query={profiles}
@@ -479,12 +478,12 @@ function itemLabel(item: Item, type: MediaTypeDescriptor): string {
   return kind?.numbered && item.number !== null ? `${kind.label} ${item.number}` : (kind?.label ?? item.kind);
 }
 
-/** Whether the day an item's data dates it by has come, or it has none. */
+/** Whether an item is out, by the rule of the calendar, or has no day it comes out on. */
 function hasCome(item: Item, type: MediaTypeDescriptor): boolean {
   const kind = type.itemKinds.find((candidate) => candidate.id === item.kind);
   const dateField = kind?.fields.find((field) => field.kind === "date");
   const day = dateField ? itemText(item, dateField.key) : undefined;
-  return day === undefined || new Date(day).getTime() <= Date.now();
+  return day === undefined || isOut(releaseOf(day, itemText(item, "airDateUtc")));
 }
 
 function ItemRow({
@@ -808,6 +807,9 @@ function Detail({
   type: MediaTypeDescriptor;
 }) {
   const navigate = useNavigate();
+  // Those who only manage requests may read what a title is; its files, its history and every
+  // change are for those who manage the library.
+  const manages = useCan()("MANAGE_SETTINGS");
   const [editingTags, setEditingTags] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -858,28 +860,30 @@ function Detail({
         title={title}
         type={type}
         actions={
-          <>
-            <Button variant="primary" icon="search" busy={search.isPending} onClick={() => search.mutate(undefined)}>
-              {t("Search")}
-            </Button>
-            {refreshable ? (
-              <Button icon="refresh" busy={refresh.isPending} onClick={() => refresh.mutate(undefined)}>
-                {t("Refresh")}
+          manages ? (
+            <>
+              <Button variant="primary" icon="search" busy={search.isPending} onClick={() => search.mutate(undefined)}>
+                {t("Search")}
               </Button>
-            ) : null}
-            <Button icon="folder" busy={rescan.isPending} onClick={() => rescan.mutate(undefined)}>
-              {t("Rescan")}
-            </Button>
-            <Button icon="edit" onClick={() => setRenaming(true)}>
-              {t("Rename files")}
-            </Button>
-            <Button variant="quiet" icon="tag" onClick={() => setEditingTags(true)}>
-              {t("Edit tags")}
-            </Button>
-            <Button variant="danger" icon="trash" onClick={() => setRemoving(true)}>
-              {t("Remove")}
-            </Button>
-          </>
+              {refreshable ? (
+                <Button icon="refresh" busy={refresh.isPending} onClick={() => refresh.mutate(undefined)}>
+                  {t("Refresh")}
+                </Button>
+              ) : null}
+              <Button icon="folder" busy={rescan.isPending} onClick={() => rescan.mutate(undefined)}>
+                {t("Rescan")}
+              </Button>
+              <Button icon="edit" onClick={() => setRenaming(true)}>
+                {t("Rename files")}
+              </Button>
+              <Button variant="quiet" icon="tag" onClick={() => setEditingTags(true)}>
+                {t("Edit tags")}
+              </Button>
+              <Button variant="danger" icon="trash" onClick={() => setRemoving(true)}>
+                {t("Remove")}
+              </Button>
+            </>
+          ) : null
         }
       >
         {title.tags.length > 0 ? (
@@ -893,13 +897,17 @@ function Detail({
       ) : null}
       <TitleFacts title={title} type={type} area={type.area} />
 
-      <TitleFiles title={title} />
-      <TitleSubtitles titleId={title.id} mediaType={title.mediaType} />
-      <Versions title={title} type={type} />
-      {hasChosenItems(type) ? <MusicAlbums title={title} type={type} /> : <Items title={title} type={type} />}
-      <ReleaseSearch title={title} />
-      <TitleHistory titleId={title.id} />
-      <TitleAlternateTitles title={title} type={type} />
+      {manages ? (
+        <>
+          <TitleFiles title={title} />
+          <TitleSubtitles titleId={title.id} mediaType={title.mediaType} />
+          <Versions title={title} type={type} />
+          {hasChosenItems(type) ? <MusicAlbums title={title} type={type} /> : <Items title={title} type={type} />}
+          <ReleaseSearch title={title} />
+          <TitleHistory titleId={title.id} />
+          <TitleAlternateTitles title={title} type={type} />
+        </>
+      ) : null}
       <TitleCast title={title} />
 
       {editingTags ? (

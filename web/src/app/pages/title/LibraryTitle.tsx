@@ -21,6 +21,7 @@ import {
   titleFilesQuery,
   titleHistoryQuery,
 } from "@/lib/library";
+import { useCan } from "@/lib/auth";
 import { useAction } from "@/lib/useAction";
 import { Button, IconButton } from "@/ui/Button";
 import { type Column, DataList } from "@/ui/DataList";
@@ -28,6 +29,7 @@ import { ConfirmDialog, Dialog } from "@/ui/Dialog";
 import { Badge } from "@/ui/feedback";
 import { Switch } from "@/ui/form";
 import { Artwork } from "../MetadataSearch";
+import { fieldValueName, statusName } from "./status";
 import { t, tn } from "@/lib/i18n";
 
 const card = "rounded-xl border border-line bg-surface";
@@ -40,7 +42,7 @@ export function TitleHero({ title, type, actions, children }: { title: Title; ty
   const poster = pickDataImage(images, "poster", "cover", "thumb");
   const logo = pickDataImage(images, "clearlogo", "logo");
   const runtime = dataText(title, "runtime");
-  const facts = [title.year, runtime ? formatRuntime(Number(runtime)) || t("{minutes} mins", { minutes: runtime }) : undefined, dataText(title, "certification"), dataText(title, "status")].filter(
+  const facts = [title.year, runtime ? formatRuntime(Number(runtime)) || t("{minutes} mins", { minutes: runtime }) : undefined, dataText(title, "certification"), statusName(dataText(title, "status"))].filter(
     (fact) => fact !== undefined && fact !== null && fact !== "",
   );
   const ratings = dataRatings(title);
@@ -87,8 +89,9 @@ export function TitleHero({ title, type, actions, children }: { title: Title; ty
 /** What the media type's descriptor says a title has, as the title has it. */
 export function TitleFacts({ title, type, area }: { title: Title; type: MediaTypeDescriptor; area: string }) {
   const collection = dataCollection(title);
+  const manages = useCan()("MANAGE_SETTINGS");
   const rows: [string, ReactNode][] = type.titleFields
-    .map((field): [string, ReactNode] => [field.label, dataText(title, field.key) ?? null])
+    .map((field): [string, ReactNode] => [field.label, fieldValueName(field, dataText(title, field.key)) ?? null])
     .filter(([, value]) => value !== null);
   const original = dataText(title, "originalTitle");
   if (original && original !== title.name) rows.unshift([t("Original title"), original]);
@@ -97,9 +100,14 @@ export function TitleFacts({ title, type, area }: { title: Title; type: MediaTyp
   if (collection) {
     rows.push([
       t("Collection"),
-      <Link key="collection" to="/$area/collections" params={{ area }} className="text-accent underline-offset-4 hover:underline">
-        {collection.title}
-      </Link>,
+      // Only those who manage the library may see its collections.
+      manages ? (
+        <Link key="collection" to="/$area/collections" params={{ area }} className="text-accent underline-offset-4 hover:underline">
+          {collection.title}
+        </Link>
+      ) : (
+        collection.title
+      ),
     ]);
   }
   const ids = Object.entries(title.links);

@@ -15,6 +15,8 @@ import { Dialog } from "@/ui/Dialog";
 import { Badge, EmptyState } from "@/ui/feedback";
 import { SelectField, Switch } from "@/ui/form";
 import { PageHeader } from "@/ui/PageHeader";
+import { SearchBox } from "@/ui/SearchBox";
+import { useWindowVirtual } from "@/ui/virtual";
 import { AreaUnknown, useArea } from "../Library";
 import { Artwork } from "../MetadataSearch";
 import { NotFound } from "../NotFound";
@@ -28,8 +30,11 @@ function CollectionEditor({ collection, type, onClose }: { collection: MovieColl
   const profiles = useQuery(qualityProfilesQuery(type.id));
   const mine = (folders.data ?? []).filter((folder) => folder.mediaType === type.id);
   const [monitored, setMonitored] = useState(collection.monitored);
-  const [rootFolderId, setRootFolderId] = useState(collection.rootFolderId ?? mine[0]?.id ?? null);
-  const [profileId, setProfileId] = useState(collection.profileId ?? profiles.data?.[0]?.id ?? null);
+  const [chosenRoot, setChosenRoot] = useState(collection.rootFolderId);
+  const [chosenProfile, setChosenProfile] = useState(collection.profileId);
+  // The first ones stand in for what was never chosen, once the lists are here: the boxes show them.
+  const rootFolderId = chosenRoot ?? mine[0]?.id ?? null;
+  const profileId = chosenProfile ?? profiles.data?.[0]?.id ?? null;
   const [availability, setAvailability] = useState(collection.minimumAvailability);
   const [searchOnAdd, setSearchOnAdd] = useState(collection.searchOnAdd);
   const [tags, setTags] = useState(collection.tags);
@@ -62,14 +67,14 @@ function CollectionEditor({ collection, type, onClose }: { collection: MovieColl
     >
       <div className="flex flex-col gap-4">
         <Switch label={t("Monitored")} help={t("The films of a monitored collection that are not in the library are added by themselves.")} checked={monitored} onChange={setMonitored} />
-        <SelectField label={t("Root folder")} value={rootFolderId === null ? "" : String(rootFolderId)} onChange={(event) => setRootFolderId(Number(event.target.value))}>
+        <SelectField label={t("Root folder")} value={rootFolderId === null ? "" : String(rootFolderId)} onChange={(event) => setChosenRoot(Number(event.target.value))}>
           {mine.map((folder) => (
             <option key={folder.id} value={folder.id}>
               {folder.path}
             </option>
           ))}
         </SelectField>
-        <SelectField label={t("Quality profile")} value={profileId === null ? "" : String(profileId)} onChange={(event) => setProfileId(Number(event.target.value))}>
+        <SelectField label={t("Quality profile")} value={profileId === null ? "" : String(profileId)} onChange={(event) => setChosenProfile(Number(event.target.value))}>
           {(profiles.data ?? []).map((profile) => (
             <option key={profile.id} value={profile.id}>
               {profile.name}
@@ -92,8 +97,7 @@ function CollectionEditor({ collection, type, onClose }: { collection: MovieColl
   );
 }
 
-function CollectionRow({ collection, type }: { collection: MovieCollection; type: MediaTypeDescriptor }) {
-  const [editing, setEditing] = useState(false);
+function CollectionRow({ collection, type, onEdit }: { collection: MovieCollection; type: MediaTypeDescriptor; onEdit: (collection: MovieCollection) => void }) {
   const refresh = useAction(() => apiPost<MovieCollection>(`/collection/${collection.id}/refresh`), {
     refresh: REFRESH,
     done: () => t("{title} was refreshed", { title: collection.title }),
@@ -105,9 +109,7 @@ function CollectionRow({ collection, type }: { collection: MovieCollection; type
   });
   const owned = collection.movies.length - collection.missing;
   return (
-    // A large library has thousands of films in hundreds of collections: the browser draws a
-    // collection, and fetches its pictures, only when it comes near the screen.
-    <section className="relative overflow-hidden rounded-2xl border border-line bg-surface [contain-intrinsic-size:auto_24rem] [content-visibility:auto]">
+    <section className="relative overflow-hidden rounded-2xl border border-line bg-surface">
       {collection.fanart ? (
         <>
           <img src={pictureSrc(collection.fanart, 360)} alt="" loading="lazy" decoding="async" className="absolute inset-0 size-full object-cover opacity-25" />
@@ -131,7 +133,7 @@ function CollectionRow({ collection, type }: { collection: MovieCollection; type
             <Button icon="refresh" busy={refresh.isPending} onClick={() => refresh.mutate(undefined)}>
               {t("Refresh")}
             </Button>
-            <Button icon="edit" onClick={() => setEditing(true)}>
+            <Button icon="edit" onClick={() => onEdit(collection)}>
               {t("Edit")}
             </Button>
           </div>
@@ -161,9 +163,30 @@ function CollectionRow({ collection, type }: { collection: MovieCollection; type
           })}
         </ul>
       </div>
-      {editing ? <CollectionEditor collection={collection} type={type} onClose={() => setEditing(false)} /> : null}
     </section>
   );
+}
+
+/** Any number of collections: only those near what is in sight are on the page, with their pictures. */
+function CollectionList({ list, type, resetKey, onEdit }: { list: MovieCollection[]; type: MediaTypeDescriptor; resetKey: string; onEdit: (collection: MovieCollection) => void }) {
+  const { attach, items, before, after, measure } = useWindowVirtual({ count: list.length, estimate: 408, overscan: 3, resetKey });
+  return (
+    <ul ref={attach} aria-label={t("Collections")} style={{ paddingTop: before, paddingBottom: after }}>
+      {items.map(({ index }) => {
+        const collection = list[index];
+        return collection ? (
+          <li key={collection.id} data-index={index} ref={measure} aria-setsize={list.length} aria-posinset={index + 1} className="pb-6">
+            <CollectionRow collection={collection} type={type} onEdit={onEdit} />
+          </li>
+        ) : null;
+      })}
+    </ul>
+  );
+}
+
+/** Whether a collection, or a film in it, has a name with the words looked for. */
+function matches(collection: MovieCollection, words: string): boolean {
+  return [collection.title, ...collection.movies.map((movie) => movie.title)].some((name) => name.toLocaleLowerCase().includes(words));
 }
 
 /** The collections the movies of the library belong to. */
@@ -176,6 +199,10 @@ export function CollectionsPage() {
     done: () => t("Refreshing every collection"),
     failed: t("The collections were not refreshed."),
   });
+  const [search, setSearch] = useState("");
+  // Kept here and not in its row: the page behind the editor can still be scrolled, and a row
+  // out of sight is taken off the page with all that is in it.
+  const [editing, setEditing] = useState<MovieCollection | null>(null);
   const offered = type !== undefined && hasPage(type, "/$area/collections");
   usePageTitle(known && !offered ? t("Not found") : t("Collections"), type?.plural);
   if (known && !offered) return <NotFound />;
@@ -192,20 +219,31 @@ export function CollectionsPage() {
         }
       />
       <QueryView query={collections} loading={t("Loading collections")} failure={t("The collections could not be loaded.")}>
-        {(list) =>
-          list.length === 0 ? (
-            <EmptyState icon="library" title={t("No collections yet")}>
-              {t("A collection appears here when a movie of the library belongs to one.")}
-            </EmptyState>
-          ) : (
-            <div className="flex flex-col gap-6">
-              {list.map((collection) => (
-                <CollectionRow key={collection.id} collection={collection} type={type} />
-              ))}
-            </div>
-          )
-        }
+        {(all) => {
+          if (all.length === 0) {
+            return (
+              <EmptyState icon="library" title={t("No collections yet")}>
+                {t("A collection appears here when a movie of the library belongs to one.")}
+              </EmptyState>
+            );
+          }
+          const words = search.toLocaleLowerCase();
+          const list = words === "" ? all : all.filter((collection) => matches(collection, words));
+          return (
+            <>
+              <SearchBox label={t("Search the collections and their films")} value={search} onSearch={setSearch} className="mb-4 sm:max-w-sm" shortcut />
+              {list.length === 0 ? (
+                <EmptyState icon="search" title={t("Nothing matches “{q}”", { q: search })}>
+                  {t("Check the spelling, or search for less.")}
+                </EmptyState>
+              ) : (
+                <CollectionList list={list} type={type} resetKey={search} onEdit={setEditing} />
+              )}
+            </>
+          );
+        }}
       </QueryView>
+      {editing ? <CollectionEditor collection={editing} type={type} onClose={() => setEditing(null)} /> : null}
     </>
   );
 }

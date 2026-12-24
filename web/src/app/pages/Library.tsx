@@ -5,6 +5,7 @@ import { QueryView } from "@/app/QueryView";
 import { moduleOf } from "@/app/media/registry";
 import { apiGet } from "@/lib/api";
 import type { MediaSources, TitleStats } from "@/lib/api-types";
+import { useCan } from "@/lib/auth";
 import { formatBytes, formatRelative } from "@/lib/format";
 import { formatNumber, t, tn } from "@/lib/i18n";
 import { dataImages, dataText, pickDataImage, pictureSrc, statsQuery } from "@/lib/library";
@@ -26,6 +27,7 @@ import { VirtualDataList } from "@/ui/VirtualDataList";
 import { useWidth, useWindowVirtual } from "@/ui/virtual";
 import { Artwork, HitCard } from "./MetadataSearch";
 import { NotFound } from "./NotFound";
+import { fieldValueName, statusName } from "./title/status";
 import { TitleEditor } from "./title/TitleEditor";
 
 /**
@@ -85,10 +87,7 @@ function columns(type: MediaTypeDescriptor, stats: Stats): Column<Title>[] {
           id: `data.${field.key}`,
           header: field.label,
           wideOnly: true,
-          cell: (title) => {
-            const value = dataText(title, field.key);
-            return field.choices.find((choice) => choice.value === value)?.label ?? value ?? "";
-          },
+          cell: (title) => fieldValueName(field, dataText(title, field.key)) ?? "",
         }),
       ),
     {
@@ -183,7 +182,7 @@ function OverviewCard({ type, title, stats }: { type: MediaTypeDescriptor; title
   const poster = pickDataImage(dataImages(title), "poster", "cover", "thumb");
   const monitored = title.versions.some((version) => version.monitored);
   const square = moduleOf(type).artwork === "square";
-  const status = dataText(title, "status");
+  const status = statusName(dataText(title, "status"));
   const stat = stats?.get(title.id);
   const onDisk = stat && stat.fileCount > 0 ? formatBytes(stat.sizeOnDisk) : isMissing(stats, title.id) ? t("Missing") : undefined;
   return (
@@ -292,6 +291,7 @@ function AreaHero({
   q,
   onSearch,
   hasMetadata,
+  manages,
 }: {
   type: MediaTypeDescriptor;
   featured: Title | undefined;
@@ -299,6 +299,8 @@ function AreaHero({
   q: string;
   onSearch: (q: string) => void;
   hasMetadata: boolean;
+  /** Whether the person may change the library: what can be done is offered to nobody else. */
+  manages: boolean;
 }) {
   const backdrop = featured ? pickDataImage(dataImages(featured), "fanart", "banner") : undefined;
   const pages = moduleOf(type).pages;
@@ -335,32 +337,34 @@ function AreaHero({
           shortcut
           large
         />
-        <div className="flex flex-wrap gap-2">
-          {hasMetadata ? (
-            <Link to="/$area/search" params={{ area: type.area }} search={{ q, scope: "title" }} className={buttonClass("primary")}>
-              <Icon name="plus" className="size-4" />
-              {t("Add {titleLabel}", { titleLabel: type.titleLabel.toLowerCase() })}
-            </Link>
-          ) : null}
-          {pages.map((page) => (
-            <Link key={page.to} to={page.to} params={{ area: type.area }} className={buttonClass("secondary")}>
-              <Icon name={page.icon} className="size-4" />
-              {page.label()}
-            </Link>
-          ))}
-          {type.itemKinds.length > 0 ? (
-            <Link to="/$area/pass" params={{ area: type.area }} className={buttonClass("secondary")}>
-              <Icon name="check" className="size-4" />
-              {t("{label} pass", { label: type.itemKinds[0]?.label })}
-            </Link>
-          ) : null}
-          {type.api !== "" ? (
-            <Link to="/$area/import" params={{ area: type.area }} className={buttonClass("secondary")}>
-              <Icon name="folder" className="size-4" />
-              {t("Import existing")}
-            </Link>
-          ) : null}
-        </div>
+        {manages ? (
+          <div className="flex flex-wrap gap-2">
+            {hasMetadata ? (
+              <Link to="/$area/search" params={{ area: type.area }} search={{ q, scope: "title" }} className={buttonClass("primary")}>
+                <Icon name="plus" className="size-4" />
+                {t("Add {titleLabel}", { titleLabel: type.titleLabel.toLowerCase() })}
+              </Link>
+            ) : null}
+            {pages.map((page) => (
+              <Link key={page.to} to={page.to} params={{ area: type.area }} className={buttonClass("secondary")}>
+                <Icon name={page.icon} className="size-4" />
+                {page.label()}
+              </Link>
+            ))}
+            {type.itemKinds.length > 0 ? (
+              <Link to="/$area/pass" params={{ area: type.area }} className={buttonClass("secondary")}>
+                <Icon name="check" className="size-4" />
+                {t("{label} pass", { label: type.itemKinds[0]?.label })}
+              </Link>
+            ) : null}
+            {type.api !== "" ? (
+              <Link to="/$area/import" params={{ area: type.area }} className={buttonClass("secondary")}>
+                <Icon name="folder" className="size-4" />
+                {t("Import existing")}
+              </Link>
+            ) : null}
+          </div>
+        ) : null}
       </div>
     </header>
   );
@@ -434,9 +438,14 @@ function AreaLibrary({ area }: { area: string }) {
   const view = useSearch({ from: "/$area" });
   const navigate = useNavigate({ from: "/$area" });
   const { type, known, types } = useArea(area);
+  // Those who only manage requests may read what is in the library; its figures and every
+  // change are for those who manage it.
+  const manages = useCan()("MANAGE_SETTINGS");
 
-  const metadata = useQuery(metadataMediaTypesQuery());
-  const sources = type === undefined ? undefined : (metadata.data ?? []).find((candidate) => candidate.id === type.id);
+  // What the providers know is shown here for adding it to the library; everyone else finds in
+  // Discover what they may ask for.
+  const metadata = useQuery({ ...metadataMediaTypesQuery(), enabled: manages });
+  const sources = type === undefined || !manages ? undefined : (metadata.data ?? []).find((candidate) => candidate.id === type.id);
   const [look, setLook] = useLook(area, type?.sortKeys[0]?.id ?? "name");
   const sortBy = type?.sortKeys.some((key) => key.id === look.sortBy) ? look.sortBy : (type?.sortKeys[0]?.id ?? "name");
   const filterable = (type?.titleFields ?? []).filter((field) => field.sortable && field.choices.length > 0);
@@ -463,7 +472,7 @@ function AreaLibrary({ area }: { area: string }) {
   const addedKey = type?.sortKeys.some((key) => key.id === "added") ? "added" : undefined;
   const recent = useQuery({ ...libraryQuery(mediaType, { page: 1, search: "", sortBy: addedKey ?? "", descending: true, pageSize: 20 }), enabled: type !== undefined && addedKey !== undefined });
   const featured = (recent.data?.records ?? []).find((title) => pickDataImage(dataImages(title), "fanart", "banner") !== undefined);
-  const stats = useQuery({ ...statsQuery(mediaType), enabled: type !== undefined });
+  const stats = useQuery({ ...statsQuery(mediaType), enabled: type !== undefined && manages });
   const byTitle: Stats = stats.data && new Map(stats.data.map((stat) => [stat.titleId, stat]));
   // Ticked titles are dropped when a search or a filter changes which titles are shown, so that
   // nothing off the screen is edited or removed with those on it.
@@ -482,6 +491,7 @@ function AreaLibrary({ area }: { area: string }) {
   const resetKey = JSON.stringify(listView);
   const total = rows.total;
   const narrowed = look.monitored !== "" || filter !== "";
+  const selectable = type.api !== "" && manages;
 
   return (
     <>
@@ -492,6 +502,7 @@ function AreaLibrary({ area }: { area: string }) {
         q={view.q}
         onSearch={(q) => void navigate({ search: { q } })}
         hasMetadata={sources !== undefined}
+        manages={manages}
       />
       {view.q === "" ? <RecentlyAdded type={type} recent={recent.data?.records ?? []} /> : sources ? <ProviderMatches type={type} sources={sources} term={view.q} /> : null}
 
@@ -579,7 +590,7 @@ function AreaLibrary({ area }: { area: string }) {
               )
             ) : (
               <>
-                {type.api !== "" && selected.size > 0 ? (
+                {selectable && selected.size > 0 ? (
                   <div role="region" aria-label={t("Chosen titles")} className="sticky top-2 z-20 mb-3 flex flex-wrap items-center gap-3 rounded-xl border border-line bg-surface-raised p-3 shadow-lg">
                     <span className="text-sm" aria-live="polite">
                       {t("{size} chosen", { size: selected.size })}
@@ -601,7 +612,7 @@ function AreaLibrary({ area }: { area: string }) {
                     onRange={rows.setRange}
                     rowKey={(title) => title.id}
                     resetKey={resetKey}
-                    {...(type.api !== "" ? { selection: { selected, onChange: setSelected, label: (title: Title) => t("Choose {name}", { name: title.name }) } } : {})}
+                    {...(selectable ? { selection: { selected, onChange: setSelected, label: (title: Title) => t("Choose {name}", { name: title.name }) } } : {})}
                   />
                 ) : look.layout === "overview" ? (
                   <OverviewList type={type} count={total ?? 0} rowAt={rows.rowAt} stats={byTitle} onRange={rows.setRange} resetKey={resetKey} />

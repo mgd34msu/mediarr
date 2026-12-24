@@ -69,12 +69,12 @@ function Candidates({ type, rootFolderId }: { type: MediaTypeDescriptor; rootFol
     {
       refresh: ["title", "rootFolder", "collection"],
       done: (added) => tn("One {kind} was added", "{count} {kinds} were added", added.length, { kind: type.titleLabel.toLowerCase(), kinds: type.titlePlural.toLowerCase() }),
-      failed: t("The folders were not imported."),
+      failed: chosen.length === 1 ? t("The folder was not imported.") : t("Not all of the folders were imported."),
       onDone: () => setSelected(new Set()),
     },
   );
   const queryClient = useQueryClient();
-  // The folders before the one that failed were taken in, and the list has to say so.
+  // One folder that fails does not keep the others from being taken in, and the list has to say so.
   const importFailed = () => {
     for (const key of ["title", "rootFolder", "collection"]) void queryClient.invalidateQueries({ queryKey: [key] });
   };

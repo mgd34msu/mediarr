@@ -425,7 +425,7 @@ function SearchPanel({
   };
   const what = itemId
     ? (choices.find((choice) => String(choice.id) === itemId)?.label ??
-      "the item")
+      t("the item"))
     : title.name;
 
   const automatic = useAction(
