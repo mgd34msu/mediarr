@@ -18,6 +18,8 @@ use std::time::SystemTime;
 use cap_fs_ext::MetadataExt as _;
 use cap_std::fs::{Dir, Metadata, OpenOptions, Permissions};
 
+use crate::temporary::new_beside;
+
 /// Why a safe-mode operation did not happen.
 pub(crate) enum Stop {
     /// Safe mode forbids it.
@@ -126,6 +128,8 @@ pub(crate) enum Open {
     Append,
     /// Create the file; fail if anything is there.
     New,
+    /// Open the file that is there, and change nothing yet.
+    Existing,
 }
 
 /// Opens a file for writing. The file is only emptied after it is known to have no other name.
@@ -135,6 +139,7 @@ pub(crate) fn open_write(dir: &Dir, rel: &Path, how: Open) -> Outcome<std::fs::F
         Open::New => options.write(true).create_new(true),
         Open::Truncate => options.write(true).create(true),
         Open::Append => options.append(true).create(true),
+        Open::Existing => options.write(true),
     };
     let file = dir.open_with(rel, &options)?;
     if has_other_names(&file.metadata()?) {
@@ -208,27 +213,6 @@ pub(crate) fn write_atomic(dir: &Dir, rel: &Path, contents: &[u8]) -> Outcome<()
     Ok(())
 }
 
-/// Creates a file beside `path` under a name nothing has yet, with `create`, which must fail
-/// with `AlreadyExists` when the name is taken.
-pub(crate) fn new_beside<T>(
-    path: &Path,
-    mut create: impl FnMut(&Path) -> io::Result<T>,
-) -> io::Result<(PathBuf, T)> {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    for _ in 0..1000 {
-        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let mut name = path.as_os_str().to_owned();
-        name.push(format!(".tmp-{}-{n}", std::process::id()));
-        let tmp = PathBuf::from(name);
-        match create(&tmp) {
-            Ok(made) => return Ok((tmp, made)),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
-        }
-    }
-    Err(io::Error::other(format!("no free temporary name beside {}", path.display())))
-}
-
 /// Gives the file at `source` the second name `target`. Refused when the file already has
 /// another name: that name may be in a library, and one more link changes the file there too.
 pub(crate) fn hard_link(dir: &Dir, source: &Path, target: &Path) -> Outcome<()> {
@@ -255,16 +239,6 @@ pub(crate) fn ensure_file(dir: &Dir, rel: &Path) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
         Err(e) => Err(e),
     }
-}
-
-/// Copies the file at `from` (anywhere; it is only read) to `rel`.
-pub(crate) fn copy(dir: &Dir, from: &Path, rel: &Path) -> Outcome<u64> {
-    let mut source = std::fs::File::open(from)?;
-    let permissions = source.metadata()?.permissions();
-    let mut target = open_write(dir, rel, Open::Truncate)?;
-    let copied = io::copy(&mut source, &mut target)?;
-    target.set_permissions(permissions)?;
-    Ok(copied)
 }
 
 pub(crate) fn remove_dir_all(dir: &Dir, rel: &Path) -> Outcome<()> {

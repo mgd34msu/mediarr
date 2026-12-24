@@ -18,13 +18,17 @@ use mediarr_db::sea_orm::sea_query::Expr;
 use mediarr_db::sea_orm::{
     ActiveModelTrait, ColumnTrait, EntityTrait, ModelTrait, PaginatorTrait, QueryFilter,
 };
-use mediarr_fs::Fs;
+use mediarr_db::sea_orm::{QuerySelect, sea_query::Query};
+use mediarr_fs::{FolderState, Fs, Identity};
 
-use crate::entity::{root_folder, title, title_version};
+use crate::entity::{media_file, root_folder, title, title_version};
 use crate::error::{Error, Result, unique_as_conflict};
 use crate::events::{Action, EventBus};
+use crate::folders::{ANSWER_TIME_LIMIT, Folders, Relation, relation};
 use crate::media::MediaRegistry;
 use crate::media::library::Library;
+use crate::media_settings::MediaManagementSettings;
+use crate::settings::SettingsStore;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -77,6 +81,17 @@ pub struct DiskSpace {
     pub total_space: u64,
 }
 
+/// What one look at a root folder found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RootFolderState {
+    /// The root folder that was looked at, when it is one of the configured ones.
+    pub id: Option<i64>,
+    /// The folder that was looked at.
+    pub path: PathBuf,
+    /// What is in it, or why that cannot be said.
+    pub state: std::result::Result<FolderState, String>,
+}
+
 /// Longest root folder path stored, in characters.
 pub const MAX_PATH_CHARS: usize = 1000;
 /// Longest root folder name, in characters.
@@ -84,7 +99,7 @@ pub const MAX_NAME_CHARS: usize = 190;
 /// How long looking at one root folder on disk may take before it is reported as not
 /// accessible. A folder on a network share that has gone away can otherwise be waited for
 /// without end.
-pub const PROBE_TIME_LIMIT: Duration = Duration::from_secs(20);
+pub const PROBE_TIME_LIMIT: Duration = ANSWER_TIME_LIMIT;
 
 /// Folders that operating systems and network storage create on their own; never titles.
 const SPECIAL_FOLDERS: [&str; 9] = [
@@ -214,25 +229,12 @@ fn same_or_inside(path: &Path, dir: &Path) -> bool {
     path == dir || path.starts_with(dir)
 }
 
-/// How two folders lie to each other, if they have anything to do with each other.
-fn relation(path: &Path, other: &Path) -> Option<&'static str> {
-    if path == other {
-        Some("is")
-    } else if path.starts_with(other) {
-        Some("is inside")
-    } else if other.starts_with(path) {
-        Some("contains")
-    } else {
-        None
-    }
-}
-
-/// Why `path` cannot be a root folder because of the operating system's own directories, if
-/// it cannot. All paths are resolved ones.
+/// Why nothing of the library can be at `path` because of the operating system's own
+/// directories, if it cannot. All paths are resolved ones.
 fn system_refusal(path: &Path, system: &[PathBuf], user_mounts: &[PathBuf]) -> Option<String> {
     for folder in system {
         let Some(how) = relation(path, folder) else { continue };
-        let excepted = how != "contains"
+        let excepted = how != Relation::Contains
             && user_mounts.iter().any(|mount| same_or_inside(mount, folder) && same_or_inside(path, mount));
         if !excepted {
             return Some(format!("{} {how} the system folder {}", path.display(), folder.display()));
@@ -302,6 +304,8 @@ struct Probe {
 pub struct RootFolders {
     db: Db,
     fs: Fs,
+    folders: Folders,
+    settings: SettingsStore,
     events: EventBus,
     registry: MediaRegistry,
     library: Library,
@@ -313,11 +317,21 @@ pub struct RootFolders {
 }
 
 impl RootFolders {
-    pub fn new(db: Db, fs: Fs, events: EventBus, registry: MediaRegistry, library: Library) -> Self {
+    pub fn new(
+        db: Db,
+        fs: Fs,
+        folders: Folders,
+        settings: SettingsStore,
+        events: EventBus,
+        registry: MediaRegistry,
+        library: Library,
+    ) -> Self {
         let program_dir = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
         Self {
             db,
             fs,
+            folders,
+            settings,
             events,
             registry,
             library,
@@ -384,14 +398,13 @@ impl RootFolders {
         described.pop().ok_or_else(|| Error::not_found(format!("root folder {id}")))
     }
 
-    /// Why the folder cannot be a root folder because of where it is, if it cannot: it is,
-    /// contains or lies inside a system folder, the data directory, the folder the program
-    /// runs from, or another root folder of any media type. `path` is a resolved path. This
-    /// holds in safe mode like everywhere else.
-    async fn check_place(&self, path: &Path) -> Result<()> {
+    /// Refuses a folder that is, contains or lies inside a system folder, the data directory or
+    /// the folder the program runs from. `path` is a resolved path; `what` is what the folder is
+    /// meant to be, and `rule` what is said of it when it overlaps the program's own folders.
+    async fn check_apart_from_system(&self, path: &Path, what: &str, rule: &str) -> Result<()> {
         let shown = path.display();
         if path.parent().is_none() {
-            return Err(Error::invalid("the root of a filesystem cannot be a root folder"));
+            return Err(Error::invalid(format!("the root of a filesystem cannot be {what}")));
         }
         let mut system = Vec::new();
         for folder in system_folders() {
@@ -407,10 +420,10 @@ impl RootFolders {
         if let Some(refusal) = system_refusal(path, &system, &mounts) {
             return Err(Error::invalid(refusal));
         }
-        let app_data = self.resolve_or_keep(self.fs.app_data()).await;
-        if relation(path, &app_data).is_some() {
+        let app_data = self.fs.app_data();
+        if self.folders.relation(path, app_data).await.is_some() {
             return Err(Error::invalid(format!(
-                "{shown} overlaps the application data directory {}; a library must live elsewhere",
+                "{shown} overlaps the application data directory {}; {rule}",
                 app_data.display()
             )));
         }
@@ -418,16 +431,33 @@ impl RootFolders {
             let program = self.resolve_or_keep(program).await;
             if let Some(how) = relation(path, &program) {
                 return Err(Error::invalid(format!(
-                    "{shown} {how} the folder Mediarr itself runs from ({}); a library must live elsewhere",
+                    "{shown} {how} the folder Mediarr itself runs from ({}); {rule}",
                     program.display()
                 )));
             }
         }
+        Ok(())
+    }
+
+    /// Why the folder cannot be a root folder because of where it is, if it cannot: it is,
+    /// contains or lies inside a system folder, the data directory, the folder the program
+    /// runs from, or another root folder of any media type, or it is the recycle bin or lies
+    /// inside it. `path` is a resolved path. This holds in safe mode like everywhere else.
+    async fn check_place(&self, path: &Path) -> Result<()> {
+        let shown = path.display();
+        self.check_apart_from_system(path, "a root folder", "a library must live elsewhere").await?;
         for other in root_folder::Entity::find().all(self.db.conn()).await? {
-            let there = self.resolve_or_keep(Path::new(&other.path)).await;
-            match relation(path, &there) {
+            match self.folders.relation(path, Path::new(&other.path)).await {
                 None => {}
-                Some("is") => return Err(Error::conflict(format!("{shown} is already a root folder"))),
+                Some(Relation::Is) if path == Path::new(&other.path) => {
+                    return Err(Error::conflict(format!("{shown} is already a root folder")));
+                }
+                Some(Relation::Is) => {
+                    return Err(Error::conflict(format!(
+                        "{shown} is the same folder as {}, which is already a root folder",
+                        other.path
+                    )));
+                }
                 Some(how) => {
                     return Err(Error::conflict(format!(
                         "{shown} {how} the root folder {}; root folders cannot lie inside each other",
@@ -436,7 +466,205 @@ impl RootFolders {
                 }
             }
         }
+        // A bin inside the root folder is fine: it holds nothing but what was deleted.
+        if let Some(bin) = self.recycle_bin()
+            && let Some(how @ (Relation::Is | Relation::IsInside)) = self.folders.relation(path, &bin).await
+        {
+            return Err(Error::conflict(format!(
+                "{shown} {how} the recycle bin {}, which is emptied from time to time; choose another \
+                 folder, or another recycle bin first",
+                bin.display()
+            )));
+        }
         Ok(())
+    }
+
+    /// The recycle bin as it is set, if one is.
+    pub(crate) fn recycle_bin(&self) -> Option<PathBuf> {
+        let configured = self.settings.get::<MediaManagementSettings>().recycle_bin;
+        let configured = configured.trim();
+        (!configured.is_empty()).then(|| PathBuf::from(configured))
+    }
+
+    /// Why `bin` cannot be used as the recycle bin, if it cannot: it is a root folder or the
+    /// data directory, or contains one, so that emptying it would delete what is in there. Both
+    /// sides are compared as they are on disk.
+    pub(crate) async fn recycle_bin_refusal(&self, bin: &Path) -> Result<Option<String>> {
+        let around = |how| matches!(how, Relation::Is | Relation::Contains);
+        let rows = root_folder::Entity::find().all(self.db.conn()).await?;
+        for root in rows {
+            if let Some(how) = self.folders.relation(bin, Path::new(&root.path)).await.filter(|h| around(*h))
+            {
+                return Ok(Some(format!(
+                    "the recycle bin {} {how} the root folder {}; choose another folder for it",
+                    bin.display(),
+                    root.path
+                )));
+            }
+        }
+        let app_data = self.fs.app_data();
+        if let Some(how) = self.folders.relation(bin, app_data).await.filter(|h| around(*h)) {
+            return Ok(Some(format!(
+                "the recycle bin {} {how} the application data directory {}; choose another folder for it",
+                bin.display(),
+                app_data.display()
+            )));
+        }
+        Ok(None)
+    }
+
+    /// Why nothing can be put into the recycle bin `bin` at the moment, if so: it lies in a root
+    /// folder whose disk seems to be away. Making the bin there would put what is deleted on
+    /// the disk below, out of sight once the other is back, and the root folder would no longer
+    /// look empty.
+    pub(crate) async fn recycle_bin_away(&self, bin: &Path) -> Result<Option<String>> {
+        for root in root_folder::Entity::find().all(self.db.conn()).await? {
+            if self.folders.relation(bin, Path::new(&root.path)).await == Some(Relation::IsInside)
+                && let Some(why) = self.refusal(Some(root.id), &root.path).await?
+            {
+                return Ok(Some(why));
+            }
+        }
+        Ok(None)
+    }
+
+    /// What a folder that is about to be cleared must not contain, by any path: the root folders
+    /// and the data directory, each with what tells it from other folders on disk. One that is
+    /// not there or does not answer is left out.
+    pub(crate) async fn kept_places(&self) -> Result<Vec<(Identity, String)>> {
+        let mut kept = Vec::new();
+        if let Some(own) = self.folders.identity(self.fs.app_data()).await {
+            kept.push((own, format!("the application data directory {}", self.fs.app_data().display())));
+        }
+        for root in root_folder::Entity::find().all(self.db.conn()).await? {
+            if let Some(own) = self.folders.identity(Path::new(&root.path)).await {
+                kept.push((own, format!("the root folder {}", root.path)));
+            }
+        }
+        Ok(kept)
+    }
+
+    /// Checks a folder that is to become the recycle bin; ask this before the setting is
+    /// stored, and only when it is changed. An empty path, which means no recycle bin, is not
+    /// for this call.
+    ///
+    /// Refused are: a path that is not absolute, a root folder and a folder that contains one,
+    /// a folder that has to do with a title's folder (is it, lies inside it or contains it), and
+    /// whatever overlaps the data directory, the program's own folder or a system folder. A
+    /// folder of its own inside a root folder, such as `/media/movies/.recycle`, is fine. The
+    /// folder need not exist: it is made when the first file is deleted.
+    pub async fn check_recycle_bin(&self, path: &str) -> Result<()> {
+        let bin = normalize(path)?;
+        if let Some(refusal) = self.recycle_bin_refusal(&bin).await? {
+            return Err(Error::invalid(refusal));
+        }
+        let real = self.folders.real(&bin).await;
+        self.check_apart_from_system(&real, "the recycle bin", "the recycle bin must be elsewhere").await?;
+        if let Some(other) = self.library.folders_related(&bin, |_, _| false).await?.first() {
+            return Err(Error::invalid(format!(
+                "{} {} {}, the folder of {}; choose another folder for the recycle bin",
+                bin.display(),
+                other.relation,
+                other.path,
+                other.title
+            )));
+        }
+        Ok(())
+    }
+
+    /// The state of the root folder a version belongs to, from its row and one look at the
+    /// folder: missing, empty, filled, or why that cannot be said. Nothing is listed, so it can
+    /// be asked for every title. The look has a time limit, and a folder that did not answer is
+    /// not waited for again as long as it still does not answer.
+    ///
+    /// `root_folder_id` and `path` are those of the version, or of the place its files are to
+    /// go. Without an id, or when the root folder of that id is gone, it is the root folder, of
+    /// any media type, that contains the path. When there is none either, the folder that holds
+    /// the version's folder is looked at, and the answer has no id.
+    pub async fn state_of(&self, root_folder_id: Option<i64>, path: &str) -> Result<RootFolderState> {
+        let by_id = match root_folder_id {
+            Some(id) => root_folder::Entity::find_by_id(id).one(self.db.conn()).await?,
+            None => None,
+        };
+        let row = match by_id {
+            Some(row) => Some(row),
+            None => root_folder::Entity::find()
+                .all(self.db.conn())
+                .await?
+                .into_iter()
+                .filter(|root| Path::new(path).starts_with(&root.path))
+                .max_by_key(|root| root.path.len()),
+        };
+        let id = row.as_ref().map(|row| row.id);
+        let folder = match row {
+            Some(row) => PathBuf::from(row.path),
+            None => Path::new(path).parent().unwrap_or(Path::new(path)).to_path_buf(),
+        };
+        // A path of another machine (`C:\Films` on Linux) would be looked for in the folder the
+        // program was started in.
+        let state =
+            if folder.is_absolute() { self.folders.state(&folder).await } else { Ok(FolderState::Missing) };
+        Ok(RootFolderState { id, path: folder, state })
+    }
+
+    /// Why nothing may be imported, scanned or moved in a version's root folder at the moment,
+    /// if so: the folder is missing or cannot be read, or it is empty although files are
+    /// recorded in it. All of these are what a disk looks like that is not mounted, and work
+    /// that went on would write to the disk below it or take every file for deleted. The text is
+    /// for people. The arguments are those of [`RootFolders::state_of`].
+    ///
+    /// A new root folder that is empty is fine: no files are recorded in it.
+    pub async fn refusal(&self, root_folder_id: Option<i64>, path: &str) -> Result<Option<String>> {
+        let look = self.state_of(root_folder_id, path).await?;
+        let shown = look.path.display();
+        Ok(match look.state {
+            Ok(FolderState::Filled) => None,
+            Ok(FolderState::Missing) => {
+                Some(format!("the root folder {shown} was not found; is its disk mounted?"))
+            }
+            Ok(FolderState::Empty) if self.has_files(&look).await? => Some(format!(
+                "the root folder {shown} is empty although files are recorded in it; the disk seems not \
+                 to be mounted; put any file into the folder to overrule this"
+            )),
+            Ok(FolderState::Empty) => None,
+            Err(reason) => Some(format!("the root folder {shown} cannot be read: {reason}")),
+        })
+    }
+
+    /// Whether any file is recorded below the root folder.
+    async fn has_files(&self, root: &RootFolderState) -> Result<bool> {
+        if let Some(id) = root.id {
+            let versions = Query::select()
+                .column(title_version::Column::Id)
+                .from(title_version::Entity)
+                .and_where(title_version::Column::RootFolderId.eq(id))
+                .to_owned();
+            let one = media_file::Entity::find()
+                .select_only()
+                .column(media_file::Column::Id)
+                .filter(media_file::Column::VersionId.in_subquery(versions))
+                .into_tuple::<i64>()
+                .one(self.db.conn())
+                .await?;
+            if one.is_some() {
+                return Ok(true);
+            }
+        }
+        // Versions that lost their root folder are found by their paths.
+        let with_files = Query::select()
+            .distinct()
+            .column(media_file::Column::VersionId)
+            .from(media_file::Entity)
+            .to_owned();
+        let paths: Vec<String> = title_version::Entity::find()
+            .select_only()
+            .column(title_version::Column::Path)
+            .filter(title_version::Column::RootFolderId.is_null())
+            .filter(title_version::Column::Id.in_subquery(with_files))
+            .into_tuple()
+            .all(self.db.conn())
+            .await?;
+        Ok(paths.iter().any(|path| Path::new(path).starts_with(&root.path)))
     }
 
     pub async fn add(&self, new: NewRootFolder) -> Result<RootFolder> {
