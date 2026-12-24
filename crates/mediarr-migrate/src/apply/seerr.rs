@@ -776,8 +776,16 @@ pub async fn users(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         }
         let quotas = own_quotas(ctx, src, &limits, &username);
         if let Some(existing) = found {
-            let updated = ctx.mapped(src, "user", &id) == Some(existing)
-                && update_user(ctx, src, &id, existing, record, &quotas).await?;
+            claimed.insert(existing);
+            let brought = if ctx.mapped(src, "user", &id) == Some(existing) {
+                update_user(ctx, src, &id, existing, record, &quotas).await?
+            } else {
+                Brought::Nothing
+            };
+            // What Seerr says now is not remembered, so the next import tries again.
+            if brought == Brought::Failed {
+                continue;
+            }
             // A user who was here before the import is limited too, unless they already are.
             if !ctx.dry_run
                 && !quotas.is_empty()
@@ -790,15 +798,18 @@ pub async fn users(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     user::ActiveModel { id: Set(existing), settings: Set(settings), ..Default::default() };
                 if let Err(e) = limited.update(&conn).await {
                     ctx.tally.failed(&src.key, "user", &username, e.to_string());
+                    // Known for the rest of this run only, for what they asked for and wrote:
+                    // the next import finds them as this one did, and limits them then.
+                    ctx.note_key(Ctx::key(src, "user", &id), existing, None);
+                    continue;
                 }
             }
             ctx.tally.merged(&src.key, "user");
-            if updated {
+            if brought == Brought::Changed {
                 ctx.remember_as(src, "user", &id, existing, &username, &print).await?;
             } else {
                 ctx.remember_quietly(src, "user", &id, existing, &print).await?;
             }
-            claimed.insert(existing);
             continue;
         }
         let raw_permissions = v::i(record, "permissions").unwrap_or(0);
@@ -919,9 +930,18 @@ pub async fn users(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     Ok(())
 }
 
+/// What became of bringing a user up to date.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Brought {
+    Changed,
+    /// There was nothing to change, or it is not for the import to change.
+    Nothing,
+    /// It could not be saved, which the report says.
+    Failed,
+}
+
 /// Brings the permissions and limits of a user the import added up to what Seerr says now,
-/// unless they were changed in Mediarr since. Says whether there was anything to change and it
-/// was.
+/// unless they were changed in Mediarr since.
 async fn update_user(
     ctx: &mut Ctx,
     src: &SourceData,
@@ -929,15 +949,15 @@ async fn update_user(
     target: i64,
     record: &Value,
     quotas: &[(&str, UserQuotaLimit)],
-) -> Result<bool> {
+) -> Result<Brought> {
     let Some(row) = user::Entity::find_by_id(target).one(ctx.core.db().conn()).await? else {
-        return Ok(false);
+        return Ok(Brought::Nothing);
     };
     // Only an account the import made carries the date Seerr made it.
     let added_by_import =
         v::date(record, "createdAt").is_some_and(|created| (row.created_at - created).num_seconds() == 0);
     if row.is_owner || !added_by_import {
-        return Ok(false);
+        return Ok(Brought::Nothing);
     }
     let permissions = v::i(record, "permissions").map_or(row.permissions, permissions_of);
     let mut without = row.settings.clone();
@@ -952,7 +972,7 @@ async fn update_user(
     if permissions == row.permissions
         && QUOTAS.iter().all(|(_, m)| has_quota(&settings, m) == has_quota(&row.settings, m))
     {
-        return Ok(false);
+        return Ok(Brought::Nothing);
     }
     if !ctx.unchanged_since_import(src, "user", id, row.updated_at).await? {
         ctx.tally.unmapped(
@@ -962,10 +982,10 @@ async fn update_user(
             None,
             "the account was changed in Mediarr since it was imported, so its permissions and limits were left as they are",
         );
-        return Ok(false);
+        return Ok(Brought::Nothing);
     }
     if ctx.dry_run {
-        return Ok(true);
+        return Ok(Brought::Changed);
     }
     let changed = user::ActiveModel {
         id: Set(target),
@@ -988,9 +1008,9 @@ async fn update_user(
         .await;
     if let Err(e) = saved {
         ctx.tally.failed(&src.key, "user", &row.username, e.to_string());
-        return Ok(false);
+        return Ok(Brought::Failed);
     }
-    Ok(true)
+    Ok(Brought::Changed)
 }
 
 // ----- requests ---------------------------------------------------------------------------------
