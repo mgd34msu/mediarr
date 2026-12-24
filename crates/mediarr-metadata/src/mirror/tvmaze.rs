@@ -28,6 +28,11 @@ const AT_ONCE: usize = 8;
 /// The state that keeps, with commas between them, the changed shows that could not be read and
 /// are not in the index, so that nothing else would ask for them again.
 const UNLISTED: &str = "unlisted";
+/// The list of every show is read again this often, which is how a show TVmaze removed is
+/// noticed.
+const LIST_AGAIN: i64 = 30 * 86_400;
+/// More shows missing from the list than this is not shows having been removed.
+const MOST_REMOVED: usize = 2000;
 
 /// What the index keeps of a show, as TVmaze lists it.
 fn item_of(show: &Value, complete: bool) -> Option<Item> {
@@ -174,6 +179,8 @@ fn gone(id: &str) -> Batch {
 async fn index(session: &Session, store: &Store, run: &Run<'_>) -> Result<Option<u64>> {
     let mut page: u64 = store.state("index_page").await?.and_then(|p| p.parse().ok()).unwrap_or(0);
     let mut listed = 0;
+    // Only a read from the first page on tells what the list does not hold.
+    let mut on_list = (page == 0).then(HashSet::new);
     loop {
         if run.stopped() {
             return Ok(None);
@@ -192,6 +199,9 @@ async fn index(session: &Session, store: &Store, run: &Run<'_>) -> Result<Option
         }
         for show in shows {
             let Some(mut item) = item_of(show, false) else { continue };
+            if let Some(on_list) = &mut on_list {
+                on_list.insert(item.id.clone());
+            }
             // A show read whole keeps its other names; the list does not have them.
             if let Some((kept, true)) = store.item(SHOW, &item.id).await? {
                 // Changed at TVmaze since it was read whole: it is read whole again.
@@ -221,9 +231,43 @@ async fn index(session: &Session, store: &Store, run: &Run<'_>) -> Result<Option
         page += 1;
         store.set_state("index_page", &page.to_string()).await?;
     }
+    if let Some(on_list) = on_list
+        && !remove_unlisted(session, store, run, &on_list).await?
+    {
+        return Ok(None);
+    }
     store.clear_state("index_page").await?;
     store.clear_state(UNLISTED).await?;
+    store.set_state("listed_at", &Utc::now().timestamp().to_string()).await?;
     Ok(Some(listed))
+}
+
+/// Takes out the shows that are not on the list any more and that TVmaze says it does not
+/// have. False when the run was stopped.
+async fn remove_unlisted(
+    session: &Session,
+    store: &Store,
+    run: &Run<'_>,
+    on_list: &HashSet<String>,
+) -> Result<bool> {
+    let missing: Vec<String> =
+        store.ids(SHOW).await?.into_iter().map(|(id, _)| id).filter(|id| !on_list.contains(id)).collect();
+    if on_list.is_empty() || missing.len() > MOST_REMOVED {
+        return Ok(true);
+    }
+    for (done, id) in missing.iter().enumerate() {
+        if run.stopped() {
+            return Ok(false);
+        }
+        run.report("looking for removed shows", done as u64, missing.len() as u64);
+        let plain = Ask::get(API, &["shows", id])?;
+        match session.fetch_raw(&plain, false).await {
+            Err(Error::NotFound(_)) => store.write(gone(id)).await?,
+            Err(error) if super::fatal(&error) => return Err(error),
+            _ => {}
+        }
+    }
+    Ok(true)
 }
 
 /// Reads again the shows TVmaze says changed since the last update.
@@ -318,8 +362,10 @@ pub(super) async fn sync(gateway: &Arc<Gateway>, store: &Store, run: &Run<'_>) -
     let started = Utc::now().timestamp();
     let mut said = Vec::new();
     let since = store.state("changes_since").await?.and_then(|s| s.parse::<i64>().ok());
-    let whole_list =
-        since.is_none_or(|at| started - at > 30 * 86_400) || store.state("index_page").await?.is_some();
+    let listed_at = store.state("listed_at").await?.and_then(|s| s.parse::<i64>().ok());
+    let whole_list = since.is_none()
+        || listed_at.is_none_or(|at| started - at > LIST_AGAIN)
+        || store.state("index_page").await?.is_some();
     if whole_list {
         match index(&session, store, run).await? {
             Some(n) => said.push(format!("{n} shows listed")),
