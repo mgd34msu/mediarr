@@ -56,7 +56,6 @@ impl Provider for Subtis {
             .languages(&["es"])
             .kinds(MOVIES)
             .hashes(&["opensubtitles"])
-            .hash_verifiable()
     }
 
     async fn search(&self, cx: &Cx, video: &Video, languages: &[SubLang]) -> PResult<Vec<Found>> {
@@ -83,11 +82,12 @@ impl Provider for Subtis {
                     .release(release)
                     .link(url)
                     .data(json!({ "url": link, "method": method }));
+                // Subtis is asked for this very file, so its hash match is not checked against
+                // the release name, which would take the points away again.
                 if method == "hash" {
                     found = found.matched(&["hash"]);
                     found.own_matches = true;
                 }
-                found.hash_verifiable = true;
                 return Ok(vec![found]);
             }
         }
