@@ -548,7 +548,7 @@
   "Custom formats of {label}": "Custom formats of {label}",
   "Custom formats recognise what a release title says beyond its quality: a codec, an edition, a group, a language. Each quality profile gives every format a score, and releases with a higher score are preferred.": "Custom formats recognise what a release title says beyond its quality: a codec, an edition, a group, a language. Each quality profile gives every format a score, and releases with a higher score are preferred.",
   "Custom formats score releases by what their titles and qualities say. Quality profiles give each a score.": "Custom formats score releases by what their titles and qualities say. Quality profiles give each a score.",
-  "Custom formats the sync created that no picked profile uses any more are deleted.": "Custom formats the sync created that no picked profile uses any more are deleted.",
+  "Custom formats the sync created and no picked profile uses any more are deleted, unless a quality profile scores them or they were changed here.": "Custom formats the sync created and no picked profile uses any more are deleted, unless a quality profile scores them or they were changed here.",
   "Cutoff": "Cutoff",
   "Cutoff unmet": "Cutoff unmet",
   "Cutoff {cutoff}, upgrades allowed, minimum score {min}, cutoff score {cutoffScore}.": "Cutoff {cutoff}, upgrades allowed, minimum score {min}, cutoff score {cutoffScore}.",
