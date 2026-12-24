@@ -485,7 +485,9 @@ impl Provider for XSubs {
                 if video.episode_title.as_deref().is_some_and(|t| sanitize(t) == sanitize(&title)) {
                     matches.push("title");
                 }
-                if video.year.is_none() {
+                // The show was looked up with the video's year; a video without one matches a
+                // series that release names carry no year for.
+                if video.year.is_some() || video.original_series {
                     matches.push("year");
                 }
                 if let Some(group) = &video.release_group
