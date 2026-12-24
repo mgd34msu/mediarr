@@ -153,6 +153,13 @@ impl Holding {
         Some((status, counted))
     }
 
+    /// The episodes or tracks the library knows of a season or album; 0 when it has none.
+    fn length(&self, number: Option<i32>, foreign_id: Option<&str>) -> i32 {
+        let parts = self.versions.iter().flat_map(|version| version.parts.iter());
+        let longest = parts.filter(|part| part.is(number, foreign_id)).map(|part| part.of).max();
+        i32::try_from(longest.unwrap_or(0)).unwrap_or(i32::MAX)
+    }
+
     /// Where a season or album that is asked for stands.
     pub(crate) fn part(
         &self,
@@ -161,6 +168,9 @@ impl Holding {
         expected: i32,
     ) -> MediaRequestStatus {
         if self.by_servers {
+            // A request brought over from Seerr does not say how many episodes a season it
+            // asks for has; the library does, when it has the series.
+            let expected = if expected > 0 { expected } else { self.length(number, foreign_id) };
             part_status(self.kind, self.form, number, foreign_id, expected, &self.presence)
         } else {
             self.library_part(number, foreign_id).map_or(MediaRequestStatus::Approved, |(status, _)| status)
