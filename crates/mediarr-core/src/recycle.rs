@@ -149,24 +149,40 @@ impl RecycleBin {
         work.await.unwrap_or_else(|e| Err(Error::Internal(e.to_string())))
     }
 
-    async fn move_into(&self, from: &Path, place: &Arc<Place>) -> Result<()> {
-        match self.rename_into(from, place).await {
-            Err(Error::Fs(e)) if !e.is_safe_mode() => {
-                // Another disk: copy, then remove the original.
-                let to = &place.path;
-                self.fs.copy(from, to).await?;
-                self.date_from_now(to).await;
-                match self.fs.remove_file(from).await {
-                    Err(e) if e.io_kind() != Some(std::io::ErrorKind::NotFound) => {
-                        // The file was not deleted, so it is not in the bin either.
-                        self.take_back(to).await;
-                        Err(e.into())
-                    }
-                    _ => Ok(()),
+    /// Moves a file or a link to another disk: copies it, then removes the original. Of a link
+    /// it is the link that goes, as within one disk, and not what it leads to.
+    async fn move_one_across(&self, from: &Path, to: &Path) -> Result<()> {
+        let copied = if self.fs.symlink_metadata(from).await?.file_type().is_symlink() {
+            // Nothing moves along with it, so there is no folder it could lead into.
+            self.copy_link(from, to, to, to).await
+        } else {
+            self.fs.copy(from, to).await?;
+            self.date_from_now(to).await;
+            true
+        };
+        match self.fs.remove_file(from).await {
+            Err(e) if e.io_kind() != Some(std::io::ErrorKind::NotFound) => {
+                // It was not deleted, so it is not in the bin either.
+                if copied {
+                    self.take_back(to).await;
                 }
+                Err(e.into())
             }
-            done => done,
+            _ => Ok(()),
         }
+    }
+
+    /// Makes a link anew in the bin (see [`Fs::copy_link`]) and says whether that worked. A disk
+    /// that cannot hold links is no reason to keep one: no file is lost with it, and the log says
+    /// where it led.
+    async fn copy_link(&self, link: &Path, to: &Path, from_folder: &Path, to_folder: &Path) -> bool {
+        let Err(error) = self.fs.copy_link(link, to, from_folder, to_folder).await else { return true };
+        let leads_to = self.fs.read_link(link).await.unwrap_or_default();
+        tracing::warn!(
+            link = %link.display(), leads_to = %leads_to.display(), %error,
+            "a link could not be moved to the recycle bin and is deleted"
+        );
+        false
     }
 
     /// Removes a copy from the bin whose original stays.
@@ -241,7 +257,11 @@ impl RecycleBin {
         self.fs.create_dir_all(&folder).await?;
         let name = path.file_name().unwrap_or(OsStr::new("file"));
         let place = Arc::new(self.free_place(&folder, name).await?);
-        self.move_into(path, &place).await?;
+        match self.rename_into(path, &place).await {
+            // Another disk.
+            Err(Error::Fs(e)) if !e.is_safe_mode() => self.move_one_across(path, &place.path).await?,
+            done => done?,
+        }
         let destination = place.path.clone();
         tracing::info!(file = %path.display(), to = %destination.display(), "moved a file to the recycle bin");
         Ok(Some(destination))
@@ -286,10 +306,7 @@ impl RecycleBin {
     /// of all are complete, and only when it is still what was copied.
     async fn move_across(&self, from: &Path, to: &Path) -> Result<()> {
         if self.fs.symlink_metadata(from).await?.file_type().is_symlink() {
-            // The link is what is deleted, as within one disk. Nothing moves along with it.
-            self.fs.copy_link(from, to, to, to).await?;
-            self.fs.remove_file(from).await?;
-            return Ok(());
+            return self.move_one_across(from, to).await;
         }
         let mut left = Vec::new();
         for round in 0..PASSES {
@@ -365,15 +382,8 @@ impl RecycleBin {
                 }
                 let place = self.free_place(&target, &entry.file_name).await?;
                 if entry.is_symlink {
-                    let made = self.fs.copy_link(&entry.path, &place.path, from, to).await;
-                    if let Err(error) = &made {
-                        let leads_to = self.fs.read_link(&entry.path).await.unwrap_or_default();
-                        tracing::warn!(
-                            link = %entry.path.display(), leads_to = %leads_to.display(), %error,
-                            "a link could not be moved to the recycle bin and is deleted"
-                        );
-                    }
-                    let copy = made.is_ok().then(|| place.path.clone());
+                    let made = self.copy_link(&entry.path, &place.path, from, to).await;
+                    let copy = made.then(|| place.path.clone());
                     copied.push(Copied { original: entry.path, copy, before: None });
                     continue;
                 }
