@@ -398,8 +398,9 @@ impl Users {
                         }
                     }
                 }
-                let whole = parts.len() == summary.parts.len();
-                Ok(Target { whole, parts })
+                // Naming albums asks for exactly those, even when the artist has no others yet:
+                // only a request without names is for the artist, with what is still to come.
+                Ok(Target { whole: false, parts })
             }
         }
     }

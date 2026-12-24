@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use mediarr_core::Action;
 use mediarr_core::commands::{Priority, Trigger};
-use mediarr_core::media::library::{Item, NewVersion};
+use mediarr_core::media::library::{Item, ItemChange, NewVersion};
 use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter};
 use mediarr_mediaservers::model::{MediaServerLibraryKind, MediaServerPresence};
@@ -20,6 +20,8 @@ use crate::service::Users;
 
 /// The command that searches for the wanted items of a title, when the installation has one.
 pub const SEARCH_COMMAND: &str = "TitleSearch";
+/// The command that reads albums with their releases and tracks, when the installation has one.
+const REFRESH_ALBUMS_COMMAND: &str = "RefreshAlbum";
 
 pub(crate) fn library_kind(kind: Kind) -> MediaServerLibraryKind {
     match kind {
@@ -147,13 +149,21 @@ impl Users {
                 })?,
         };
         let tags: Vec<i64> = serde_json::from_value(row.tags.clone()).unwrap_or_default();
+        // Albums asked for by name bring no others with them: neither those the artist has
+        // nor those still to come.
+        let named_albums = summary.kind == Kind::Music && !row.whole;
+        let version_data = if named_albums {
+            serde_json::json!({ "monitorNewItems": "none" })
+        } else {
+            serde_json::json!({})
+        };
         let version = NewVersion {
             name: row.version_name.clone(),
             root_folder_id,
             folder: None,
             profile_id: row.profile_id,
             monitored: true,
-            data: serde_json::json!({}),
+            data: version_data.clone(),
             tags: tags.clone(),
             detached_path: None,
         };
@@ -162,6 +172,7 @@ impl Users {
             .all(self.conn())
             .await?;
         let existing = self.library_title(&row.media_type, summary).await?;
+        let title_is_new = existing.is_none();
         let (title_id, version_id, fresh_version) = match existing {
             None if library.can_add_from_source(&row.media_type) => {
                 // The media type builds its own titles: data, items, the folder name.
@@ -171,6 +182,12 @@ impl Users {
                     .ok_or_else(|| {
                         Error::invalid(format!("{} has no id the library can keep it by", summary.title))
                     })?;
+                let mut options = serde_json::json!({ "addMethod": "request" });
+                if named_albums {
+                    // An artist is read in full after it was added, and what it was added
+                    // with is applied then. This leaves its albums as they are set below.
+                    options["monitor"] = serde_json::json!("unknown");
+                }
                 let request = mediarr_core::media::library::AddFromSource {
                     media_type: row.media_type.clone(),
                     source: scheme.to_string(),
@@ -178,12 +195,12 @@ impl Users {
                     root_folder_id,
                     profile_id: row.profile_id,
                     monitored: true,
-                    version_data: serde_json::json!({}),
+                    version_data,
                     version_name: Some(row.version_name.clone()),
                     folder: None,
                     tags: Vec::new(),
                     search: false,
-                    options: serde_json::json!({ "addMethod": "request" }),
+                    options,
                 };
                 let detail = library.add_from_source(request).await?;
                 let version = detail
@@ -225,7 +242,10 @@ impl Users {
                 }
             }
         };
-        // Seasons or albums asked for that the library title does not have yet are added.
+        // Seasons or albums asked for that the library title does not have yet are added. All
+        // of an artist is what its metadata profile keeps, so nothing is added to that.
+        let mut asked: Vec<i64> = Vec::new();
+        let mut added: Vec<i64> = Vec::new();
         if summary.kind != Kind::Movie {
             let detail = library.get_title(title_id).await?;
             let missing: Vec<_> = items
@@ -233,6 +253,7 @@ impl Users {
                 .filter(|item| {
                     !detail.items.iter().any(|have| have.parent_id.is_none() && same_part(item, have))
                 })
+                .filter(|_| summary.kind != Kind::Music || named_albums)
                 .collect();
             if !missing.is_empty() {
                 let made = new_title(
@@ -256,18 +277,18 @@ impl Users {
                     .filter(|new| {
                         missing.iter().any(|item| match item.kind.as_str() {
                             "season" => new.number == item.number,
-                            _ => {
-                                new.foreign_id.as_deref().map(str::to_lowercase)
-                                    == item
-                                        .foreign_id
-                                        .as_deref()
-                                        .map(|f| format!("musicbrainz:{}", f.to_lowercase()))
-                            }
+                            _ => same_album(item.foreign_id.as_deref(), new.foreign_id.as_deref()),
                         })
+                    })
+                    .map(|mut new| {
+                        if named_albums {
+                            by_name(&mut new.data);
+                        }
+                        new
                     })
                     .collect();
                 if !wanted.is_empty() {
-                    library.add_items(title_id, None, wanted).await?;
+                    added = library.add_items(title_id, None, wanted).await?;
                 }
             }
             let detail = library.get_title(title_id).await?;
@@ -275,13 +296,25 @@ impl Users {
             // Asking for all of a series does not take in its specials: those are part of a
             // request only when it names them, which the settings can refuse.
             let specials = |have: &Item| have.kind == "season" && have.number == Some(0);
-            let asked: Vec<i64> = top
+            asked = top
                 .iter()
                 .filter(|have| {
                     (row.whole && !specials(have)) || items.iter().any(|item| same_part(item, have))
                 })
                 .map(|item| item.id)
                 .collect();
+            if named_albums {
+                let kept: Vec<ItemChange> = top
+                    .iter()
+                    .filter(|item| asked.contains(&item.id) && !added.contains(&item.id))
+                    .map(|item| {
+                        let mut data = item.data.clone();
+                        by_name(&mut data);
+                        ItemChange { id: item.id, data: Some(data), ..Default::default() }
+                    })
+                    .collect();
+                library.update_items(title_id, &kept).await?;
+            }
             // A version made just now starts with everything monitored. One that was there
             // before keeps what its owner chose.
             if fresh_version {
@@ -295,10 +328,24 @@ impl Users {
                 library.set_items_monitored(version_id, &asked, true, true).await?;
             }
         }
+        // The tracks of albums added here come with a refresh, which a new artist gets anyway.
+        if named_albums
+            && !title_is_new
+            && !added.is_empty()
+            && core.commands().names().contains(&REFRESH_ALBUMS_COMMAND)
+        {
+            let body = serde_json::json!({ "albumIds": added });
+            core.commands().push(REFRESH_ALBUMS_COMMAND, body, Priority::High, Trigger::System).await?;
+        }
         let mut note = None;
         if self.request_settings().of(&row.media_type).search_on_approve {
-            if core.commands().names().contains(&SEARCH_COMMAND) {
-                let body = serde_json::json!({ "titleId": title_id, "versionIds": [version_id] });
+            if named_albums && asked.is_empty() {
+                note = Some("Nothing was searched for: MusicBrainz no longer lists the albums that were asked for under this artist.".to_string());
+            } else if core.commands().names().contains(&SEARCH_COMMAND) {
+                let mut body = serde_json::json!({ "titleId": title_id, "versionIds": [version_id] });
+                if named_albums {
+                    body["itemIds"] = serde_json::json!(asked);
+                }
                 core.commands().push(SEARCH_COMMAND, body, Priority::Normal, Trigger::System).await?;
             } else {
                 note = Some("Added to the library. No search was started: this installation has no title search; the title is picked up by the next search of wanted items.".to_string());
@@ -421,18 +468,19 @@ impl Users {
 fn same_part(item: &request_item::Model, have: &Item) -> bool {
     match item.kind.as_str() {
         "season" => have.kind == "season" && have.number == item.number,
-        _ => {
-            have.kind == "album"
-                && match (&item.foreign_id, &have.foreign_id) {
-                    (Some(want), Some(got)) => {
-                        let got = got.to_lowercase();
-                        let want = want.to_lowercase();
-                        got == want || got == format!("musicbrainz:{want}")
-                    }
-                    _ => false,
-                }
-        }
+        _ => have.kind == "album" && same_album(item.foreign_id.as_deref(), have.foreign_id.as_deref()),
     }
+}
+
+/// Marks the data of an album as asked for by name: as one added by hand, it stays in the
+/// library when the artist's metadata profile would leave it out.
+fn by_name(data: &mut serde_json::Value) {
+    data["addedManually"] = serde_json::json!(true);
+}
+
+/// Whether two MusicBrainz ids are of the same album.
+fn same_album(a: Option<&str>, b: Option<&str>) -> bool {
+    matches!((a, b), (Some(a), Some(b)) if a.eq_ignore_ascii_case(b))
 }
 
 /// The library title with any of `ids`, by the foreign ids the library keeps titles by.

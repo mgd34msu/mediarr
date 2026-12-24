@@ -270,15 +270,18 @@ pub fn new_title(
             data["status"] = Value::String(if artist.ended { "ended".into() } else { "continuing".into() });
             let mut seen = std::collections::HashSet::new();
             for album in &artist.albums {
-                let Some(mbid) = album.ids.get("musicbrainz") else { continue };
-                if !seen.insert(mbid.to_lowercase()) {
+                // Albums are kept by the bare id, which is what a refresh knows them by.
+                let Some(mbid) = album.ids.get("musicbrainz").map(|id| id.trim().to_lowercase()) else {
+                    continue;
+                };
+                if !seen.insert(mbid.clone()) {
                     continue;
                 }
                 items.push(NewItem {
                     kind: "album".into(),
                     number: None,
                     name: album.title.chars().take(500).collect(),
-                    foreign_id: Some(format!("musicbrainz:{mbid}")),
+                    foreign_id: Some(mbid),
                     data: json!({
                         "albumType": album.kind,
                         "releaseDate": full_date(album.release_date.as_deref()),
