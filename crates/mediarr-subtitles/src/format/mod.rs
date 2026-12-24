@@ -7,6 +7,7 @@
 
 pub mod encoding;
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 
 use regex::Regex;
@@ -167,9 +168,37 @@ static FONT_COLOR: LazyLock<Regex> = LazyLock::new(|| {
         .unwrap_or_else(|e| panic!("{e}"))
 });
 
-/// Text without HTML-like tags and ASS override blocks.
+/// The switch into ASS drawing mode (`\p1`) and out of it (`\p0`).
+static DRAWING_TAG: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\\p([0-9]+)").unwrap_or_else(|e| panic!("{e}")));
+/// `text` without the shapes an ASS event draws: what stands between a `\p1` block and the
+/// next `\p0` is a list of coordinates, not words.
+fn without_drawings(text: &str) -> Cow<'_, str> {
+    if !DRAWING_TAG.is_match(text) {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::new();
+    let (mut drawing, mut at) = (false, 0);
+    for block in ASS_BLOCK.find_iter(text) {
+        if !drawing {
+            out.push_str(&text[at..block.start()]);
+        }
+        out.push_str(block.as_str());
+        if let Some(mode) = DRAWING_TAG.captures_iter(block.as_str()).last() {
+            drawing = mode[1].bytes().any(|d| d != b'0');
+        }
+        at = block.end();
+    }
+    if !drawing {
+        out.push_str(&text[at..]);
+    }
+    Cow::Owned(out)
+}
+
+/// Text without HTML-like tags, ASS override blocks and drawings.
 pub fn strip_tags(text: &str) -> String {
-    let without_html = HTML_TAG.replace_all(text, "");
+    let text = without_drawings(text);
+    let without_html = HTML_TAG.replace_all(&text, "");
     ASS_BLOCK.replace_all(&without_html, "").replace("\\h", " ")
 }
 
@@ -258,11 +287,14 @@ static ASS_TAG_SPLIT: LazyLock<Regex> = LazyLock::new(|| {
         .unwrap_or_else(|e| panic!("{e}"))
 });
 
-/// ASS override tags to SubRip markup: italic, bold, underline, strike-out and colour.
+/// ASS override tags to SubRip markup. Tags left open are closed, and lines without anything
+/// are left out, as an empty line ends a cue.
 fn ass_to_html(text: &str) -> String {
+    let text = without_drawings(text);
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
+    let mut rest = &*text;
     let mut color_open = false;
+    let mut open_tags: Vec<String> = Vec::new();
     while let Some(start) = rest.find('{') {
         out.push_str(&rest[..start]);
         let Some(end) = rest[start..].find('}') else {
@@ -271,10 +303,22 @@ fn ass_to_html(text: &str) -> String {
             break;
         };
         let block = &rest[start + 1..start + end];
+        rest = &rest[start + end + 1..];
         for c in ASS_TAG_SPLIT.captures_iter(block) {
             if let (Some(tag), Some(on)) = (c.get(1), c.get(2)) {
-                let open = on.as_str() == "1";
-                let _ = write!(out, "<{}{}>", if open { "" } else { "/" }, tag.as_str());
+                let tag = tag.as_str();
+                let open = open_tags.iter().position(|t| t == tag);
+                match (on.as_str() == "1", open) {
+                    (true, None) => {
+                        open_tags.push(tag.to_string());
+                        let _ = write!(out, "<{tag}>");
+                    }
+                    (false, Some(i)) => {
+                        open_tags.remove(i);
+                        let _ = write!(out, "</{tag}>");
+                    }
+                    _ => {}
+                }
             } else if let Some(bgr) = c.get(3).or_else(|| c.get(4)) {
                 let bgr = bgr.as_str();
                 if color_open {
@@ -287,13 +331,22 @@ fn ass_to_html(text: &str) -> String {
                 color_open = false;
             }
         }
-        rest = &rest[start + end + 1..];
     }
     out.push_str(rest);
+    for tag in open_tags.iter().rev() {
+        let _ = write!(out, "</{tag}>");
+    }
     if color_open {
         out.push_str("</font>");
     }
-    out
+    let out = out.replace("\\h", " ");
+    let lines: Vec<&str> = out.split('\n').filter(|line| !line.trim().is_empty()).collect();
+    lines.join("\n").trim_end().to_string()
+}
+
+/// Whether a written cue has anything to read: markup alone shows nothing.
+fn has_words(cue: &str) -> bool {
+    !HTML_TAG.replace_all(cue, "").trim().is_empty()
 }
 
 impl SubDoc {
@@ -587,16 +640,29 @@ impl SubDoc {
         self.events.iter().filter(|e| !e.comment && !e.is_empty())
     }
 
+    /// The events a SubRip or WebVTT file shows, each with its text as written there, in the
+    /// order they start.
+    fn cues(&self) -> Vec<(&Event, String)> {
+        let mut cues: Vec<(&Event, String)> = self
+            .events
+            .iter()
+            .filter(|e| !e.comment)
+            .map(|e| (e, ass_to_html(&e.text)))
+            .filter(|(_, text)| has_words(text))
+            .collect();
+        cues.sort_by_key(|(e, _)| e.start);
+        cues
+    }
+
     fn write_srt(&self) -> String {
         let mut out = String::new();
-        for (i, event) in self.shown().enumerate() {
+        for (i, (event, text)) in self.cues().into_iter().enumerate() {
             let _ = write!(
                 out,
-                "{}\n{} --> {}\n{}\n\n",
+                "{}\n{} --> {}\n{text}\n\n",
                 i + 1,
                 srt_time(event.start, ','),
                 srt_time(event.end, ','),
-                ass_to_html(&event.text).trim_end()
             );
         }
         out
@@ -604,13 +670,13 @@ impl SubDoc {
 
     fn write_vtt(&self) -> String {
         let mut out = String::from("WEBVTT\n\n");
-        for event in self.shown() {
+        for (event, text) in self.cues() {
             let _ = write!(
                 out,
                 "{} --> {}\n{}\n\n",
                 srt_time(event.start, '.'),
                 srt_time(event.end, '.'),
-                ass_to_html(&event.text).replace("<font ", "<c ").replace("</font>", "</c>").trim_end()
+                text.replace("<font ", "<c ").replace("</font>", "</c>")
             );
         }
         out
