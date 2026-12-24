@@ -654,6 +654,23 @@ impl Backups {
         }
     }
 
+    /// Removes the snapshots an earlier run left in the data directory. Only files named as
+    /// this module names them: the folder holds much else.
+    async fn remove_local_snapshots(&self) {
+        let dir = self.inner.fs.app_data();
+        let Ok(entries) = self.inner.fs.read_dir(dir).await else { return };
+        for entry in entries {
+            let name = entry.file_name.to_string_lossy();
+            if name.starts_with("mediarr_backup_")
+                && name.ends_with(&format!(".db{PARTIAL_SUFFIX}"))
+                && !entry.is_dir
+                && !self.in_progress(&entry.path)
+            {
+                remove_if_present(&self.inner.fs, &entry.path).await;
+            }
+        }
+    }
+
     /// Refuses to start a backup of a SQLite database that would fill the disk: a full disk,
     /// even for a moment, fails whatever else is being saved just then.
     async fn room_for_backup(&self, dir: &Path) -> Result<()> {
@@ -811,10 +828,13 @@ impl Backups {
         // an attempt whose caller went away, and that file must not be mistaken for this one.
         let serial = self.inner.serial.fetch_add(1, Ordering::Relaxed);
         let snapshot = dir.join(format!("{name}.{}-{serial}.db{PARTIAL_SUFFIX}", std::process::id()));
+        // Where the SQLite snapshot goes when the backup folder cannot take it.
+        let local = fs.app_data().join(format!("{name}.{}-{serial}.db{PARTIAL_SUFFIX}", std::process::id()));
+        self.remove_local_snapshots().await;
         self.room_for_backup(&dir).await?;
-        let scratch = Scratch::new(self, vec![partial.clone(), snapshot.clone()]);
+        let scratch = Scratch::new(self, vec![partial.clone(), snapshot.clone(), local.clone()]);
         let outcome = async {
-            self.write_archive(&partial, &snapshot, created_at, stop).await?;
+            self.write_archive(&partial, &snapshot, &local, created_at, stop).await?;
             fs.rename(&partial, &target).await?;
             self.info(kind, &name, &target).await
         }
@@ -830,6 +850,7 @@ impl Backups {
         &self,
         partial: &Path,
         snapshot: &Path,
+        local: &Path,
         created_at: DateTime<Utc>,
         stop: &(dyn Fn() -> bool + Send + Sync),
     ) -> Result<()> {
@@ -843,7 +864,16 @@ impl Backups {
         }
         let contents = match db.backend() {
             Backend::Sqlite => {
-                db.sqlite_snapshot(snapshot, fs).await?;
+                let mut snapshot = snapshot;
+                if let Err(error) = db.sqlite_snapshot(snapshot, fs).await {
+                    // SQLite locks the file it writes, which some network shares do not allow.
+                    if stop() || snapshot.parent() == local.parent() {
+                        return Err(error.into());
+                    }
+                    tracing::warn!(%error, "the database could not be copied into the backup folder; copying it in the data directory first");
+                    snapshot = local;
+                    db.sqlite_snapshot(snapshot, fs).await?;
+                }
                 // Counted in the snapshot itself, so the manifest describes exactly the
                 // file that goes into the archive.
                 let contents = db.sqlite_file_contents(snapshot, false).await?;
