@@ -1,6 +1,8 @@
 //! Addic7ed: TV and movie subtitles, behind a sign in that sometimes shows a reCAPTCHA, with
 //! a daily download allowance (40, 80 for VIP accounts).
 
+use std::collections::BTreeMap;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use serde_json::json;
@@ -19,6 +21,10 @@ const SERVER: &str = "https://www.addic7ed.com/";
 const SHOWS_CACHE: Duration = Duration::from_secs(7 * 24 * 3600);
 const MOVIE_CACHE: Duration = Duration::from_secs(7 * 24 * 3600);
 const DAY: u64 = 24 * 3600;
+
+/// When each account downloaded. Held apart from the provider's context, which is dropped
+/// when the provider is paused or its settings change, while the site's count goes on.
+static DOWNLOADS: Mutex<BTreeMap<String, Vec<u64>>> = Mutex::new(BTreeMap::new());
 
 const POSTS: &[&str] =
     &["^/dologin\\.php$", "^/createTask$", "^/getTaskResult$", "^/api/captcha$", "^/in\\.php$"];
@@ -430,16 +436,18 @@ impl Addic7ed {
         Ok(out)
     }
 
-    /// The downloads of the last day, oldest first.
-    async fn downloads(&self, cx: &Cx) -> Vec<u64> {
+    /// The account's downloads of the last day.
+    fn downloads(&self, cx: &Cx) -> usize {
         let cutoff = now().saturating_sub(DAY);
-        cx.recall("downloads")
-            .await
-            .unwrap_or_default()
-            .split(',')
-            .filter_map(|t| t.parse::<u64>().ok())
-            .filter(|t| *t > cutoff)
-            .collect()
+        let mut all = DOWNLOADS.lock().unwrap_or_else(|e| e.into_inner());
+        let done = all.entry(cx.text("username")).or_default();
+        done.retain(|t| *t > cutoff);
+        done.len()
+    }
+
+    fn count_download(&self, cx: &Cx) {
+        let mut all = DOWNLOADS.lock().unwrap_or_else(|e| e.into_inner());
+        all.entry(cx.text("username")).or_default().push(now());
     }
 }
 
@@ -486,8 +494,7 @@ impl Provider for Addic7ed {
     async fn download(&self, cx: &Cx, found: &Found) -> PResult<Vec<u8>> {
         self.login(cx).await?;
         let cap = if cx.flag("vip") { 80 } else { 40 };
-        let mut done = self.downloads(cx).await;
-        if done.len() >= cap {
+        if self.downloads(cx) >= cap {
             return Err(cx.err(
                 ProviderErrorKind::DownloadLimitExceeded,
                 format!("Addic7ed: Downloads per day exceeded ({cap})"),
@@ -518,8 +525,7 @@ impl Provider for Addic7ed {
         if bytes.is_empty() {
             return Err(cx.err(ProviderErrorKind::Other, "Addic7ed sent an empty subtitle"));
         }
-        done.push(now());
-        cx.remember("downloads", done.iter().map(u64::to_string).collect::<Vec<_>>().join(",")).await;
+        self.count_download(cx);
         Ok(fix_line_ending(bytes))
     }
 }
