@@ -18,6 +18,7 @@ import { PermissionEditor } from "./Permissions";
 import { NotificationPreferences, RequestPreferences } from "./Preferences";
 import { LinkedAccounts, WatchData } from "./Linked";
 import { Avatar } from "./Users";
+import { WatchlistOf } from "./Watchlist";
 import { t } from "@/lib/i18n";
 
 interface Draft {
@@ -160,6 +161,7 @@ function Editor({ user }: { user: UserDetail }) {
       <div className="mt-6 flex flex-col gap-6">
         <LinkedAccounts user={user} own={false} />
         <WatchData user={user} own={false} />
+        <WatchlistOf userId={user.id} />
       </div>
       <ConfirmDialog
         open={deleting}
