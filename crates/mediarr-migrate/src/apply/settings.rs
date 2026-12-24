@@ -388,6 +388,19 @@ const RULES: &[Rule] = &[
         to: "minimumFreeSpaceWhenImporting",
         convert: as_number,
     },
+    // The installs look at the free space with these two before a grab as well.
+    Rule {
+        from: &["skipFreeSpaceCheckWhenImporting"],
+        section: DECISIONS,
+        to: "skipFreeSpaceCheck",
+        convert: as_bool,
+    },
+    Rule {
+        from: &["minimumFreeSpaceWhenImporting"],
+        section: DECISIONS,
+        to: "minimumFreeSpace",
+        convert: as_number,
+    },
     Rule { from: &["copyUsingHardlinks"], section: MEDIA, to: "copyUsingHardlinks", convert: as_bool },
     Rule {
         from: &["downloadPropersAndRepacks"],
