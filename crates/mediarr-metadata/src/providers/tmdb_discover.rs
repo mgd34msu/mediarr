@@ -102,10 +102,18 @@ fn localized(ask: Ask, query: &DiscoverQuery) -> Ask {
 fn list_ask(query: &DiscoverQuery, adult: &str) -> Result<(Ask, Option<DiscoverMedia>)> {
     let page = query.page.clamp(1, MAX_PAGE).to_string();
     let kind = query.kind;
+    let languages = query.original_language.as_deref().map(str::trim).filter(|codes| !codes.is_empty());
     let discover = |kind: DiscoverMedia| -> Result<Ask> {
-        Ok(Ask::get(API, &["discover", segment(kind)?])?
+        let ask = Ask::get(API, &["discover", segment(kind)?])?
             .query("include_adult", adult)
-            .query("sort_by", "popularity.desc"))
+            .query("sort_by", "popularity.desc");
+        // A list of one language names its own.
+        Ok(match languages {
+            Some(codes) if !matches!(query.list, DiscoverList::Language { .. }) => {
+                ask.query("with_original_language", codes)
+            }
+            _ => ask,
+        })
     };
     let need = |kind: Option<DiscoverMedia>| -> Result<DiscoverMedia> {
         kind.ok_or_else(|| Error::invalid("this list is of films or of series: say which"))
@@ -119,6 +127,9 @@ fn list_ask(query: &DiscoverQuery, adult: &str) -> Result<(Ask, Option<DiscoverM
             };
             Ask::get(API, &["trending", of, window])?
         }
+        // TMDB's list of popular titles cannot be limited by language; the same list made of
+        // all titles can.
+        DiscoverList::Popular if languages.is_some() => discover(need(kind)?)?,
         DiscoverList::Popular => Ask::get(API, &[segment(need(kind)?)?, "popular"])?,
         DiscoverList::TopRated => Ask::get(API, &[segment(need(kind)?)?, "top_rated"])?,
         DiscoverList::NowPlaying => match need(kind)? {
