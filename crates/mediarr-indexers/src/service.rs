@@ -911,11 +911,36 @@ pub struct Catalog {
 
 impl Catalog {
     pub fn new(custom: Vec<(String, String)>) -> Self {
-        Self { entries: cardigann::with_custom(custom) }
+        let mut entries = cardigann::with_custom(custom);
+        // A custom file that cannot be read must not take the indexers of the bundled
+        // definition it was meant to correct out of use.
+        for (file, bundled) in cardigann::bundled() {
+            let Some(entry) = entries.get_mut(file).filter(|e| e.custom) else { continue };
+            if let Err(e) = &entry.definition {
+                tracing::warn!(file = %e.file, problems = %e.problems.join("; "), "a custom definition does not follow the schema; the bundled one is used");
+                *entry = bundled.clone();
+            }
+        }
+        Self { entries }
+    }
+
+    /// A definition by the name it is offered under, its file name. The name with its ending
+    /// and the id written in the definition are taken too.
+    fn entry(&self, name: &str) -> Option<&Entry> {
+        let has_id = |e: &&Entry| e.definition.as_ref().is_ok_and(|d| d.id == name);
+        self.entries
+            .get(name)
+            .or_else(|| self.entries.get(name.strip_suffix(".yml")?))
+            .or_else(|| self.entries.values().filter(has_id).max_by_key(|e| e.custom))
     }
 
     pub fn get(&self, id: &str) -> Option<Arc<Definition>> {
-        self.entries.get(id).and_then(|e| e.definition.as_ref().ok().cloned())
+        self.entry(id).and_then(|e| e.definition.as_ref().ok().cloned())
+    }
+
+    /// The file name a definition is stored under, whichever of its names it is asked by.
+    fn file_of(&self, id: &str) -> Option<String> {
+        self.entry(id).map(|e| e.file.clone())
     }
 
     pub fn entries(&self) -> impl Iterator<Item = &Entry> {
@@ -1063,7 +1088,7 @@ impl Indexers {
             if !entry.custom && cardigann::BLOCKLIST.contains(&entry.file.as_str()) {
                 continue;
             }
-            out.push(Self::cardigann_schema(def, if entry.custom { "custom" } else { "bundled" }));
+            out.push(Self::cardigann_schema(entry, def));
         }
         out
     }
@@ -1120,11 +1145,12 @@ impl Indexers {
         }
     }
 
-    fn cardigann_schema(def: &Definition, source: &str) -> IndexerSchema {
+    fn cardigann_schema(entry: &Entry, def: &Definition) -> IndexerSchema {
         let info = definition_info(def);
         IndexerSchema {
             implementation: "Cardigann".into(),
-            definition: Some(def.id.clone()),
+            // The file name is what definitions are filed under, and what Prowlarr stores.
+            definition: Some(entry.file.clone()),
             name: def.name.clone(),
             description: def.description.clone(),
             language: def.language.clone(),
@@ -1137,7 +1163,7 @@ impl Indexers {
             supports_pagination: info.supports_pagination,
             capabilities: CapabilitiesResource::from(&info.capabilities),
             fields: cardigann_fields(def),
-            source: source.into(),
+            source: if entry.custom { "custom" } else { "bundled" }.into(),
         }
     }
 
@@ -1539,6 +1565,12 @@ impl Indexers {
         out
     }
 
+    /// The definition an indexer is stored with, by its file name.
+    fn stored_definition(&self, input: &IndexerInput) -> Option<String> {
+        let asked = input.definition.as_deref().filter(|_| input.implementation == "Cardigann")?;
+        Some(self.catalog().file_of(asked).unwrap_or_else(|| asked.to_string()))
+    }
+
     pub async fn create(&self, input: IndexerInput) -> Result<IndexerResource> {
         self.events.allow_change()?;
         let (name, settings, profile) = self.checked(&input, None).await?;
@@ -1548,11 +1580,7 @@ impl Indexers {
         let row = indexer_row::ActiveModel {
             name: Set(name.clone()),
             implementation: Set(input.implementation.clone()),
-            definition: Set(if input.implementation == "Cardigann" {
-                input.definition.clone()
-            } else {
-                None
-            }),
+            definition: Set(self.stored_definition(&input)),
             settings: Set(settings),
             enable: Set(input.enable),
             redirect: Set(input.redirect),
@@ -1590,7 +1618,7 @@ impl Indexers {
         active.priority = Set(input.priority);
         active.app_profile_id = Set(profile);
         if input.implementation == "Cardigann" {
-            active.definition = Set(input.definition.clone());
+            active.definition = Set(self.stored_definition(&input));
         }
         if !keep_caps {
             active.capabilities = Set(None);

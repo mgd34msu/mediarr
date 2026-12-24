@@ -25,7 +25,8 @@ pub const CUSTOM_DEFINITIONS: &str = "Definitions/Custom";
 #[derive(Debug, Default)]
 pub struct IndexersExtension;
 
-/// Reads the custom definitions: every `.yml` file of the folder.
+/// Reads the custom definitions: every `.yml` file of the folder, by its name without the
+/// ending, as the bundled ones are known.
 pub async fn custom_definitions(core: &Core) -> Vec<(String, String)> {
     let dir: PathBuf = core.fs().app_data().join(CUSTOM_DEFINITIONS);
     let mut out = Vec::new();
@@ -33,9 +34,7 @@ pub async fn custom_definitions(core: &Core) -> Vec<(String, String)> {
     for entry in entries {
         let path = entry.path.clone();
         let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_string) else { continue };
-        if !name.ends_with(".yml") {
-            continue;
-        }
+        let Some(name) = name.strip_suffix(".yml").map(str::to_string) else { continue };
         match core.fs().read_to_string(&path).await {
             Ok(text) => out.push((name, text)),
             Err(e) => {
