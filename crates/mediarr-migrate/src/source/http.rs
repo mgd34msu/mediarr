@@ -454,6 +454,13 @@ async fn read_bazarr(api: &Api, data: &mut SourceData, tell: Tell<'_>) {
         Ok(_) => {}
         Err(e) => data.problem("language", e),
     }
+    tell(&key, "subtitleTitle", 0, 0);
+    for (path, of) in [("/series", "series"), ("/movies", "movie")] {
+        match api.bazarr_pages(path).await {
+            Ok(items) => data.put("subtitleTitle", items.into_iter().map(|t| tag_kind(t, of)).collect()),
+            Err(e) => data.problem("subtitleTitle", e),
+        }
+    }
     tell(&key, "subtitleHistory", 0, 0);
     match api.bazarr_pages("/episodes/history").await {
         Ok(items) => data.put("subtitleHistory", items.into_iter().map(|h| tag_kind(h, "episode")).collect()),

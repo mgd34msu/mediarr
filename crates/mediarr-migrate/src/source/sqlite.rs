@@ -404,7 +404,11 @@ async fn read_bazarr(db: &SourceDb, data: &mut SourceData) -> Result<(), String>
     let languages = table(db, "table_settings_languages").await?;
     data.put("language", languages);
     let episodes = by_id(&renamed_ids(table(db, "table_episodes").await?, "sonarrEpisodeId"));
-    let movies = by_id(&renamed_ids(table(db, "table_movies").await?, "radarrId"));
+    let movies = renamed_ids(table(db, "table_movies").await?, "radarrId");
+    let shows = table(db, "table_shows").await?;
+    data.put("subtitleTitle", shows.into_iter().map(|s| super::http::tag_kind(s, "series")).collect());
+    data.put("subtitleTitle", movies.iter().map(|m| super::http::tag_kind(m.clone(), "movie")).collect());
+    let movies = by_id(&movies);
     for record in table(db, "table_history").await? {
         let mut record = record;
         if let Some(episode) = v::i(&record, "sonarrEpisodeId").and_then(|id| episodes.get(&id))

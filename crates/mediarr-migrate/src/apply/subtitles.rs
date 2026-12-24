@@ -1,6 +1,6 @@
 //! Bazarr: its settings, language profiles, providers and the subtitle history of each file.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use chrono::{DateTime, NaiveDateTime, Utc};
@@ -18,6 +18,7 @@ use serde_json::{Map, Value, json};
 
 use super::one_by_one;
 use crate::ctx::{Ctx, MapKey, upsert};
+use crate::model::SourceApp;
 use crate::source::SourceData;
 use crate::value as v;
 
@@ -497,13 +498,6 @@ pub async fn settings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         entry.enabled = on && (target.is_some() || ctx.dry_run);
         entry.profile_id = target;
     }
-    ctx.tally.unmapped(
-        &src.key,
-        "subtitle settings",
-        "profiles of each series and movie",
-        None,
-        "Bazarr's choice of profile per title is not imported; titles get the default profiles, or set them per title",
-    );
     if ctx.dry_run {
         ctx.tally.merged(&src.key, "subtitleSettings");
         return Ok(());
@@ -823,6 +817,113 @@ fn word_list(value: Option<&Value>) -> Value {
 
 fn path_key(path: &str) -> String {
     path.trim().trim_end_matches(['/', '\\']).to_string()
+}
+
+/// The titles there are by media type and id elsewhere (`("movie", "tmdb", "348")`), with those a
+/// dry run would have added. What the installs of the run say of their titles counts too: Bazarr
+/// gives the IMDb id of a film alone, which a title may not have here.
+async fn titles_by_id(
+    ctx: &Ctx,
+    all: &[&SourceData],
+) -> Result<HashMap<(&'static str, String, String), i64>> {
+    let mut out = HashMap::new();
+    for (media_type, own, app) in
+        [("movie", "tmdb", SourceApp::Radarr), ("series", "tvdb", SourceApp::Sonarr)]
+    {
+        if ctx.core.library().registry().get(media_type).is_none() {
+            continue;
+        }
+        for title in ctx.core.library().all_titles(media_type).await? {
+            for (scheme, id) in &title.links {
+                out.insert((media_type, scheme.clone(), id.clone()), title.id);
+            }
+        }
+        for ((of, id), title) in &ctx.planned_titles {
+            if of == media_type {
+                out.insert((media_type, own.to_string(), id.clone()), title.id);
+            }
+        }
+        for record in all.iter().filter(|s| s.app == Some(app)).flat_map(|s| s.list("title")) {
+            let (Some(id), Some(imdb)) = (v::s(record, &format!("{own}Id")), v::s(record, "imdbId")) else {
+                continue;
+            };
+            if let Some(title) = out.get(&(media_type, own.to_string(), id)).copied() {
+                out.entry((media_type, "imdb".to_string(), imdb)).or_insert(title);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Gives each film and series the profile it has in Bazarr, or none when it has none there: the
+/// default is only for titles that are added later.
+pub async fn title_profiles(ctx: &mut Ctx, src: &SourceData, all: &[&SourceData]) -> Result<()> {
+    // Versions of Bazarr from before there were profiles have no such column.
+    let records: Vec<&Value> =
+        src.list("subtitleTitle").iter().filter(|r| v::get(r, "profileId").is_some()).collect();
+    ctx.tally.found(&src.key, "subtitleTitle", records.len());
+    if records.is_empty() {
+        return Ok(());
+    }
+    let service = subtitles(ctx)?;
+    let titles = titles_by_id(ctx, all).await?;
+    let here = service.chosen_profiles().await.map_err(ext)?;
+    let mut new: BTreeMap<i64, Option<i64>> = BTreeMap::new();
+    for record in records {
+        let name = v::name_of(record);
+        let (media_type, schemes) = match v::text(record, "_of").as_str() {
+            "movie" => ("movie", ["tmdb", "imdb"]),
+            _ => ("series", ["tvdb", "imdb"]),
+        };
+        let title = schemes.iter().find_map(|scheme| {
+            let id = v::s(record, &format!("{scheme}Id"))?;
+            titles.get(&(media_type, (*scheme).to_string(), id)).copied()
+        });
+        let Some(title) = title else {
+            ctx.tally.skipped(
+                &src.key,
+                "subtitleTitle",
+                &name,
+                "it is not in the library, or no id tells which title it is; import its Radarr or Sonarr in the same run",
+            );
+            continue;
+        };
+        let wanted = v::i(record, "profileId").filter(|p| *p > 0);
+        let profile = wanted.and_then(|p| ctx.mapped(src, "subtitleProfile", &p.to_string()));
+        if wanted.is_some() && profile.is_none() {
+            ctx.tally.skipped(&src.key, "subtitleTitle", &name, "its profile was not imported");
+            continue;
+        }
+        // The film may have come from a Bazarr for another Radarr in this run too.
+        let Some(own) = here.get(&title).or_else(|| new.get(&title)) else {
+            new.insert(title, profile);
+            ctx.tally.imported(&src.key, "subtitleTitle");
+            continue;
+        };
+        ctx.tally.merged(&src.key, "subtitleTitle");
+        if *own != profile {
+            ctx.tally.unmapped(
+                &src.key,
+                format!("subtitles of {name}"),
+                "profileId",
+                Some(wanted.map_or("none".into(), |p| profile_name(src, p))),
+                "it has another profile here, which was kept",
+            );
+        }
+    }
+    if !ctx.dry_run && !new.is_empty() {
+        service.choose_profiles(&new).await.map_err(ext)?;
+    }
+    Ok(())
+}
+
+/// The name Bazarr has for a language profile.
+fn profile_name(src: &SourceData, id: i64) -> String {
+    let profile = src
+        .list("subtitleProfile")
+        .iter()
+        .find(|p| v::i(p, "profileId").or_else(|| v::i(p, "id")) == Some(id));
+    profile.map_or_else(|| format!("#{id}"), v::name_of)
 }
 
 pub async fn history(ctx: &mut Ctx, src: &SourceData) -> Result<()> {

@@ -44,6 +44,7 @@ pub fn label_of(kind: &str) -> &'static str {
         "subtitleSettings" => "Subtitle settings",
         "subtitleProfile" => "Subtitle language profiles",
         "subtitleProvider" => "Subtitle providers",
+        "subtitleTitle" => "Subtitle profiles of titles",
         "subtitleHistory" => "Subtitle history",
         "requestSettings" => "Request settings",
         "seerrAgent" => "Notifications of requests",

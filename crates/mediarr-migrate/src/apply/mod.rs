@@ -224,6 +224,7 @@ pub async fn apply(
         step!(ctx, src, "subtitleProfile", subtitles::profiles(ctx, src));
         step!(ctx, src, "subtitleSettings", subtitles::settings(ctx, src));
         step!(ctx, src, "subtitleProvider", subtitles::providers(ctx, src));
+        step!(ctx, src, "subtitleTitle", subtitles::title_profiles(ctx, src, &all));
         step!(ctx, src, "subtitleHistory", subtitles::history(ctx, src));
     }
 
