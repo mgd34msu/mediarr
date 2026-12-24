@@ -4,8 +4,10 @@
 //! Mediarr keeps naming per media type and the other settings once for all. The first install
 //! of a media type (the default one first) sets them; a later install whose value differs is
 //! reported, with the value that was kept. A later run writes only the settings that were
-//! changed at the install that set them.
+//! changed at the install that set them. What a database does not mention is at its usual value
+//! at that install: this is compared like any other value, but never written over another one.
 
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -497,6 +499,39 @@ const RULES: &[Rule] = &[
     Rule { from: &["movieInfoLanguage"], section: "movie", to: "infoLanguage", convert: language_code },
 ];
 
+/// Whether a setting nobody changed at an install is at the usual value there. That goes for
+/// what an application does not have as well, such as renaming the folder of a series: then it
+/// never does it. The settings of one application alone say nothing of the others.
+fn is_usual(app: Option<SourceApp>, rule: &Rule) -> bool {
+    match (rule.section, rule.to) {
+        (_, WATCH) => false,
+        ("movie", _) | (_, "availabilityDelay" | "allowHardcodedSubs" | "whitelistedHardcodedSubs") => {
+            app == Some(SourceApp::Radarr)
+        }
+        ("series", _) => app == Some(SourceApp::Sonarr),
+        ("music", _) => app == Some(SourceApp::Lidarr),
+        _ => true,
+    }
+}
+
+/// Why a value was not taken, with the one that was kept.
+fn why_kept(section: &str, key: &str, value: &Value, kept: Option<&Value>, never_changed: bool) -> String {
+    let kept = kept.and_then(|kept| v::shown(key, kept)).filter(|kept| !kept.is_empty());
+    let mut why = match section {
+        _ if never_changed => "it was never changed there, so what is set in Mediarr was kept: ",
+        MEDIA | DOWNLOADS | DECISIONS => {
+            "Mediarr has this once, for films, series and music alike, and keeps the value it got first: "
+        }
+        _ => "Mediarr has this once for all installs of the application, and keeps the value it got first: ",
+    }
+    .to_string();
+    why.push_str(kept.as_deref().unwrap_or("none"));
+    if key == "recycleBin" && kept.is_none() && value.as_str().is_some_and(|bin| !bin.is_empty()) {
+        why.push_str("; without a recycle bin, what is replaced or deleted is gone");
+    }
+    why
+}
+
 /// Settings the installs have that Mediarr keeps elsewhere or not at all, with why.
 const ELSEWHERE: &[(&str, &str)] = &[
     ("rssSyncInterval", "the RSS sync interval is a scheduled task in Mediarr; set it under System, Tasks"),
@@ -630,10 +665,22 @@ pub async fn configuration(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     }
     ctx.tally.found(&src.key, "mediaManagement", 1);
     let mut wanted: Vec<(&'static str, &'static str, Value)> = Vec::new();
+    let mut never_changed: HashSet<(&str, &str)> = HashSet::new();
+    let mut defaults: HashMap<&str, Value> = HashMap::new();
     for rule in RULES {
         let value = documents.iter().find_map(|doc| rule.from.iter().find_map(|k| v::get(doc, k)).cloned());
+        let value = value.filter(|value| !value.is_null());
         if let Some(value) = value.as_ref().and_then(|v| (rule.convert)(v)) {
             wanted.push((rule.section, rule.to, value));
+        } else if value.is_none() && src.from_database && is_usual(src.app, rule) {
+            let settings = ctx.core.settings();
+            let usual = defaults
+                .entry(rule.section)
+                .or_insert_with(|| settings.defaults_named(rule.section).unwrap_or_default());
+            if let Some(value) = usual.get(rule.to) {
+                never_changed.insert((rule.section, rule.to));
+                wanted.push((rule.section, rule.to, value.clone()));
+            }
         }
     }
     // Lidarr watches its folders unless that was switched off, and a database says nothing of
@@ -706,13 +753,17 @@ pub async fn configuration(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             // Only one of the applications has this one, so the others cannot have set it.
             let first = if *key == WATCH { ctx.marks.insert(format!("{sort}:{key}")) } else { first };
             let (place, print) = (setting_key(section, key), print::of(value));
-            let sets = ctx.turn(src, SETTING, &place, &print, first, &others) == Turn::Sets;
+            let its_turn = ctx.turn(src, SETTING, &place, &print, first, &others) == Turn::Sets;
+            let differs = doc.get(*key) != Some(value);
+            // Nobody chose the usual value there, so it does not replace what somebody chose here.
+            let left_alone = its_turn && differs && never_changed.contains(&(section, *key));
+            let sets = its_turn && !left_alone;
             if sets {
                 set.push((*key, place, print));
             } else {
                 ctx.remember_left(src, SETTING, &place, &print).await?;
             }
-            if doc.get(*key) == Some(value) {
+            if !differs {
                 continue;
             }
             if sets {
@@ -723,7 +774,7 @@ pub async fn configuration(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     format!("settings: {section}"),
                     *key,
                     v::shown(key, value),
-                    "kept once for all media types; the value of the install imported first was kept",
+                    why_kept(section, key, value, doc.get(*key), left_alone),
                 );
             }
         }

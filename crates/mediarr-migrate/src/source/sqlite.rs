@@ -101,6 +101,7 @@ pub async fn read(path: &Path, source: &Source) -> SourceData {
         key: source.key.clone(),
         app: Some(source.app),
         instance: source.instance.clone(),
+        from_database: true,
         ..Default::default()
     };
     let db = match SourceDb::open(path).await {
