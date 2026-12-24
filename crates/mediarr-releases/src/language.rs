@@ -131,8 +131,9 @@ const TABLE: &[(i32, &str)] = &[
     (-2, "Original"),
 ];
 
-/// The ISO 639-1 and 639-2 codes of each language, with the two codes of its own that TMDB
-/// uses: `cn` for Cantonese and `mo` for Moldovan (upstream's `IsoLanguages`).
+/// The ISO 639-1 and 639-2 codes of each language, with the codes of its own that TMDB uses, `cn`
+/// for Cantonese and `mo` for Moldovan, and those TheTVDB uses for forms of Chinese: `yue` for
+/// Cantonese and `zhtw` for that of Taiwan (upstream's `IsoLanguages`).
 const ISO_CODES: &[(Language, &str)] = &[
     (Language::ENGLISH, "en eng"),
     (Language::FRENCH, "fr fra fre"),
@@ -143,7 +144,7 @@ const ISO_CODES: &[(Language, &str)] = &[
     (Language::DUTCH, "nl nld dut"),
     (Language::JAPANESE, "ja jpn"),
     (Language::ICELANDIC, "is isl ice"),
-    (Language::CHINESE, "zh zho chi cn"),
+    (Language::CHINESE, "zh zho chi cn yue zhtw"),
     (Language::RUSSIAN, "ru rus"),
     (Language::POLISH, "pl pol"),
     (Language::VIETNAMESE, "vi vie"),
