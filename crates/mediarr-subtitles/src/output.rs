@@ -373,26 +373,36 @@ fn mount_difference(ours: &str, theirs: &str, kind: &str) -> Option<Rewrite> {
 }
 
 /// The rewriting needed between Mediarr's root folders and Plex's library folders: from
-/// comparing them, else from the usual mount points in Mediarr's folders.
+/// comparing them, else from the usual mount points in Mediarr's folders. None is needed where
+/// Plex has a folder of Mediarr's under the same path.
 fn detect_rewrite(
     movie_roots: &[String],
     series_roots: &[String],
     plex_movies: &[String],
     plex_series: &[String],
 ) -> Option<Rewrite> {
-    let trim = |p: &str| p.trim_end_matches('/').to_string();
+    let trim = |p: &str| p.trim_end_matches(['/', '\\']).to_string();
+    // A root folder that is one of Plex's folders, or lies in one, has the same path in both.
+    let shared = |root: &String| {
+        let ours = trim(root);
+        plex_movies.iter().chain(plex_series).any(|theirs| {
+            ours.strip_prefix(&trim(theirs)).is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '\\']))
+        })
+    };
     for (roots, plex, kind) in [(movie_roots, plex_movies, "film"), (series_roots, plex_series, "series")] {
-        for root in roots {
+        for root in roots.iter().filter(|r| !shared(r)) {
             for theirs in plex {
                 let (ours, theirs) = (trim(root), trim(theirs));
-                if ours == theirs {
-                    continue;
-                }
                 if let Some(found) = mount_difference(&ours, &theirs, kind) {
                     return Some(found);
                 }
             }
         }
+    }
+    // A guess from the path alone, only while nothing shows that the two see the same paths: a
+    // rewrite applies to every path.
+    if movie_roots.iter().chain(series_roots).any(shared) {
+        return None;
     }
     for pattern in ["/mnt", "/data", "/media"] {
         if movie_roots.iter().chain(series_roots).any(|root| root.contains(pattern)) {
