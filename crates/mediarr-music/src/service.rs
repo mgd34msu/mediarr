@@ -21,7 +21,7 @@ use mediarr_core::media::library::{
 };
 use mediarr_core::root_folders::RootFolder;
 use mediarr_core::{Core, Error, Result};
-use mediarr_import::Pipeline;
+use mediarr_import::{Pipeline, Work};
 use mediarr_metadata::Gateway;
 use mediarr_metadata::fetch::Mode;
 use mediarr_metadata::model::{Album, Artist, Hit, Release};
@@ -877,7 +877,16 @@ impl ArtistService {
             tracing::warn!(%error, "the folder of a refreshed artist could not be renamed");
         }
         if rescan && let Some(pipeline) = self.pipeline() {
-            pipeline.rescan_title(title_id).await?;
+            match pipeline.rescan_title(title_id).await {
+                Ok(_) => {}
+                // Its files are being worked on. The artist is read all the same; what it was
+                // added with waits for a refresh whose scan says which albums have files.
+                Err(Error::Conflict(why)) => {
+                    tracing::warn!(artist = %artist.name, %why, "a refreshed artist could not be scanned");
+                    return Ok(self.core.library().get_title(title_id).await?.title);
+                }
+                Err(error) => return Err(error),
+            }
         } else if let Err(error) = self.core.apply_auto_tags(&[title_id]).await {
             tracing::debug!(%error, "auto tags could not be applied to a refreshed artist");
         }
@@ -1622,6 +1631,16 @@ impl ArtistService {
     /// Deletes an artist from the library.
     pub async fn delete(&self, title_id: i64, options: &DeleteOptions) -> Result<()> {
         self.core.events().allow_change()?;
+        let deleted = self.delete_in_turn(title_id, options);
+        // Nothing may be imported between the folders going and the artist going: it would lie
+        // in a folder of no artist.
+        match self.pipeline() {
+            Some(pipeline) => pipeline.for_title(title_id, Work::Deleting, deleted).await,
+            None => deleted.await,
+        }
+    }
+
+    async fn delete_in_turn(&self, title_id: i64, options: &DeleteOptions) -> Result<()> {
         let detail = self.detail(title_id).await?;
         let info =
             mediarr_import::announce::title_info(&self.core, &detail.title, detail.title.versions.first())
@@ -1733,55 +1752,38 @@ impl ArtistService {
             }
             None => None,
         };
+        // Nothing is changed when one of them is not there.
+        let titles = self.core.library().titles(&change.title_ids).await?;
+        for id in &change.title_ids {
+            match titles.iter().find(|t| t.id == *id) {
+                None => return Err(Error::not_found(format!("title {id}"))),
+                Some(title) if title.media_type != MEDIA_TYPE => {
+                    return Err(Error::invalid(format!("title {id} is not an artist")));
+                }
+                Some(_) => {}
+            }
+        }
         // Moving the files may take hours, longer than anybody waits for an answer: a command
         // does that once everything else is saved.
         let mut to_move = Vec::new();
         let mut out = Vec::new();
-        for title_id in &change.title_ids {
-            let detail = self.detail(*title_id).await?;
-            for version in &detail.title.versions {
-                let data = change.monitor_new_items.map(|m| json!({ "monitorNewItems": m }));
-                let mut version_change = VersionChange {
-                    monitored: change.monitored,
-                    profile_id: change.profile_id,
-                    data,
-                    ..Default::default()
-                };
-                if let Some(root) = &root
-                    && version.root_folder_id != Some(root.id)
-                {
-                    if change.move_files {
-                        to_move.push(json!({ "artistId": title_id, "versionId": version.id }));
-                    } else {
-                        version_change.root_folder_id = Some(root.id);
-                        version_change.folder =
-                            Path::new(&version.path).file_name().map(|n| n.to_string_lossy().into_owned());
-                    }
+        let mut busy = None;
+        for &title_id in &change.title_ids {
+            let edited = self.edit_title(title_id, &change, root.as_ref(), apply_tags, &mut to_move);
+            // A folder changes only while nothing is being imported into it or moved.
+            let edited = match self.pipeline().filter(|_| root.is_some()) {
+                Some(pipeline) => {
+                    let work = if change.move_files { Work::Moving } else { Work::Changing };
+                    pipeline.for_title(title_id, work, edited).await
                 }
-                self.core.library().update_version(version.id, version_change).await?;
+                None => edited.await,
+            };
+            match edited {
+                Ok(title) => out.push(title),
+                // Such as files that are being worked on: the others are not held up by that.
+                Err(error @ Error::Conflict(_)) => busy = busy.or(Some(error)),
+                Err(error) => return Err(error),
             }
-            if let Some(profile) = change.metadata_profile_id
-                && data::int(&detail.title.data, "metadataProfileId") != Some(profile)
-            {
-                let mut data = detail.title.data.clone();
-                data["metadataProfileId"] = json!(profile);
-                self.core
-                    .library()
-                    .update_title(*title_id, TitleChange { data: Some(data), ..Default::default() })
-                    .await?;
-            }
-            if let Some(tags) = &change.tags {
-                let mut current = detail.title.tags.clone();
-                match apply_tags {
-                    "add" => current.extend(tags.iter().copied()),
-                    "remove" => current.retain(|t| !tags.contains(t)),
-                    _ => current = tags.clone(),
-                }
-                current.sort_unstable();
-                current.dedup();
-                self.core.library().set_tags(*title_id, &current).await?;
-            }
-            out.push(self.core.library().get_title(*title_id).await?.title);
         }
         if let Some(root) = root.filter(|_| !to_move.is_empty()) {
             let body = json!({ "destinationRootFolder": root.path, "moveFiles": true, "artist": to_move });
@@ -1790,7 +1792,63 @@ impl ArtistService {
                 .push(commands::BULK_MOVE_ARTIST, body, Priority::Normal, Trigger::Manual)
                 .await?;
         }
-        Ok(out)
+        busy.map_or(Ok(out), Err)
+    }
+
+    /// One artist of [`Self::edit`]; the versions whose folders are to move go into `to_move`.
+    async fn edit_title(
+        &self,
+        title_id: i64,
+        change: &EditorChange,
+        root: Option<&RootFolder>,
+        apply_tags: &str,
+        to_move: &mut Vec<Value>,
+    ) -> Result<Title> {
+        let library = self.core.library();
+        // Read here: its folders may have changed while it was someone else's turn.
+        let title = library
+            .titles(&[title_id])
+            .await?
+            .pop()
+            .ok_or_else(|| Error::not_found(format!("title {title_id}")))?;
+        for version in &title.versions {
+            let data = change.monitor_new_items.map(|m| json!({ "monitorNewItems": m }));
+            let mut version_change = VersionChange {
+                monitored: change.monitored,
+                profile_id: change.profile_id,
+                data,
+                ..Default::default()
+            };
+            if let Some(root) = root
+                && version.root_folder_id != Some(root.id)
+            {
+                if change.move_files {
+                    to_move.push(json!({ "artistId": title_id, "versionId": version.id }));
+                } else {
+                    version_change.root_folder_id = Some(root.id);
+                }
+            }
+            library.update_version(version.id, version_change).await?;
+        }
+        if let Some(profile) = change.metadata_profile_id
+            && data::int(&title.data, "metadataProfileId") != Some(profile)
+        {
+            let mut data = title.data.clone();
+            data["metadataProfileId"] = json!(profile);
+            library.update_title(title_id, TitleChange { data: Some(data), ..Default::default() }).await?;
+        }
+        if let Some(tags) = &change.tags {
+            let mut current = title.tags.clone();
+            match apply_tags {
+                "add" => current.extend(tags.iter().copied()),
+                "remove" => current.retain(|t| !tags.contains(t)),
+                _ => current = tags.clone(),
+            }
+            current.sort_unstable();
+            current.dedup();
+            library.set_tags(title_id, &current).await?;
+        }
+        Ok(library.get_title(title_id).await?.title)
     }
 
     /// The album studio: for each artist, its monitoring, its albums' and the option given.
