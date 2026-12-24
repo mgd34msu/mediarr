@@ -1799,6 +1799,7 @@ impl ArtistService {
         let mut to_move = Vec::new();
         let mut out = Vec::new();
         let mut busy = None;
+        let mut failed = None;
         for &title_id in &change.title_ids {
             let edited = self.edit_title(title_id, &change, root.as_ref(), apply_tags, &mut to_move);
             // A folder changes only while nothing is being imported into it or moved.
@@ -1813,7 +1814,11 @@ impl ArtistService {
                 Ok(title) => out.push(title),
                 // Such as files that are being worked on: the others are not held up by that.
                 Err(error @ Error::Conflict(_)) => busy = busy.or(Some(error)),
-                Err(error) => return Err(error),
+                // Those before it are changed, and their folders are still to move.
+                Err(error) => {
+                    failed = Some(error);
+                    break;
+                }
             }
         }
         if let Some(root) = root.filter(|_| !to_move.is_empty()) {
@@ -1823,7 +1828,7 @@ impl ArtistService {
                 .push(commands::BULK_MOVE_ARTIST, body, Priority::Normal, Trigger::Manual)
                 .await?;
         }
-        busy.map_or(Ok(out), Err)
+        failed.or(busy).map_or(Ok(out), Err)
     }
 
     /// One artist of [`Self::edit`]; the versions whose folders are to move go into `to_move`.
