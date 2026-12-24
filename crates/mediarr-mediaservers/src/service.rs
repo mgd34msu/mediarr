@@ -829,6 +829,7 @@ impl MediaServers {
                 active.enabled = Set(enabled);
                 if !enabled {
                     active.last_scan_at = Set(None);
+                    active.item_count = Set(0);
                 }
                 active.update(&*txn).await?;
                 Ok::<_, Error>(())
