@@ -283,12 +283,8 @@ async fn files_with_formats(
     tokio::task::spawn_blocking(move || {
         files
             .into_iter()
-            .map(|mut f| {
-                // A file counts as being in the languages the release it came from counts as, or
-                // that release would look better than the file and be fetched again.
+            .map(|f| {
                 let named = f.languages.iter().filter_map(|l| Language::by_name(l)).collect();
-                let languages = settled_languages(named, original);
-                f.languages = languages.iter().map(|l| l.name().to_string()).collect();
                 crate::decision::ExistingFile {
                     formats: formats.ids(&f, &title),
                     id: f.id,
@@ -296,7 +292,7 @@ async fn files_with_formats(
                     quality: serde_json::from_value::<crate::quality::StoredQuality>(f.quality)
                         .map(|q| q.resolve(kind))
                         .unwrap_or_else(|_| crate::quality::QualityModel::unknown(kind)),
-                    languages,
+                    languages: settled_languages(named, original),
                     release_group: f.release_group,
                     date_added: f.added_at,
                     path: Some(f.path),
