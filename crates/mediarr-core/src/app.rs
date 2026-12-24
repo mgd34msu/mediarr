@@ -292,8 +292,15 @@ impl Core {
         };
         let tags = Tags::new(db.clone(), events.clone());
         let library = Library::new(db.clone(), events.clone(), tags.clone(), registry.clone());
-        let root_folders =
-            RootFolders::new(db.clone(), fs.clone(), events.clone(), registry.clone(), library.clone());
+        let folders = crate::folders::Folders::new(fs.clone());
+        let root_folders = RootFolders::new(
+            db.clone(),
+            fs.clone(),
+            folders,
+            events.clone(),
+            registry.clone(),
+            library.clone(),
+        );
         let commands = CommandQueue::new(db.clone(), events.clone(), config.workers);
         let scheduler = Scheduler::new(db.clone(), events.clone(), commands.clone());
         let health = Health::new(events.clone());

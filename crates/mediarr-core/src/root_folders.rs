@@ -18,11 +18,13 @@ use mediarr_db::sea_orm::sea_query::Expr;
 use mediarr_db::sea_orm::{
     ActiveModelTrait, ColumnTrait, EntityTrait, ModelTrait, PaginatorTrait, QueryFilter,
 };
-use mediarr_fs::Fs;
+use mediarr_db::sea_orm::{QuerySelect, sea_query::Query};
+use mediarr_fs::{FolderState, Fs};
 
-use crate::entity::{root_folder, title, title_version};
+use crate::entity::{media_file, root_folder, title, title_version};
 use crate::error::{Error, Result, unique_as_conflict};
 use crate::events::{Action, EventBus};
+use crate::folders::{ANSWER_TIME_LIMIT, Folders, Relation, relation};
 use crate::media::MediaRegistry;
 use crate::media::library::Library;
 
@@ -77,6 +79,17 @@ pub struct DiskSpace {
     pub total_space: u64,
 }
 
+/// What one look at a root folder found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RootFolderState {
+    /// The root folder that was looked at, when it is one of the configured ones.
+    pub id: Option<i64>,
+    /// The folder that was looked at.
+    pub path: PathBuf,
+    /// What is in it, or why that cannot be said.
+    pub state: std::result::Result<FolderState, String>,
+}
+
 /// Longest root folder path stored, in characters.
 pub const MAX_PATH_CHARS: usize = 1000;
 /// Longest root folder name, in characters.
@@ -84,7 +97,7 @@ pub const MAX_NAME_CHARS: usize = 190;
 /// How long looking at one root folder on disk may take before it is reported as not
 /// accessible. A folder on a network share that has gone away can otherwise be waited for
 /// without end.
-pub const PROBE_TIME_LIMIT: Duration = Duration::from_secs(20);
+pub const PROBE_TIME_LIMIT: Duration = ANSWER_TIME_LIMIT;
 
 /// Folders that operating systems and network storage create on their own; never titles.
 const SPECIAL_FOLDERS: [&str; 9] = [
@@ -214,25 +227,12 @@ fn same_or_inside(path: &Path, dir: &Path) -> bool {
     path == dir || path.starts_with(dir)
 }
 
-/// How two folders lie to each other, if they have anything to do with each other.
-fn relation(path: &Path, other: &Path) -> Option<&'static str> {
-    if path == other {
-        Some("is")
-    } else if path.starts_with(other) {
-        Some("is inside")
-    } else if other.starts_with(path) {
-        Some("contains")
-    } else {
-        None
-    }
-}
-
 /// Why `path` cannot be a root folder because of the operating system's own directories, if
 /// it cannot. All paths are resolved ones.
 fn system_refusal(path: &Path, system: &[PathBuf], user_mounts: &[PathBuf]) -> Option<String> {
     for folder in system {
         let Some(how) = relation(path, folder) else { continue };
-        let excepted = how != "contains"
+        let excepted = how != Relation::Contains
             && user_mounts.iter().any(|mount| same_or_inside(mount, folder) && same_or_inside(path, mount));
         if !excepted {
             return Some(format!("{} {how} the system folder {}", path.display(), folder.display()));
@@ -302,6 +302,7 @@ struct Probe {
 pub struct RootFolders {
     db: Db,
     fs: Fs,
+    folders: Folders,
     events: EventBus,
     registry: MediaRegistry,
     library: Library,
@@ -313,11 +314,19 @@ pub struct RootFolders {
 }
 
 impl RootFolders {
-    pub fn new(db: Db, fs: Fs, events: EventBus, registry: MediaRegistry, library: Library) -> Self {
+    pub fn new(
+        db: Db,
+        fs: Fs,
+        folders: Folders,
+        events: EventBus,
+        registry: MediaRegistry,
+        library: Library,
+    ) -> Self {
         let program_dir = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
         Self {
             db,
             fs,
+            folders,
             events,
             registry,
             library,
@@ -427,7 +436,9 @@ impl RootFolders {
             let there = self.resolve_or_keep(Path::new(&other.path)).await;
             match relation(path, &there) {
                 None => {}
-                Some("is") => return Err(Error::conflict(format!("{shown} is already a root folder"))),
+                Some(Relation::Is) => {
+                    return Err(Error::conflict(format!("{shown} is already a root folder")));
+                }
                 Some(how) => {
                     return Err(Error::conflict(format!(
                         "{shown} {how} the root folder {}; root folders cannot lie inside each other",
@@ -437,6 +448,101 @@ impl RootFolders {
             }
         }
         Ok(())
+    }
+
+    /// The state of the root folder a version belongs to, from its row and one look at the
+    /// folder: missing, empty, filled, or why that cannot be said. Nothing is listed, so it can
+    /// be asked for every title. The look has a time limit, and a folder that did not answer is
+    /// not waited for again as long as it still does not answer.
+    ///
+    /// `root_folder_id` and `path` are those of the version, or of the place its files are to
+    /// go. Without an id, or when the root folder of that id is gone, it is the root folder, of
+    /// any media type, that contains the path. When there is none either, the folder that holds
+    /// the version's folder is looked at, and the answer has no id.
+    pub async fn state_of(&self, root_folder_id: Option<i64>, path: &str) -> Result<RootFolderState> {
+        let by_id = match root_folder_id {
+            Some(id) => root_folder::Entity::find_by_id(id).one(self.db.conn()).await?,
+            None => None,
+        };
+        let row = match by_id {
+            Some(row) => Some(row),
+            None => root_folder::Entity::find()
+                .all(self.db.conn())
+                .await?
+                .into_iter()
+                .filter(|root| Path::new(path).starts_with(&root.path))
+                .max_by_key(|root| root.path.len()),
+        };
+        let id = row.as_ref().map(|row| row.id);
+        let folder = match row {
+            Some(row) => PathBuf::from(row.path),
+            None => Path::new(path).parent().unwrap_or(Path::new(path)).to_path_buf(),
+        };
+        // A path of another machine (`C:\Films` on Linux) would be looked for in the folder the
+        // program was started in.
+        let state =
+            if folder.is_absolute() { self.folders.state(&folder).await } else { Ok(FolderState::Missing) };
+        Ok(RootFolderState { id, path: folder, state })
+    }
+
+    /// Why nothing may be imported, scanned or moved in a version's root folder at the moment,
+    /// if so: the folder is missing or cannot be read, or it is empty although files are
+    /// recorded in it. All of these are what a disk looks like that is not mounted, and work
+    /// that went on would write to the disk below it or take every file for deleted. The text is
+    /// for people. The arguments are those of [`RootFolders::state_of`].
+    ///
+    /// A new root folder that is empty is fine: no files are recorded in it.
+    pub async fn refusal(&self, root_folder_id: Option<i64>, path: &str) -> Result<Option<String>> {
+        let look = self.state_of(root_folder_id, path).await?;
+        let shown = look.path.display();
+        Ok(match look.state {
+            Ok(FolderState::Filled) => None,
+            Ok(FolderState::Missing) => {
+                Some(format!("the root folder {shown} was not found; is its disk mounted?"))
+            }
+            Ok(FolderState::Empty) if self.has_files(&look).await? => Some(format!(
+                "the root folder {shown} is empty although files are recorded in it; the disk seems not \
+                 to be mounted; put any file into the folder to overrule this"
+            )),
+            Ok(FolderState::Empty) => None,
+            Err(reason) => Some(format!("the root folder {shown} cannot be read: {reason}")),
+        })
+    }
+
+    /// Whether any file is recorded below the root folder.
+    async fn has_files(&self, root: &RootFolderState) -> Result<bool> {
+        if let Some(id) = root.id {
+            let versions = Query::select()
+                .column(title_version::Column::Id)
+                .from(title_version::Entity)
+                .and_where(title_version::Column::RootFolderId.eq(id))
+                .to_owned();
+            let one = media_file::Entity::find()
+                .select_only()
+                .column(media_file::Column::Id)
+                .filter(media_file::Column::VersionId.in_subquery(versions))
+                .into_tuple::<i64>()
+                .one(self.db.conn())
+                .await?;
+            if one.is_some() {
+                return Ok(true);
+            }
+        }
+        // Versions that lost their root folder are found by their paths.
+        let with_files = Query::select()
+            .distinct()
+            .column(media_file::Column::VersionId)
+            .from(media_file::Entity)
+            .to_owned();
+        let paths: Vec<String> = title_version::Entity::find()
+            .select_only()
+            .column(title_version::Column::Path)
+            .filter(title_version::Column::RootFolderId.is_null())
+            .filter(title_version::Column::Id.in_subquery(with_files))
+            .into_tuple()
+            .all(self.db.conn())
+            .await?;
+        Ok(paths.iter().any(|path| Path::new(path).starts_with(&root.path)))
     }
 
     pub async fn add(&self, new: NewRootFolder) -> Result<RootFolder> {
