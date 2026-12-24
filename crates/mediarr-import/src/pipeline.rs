@@ -1318,9 +1318,15 @@ impl Pipeline {
         let title = async {
             let detail = self.core.library().get_title(title_id).await?;
             let handler = self.handler(&detail.title.media_type)?;
-            Ok::<_, Error>((detail, handler))
+            let mut waits = None;
+            for version in &detail.title.versions {
+                if waits.is_none() && self.is_folder_there(version).await {
+                    waits = self.recover_from_script(version).await?;
+                }
+            }
+            Ok::<_, Error>((detail, handler, waits))
         };
-        let (detail, handler) = match title.await {
+        let (detail, handler, waits) = match title.await {
             Ok(found) => found,
             Err(error) => {
                 let message = error.to_string();
@@ -1328,6 +1334,12 @@ impl Pipeline {
             }
         };
         let kind = handler.kind();
+        if let Some(why) = waits {
+            let refused = |item: &&ImportItem| {
+                ImportResult::refused(&item.path, vec![Rejection::temporary(BUSY, why.clone())])
+            };
+            return items.iter().map(refused).collect();
+        }
         let identified = self.identify_request(request, &detail, items).await;
         let mut results: Vec<Option<ImportResult>> = items.iter().map(|_| None).collect();
         let mut ready = Vec::with_capacity(items.len());
@@ -1676,9 +1688,9 @@ impl Pipeline {
         // import script puts the file at its final place itself: an old file that is in its way
         // there is set aside until the script is done.
         let fs = self.core.fs();
-        let (mut scripted, mut was_free) = (None, false);
+        let mut scripted = None;
         if settings.use_script_import && !settings.script_import_path.trim().is_empty() {
-            was_free = script::set_aside(fs, &replaced, &destination).await?;
+            let mut note = script::set_aside(fs, &version, &replaced, &source, &relative).await?;
             let placing = Placing {
                 handler,
                 detail,
@@ -1691,22 +1703,32 @@ impl Pipeline {
                 destination: &destination,
                 request,
             };
-            let done = self.script_import(&placing).await;
-            if !matches!(done, Ok(Some(_))) {
-                script::put_back(fs, &replaced, &source, &destination, was_free, None).await;
+            let done = match self.write_note(version.id, &note).await {
+                Ok(()) => self.script_import(&placing).await,
+                Err(error) => Err(error),
+            };
+            let written = match &done {
+                Ok(Some(done)) => {
+                    note.done(&version, &done.file);
+                    self.write_note(version.id, &note).await
+                }
+                _ => Ok(()),
+            };
+            if !matches!(done, Ok(Some(_))) || written.is_err() {
+                self.undo_script(&version, &note, &replaced).await;
             }
-            scripted = done?;
+            written?;
+            scripted = done?.map(|done| (done, note));
         }
         let deleted;
         let moved = match &scripted {
-            Some(done) => {
+            Some((done, note)) => {
                 crate::extras::keep(self, version.id, &done.extra_files).await;
                 match self.delete_replaced(detail, &version, &title, &replaced, &formats, &[&done.file]).await
                 {
                     Ok(gone) => deleted = gone,
                     Err(error) => {
-                        let made = Some(done.file.as_path());
-                        script::put_back(fs, &replaced, &source, &destination, was_free, made).await;
+                        self.undo_script(&version, note, &replaced).await;
                         return Err(error);
                     }
                 }
@@ -1786,10 +1808,11 @@ impl Pipeline {
                 ..record_of(&local, &version, items.clone(), relative)
             })
             .await?;
-        if let Some(done) = &scripted {
+        if let Some((done, _)) = &scripted {
+            self.remove_note(version.id).await;
             crate::extras::record_made(self, &version, &record, &done.file, &done.extra_files).await;
         }
-        if settings.import_extra_files && !scripted.is_some_and(|done| done.leave_extras) {
+        if settings.import_extra_files && !scripted.is_some_and(|(done, _)| done.leave_extras) {
             crate::extras::import_extras(self, &local, &record, request).await;
         }
         if let Some(group) = self.group_handler(&detail.title.media_type) {

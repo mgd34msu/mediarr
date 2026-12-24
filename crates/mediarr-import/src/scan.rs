@@ -229,6 +229,10 @@ impl Pipeline {
         .await
     }
 
+    pub(crate) async fn is_folder_there(&self, version: &Version) -> bool {
+        !version.path.is_empty() && self.core().fs().exists(Path::new(&version.path)).await
+    }
+
     /// Scans the folder of one version. The caller has the turn of the title and has read
     /// `detail` in it.
     async fn scan_version(&self, detail: &TitleDetail, version: &Version) -> Result<ScanResult> {
@@ -236,8 +240,14 @@ impl Pipeline {
         let mut result =
             ScanResult { title_id: detail.title.id, version_id: version.id, ..Default::default() };
         let folder = Path::new(&version.path);
+        let is_there = self.is_folder_there(version).await;
+        if is_there && let Some(why) = self.recover_from_script(version).await? {
+            tracing::info!(title = %detail.title.name, why, "the folder of a title was not scanned");
+            result.skipped.push(why);
+            return Ok(result);
+        }
         let recorded = self.core().files().of_version(version.id).await?;
-        if version.path.is_empty() || !self.core().fs().exists(folder).await {
+        if !is_there {
             result.folder_missing = true;
             self.scan_missing_folder(detail, version, recorded, &mut result).await?;
             return Ok(result);
