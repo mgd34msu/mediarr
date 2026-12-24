@@ -1,13 +1,14 @@
 //! The subtitles service: profiles, provider settings, and the lists (wanted, history,
 //! blacklist). Finding, writing and changing subtitles is in [`crate::engine`].
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use chrono::{Duration as ChronoDuration, Utc};
 use mediarr_core::Core;
 use mediarr_core::commands::{Priority, Status, Trigger};
+use mediarr_core::entity::item;
 use mediarr_core::events::Action;
 use mediarr_core::paging::{Page, Paging};
 use mediarr_db::sea_orm::{
@@ -54,6 +55,16 @@ pub(crate) struct Inner {
     pub anidb: tokio::sync::Mutex<crate::anidb::Cache>,
 }
 
+/// What Plex names the film or episode it plays by.
+struct Played {
+    movie: bool,
+    imdb: Option<String>,
+    tmdb: Option<i64>,
+    tvdb: Option<i64>,
+    season: Option<i32>,
+    episode: Option<i32>,
+}
+
 /// The subtitles of the library.
 #[derive(Clone)]
 pub struct Subtitles {
@@ -71,6 +82,30 @@ fn json_strings(value: &Value) -> Vec<String> {
         .as_array()
         .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
         .unwrap_or_default()
+}
+
+/// Whether two settings can differ in which subtitles media files have or are missing.
+fn changes_missing(a: &SubtitleSettings, b: &SubtitleSettings) -> bool {
+    a.default_profiles != b.default_profiles
+        || a.remove_profile_tags != b.remove_profile_tags
+        || a.excluded_tags != b.excluded_tags
+        || a.excluded_series_types != b.excluded_series_types
+        || a.exclude_specials != b.exclude_specials
+        || a.language_equals != b.language_equals
+        || a.enable_strm_support != b.enable_strm_support
+        || a.single_language != b.single_language
+        || a.folder != b.folder
+        || a.folder_custom != b.folder_custom
+        || a.use_embedded_subs != b.use_embedded_subs
+        || a.embedded_subs_show_desired != b.embedded_subs_show_desired
+        || a.ignore_pgs_subs != b.ignore_pgs_subs
+        || a.ignore_vobsub_subs != b.ignore_vobsub_subs
+        || a.ignore_ass_subs != b.ignore_ass_subs
+        || a.embedded_parser != b.embedded_parser
+        || a.parse_embedded_audio_track != b.parse_embedded_audio_track
+        || a.default_und_audio_lang != b.default_und_audio_lang
+        || a.default_und_embedded_subtitles_lang != b.default_und_embedded_subtitles_lang
+        || a.tools != b.tools
 }
 
 pub(crate) fn language_name(key: &str) -> String {
@@ -289,30 +324,17 @@ impl Subtitles {
             id_of("tmdb").and_then(|t| t.parse::<i64>().ok()),
             id_of("tvdb").and_then(|t| t.parse::<i64>().ok()),
         );
-        let season = metadata.get("parentIndex").and_then(Value::as_i64).map(|n| n as i32);
-        let episode = metadata.get("index").and_then(Value::as_i64).map(|n| n as i32);
-        let files = self.inner.files.all().await?;
-        let matched: Vec<i64> = files
-            .iter()
-            .filter(|m| {
-                if media_type == "movie" {
-                    m.kind == MediaKind::Movie
-                        && (imdb.is_some() && m.imdb_id == imdb || tmdb.is_some() && m.tmdb_id == tmdb)
-                } else {
-                    m.kind == MediaKind::Episode
-                        && (tvdb.is_some() && m.tvdb_id == tvdb
-                            || imdb.is_some() && m.imdb_id == imdb
-                            || tmdb.is_some() && m.tmdb_id == tmdb
-                            || imdb.is_some()
-                                && m.series_imdb_id == imdb
-                                && m.season == season
-                                && episode.is_some_and(|e| m.episode == Some(e) || m.episodes.contains(&e)))
-                }
-            })
-            .map(|m| m.file_id)
-            .collect();
+        let played = Played {
+            movie: media_type == "movie",
+            imdb,
+            tmdb,
+            tvdb,
+            season: metadata.get("parentIndex").and_then(Value::as_i64).map(|n| n as i32),
+            episode: metadata.get("index").and_then(Value::as_i64).map(|n| n as i32),
+        };
+        let matched = self.played_files(&played).await?;
         if matched.is_empty() {
-            return Err(Error::not_found("The played item is not in the library"));
+            return Err(Error::not_found("the played item in the library"));
         }
         for id in &matched {
             let body = serde_json::json!({ "mediaFileId": id, "onImport": false });
@@ -333,6 +355,84 @@ impl Subtitles {
             message: format!("Searching subtitles for {} file(s)", matched.len()),
             queued: matched,
         })
+    }
+
+    /// The media files of what Plex is playing. They are found by its ids in the database:
+    /// reading the whole library for each play takes minutes with a large one.
+    async fn played_files(&self, played: &Played) -> Result<Vec<i64>> {
+        let core = &self.inner.core;
+        let library = core.library();
+        let kind = if played.movie { MediaKind::Movie } else { MediaKind::Episode };
+        let media_types: Vec<String> = LibraryFiles::new(core.clone())
+            .media_types()
+            .into_iter()
+            .filter(|(_, k)| *k == kind)
+            .map(|(media_type, _)| media_type)
+            .collect();
+        // The titles, with the episodes that were played. A film is the whole title.
+        let mut titles: BTreeMap<i64, BTreeSet<i64>> = BTreeMap::new();
+        if played.movie {
+            let links = [("imdb", played.imdb.clone()), ("tmdb", played.tmdb.map(|n| n.to_string()))];
+            for media_type in &media_types {
+                for (source, value) in &links {
+                    if let Some(value) = value
+                        && let Some(title) = library.find_by_link(media_type, source, value).await?
+                    {
+                        titles.entry(title).or_default();
+                    }
+                }
+            }
+        } else {
+            // By the episode's own ids.
+            let keys: Vec<String> = [("tvdb", played.tvdb), ("tmdb", played.tmdb)]
+                .into_iter()
+                .filter_map(|(source, id)| Some(mediarr_core::text::id_key(&format!("{source}:{}", id?))))
+                .collect();
+            if !keys.is_empty() {
+                for row in item::Entity::find()
+                    .filter(item::Column::Kind.eq("episode"))
+                    .filter(item::Column::ForeignKey.is_in(keys))
+                    .all(self.db().conn())
+                    .await?
+                {
+                    titles.entry(row.title_id).or_default().insert(row.id);
+                }
+            }
+            // By the series' IMDb id, with the season and the episode's number in it.
+            if let (Some(imdb), Some(season), Some(episode)) = (&played.imdb, played.season, played.episode) {
+                for media_type in &media_types {
+                    let Some(title) = library.find_by_link(media_type, "imdb", imdb).await? else { continue };
+                    let seasons: Vec<i64> = item::Entity::find()
+                        .filter(item::Column::TitleId.eq(title))
+                        .filter(item::Column::Kind.eq("season"))
+                        .filter(item::Column::Number.eq(season))
+                        .all(self.db().conn())
+                        .await?
+                        .into_iter()
+                        .map(|row| row.id)
+                        .collect();
+                    for row in item::Entity::find()
+                        .filter(item::Column::ParentId.is_in(seasons))
+                        .filter(item::Column::Number.eq(episode))
+                        .all(self.db().conn())
+                        .await?
+                    {
+                        titles.entry(title).or_default().insert(row.id);
+                    }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for (title_id, episodes) in titles {
+            for file in core.files().of_title(title_id).await? {
+                if (played.movie || file.item_ids.iter().any(|id| episodes.contains(id)))
+                    && self.inner.files.file(file.id).await?.is_some_and(|m| m.kind == kind)
+                {
+                    out.push(file.id);
+                }
+            }
+        }
+        Ok(out)
     }
 
     // ----- languages and profiles -------------------------------------------------------------
