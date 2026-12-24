@@ -74,10 +74,33 @@ impl ImportOutcome {
     }
 }
 
+/// What a download is of in the library.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Identified {
+    pub title_id: i64,
+    /// The version that is to get it.
+    pub version_id: i64,
+    /// The items it holds: episodes, tracks.
+    pub item_ids: Vec<i64>,
+}
+
 /// The import of one media type.
 #[async_trait::async_trait]
 pub trait Importer: Send + Sync + 'static {
     async fn import(&self, job: &ImportJob) -> ImportOutcome;
+
+    /// What a finished download that was not grabbed here is, going by the name its client
+    /// shows and what lies at `output_path`; the reason when that cannot be said for certain,
+    /// for example when two versions of a title could take it. `None` from an importer that
+    /// does not tell, so that such a download waits for a person.
+    async fn identify(
+        &self,
+        _media_type: &str,
+        _name: &str,
+        _output_path: &str,
+    ) -> Option<std::result::Result<Identified, String>> {
+        None
+    }
 }
 
 /// Extensions of the files that are imported: video, audio, and the subtitles beside them.

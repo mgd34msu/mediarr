@@ -11,6 +11,10 @@
 //! moved to the post-import category, and removed from the client when the client is set to
 //! remove completed downloads and the download has reached its seeding goals.
 //!
+//! A finished download in one of the categories that was not grabbed here is imported too, when
+//! the importer of its media type can tell from its name what it is
+//! ([`crate::import::Importer::identify`]).
+//!
 //! A download that several versions of a title were grabbed for, such as one torrent that
 //! both profiles want, is followed once for each. It stays in its client, under its category,
 //! until the last of them has had it.
@@ -37,7 +41,9 @@ use crate::blocklist::{Block, title_names};
 use crate::clients::DownloadClient;
 use crate::entity::grab;
 use crate::error::{Error, Result};
+use crate::fields::OTHER;
 use crate::import::{ImportJob, ImportedFile};
+use crate::matching::Recorded;
 use crate::model::{ClientItem, ItemStatus, Protocol, Release, ReleaseSource};
 use crate::paths;
 use crate::service::Downloads;
@@ -558,6 +564,17 @@ fn claim_key(tracked: &Tracked) -> Claimed {
     (tracked.client_id, tracked.item.download_id.to_ascii_lowercase())
 }
 
+/// A release of which only what the client shows is known.
+fn bare_release(item: &ClientItem, protocol: Protocol) -> Option<Release> {
+    serde_json::from_value(serde_json::json!({
+        "title": item.title,
+        "protocol": protocol,
+        "downloadUrl": "",
+        "size": item.total_size,
+    }))
+    .ok()
+}
+
 /// What a failed download is said to have failed of.
 fn failure_of(item: &ClientItem) -> String {
     if item.is_encrypted {
@@ -852,15 +869,21 @@ impl Downloads {
             tracked.state = TrackedState::Downloading;
         }
         let said = tracked.reset();
-        let Some(grab) = tracked.grab.clone() else {
-            if tracked.item.status == ItemStatus::Completed {
-                tracked.state = TrackedState::ImportBlocked;
-            }
-            tracked.warn(
-                "Not grabbed by Mediarr",
-                vec!["This download is in Mediarr's category but Mediarr did not grab it, so it is not known what it is for. Import it by hand, or remove it from the queue.".into()],
-            );
-            return;
+        let grab = match tracked.grab.clone() {
+            Some(grab) => grab,
+            None => match self.identify(stored, client, tracked, handling).await {
+                Ok(grab) => {
+                    tracked.grab = Some(grab.clone());
+                    grab
+                }
+                Err(why) => {
+                    if tracked.item.status == ItemStatus::Completed {
+                        tracked.state = TrackedState::ImportBlocked;
+                    }
+                    tracked.warn("Not grabbed by Mediarr", vec![why]);
+                    return;
+                }
+            },
         };
         if tracked.item.is_encrypted
             || tracked.item.status == ItemStatus::Failed
@@ -893,6 +916,72 @@ impl Downloads {
                 tracked.messages = said;
             }
         }
+    }
+
+    /// Finds out what a finished download without a grab is, and records that as its grab; or
+    /// says why it waits for a person. Only what is in a category set for a media type is
+    /// looked at: the rest of a client may be anybody's.
+    async fn identify(
+        &self,
+        stored: &Stored,
+        client: &dyn DownloadClient,
+        tracked: &mut Tracked,
+        handling: &DownloadHandling,
+    ) -> std::result::Result<GrabInfo, String> {
+        let unknown = || {
+            "This download is in Mediarr's category but Mediarr did not grab it, so it is not known what it is for. Import it by hand, or remove it from the queue.".to_string()
+        };
+        if tracked.item.status != ItemStatus::Completed || !handling.enable_completed_download_handling {
+            return Err(unknown());
+        }
+        let Some(category) = tracked.item.category.clone().filter(|c| !c.is_empty()) else {
+            return Err(unknown());
+        };
+        let media_types: Vec<String> = client
+            .configured_categories()
+            .into_iter()
+            .filter(|(scope, configured)| scope != OTHER && configured.eq_ignore_ascii_case(&category))
+            .map(|(scope, _)| scope)
+            .collect();
+        if media_types.is_empty() || !locate(client, tracked).await {
+            return Err(unknown());
+        }
+        let Some(path) = tracked.item.output_path.clone() else { return Err(unknown()) };
+        let (mut found, mut why) = (Vec::new(), None);
+        for media_type in media_types {
+            let importer = self.importer(Some(&media_type));
+            match importer.identify(&media_type, &tracked.item.title, &path).await {
+                Some(Ok(identified)) => found.push((media_type, identified)),
+                Some(Err(reason)) => why = Some(reason),
+                None => {}
+            }
+        }
+        if found.len() > 1 {
+            return Err("The name of this download fits titles of more than one media type. Import it by hand, or remove it from the queue.".into());
+        }
+        let Some((media_type, identified)) = found.pop() else { return Err(why.unwrap_or_else(unknown)) };
+        let recorded = Recorded {
+            media_type: Some(media_type),
+            title_id: Some(identified.title_id),
+            version_id: Some(identified.version_id),
+            item_ids: identified.item_ids,
+            release: bare_release(&tracked.item, tracked.protocol).ok_or_else(unknown)?,
+            state: TrackedState::Downloading,
+            grabbed_at: mediarr_db::now(),
+        };
+        match self.record_grab(stored, &tracked.item, recorded).await {
+            Ok(row) => Ok(GrabInfo::of(&row)),
+            Err(error) => Err(format!("What this download is could not be recorded: {error}")),
+        }
+    }
+
+    /// Where a followed download lies on this machine, by its client's id for it.
+    pub async fn output_path_of(&self, download_id: &str) -> Option<String> {
+        let tracker = self.inner.tracker.lock().await;
+        tracker
+            .all()
+            .filter(|t| t.item.download_id.eq_ignore_ascii_case(download_id))
+            .find_map(|t| t.item.output_path.clone())
     }
 
     // ----- acting on what was found --------------------------------------------------------
@@ -1624,6 +1713,9 @@ impl Downloads {
         // What leaves the client, or Mediarr's category in it, is gone for every version that
         // waits for it; a removal from the queue alone is about this one.
         let whole = removal.remove_from_client || removal.change_category;
+        // Left in the client, a download Mediarr did not grab would be found again and taken in
+        // after all: that it was turned away has to be recorded.
+        let turned_away = tracked.grab.is_none() && !tracked.item.removed;
         let others: Vec<Tracked> = match whole {
             true => self.inner.tracker.lock().await.others(&tracked).cloned().collect(),
             false => Vec::new(),
@@ -1638,6 +1730,20 @@ impl Downloads {
         {
             let _book = self.inner.book.lock().await;
             self.save(&tracked).await;
+            if turned_away
+                && let Some(release) = bare_release(&tracked.item, tracked.protocol)
+            {
+                let recorded = Recorded {
+                    media_type: None,
+                    title_id: None,
+                    version_id: None,
+                    item_ids: Vec::new(),
+                    release,
+                    state: TrackedState::Ignored,
+                    grabbed_at: mediarr_db::now(),
+                };
+                self.record_grab(&stored, &tracked.item, recorded).await?;
+            }
             for other in &along {
                 self.save(other).await;
             }
