@@ -122,6 +122,7 @@ allowed-hosts = ["mediarr.example.com", "media.example.com"]
 [database]
 # Either PostgreSQL ...
 postgres-url = "postgres://mediarr:secret@localhost:5432/mediarr"
+# The schema must exist already (see "PostgreSQL" below); without this line it is public.
 postgres-schema = "mediarr"
 # ... or SQLite, not both:
 # sqlite-path = "mediarr.db"
@@ -192,7 +193,15 @@ MEDIARR_POSTGRES_URL='postgres://mediarr:a-long-random-password@db.lan:5432/medi
 ```
 
 To keep Mediarr's tables apart from others in a shared database, give a schema with
-`MEDIARR_POSTGRES_SCHEMA`. Use percent-encoding for special characters in the password
+`MEDIARR_POSTGRES_SCHEMA`. Mediarr does not create the schema, and does not start while it is
+missing: create it first, connected to Mediarr's database. In `psql`:
+
+```sql
+\c mediarr
+CREATE SCHEMA mediarr AUTHORIZATION mediarr;
+```
+
+Use percent-encoding for special characters in the password
 (`@` as `%40`). Options of the connection go into the URL's query, such as
 `?sslmode=require`.
 
