@@ -943,15 +943,17 @@ impl Pipeline {
             .into_iter()
             .find(|definition| definition.quality == local.quality.quality.id)
             .map(|definition| definition.title);
+        // A pack's name, recorded with each of its files, is no file's own: each was named at its
+        // import by the name it had in the pack.
+        let mut release_name = local.scene_name.clone();
+        if local.existing_file && release_name.as_deref().is_some_and(|name| is_pack(handler.kind(), name)) {
+            release_name = self.name_before_import(version, local).await;
+        }
         let mut file = NamingFile {
             existing: local.existing_file,
             quality: Some(local.quality),
             quality_title,
-            // A pack's name, recorded with each of its files, is no file's own.
-            scene_name: local
-                .scene_name
-                .clone()
-                .filter(|name| !(local.existing_file && is_pack(handler.kind(), name))),
+            scene_name: release_name,
             relative_path: None,
             path: Some(local.path.display().to_string()),
             release_group: local.release_group.clone(),
