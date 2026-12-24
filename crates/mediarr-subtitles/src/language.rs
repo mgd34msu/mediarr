@@ -419,6 +419,10 @@ const FILE_TAGS: &[&str] = &[
     "default",
     "full",
     "normal",
+    "original",
+    "synced",
+    "ocr",
+    "und",
     "embedded",
     "custom",
     "sub",
@@ -444,13 +448,21 @@ const FILE_TAGS: &[&str] = &[
 ];
 
 /// Whether a subtitle file is named for this video: the video's name, then nothing or a dot and
-/// words that say which subtitle it is (`Movie.en.hi.srt`). A name that only starts the same
-/// (`Movie 2.en.srt`, `Movie - 4K.en.srt`, `Movie.Returns.en.srt`) is another video's.
-pub fn is_named_for(video_stem: &str, file_name: &str) -> bool {
+/// what tells it from the video's other subtitles (`Movie.en.hi.srt`). A name that only starts
+/// the same (`Movie 2.en.srt`, `Movie - 4K.en.srt`) is another video's.
+///
+/// After the dot stands what people and programs like: the number of a copy (`Movie.2.en.srt`, as
+/// Sonarr writes it), the title of a track, a word about how it was made. Only in a folder that
+/// is `shared` with videos from elsewhere every word has to be known: `Movie.Returns.en.srt` can
+/// be the subtitle of a `Movie.Returns.mkv` there.
+pub fn is_named_for(video_stem: &str, file_name: &str, shared: bool) -> bool {
     let without_ext = file_name.rsplit_once('.').map(|(head, _)| head).unwrap_or(file_name);
     let Some(rest) = without_ext.strip_prefix(video_stem) else { return false };
     if !rest.is_empty() && !rest.starts_with('.') {
         return false;
+    }
+    if !shared {
+        return true;
     }
     let rest = rest.to_lowercase();
     let mut told = false;
@@ -565,31 +577,29 @@ pub fn parse_file_name(video_stem: &str, file_name: &str) -> Option<SubLang> {
     language.map(|language| SubLang { language, forced, hi: hi && !forced })
 }
 
-/// The custom languages' many spellings in file names (Bazarr's `_extensions`).
+/// The many spellings of languages in file names that are no code of theirs: those of the custom
+/// languages (Bazarr's `_extensions`), and the countries people write instead.
 fn custom_suffix(token: &str) -> Option<Language> {
-    const TRADITIONAL: &[&str] = &[
-        "cht",
-        "tc",
-        "zh-tw",
-        "zht",
-        "zh-hant",
-        "zhhant",
-        "hant",
-        "big5",
-        "traditional",
-        "繁體中文",
-        "繁",
-        "雙語",
-    ];
-    const SIMPLIFIED: &[&str] =
-        &["chs", "sc", "zhs", "zh-hans", "hans", "zhhans", "gb", "simplified", "简体中文", "简", "双语"];
+    const TRADITIONAL: &[&str] =
+        &["cht", "tc", "zh-tw", "zht", "zh-hant", "zhhant", "hant", "big5", "traditional"];
+    const SIMPLIFIED: &[&str] = &["chs", "sc", "zhs", "zh-hans", "hans", "zhhans", "gb", "simplified"];
     const BRAZIL: &[&str] = &["pt-br", "pob", "pb", "brazilian", "brasil", "brazil"];
     // In a file name `lat` is Latin American far more often than Latin, which is written `la`.
     const LATINO: &[&str] = &["es-mx", "es-419", "es-la", "spl", "ea", "lat", "latino", "latam"];
-    if TRADITIONAL.contains(&token) {
+    const COUNTRIES: &[(&str, &str)] = &[
+        ("cn", "zh"),
+        ("cz", "cs"),
+        ("dk", "da"),
+        ("gr", "el"),
+        ("jp", "ja"),
+        ("rs", "sr"),
+        ("ua", "uk"),
+        ("vn", "vi"),
+    ];
+    if TRADITIONAL.contains(&token) || token.contains(['繁', '雙', '體']) {
         return Language::from_code2("zt");
     }
-    if SIMPLIFIED.contains(&token) {
+    if SIMPLIFIED.contains(&token) || token.contains(['简', '双', '中']) {
         return Language::from_code2("zh");
     }
     if BRAZIL.contains(&token) {
@@ -597,6 +607,16 @@ fn custom_suffix(token: &str) -> Option<Language> {
     }
     if LATINO.contains(&token) {
         return Language::from_code2("ea");
+    }
+    if let Some((_, code)) = COUNTRIES.iter().find(|(country, _)| *country == token) {
+        return Language::from_code2(code);
+    }
+    // Chinese subtitles often have a second language below the first: `chs&eng`.
+    let parts = token.split(['&', '+']);
+    if parts.clone().nth(1).is_some() {
+        return parts
+            .filter_map(|part| custom_suffix(part).or_else(|| Language::parse(part)))
+            .find(|l| l.official_code2() == "zh");
     }
     None
 }

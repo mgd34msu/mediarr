@@ -2,7 +2,7 @@
 //! changing and removing subtitle files.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -585,6 +585,8 @@ impl Subtitles {
             .filter(|other| other.len() > stem.len() && other.starts_with(&stem))
             .collect();
         let folder = output::folder_for(&media.path, settings);
+        // Videos of other folders have their subtitles in such a folder too, and are not seen here.
+        let shared = !folder.starts_with(&beside) || folder.components().any(|c| c == Component::ParentDir);
         if folder != beside {
             listed.extend(fs.read_dir(&folder).await.unwrap_or_default());
         }
@@ -592,9 +594,10 @@ impl Subtitles {
         for entry in listed.into_iter().filter(|e| e.is_file) {
             let name = entry.file_name.to_string_lossy().into_owned();
             let by_text = may_be_subtitle_file(&name);
+            let shared = shared && entry.path.parent() != Some(beside.as_path());
             if !(by_text || is_subtitle_file(&name))
-                || !is_named_for(&stem, &name)
-                || longer.iter().any(|other| is_named_for(other, &name))
+                || !is_named_for(&stem, &name, shared)
+                || longer.iter().any(|other| is_named_for(other, &name, shared))
             {
                 continue;
             }
@@ -634,8 +637,12 @@ impl Subtitles {
                     let told = text.as_deref().and_then(detect_language);
                     // `Movie.hi.srt` is how Mediarr names a Hindi subtitle, unless its names leave
                     // the language out. With text in another language it is one for the hearing
-                    // impaired.
-                    let named_hindi = !settings.single_language && matches!(marks.as_slice(), ["hi", _]);
+                    // impaired. Of several, Sonarr puts a number before the language.
+                    let named = match marks.as_slice() {
+                        [copy, rest @ ..] if copy.parse::<u8>().is_ok() => rest,
+                        all => all,
+                    };
+                    let named_hindi = !settings.single_language && matches!(named, ["hi", _]);
                     if named_hindi
                         && (told.is_none_or(|l| l.code2 == "hi")
                             || self.was_saved_as(media, &entry.path, "hi").await)
