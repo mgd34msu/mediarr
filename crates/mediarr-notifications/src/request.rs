@@ -269,28 +269,50 @@ pub fn slack_escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
+/// [`slack_escape`]d and cut to `max` characters of what is sent, which is what Slack counts:
+/// it refuses the whole message over one text that is too long.
+fn slack_block(text: &str, max: usize) -> String {
+    let whole = slack_escape(text);
+    if whole.chars().count() <= max {
+        return whole;
+    }
+    let mut out = String::new();
+    let mut left = max.saturating_sub(1);
+    for c in text.chars() {
+        let escaped = slack_escape(c.encode_utf8(&mut [0; 4]));
+        let Some(rest) = left.checked_sub(escaped.chars().count()) else { break };
+        left = rest;
+        out.push_str(&escaped);
+    }
+    out.push('…');
+    out
+}
+
 /// A Slack message for a notice, in blocks (upstream Seerr's layout).
 pub fn slack_payload(ctx: &Ctx, cfg: &crate::fields::Cfg, notice: &RequestNotice) -> Value {
     let mut blocks: Vec<Value> = Vec::new();
     let mut section = json!({
         "type": "section",
-        "text": { "type": "mrkdwn", "text": slack_escape(&format!("*{}*\n{}", notice.subject, notice.message)) },
+        "text": { "type": "mrkdwn", "text": slack_block(&format!("*{}*\n{}", notice.subject, notice.message), 3000) },
     });
     if cfg.flag("embedPoster")
         && let Some(url) = image(ctx, notice)
     {
-        section["accessory"] = json!({ "type": "image", "image_url": url, "alt_text": notice.subject });
+        let alt = crate::targets::cut_text(&notice.subject, 2000);
+        section["accessory"] = json!({ "type": "image", "image_url": url, "alt_text": alt });
     }
     blocks.push(json!({ "type": "header", "text": { "type": "plain_text", "text": notice.event.label() } }));
     blocks.push(section);
     let mut fields: Vec<Value> = notice
         .extra
         .iter()
-        .map(|f| json!({ "type": "mrkdwn", "text": slack_escape(&format!("*{}*\n{}", f.name, f.value)) }))
+        .map(
+            |f| json!({ "type": "mrkdwn", "text": slack_block(&format!("*{}*\n{}", f.name, f.value), 2000) }),
+        )
         .collect();
     if let Some(comment) = &notice.comment {
         let text = format!("*Comment from {}*\n{}", comment.user.display_name, comment.message);
-        fields.push(json!({ "type": "mrkdwn", "text": slack_escape(&text) }));
+        fields.push(json!({ "type": "mrkdwn", "text": slack_block(&text, 2000) }));
     }
     for chunk in fields.chunks(10) {
         blocks.push(json!({ "type": "section", "fields": chunk }));

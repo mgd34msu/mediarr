@@ -27,6 +27,31 @@ use crate::model::{Ctx, Kind, Target};
 use crate::net::{self, built};
 use crate::request;
 
+/// The most a push message says, in bytes of JSON. A push service takes 4096 bytes, and the
+/// encryption puts 103 of its own around the message.
+const PAYLOAD: usize = 3900;
+
+/// `text` cut so that it takes at most `room` bytes inside a JSON string.
+fn fitting(text: &str, room: usize) -> String {
+    let size = |c: char| match c {
+        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+        c if c < ' ' => 6,
+        c => c.len_utf8(),
+    };
+    if text.chars().map(size).sum::<usize>() <= room {
+        return text.to_string();
+    }
+    let mut left = room.saturating_sub('…'.len_utf8());
+    let mut out = String::new();
+    for c in text.chars() {
+        let Some(rest) = left.checked_sub(size(c)) else { break };
+        left = rest;
+        out.push(c);
+    }
+    out.push('…');
+    out
+}
+
 /// The installation's VAPID keys, as stored.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -412,8 +437,8 @@ impl WebPush {
     fn payload(&self, ctx: &Ctx, notice: &RequestNotice, admin: bool) -> Value {
         let mut payload = json!({
             "notificationType": notice.event.upstream_name(),
-            "subject": notice.subject,
-            "message": notice.message,
+            "subject": crate::targets::cut_text(&notice.subject, 250),
+            "message": "",
             "actionUrl": request::link(ctx, notice),
             "actionUrlTitle": format!("View in {}", ctx.app_title()),
             "requestId": notice.request.as_ref().map(|r| r.id),
@@ -426,6 +451,9 @@ impl WebPush {
         {
             payload["image"] = image.into();
         }
+        // The message takes what the rest leaves: issue texts run to thousands of characters.
+        let room = PAYLOAD.saturating_sub(payload.to_string().len());
+        payload["message"] = fitting(&notice.message, room).into();
         payload
     }
 
