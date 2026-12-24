@@ -14,7 +14,6 @@ futures-util.workspace = true
 mediarr-core.workspace = true
 mediarr-db.workspace = true
 mediarr-downloads.workspace = true
-mediarr-fs.workspace = true
 mediarr-http.workspace = true
 mediarr-importlists.workspace = true
 mediarr-indexers.workspace = true
