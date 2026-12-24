@@ -10,6 +10,7 @@ use mediarr_mediaservers::entity::server as server_row;
 use mediarr_releases::profiles::QualityProfile;
 use mediarr_users::entity::{comment, issue, request, request_item, user};
 use mediarr_users::permissions;
+use mediarr_users::settings::UserQuotaLimit;
 use serde_json::{Map, Value, json};
 
 use super::basics::{root_at, root_folders_here};
@@ -82,6 +83,78 @@ fn ids_of(media: &Value) -> Map<String, Value> {
         ids.insert("imdb".into(), json!(imdb));
     }
     ids
+}
+
+// ----- request limits ---------------------------------------------------------------------------
+
+/// Seerr's two kinds of limit, and the media type each is of.
+const QUOTAS: [(&str, &str); 2] = [("movie", "movie"), ("tv", "series")];
+
+/// The limit of Seerr as Mediarr can hold it, and why it is another one when it is.
+fn quota_of(limit: i64, days: i64) -> (UserQuotaLimit, Option<&'static str>) {
+    let limit = limit.clamp(0, 10_000);
+    let (days, why) = match days {
+        _ if limit == 0 => (days.clamp(0, 365), None),
+        1..=365 => (days, None),
+        ..=0 => (365, Some("a limit without a period counts over 365 days here, the longest there is")),
+        _ => (365, Some("the longest period here is 365 days")),
+    };
+    (UserQuotaLimit { limit: limit as u32, days: days as u32 }, why)
+}
+
+fn default_quota(main: Option<&Value>, seerr: &str, field: &str) -> Option<i64> {
+    v::at(main?, &["defaultQuotas", seerr, field]).and_then(v::as_i64)
+}
+
+/// The limits a user of Seerr has of their own, by media type. What they leave open is taken
+/// from the limits everybody has, as Seerr does.
+fn own_quotas(
+    ctx: &mut Ctx,
+    src: &SourceData,
+    record: &Value,
+    name: &str,
+) -> Vec<(&'static str, UserQuotaLimit)> {
+    let main = src.object("settingsMain");
+    let mut out = Vec::new();
+    for (seerr, media_type) in QUOTAS {
+        let limit = v::i(record, &format!("{seerr}QuotaLimit"));
+        let days = v::i(record, &format!("{seerr}QuotaDays"));
+        if limit.is_none() && days.is_none() {
+            continue;
+        }
+        let limit_in_force = limit.or_else(|| default_quota(main, seerr, "quotaLimit")).unwrap_or(0);
+        if limit.is_none() && limit_in_force == 0 {
+            continue;
+        }
+        let days = days.or_else(|| default_quota(main, seerr, "quotaDays")).unwrap_or(0);
+        let (quota, why) = quota_of(limit_in_force, days);
+        if let Some(why) = why {
+            ctx.tally.unmapped(
+                &src.key,
+                format!("user: {name}"),
+                format!("{seerr}QuotaDays"),
+                Some(days.to_string()),
+                why,
+            );
+        }
+        out.push((media_type, quota));
+    }
+    out
+}
+
+/// A user's settings with the limits added for the media types that have none of their own.
+/// `None` when there is nothing to add.
+fn with_quotas(settings: &Value, quotas: &[(&str, UserQuotaLimit)]) -> Option<Value> {
+    let mut settings = settings.as_object().cloned().unwrap_or_default();
+    let mut all = settings.get("quotas").and_then(Value::as_object).cloned().unwrap_or_default();
+    let before = all.len();
+    for (media_type, quota) in quotas {
+        all.entry((*media_type).to_string()).or_insert_with(|| json!(quota));
+    }
+    (all.len() != before).then(|| {
+        settings.insert("quotas".into(), Value::Object(all));
+        Value::Object(settings)
+    })
 }
 
 // ----- request settings ------------------------------------------------------------------------
@@ -185,6 +258,26 @@ pub async fn request_settings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             }
         }
     }
+    for (seerr, media_type) in QUOTAS {
+        let Some(limit) = default_quota(Some(main), seerr, "quotaLimit") else { continue };
+        let days = default_quota(Some(main), seerr, "quotaDays").unwrap_or(0);
+        let Some(defaults) =
+            requests.get_mut("media").and_then(|m| m.get_mut(media_type)).and_then(Value::as_object_mut)
+        else {
+            continue;
+        };
+        let (quota, why) = quota_of(limit, days);
+        defaults.insert("quota".into(), json!(quota));
+        if let Some(why) = why {
+            ctx.tally.unmapped(
+                &src.key,
+                "request settings",
+                format!("defaultQuotas.{seerr}.quotaDays"),
+                Some(days.to_string()),
+                why,
+            );
+        }
+    }
     if let (Some(obj), Some(permissions)) = (auth.as_object_mut(), v::i(main, "defaultPermissions")) {
         obj.insert("defaultPermissions".into(), json!(permissions & !permissions::ADMIN));
     }
@@ -199,9 +292,7 @@ pub async fn request_settings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             }
         }
     }
-    for key in
-        ["applicationTitle", "applicationUrl", "csrfProtection", "trustProxy", "defaultQuotas", "cacheImages"]
-    {
+    for key in ["applicationTitle", "applicationUrl", "csrfProtection", "trustProxy", "cacheImages"] {
         if let Some(value) = v::get(main, key).filter(|v| !v.is_null()) {
             ctx.tally.unmapped(
                 &src.key,
@@ -315,7 +406,22 @@ pub async fn users(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 })
             })
             .map(|u| u.id);
+        let quotas = own_quotas(ctx, src, record, &username);
         if let Some(existing) = found {
+            // A user who was here before the import is limited too, unless they already are.
+            if !ctx.dry_run
+                && !quotas.is_empty()
+                && ctx.mapped(src, "user", &id).is_none()
+                && let Some(row) = user::Entity::find_by_id(existing).one(&conn).await?
+                && !row.is_owner
+                && let Some(settings) = with_quotas(&row.settings, &quotas)
+            {
+                let limited =
+                    user::ActiveModel { id: Set(existing), settings: Set(settings), ..Default::default() };
+                if let Err(e) = limited.update(&conn).await {
+                    ctx.tally.failed(&src.key, "user", &username, e.to_string());
+                }
+            }
             ctx.tally.merged(&src.key, "user");
             ctx.remember(src, "user", &id, existing).await?;
             claimed.insert(existing);
@@ -401,7 +507,7 @@ pub async fn users(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             }),
             is_owner: Set(make_owner),
             disabled: Set(false),
-            settings: Set(json!({})),
+            settings: Set(with_quotas(&json!({}), &quotas).unwrap_or_else(|| json!({}))),
             created_at: Set(v::date(record, "createdAt").unwrap_or(now)),
             updated_at: Set(now),
             last_login_at: Set(None),
