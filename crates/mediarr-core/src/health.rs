@@ -114,7 +114,7 @@ impl Health {
     pub fn register(&self, check: Arc<dyn HealthCheck>) {
         let mut checks = self.inner.checks.write().unwrap_or_else(|e| e.into_inner());
         if checks.iter().any(|registered| registered.name() == check.name()) {
-            tracing::warn!(check = check.name(), "a second health check of this name was left out");
+            tracing::debug!(check = check.name(), "a second health check of this name was left out");
             return;
         }
         checks.push(check);
