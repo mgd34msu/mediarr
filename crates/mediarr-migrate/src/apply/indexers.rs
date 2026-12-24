@@ -11,7 +11,7 @@ use std::sync::Arc;
 use mediarr_core::{Error, Result};
 use mediarr_indexers::service::{
     AppProfileInput, FieldValue, IndexerInput, IndexerResource, IndexerSchema, Indexers, ProxyInput,
-    REQUIRED_FLAGS,
+    DOWNLOAD_CLIENT_FIELD, REQUIRED_FLAGS,
 };
 use mediarr_releases::ReleaseKind;
 use mediarr_releases::custom_formats::indexer_flags;
@@ -73,6 +73,8 @@ const RENAMED: &[(&str, &str)] = &[
     ("baseSettings.grabLimit", "grabLimit"),
     ("baseSettings.limitsUnit", "limitsUnit"),
 ];
+
+const SINGLE_EPISODE_AGE: &str = "seasonSearchMaximumSingleEpisodeAge";
 
 /// The setting holding the categories an application of this kind searches.
 fn categories_of(app: SourceApp) -> Option<&'static str> {
@@ -460,6 +462,11 @@ pub async fn indexers_of(ctx: &mut Ctx, src: &SourceData, prowlarr: &ProwlarrSee
                 || v::b(record, "enableInteractiveSearch").unwrap_or(true)
         };
         let priority = v::i32_of(record, "priority").unwrap_or(25).clamp(1, 50);
+        let mut fields = fields.values;
+        // Sonarr keeps this beside the indexer's settings.
+        if let Some(days) = v::i(record, "seasonSearchMaximumSingleEpisodeAge").filter(|d| *d > 0) {
+            fields.push(FieldValue { name: SINGLE_EPISODE_AGE.into(), value: Value::from(days) });
+        }
         let input = IndexerInput {
             name: name.clone(),
             implementation: schema.implementation.clone(),
@@ -468,7 +475,7 @@ pub async fn indexers_of(ctx: &mut Ctx, src: &SourceData, prowlarr: &ProwlarrSee
             redirect: v::flag(record, "redirect"),
             priority,
             app_profile_id: app_profile,
-            fields: fields.values,
+            fields,
             tags: real(tags_of(ctx, src, record)),
         };
         let same_place = |r: &IndexerResource| {
@@ -516,6 +523,94 @@ pub async fn indexers_of(ctx: &mut Ctx, src: &SourceData, prowlarr: &ProwlarrSee
                 ctx.remember(src, "indexer", &id, resource.id).await?;
             }
             Err(e) => ctx.tally.failed(&src.key, "indexer", &name, e.to_string()),
+        }
+    }
+    Ok(())
+}
+
+/// An indexer pinned to one download client, pinned to what that client became. This comes
+/// after the download clients, which the indexers are imported before.
+pub async fn download_clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
+    let pinned: Vec<(&Value, i64)> = src
+        .list("indexer")
+        .iter()
+        .filter_map(|r| Some((r, v::i(r, "downloadClientId").filter(|c| *c > 0)?)))
+        .collect();
+    if pinned.is_empty() {
+        return Ok(());
+    }
+    let service = indexers(ctx)?;
+    let existing = service.list().await?;
+    for (record, wanted) in pinned {
+        let Some(id) = v::source_id(record) else { continue };
+        let name = v::name_of(record);
+        let area = format!("indexer: {name}");
+        let own = ctx.mapped(src, "indexer", &id);
+        // One Prowlarr synced into this install is here under Prowlarr's name for it.
+        let synced = || {
+            let plain = v::fold(name.trim_end_matches("(Prowlarr)"));
+            existing.iter().find(|r| v::fold(&r.name) == plain).map(|r| r.id)
+        };
+        let Some(indexer) = own.or_else(synced) else {
+            ctx.tally.unmapped(
+                &src.key,
+                area,
+                DOWNLOAD_CLIENT_FIELD,
+                Some(wanted.to_string()),
+                "the indexer was not imported, so neither was its download client",
+            );
+            continue;
+        };
+        let Some(client) = ctx.mapped(src, "downloadClient", &wanted.to_string()) else {
+            ctx.tally.unmapped(
+                &src.key,
+                area,
+                DOWNLOAD_CLIENT_FIELD,
+                Some(wanted.to_string()),
+                "its download client was not imported, so its releases go to a client picked as usual",
+            );
+            continue;
+        };
+        if ctx.dry_run {
+            continue;
+        }
+        let Some(current) = existing.iter().find(|r| r.id == indexer) else { continue };
+        let now = current
+            .fields
+            .iter()
+            .find(|f| f.name == DOWNLOAD_CLIENT_FIELD)
+            .and_then(|f| v::as_i64(&f.value))
+            .filter(|c| *c > 0);
+        if now == Some(client) {
+            continue;
+        }
+        // Where another install shares the indexer, the pin it got first stays.
+        if now.is_some() && (own.is_none() || !ctx.other_owners(src, "indexer", indexer).is_empty()) {
+            ctx.tally.unmapped(
+                &src.key,
+                area,
+                DOWNLOAD_CLIENT_FIELD,
+                Some(wanted.to_string()),
+                "another install pins this indexer to another download client, which was kept",
+            );
+            continue;
+        }
+        let input = IndexerInput {
+            name: current.name.clone(),
+            implementation: current.implementation.clone(),
+            definition: current.definition.clone(),
+            enable: current.enable,
+            redirect: current.redirect,
+            priority: current.priority,
+            app_profile_id: Some(current.app_profile_id),
+            fields: vec![FieldValue {
+                name: DOWNLOAD_CLIENT_FIELD.into(),
+                value: Value::from(client.to_string()),
+            }],
+            tags: current.tags.clone(),
+        };
+        if let Err(e) = service.update(indexer, input).await {
+            ctx.tally.unmapped(&src.key, area, DOWNLOAD_CLIENT_FIELD, Some(wanted.to_string()), e.to_string());
         }
     }
     Ok(())

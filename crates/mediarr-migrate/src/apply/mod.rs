@@ -99,6 +99,9 @@ pub async fn apply(
     for src in all.iter().filter(|s| is(s, ARR) || is(s, &[SourceApp::Prowlarr])) {
         step!(ctx, src, "downloadClient", downloads::clients(ctx, src));
     }
+    for src in all.iter().filter(|s| is(s, ARR) || is(s, &[SourceApp::Prowlarr])) {
+        step!(ctx, src, "indexer", indexers::download_clients(ctx, src));
+    }
     for src in all.iter().filter(|s| is(s, ARR)) {
         step!(ctx, src, "remotePathMapping", downloads::mappings(ctx, src));
         step!(ctx, src, "naming", settings::naming(ctx, src));
