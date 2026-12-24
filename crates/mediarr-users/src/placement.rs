@@ -877,10 +877,18 @@ impl Users {
         if MediaRequestStatus::parse(&row.status) == next {
             return Ok(());
         }
-        let mut active: request::ActiveModel = row.into();
-        active.status = Set(next.as_str().into());
-        active.updated_at = Set(mediarr_db::now());
-        active.update(self.conn()).await?;
+        // Imports, media servers and the regular look at all requests may find the same at
+        // once: only the first of them tells of it.
+        let moved = request::Entity::update_many()
+            .col_expr(request::Column::Status, Expr::value(next.as_str()))
+            .col_expr(request::Column::UpdatedAt, Expr::value(mediarr_db::now()))
+            .filter(request::Column::Id.eq(id))
+            .filter(request::Column::Status.eq(row.status))
+            .exec(self.conn())
+            .await?;
+        if moved.rows_affected == 0 {
+            return Ok(());
+        }
         let view = self.request_view(id).await?;
         self.core().events().publish("mediaRequest", Action::Updated, Some(id), &view);
         if next == MediaRequestStatus::Available && !quiet {
