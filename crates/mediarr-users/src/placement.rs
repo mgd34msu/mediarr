@@ -214,6 +214,7 @@ impl Users {
             .await?;
         let existing = self.library_title(&row.media_type, summary).await?;
         let title_is_new = existing.is_none();
+        let mut was_unmonitored = false;
         let (title_id, version_id, fresh_version) = match existing {
             None if library.can_add_from_source(&row.media_type) => {
                 // The media type builds its own titles: data, items, the folder name.
@@ -280,7 +281,10 @@ impl Users {
             Some(title_id) => {
                 let detail = library.get_title(title_id).await?;
                 match detail.title.versions.iter().find(|v| v.name.eq_ignore_ascii_case(&row.version_name)) {
-                    Some(version) => (title_id, version.id, false),
+                    Some(version) => {
+                        was_unmonitored = !version.monitored;
+                        (title_id, version.id, false)
+                    }
                     None => {
                         let made = library.add_version(title_id, version).await?;
                         (title_id, made.id, true)
@@ -361,9 +365,10 @@ impl Users {
                     .collect();
                 library.update_items(title_id, &kept).await?;
             }
-            // A version made just now starts with everything monitored. One that was there
-            // before keeps what its owner chose.
-            if fresh_version {
+            // A version made just now starts with everything monitored, and of one that was
+            // not monitored nothing was being fetched: in both, what was not asked for is
+            // turned off. A version that was followed keeps what its owner chose.
+            if fresh_version || was_unmonitored {
                 let others: Vec<i64> =
                     top.iter().map(|item| item.id).filter(|id| !asked.contains(id)).collect();
                 if !others.is_empty() {
@@ -373,6 +378,12 @@ impl Users {
             if !asked.is_empty() {
                 library.set_items_monitored(version_id, &asked, true, true).await?;
             }
+        }
+        // The search refuses every release for a version nobody monitors.
+        if was_unmonitored {
+            let change =
+                mediarr_core::media::library::VersionChange { monitored: Some(true), ..Default::default() };
+            library.update_version(version_id, change).await?;
         }
         // The tracks of albums added here come with a refresh, which a new artist gets anyway.
         if named_albums
