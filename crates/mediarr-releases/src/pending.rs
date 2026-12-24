@@ -6,8 +6,8 @@
 //! grabbed once nothing holds them back any more. The queue shows them beside the downloads;
 //! from there a person can grab one at once or drop it.
 
-use std::collections::{BTreeSet, HashMap};
-use std::sync::Arc;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Duration, Utc};
 use mediarr_core::Core;
@@ -154,15 +154,46 @@ impl Pending {
     }
 }
 
+/// A release on its way to a download client for a version: title, version, name and indexer.
+type OnItsWay = (i64, i64, String, String);
+
 /// The store of waiting releases.
 #[derive(Debug, Clone)]
 pub struct PendingStore {
     db: Db,
+    sending: Arc<Mutex<HashSet<OnItsWay>>>,
+}
+
+/// Holds a release as being sent until it is dropped.
+#[derive(Debug)]
+pub(crate) struct Sending {
+    of: Arc<Mutex<HashSet<OnItsWay>>>,
+    release: OnItsWay,
+}
+
+impl Drop for Sending {
+    fn drop(&mut self) {
+        self.of.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.release);
+    }
 }
 
 impl PendingStore {
     pub fn new(db: Db) -> Self {
-        Self { db }
+        Self { db, sending: Arc::default() }
+    }
+
+    /// Claims a release for sending, so that a click in the queue and another one, or an RSS
+    /// sync, do not send it twice. `None` when someone else is sending it right now.
+    pub(crate) fn claim(
+        &self,
+        title_id: i64,
+        version_id: i64,
+        title: &str,
+        indexer: &str,
+    ) -> Option<Sending> {
+        let release = (title_id, version_id, title.to_string(), indexer.to_string());
+        let claimed = self.sending.lock().unwrap_or_else(|e| e.into_inner()).insert(release.clone());
+        claimed.then(|| Sending { of: self.sending.clone(), release })
     }
 
     /// Every waiting release, or those of one media type, oldest first.
@@ -480,6 +511,13 @@ impl mediarr_downloads::service::PendingQueue for PendingQueue {
     }
 
     async fn grab(&self, queue_id: i64) -> mediarr_downloads::Result<bool> {
+        let Some(pending) = self.find(queue_id).await? else { return Ok(false) };
+        let Some(_sending) =
+            self.store.claim(pending.title_id, pending.version_id, &pending.title, &pending.indexer)
+        else {
+            return Ok(false);
+        };
+        // Whoever had the claim before may have sent it since it was read.
         let Some(pending) = self.find(queue_id).await? else { return Ok(false) };
         let Some(grab) = pending.grab.clone() else {
             self.store.delete(vec![pending.id]).await?;

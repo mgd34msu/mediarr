@@ -688,6 +688,17 @@ impl ReleaseSearch {
             let reason = match reason {
                 Some(reason) => Some(reason),
                 None => {
+                    let Some(_sending) = self.pending.claim(
+                        ctx.target.title_id,
+                        ctx.target.version_id.unwrap_or_default(),
+                        candidate.title(),
+                        &candidate.indexer.name,
+                    ) else {
+                        // It is being grabbed from the queue: what it holds is taken.
+                        whole_taken |= items.is_empty();
+                        taken.extend(items.iter().copied());
+                        continue;
+                    };
                     let request = GrabRequest {
                         release: release.clone(),
                         target: target.clone(),
