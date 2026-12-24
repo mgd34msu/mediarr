@@ -141,6 +141,9 @@ pub struct ParsedEpisode {
     pub is_season_extra: bool,
     pub is_split_episode: bool,
     pub is_mini_series: bool,
+    /// The release has no number and `series_title` may be the title of one season: which one,
+    /// and whether it is one at all, only the names listed for the series tell.
+    pub is_season_title: bool,
     pub special: bool,
     pub season_part: i32,
     pub daily_part: Option<i32>,
