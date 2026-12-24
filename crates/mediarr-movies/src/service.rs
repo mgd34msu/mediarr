@@ -3,7 +3,6 @@
 //! `RefreshMovieService`, `MovieService`, `MovieEditorController` and `ImportExistingMovies`).
 
 use std::collections::HashSet;
-use std::path::Path;
 use std::sync::Arc;
 
 use chrono::{Duration, Utc};
@@ -129,7 +128,7 @@ pub struct EditorChange {
     pub profile_id: Option<i64>,
     #[schema(required = false)]
     pub minimum_availability: Option<String>,
-    /// Moves every version to this root folder, keeping its folder name.
+    /// Moves the versions the change is for to this root folder. Each keeps its place below it.
     #[schema(required = false)]
     pub root_folder_id: Option<i64>,
     /// With a new root folder: move the files along. The command `BulkMoveMovie` does that once the
@@ -900,8 +899,6 @@ impl MovieService {
                     to_move.push(json!({ "movieId": title.id, "versionId": version.id }));
                 } else {
                     version_change.root_folder_id = Some(root.id);
-                    version_change.folder =
-                        Path::new(&version.path).file_name().map(|n| n.to_string_lossy().into_owned());
                 }
             }
             if version_change != VersionChange::default() {

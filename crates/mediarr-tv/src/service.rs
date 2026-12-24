@@ -6,7 +6,6 @@
 //! existing series).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::Path;
 use std::sync::{Arc, LazyLock};
 
 use chrono::{DateTime, Duration, Utc};
@@ -117,7 +116,7 @@ pub struct EditorChange {
     pub series_type: Option<SeriesType>,
     #[schema(required = false)]
     pub season_folder: Option<bool>,
-    /// Moves every version to this root folder, keeping its folder name.
+    /// Moves the versions the change is for to this root folder. Each keeps its place below it.
     #[schema(required = false)]
     pub root_folder_id: Option<i64>,
     /// With a new root folder: move the files along. The command `BulkMoveSeries` does that once the
@@ -1461,8 +1460,6 @@ impl SeriesService {
                     to_move.push(json!({ "seriesId": title.id, "versionId": version.id }));
                 } else {
                     version_change.root_folder_id = Some(root.id);
-                    version_change.folder =
-                        Path::new(&version.path).file_name().map(|n| n.to_string_lossy().into_owned());
                 }
             }
             if version_change != VersionChange::default() {
