@@ -118,6 +118,12 @@ pub struct CalendarQuery {
     /// Only titles with one of these tags (comma-separated ids).
     #[param(value_type = String, required = false)]
     pub tags: Option<String>,
+    /// For the iCalendar feed without `start`: how many days back it reaches; 7 when left out.
+    #[param(value_type = u64, required = false)]
+    pub past_days: Option<u64>,
+    /// For the iCalendar feed without `end`: how many days ahead it reaches; 28 when left out.
+    #[param(value_type = u64, required = false)]
+    pub future_days: Option<u64>,
 }
 
 fn date_of(value: Option<&Value>) -> Option<DateTime<Utc>> {
@@ -155,6 +161,30 @@ fn has_all(asking: &[i64], files: Option<&Vec<Holding>>, holds: impl Fn(&Holding
         files.is_some_and(|f| f.iter().any(|f| version.is_none_or(|v| f.version_id == v) && holds(f)))
     };
     if asking.is_empty() { held_by(None) } else { asking.iter().all(|version| held_by(Some(*version))) }
+}
+
+/// Adds a line of an iCalendar file. One longer than 75 bytes is continued on lines that start
+/// with a space, cut between characters.
+fn push_line(out: &mut String, line: &str) {
+    let mut used = 0;
+    for letter in line.chars() {
+        if used + letter.len_utf8() > 75 {
+            out.push_str("\r\n ");
+            used = 1;
+        }
+        out.push(letter);
+        used += letter.len_utf8();
+    }
+    out.push_str("\r\n");
+}
+
+/// A text as an iCalendar file takes it.
+fn escape_text(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .replace('\\', "\\\\")
+        .replace(';', "\\;")
+        .replace(',', "\\,")
+        .replace(['\n', '\r'], "\\n")
 }
 
 /// The item kind releases are searched for, for a kind of release.
@@ -411,9 +441,8 @@ impl Pipeline {
                             continue;
                         }
                         let available = match kind {
-                            ReleaseKind::Movie => {
-                                movie_availability(title, version).is_available(now, decision.availability_delay)
-                            }
+                            ReleaseKind::Movie => movie_availability(title, version)
+                                .is_available(now, decision.availability_delay),
                             _ => true,
                         };
                         out.push(Want {
@@ -746,12 +775,27 @@ impl Pipeline {
         Ok(out)
     }
 
-    /// The calendar as an iCalendar feed, for calendar applications.
+    /// The calendar as an iCalendar feed, for calendar applications. Without dates it reaches
+    /// further than the calendar does, both ways: a subscribed calendar is looked back into and
+    /// planned with (upstream's `CalendarFeedController`).
     pub async fn calendar_feed(&self, query: &CalendarQuery) -> Result<String> {
-        let entries = self.calendar(query).await?;
-        let mut out = String::from(
-            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Mediarr//Calendar//EN\r\nX-WR-CALNAME:Mediarr\r\n",
-        );
+        let today = Utc::now().date_naive();
+        // A calendar covers at most a year.
+        let past = query.past_days.unwrap_or(7).min(366);
+        let future = query.future_days.unwrap_or(28).min(366 - past);
+        let from_today = |days: i64| Some((today + Duration::days(days)).format("%Y-%m-%d").to_string());
+        let mut query = query.clone();
+        if query.start.is_none() {
+            query.start = from_today(-(past as i64));
+            query.end = query.end.or_else(|| from_today(future as i64));
+        }
+        let entries = self.calendar(&query).await?;
+        let mut out = String::new();
+        for line in
+            ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Mediarr//Calendar//EN", "X-WR-CALNAME:Mediarr"]
+        {
+            push_line(&mut out, line);
+        }
         let stamp = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
         for entry in entries {
             let Some(when) = date_of(Some(&Value::String(entry.date.clone()))) else { continue };
@@ -759,17 +803,17 @@ impl Pipeline {
                 Some(item) => format!("{} - {}", entry.title_name, item.name),
                 None => format!("{} ({})", entry.title_name, entry.date_label),
             };
-            let escape = |s: &str| {
-                s.replace('\\', "\\\\").replace(';', "\\;").replace(',', "\\,").replace('\n', "\\n")
-            };
-            out.push_str("BEGIN:VEVENT\r\n");
-            out.push_str(&format!(
-                "UID:mediarr-{}-{}-{}\r\n",
-                entry.title_id,
-                entry.item.as_ref().map(|i| i.id).unwrap_or(0),
-                entry.date_key
-            ));
-            out.push_str(&format!("DTSTAMP:{stamp}\r\n"));
+            push_line(&mut out, "BEGIN:VEVENT");
+            push_line(
+                &mut out,
+                &format!(
+                    "UID:mediarr-{}-{}-{}",
+                    entry.title_id,
+                    entry.item.as_ref().map(|i| i.id).unwrap_or(0),
+                    entry.date_key
+                ),
+            );
+            push_line(&mut out, &format!("DTSTAMP:{stamp}"));
             // An episode whose time is known is an appointment at that time, so that it is on the
             // right day wherever the calendar is read. Everything else takes a whole day.
             let timed = entry
@@ -779,23 +823,26 @@ impl Pipeline {
                 .and_then(|item| broadcast(&item.data).map(|start| (start, runtime(&item.data))));
             if let Some((start, length)) = timed {
                 let end = start + length.unwrap_or_else(|| Duration::minutes(30));
-                out.push_str(&format!("DTSTART:{}\r\n", start.format("%Y%m%dT%H%M%SZ")));
-                out.push_str(&format!("DTEND:{}\r\n", end.format("%Y%m%dT%H%M%SZ")));
+                push_line(&mut out, &format!("DTSTART:{}", start.format("%Y%m%dT%H%M%SZ")));
+                push_line(&mut out, &format!("DTEND:{}", end.format("%Y%m%dT%H%M%SZ")));
             } else {
-                out.push_str(&format!("DTSTART;VALUE=DATE:{}\r\n", when.format("%Y%m%d")));
-                out.push_str(&format!(
-                    "DTEND;VALUE=DATE:{}\r\n",
-                    (when + Duration::days(1)).format("%Y%m%d")
-                ));
+                push_line(&mut out, &format!("DTSTART;VALUE=DATE:{}", when.format("%Y%m%d")));
+                push_line(
+                    &mut out,
+                    &format!("DTEND;VALUE=DATE:{}", (when + Duration::days(1)).format("%Y%m%d")),
+                );
             }
-            out.push_str(&format!("SUMMARY:{}\r\n", escape(&summary)));
+            push_line(&mut out, &format!("SUMMARY:{}", escape_text(&summary)));
             if let Some(overview) = &entry.overview {
-                out.push_str(&format!("DESCRIPTION:{}\r\n", escape(overview)));
+                push_line(&mut out, &format!("DESCRIPTION:{}", escape_text(overview)));
             }
-            out.push_str(&format!("STATUS:{}\r\n", if entry.has_file { "CONFIRMED" } else { "TENTATIVE" }));
-            out.push_str("END:VEVENT\r\n");
+            push_line(
+                &mut out,
+                &format!("STATUS:{}", if entry.has_file { "CONFIRMED" } else { "TENTATIVE" }),
+            );
+            push_line(&mut out, "END:VEVENT");
         }
-        out.push_str("END:VCALENDAR\r\n");
+        push_line(&mut out, "END:VCALENDAR");
         Ok(out)
     }
 }
