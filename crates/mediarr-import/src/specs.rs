@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 
 use mediarr_core::files::MediaFile;
 use mediarr_core::history::{HistoryEventType, HistoryRecord};
-use mediarr_fs::Fs;
+use mediarr_fs::{Fs, FsError};
 use mediarr_releases::ReleaseKind;
 use mediarr_releases::profiles::QualityProfile;
 use mediarr_releases::quality::{ProperDownloadType, QualityModel, StoredQuality};
@@ -39,6 +39,8 @@ pub struct SpecContext<'a> {
     pub item_ids: &'a [i64],
     /// The import was asked for by a person who already chose the title.
     pub manual: bool,
+    /// What is in a video can be read here, so one without media info is broken or is none.
+    pub can_analyze: bool,
 }
 
 static MULTI_PART: LazyLock<Vec<Regex>> = LazyLock::new(|| {
@@ -84,6 +86,19 @@ async fn not_sample(local: &LocalFile, ctx: &SpecContext<'_>) -> Option<Rejectio
     match is_sample(local, ctx.runtime) {
         Some(true) => Some(Rejection::permanent("sample", "Sample")),
         Some(false) => None,
+        // Its size says nothing, and it must not replace a file that plays. It is asked for again
+        // later, because a disk that is slow or away has the same effect.
+        None if ctx.can_analyze && local.media_info.is_none() => Some(match ctx.fs.open(&local.path).await {
+            Ok(_) => Rejection::temporary("sampleIndeterminate", "Unable to determine if file is a sample"),
+            // Such as a download folder whose files another user owns, which only a person can change.
+            Err(error) => {
+                let why = match &error {
+                    FsError::Io { source, .. } => source.to_string(),
+                    FsError::SafeMode { .. } => error.to_string(),
+                };
+                Rejection::temporary("unreadable", format!("The file cannot be read: {why}"))
+            }
+        }),
         None => {
             // Without media analysis the name decides, as upstream's sample detection falls
             // back on the file name.
@@ -125,7 +140,7 @@ async fn not_multi_part(local: &LocalFile, ctx: &SpecContext<'_>) -> Option<Reje
     let parent = local.path.parent()?;
     let siblings: Vec<String> = ctx
         .fs
-        .read_dir(parent)
+        .read_dir_through_links(parent)
         .await
         .ok()?
         .into_iter()
@@ -209,27 +224,38 @@ async fn upgrade(local: &LocalFile, ctx: &SpecContext<'_>) -> Option<Rejection> 
     None
 }
 
+/// Whether a download was grabbed for more than one version of a title. Each of them is then
+/// imported from it, and what came into one says nothing of the others.
+pub(crate) fn grabbed_for_several_versions(history: &[HistoryRecord], download_id: &str) -> bool {
+    let mut versions = history
+        .iter()
+        .filter(|h| h.event_type == HistoryEventType::Grabbed)
+        .filter(|h| h.download_id.as_deref() == Some(download_id))
+        .filter_map(|h| h.version_id);
+    versions.next().is_some_and(|first| versions.any(|other| other != first))
+}
+
 async fn already_imported(local: &LocalFile, ctx: &SpecContext<'_>) -> Option<Rejection> {
     let download_id = local.grab.as_ref()?.download_id.as_deref()?;
-    if ctx.existing.is_empty() {
-        return None;
-    }
+    let version_id = ctx.existing.first()?.version_id;
+    let several = grabbed_for_several_versions(ctx.history, download_id);
     let of_download = |kind: HistoryEventType| {
-        ctx.history.iter().find(|h| h.event_type == kind && h.download_id.as_deref() == Some(download_id))
+        ctx.history.iter().filter(move |h| {
+            h.event_type == kind
+                && h.download_id.as_deref() == Some(download_id)
+                && (!several || h.version_id == Some(version_id))
+        })
     };
-    let imported = of_download(HistoryEventType::DownloadFolderImported)?;
-    if let Some(grabbed) = of_download(HistoryEventType::Grabbed)
-        && grabbed.date > imported.date
-    {
+    // A pack has a record for each of its files: the one that counts is of the same episode.
+    let imported = of_download(HistoryEventType::DownloadFolderImported)
+        .find(|h| ctx.item_ids.is_empty() || h.item_ids.iter().any(|i| ctx.item_ids.contains(i)))?;
+    if of_download(HistoryEventType::Grabbed).any(|grabbed| grabbed.date > imported.date) {
         return None;
     }
-    let same_items = ctx.item_ids.is_empty() || imported.item_ids.iter().any(|i| ctx.item_ids.contains(i));
-    same_items.then(|| {
-        Rejection::permanent(
-            "alreadyImported",
-            format!("File already imported at {}", imported.date.format("%Y-%m-%d %H:%M:%S UTC")),
-        )
-    })
+    Some(Rejection::permanent(
+        "alreadyImported",
+        format!("File already imported at {}", imported.date.format("%Y-%m-%d %H:%M:%S UTC")),
+    ))
 }
 
 async fn matches_grab(_local: &LocalFile, ctx: &SpecContext<'_>) -> Option<Rejection> {
@@ -242,6 +268,10 @@ async fn matches_grab(_local: &LocalFile, ctx: &SpecContext<'_>) -> Option<Rejec
             "movieNotFoundInRelease",
             "The file is not of the title the release was grabbed for",
         ));
+    }
+    // A grab of music names its albums, and the files are matched to the tracks of those alone.
+    if ctx.kind == ReleaseKind::Music {
+        return None;
     }
     if !items.is_empty() && !ctx.item_ids.is_empty() && !ctx.item_ids.iter().all(|i| items.contains(i)) {
         return Some(Rejection::permanent(
@@ -262,9 +292,11 @@ async fn matches_folder(local: &LocalFile, ctx: &SpecContext<'_>) -> Option<Reje
     if folder.full_season || folder.episode_numbers.is_empty() || file.episode_numbers.is_empty() {
         return None;
     }
-    (folder.season_number != file.season_number || folder.episode_numbers != file.episode_numbers).then(
-        || Rejection::permanent("episodeMismatch", "File and folder name do not match the same episodes"),
-    )
+    // The folder of a batch names all its episodes and each file in it one.
+    let unexpected = file.episode_numbers.iter().any(|e| !folder.episode_numbers.contains(e));
+    (folder.season_number != file.season_number || unexpected).then(|| {
+        Rejection::permanent("episodeMismatch", "File and folder name do not match the same episodes")
+    })
 }
 
 /// The rejections of a file; empty when it may be imported.

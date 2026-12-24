@@ -1,24 +1,84 @@
 //! Importing by hand (upstream's `ManualImportService`) and importing what lies in a folder
 //! (upstream's `DownloadedMovieImportService`, behind `DownloadedMoviesScan`).
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use mediarr_core::files::MediaFile;
+use mediarr_core::paging::{MAX_PAGE_SIZE, Paging};
 use mediarr_core::{Error, Result};
+use mediarr_downloads::Downloads;
+use mediarr_downloads::model::Protocol;
+use mediarr_downloads::tracking::QueueItem;
+use mediarr_releases::ReleaseKind;
+use mediarr_releases::custom_formats::original_language_of;
 use mediarr_releases::quality::StoredQuality;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::local::Rejection;
-use crate::pipeline::{ImportItem, ImportRequest, ImportResult, Pipeline, pick_version};
+use crate::group::source_folder_name;
+use crate::local::{LocalFile, Rejection};
+use crate::pipeline::{ImportItem, ImportRequest, ImportResult, Pipeline, version_said};
 use crate::transfer::ImportMode;
+
+fn language_names(local: &LocalFile) -> Vec<String> {
+    local.languages.iter().map(|l| l.name().to_string()).collect()
+}
 
 /// A candidate whose items wait for the rest of its group.
 struct Pending {
     /// Where it is among the candidates.
     index: usize,
-    local: crate::local::LocalFile,
+    local: LocalFile,
     detail: mediarr_core::media::library::TitleDetail,
-    version: mediarr_core::media::library::Version,
+    /// None when the quality of the group has to say it.
+    version: Option<mediarr_core::media::library::Version>,
+}
+
+/// The files of the library by their paths, also when these go another way through links.
+struct Recorded {
+    by_path: HashMap<PathBuf, MediaFile>,
+    /// Where folders lead that were asked for.
+    real: HashMap<PathBuf, PathBuf>,
+}
+
+impl Recorded {
+    async fn load(pipeline: &Pipeline) -> Result<Self> {
+        let mut out = Self { by_path: HashMap::new(), real: HashMap::new() };
+        for file in pipeline.core().files().all().await? {
+            let path = PathBuf::from(&file.path);
+            // Links are followed in the folders that hold the versions' folders, of which there
+            // are few, and not in every version's folder.
+            let above = path.ancestors().nth(file.relative_path.split('/').count() + 1);
+            if let Some(above) = above.map(Path::to_path_buf) {
+                let real = out.real_folder(pipeline, &above).await;
+                if real != above
+                    && let Ok(below) = path.strip_prefix(&above)
+                {
+                    out.by_path.insert(real.join(below), file.clone());
+                }
+            }
+            out.by_path.insert(path, file);
+        }
+        Ok(out)
+    }
+
+    async fn real_folder(&mut self, pipeline: &Pipeline, folder: &Path) -> PathBuf {
+        if let Some(real) = self.real.get(folder) {
+            return real.clone();
+        }
+        let real = pipeline.core().fs().real_path(folder).await;
+        self.real.insert(folder.to_path_buf(), real.clone());
+        real
+    }
+
+    async fn get(&mut self, pipeline: &Pipeline, path: &Path) -> Option<MediaFile> {
+        if let Some(file) = self.by_path.get(path) {
+            return Some(file.clone());
+        }
+        let real = self.real_folder(pipeline, path.parent()?).await.join(path.file_name()?);
+        self.by_path.get(&real).cloned()
+    }
 }
 
 /// What a manual import would make of a file.
@@ -39,6 +99,8 @@ pub struct ManualImportItem {
     pub title_id: Option<i64>,
     #[schema(required = true)]
     pub title_name: Option<String>,
+    /// None when the title has several versions and it cannot be told which one the file is for;
+    /// the rejections say so then.
     #[schema(required = true)]
     pub version_id: Option<i64>,
     pub item_ids: Vec<i64>,
@@ -54,6 +116,33 @@ pub struct ManualImportItem {
     #[schema(required = true)]
     pub download_id: Option<String>,
     pub rejections: Vec<Rejection>,
+}
+
+/// Every file once. A video can be listed for films and for series; the reading that knows the
+/// most of it stays, and one that knows no title says no media type either.
+fn once_each(readings: Vec<ManualImportItem>) -> Vec<ManualImportItem> {
+    // A known title first, then what of it the file holds, then the least speaking against it.
+    let knows = |item: &ManualImportItem| {
+        let understood = !item.rejections.iter().any(|r| r.reason == "unknownItems");
+        let against = std::cmp::Reverse(item.rejections.len());
+        (item.title_id.is_some(), understood, !item.item_ids.is_empty(), against)
+    };
+    let mut places: HashMap<String, usize> = HashMap::new();
+    let mut out: Vec<ManualImportItem> = Vec::new();
+    for item in readings {
+        let Some(&place) = places.get(&item.path) else {
+            places.insert(item.path.clone(), out.len());
+            out.push(item);
+            continue;
+        };
+        if knows(&item) > knows(&out[place]) {
+            out[place] = item;
+        }
+        if out[place].title_id.is_none() {
+            out[place].media_type = None;
+        }
+    }
+    out
 }
 
 /// Where to look for files to import by hand.
@@ -95,10 +184,69 @@ impl Pipeline {
             .filter(grab::Column::DownloadId.eq(download_id))
             .order_by_desc(grab::Column::Id)
             .one(self.core().db().conn())
-            .await?
-            .ok_or_else(|| Error::not_found(format!("download {download_id}")))?;
-        row.output_path
+            .await?;
+        let grabbed = row.is_some();
+        if let Some(path) = row.and_then(|row| row.output_path) {
+            return Ok(path);
+        }
+        // What was added to the client by hand has no grab.
+        let tracked = self.tracked_download(download_id).await;
+        if !grabbed && tracked.is_none() {
+            return Err(Error::not_found(format!("download {download_id}")));
+        }
+        tracked
+            .and_then(|item| item.output_path)
             .ok_or_else(|| Error::invalid("the download client has not said where that download is"))
+    }
+
+    /// A download as the queue shows it, whether Mediarr grabbed it or not.
+    async fn tracked_download(&self, download_id: &str) -> Option<QueueItem> {
+        let downloads = self.core().service::<Downloads>()?;
+        let mut page = 1;
+        loop {
+            let paging = Paging::new(page, MAX_PAGE_SIZE).ok()?;
+            let found = downloads.queue(paging, None, true).await.ok()?;
+            let last = page * MAX_PAGE_SIZE >= found.total;
+            if let Some(item) = found.records.into_iter().find(|item| item.download_id == download_id) {
+                return Some(item);
+            }
+            if last {
+                return None;
+            }
+            page += 1;
+        }
+    }
+
+    /// Whether the download client still needs the files of a download: a torrent is seeded.
+    async fn source_must_stay(
+        &self,
+        grab: Option<&crate::local::GrabInfo>,
+        download_id: Option<&str>,
+    ) -> bool {
+        match (grab, download_id) {
+            (Some(grab), _) => grab.protocol.as_deref() == Some("torrent"),
+            (None, Some(id)) => {
+                self.tracked_download(id).await.is_some_and(|item| item.protocol == Protocol::Torrent)
+            }
+            (None, None) => false,
+        }
+    }
+
+    /// The download not yet finished with whose folder a file lies in, for one imported by
+    /// hand from a folder.
+    async fn download_holding(&self, path: &str) -> Option<String> {
+        use mediarr_db::sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
+        use mediarr_downloads::entity::grab;
+        let rows = grab::Entity::find()
+            .filter(grab::Column::State.is_not_in(["imported", "failed", "ignored"]))
+            .filter(grab::Column::OutputPath.is_not_null())
+            .filter(grab::Column::DownloadId.is_not_null())
+            .order_by_desc(grab::Column::Id)
+            .all(self.core().db().conn())
+            .await
+            .ok()?;
+        let holds = |folder: &str| !folder.trim().is_empty() && Path::new(path).starts_with(folder);
+        rows.into_iter().find(|row| row.output_path.as_deref().is_some_and(holds))?.download_id
     }
 
     /// What a manual import would make of the files in a folder or download.
@@ -125,6 +273,7 @@ impl Pipeline {
             },
         };
         let mut out = Vec::new();
+        let mut recorded = Recorded::load(self).await?;
         for media_type in media_types {
             let handler = self.handler(&media_type)?;
             let kind = handler.kind();
@@ -132,25 +281,29 @@ impl Pipeline {
             let group = self.group_handler(&media_type);
             let mut pending: Vec<Pending> = Vec::new();
             let titles = self.core().library().all_titles(&media_type).await?;
-            let known_paths: Vec<String> = if query.filter_existing_files {
-                self.core().files().all().await?.into_iter().map(|f| f.path).collect()
-            } else {
-                Vec::new()
-            };
             for path in self.media_files_in(kind, &root).await? {
-                if known_paths.contains(&path.display().to_string()) {
+                let known = recorded.get(self, &path).await;
+                if known.is_some() && query.filter_existing_files {
                     continue;
                 }
-                let folder_name = path
-                    .parent()
-                    .filter(|p| *p != Path::new("/"))
-                    .and_then(|p| p.file_name())
-                    .map(|n| n.to_string_lossy().into_owned());
+                // A file of the library is what is recorded of it, and not a film as well when it
+                // is an episode.
+                if known.as_ref().is_some_and(|file| !titles.iter().any(|t| t.id == file.title_id)) {
+                    continue;
+                }
+                let folder_name = source_folder_name(kind, &path, None);
                 let mut local =
                     self.local_file(kind, &path, folder_name.clone(), grab.clone(), false).await?;
+                if let Some(file) = &known {
+                    local.take_over(file);
+                }
+                // A download grabbed for a title of another media type says nothing here.
+                let grabbed =
+                    grab.as_ref().and_then(|g| g.title_id).filter(|id| titles.iter().any(|t| t.id == *id));
                 let title_id = query
                     .title_id
-                    .or_else(|| grab.as_ref().and_then(|g| g.title_id))
+                    .or_else(|| known.as_ref().map(|file| file.title_id))
+                    .or(grabbed)
                     .or_else(|| handler.find_title(&titles, &local.file_info))
                     .or_else(|| local.folder_info.as_ref().and_then(|f| handler.find_title(&titles, f)));
                 let mut item = ManualImportItem {
@@ -169,7 +322,7 @@ impl Pipeline {
                     item_ids: Vec::new(),
                     quality: local.quality.stored(),
                     quality_name: local.quality.quality.name.to_string(),
-                    languages: local.languages.iter().map(|l| l.name().to_string()).collect(),
+                    languages: language_names(&local),
                     release_group: local.release_group.clone(),
                     edition: local.edition.clone(),
                     custom_formats: Vec::new(),
@@ -183,16 +336,21 @@ impl Pipeline {
                     continue;
                 };
                 let detail = self.core().library().get_title(title_id).await?;
-                let version = pick_version(&detail, None)?;
+                local.fill_in_languages(original_language_of(&detail.title));
+                item.languages = language_names(&local);
+                // What is recorded of the file counts for the title it is recorded for.
+                let known = known.filter(|file| file.title_id == title_id);
+                let said = version_said(&detail, known.as_ref().map(|f| f.version_id), grab.as_ref())?;
                 item.title_id = Some(title_id);
                 item.title_name = Some(detail.title.name.clone());
-                item.version_id = Some(version.id);
                 if group.is_some() {
-                    pending.push(Pending { index: out.len(), local, detail, version });
+                    pending.push(Pending { index: out.len(), local, detail, version: said });
                     out.push(item);
                     continue;
                 }
-                let items = match handler.items_of(&detail, &local) {
+                let recorded_items =
+                    known.map(|f| f.item_ids).filter(|ids| !ids.is_empty() || kind == ReleaseKind::Movie);
+                let items = match recorded_items.map_or_else(|| handler.items_of(&detail, &local), Ok) {
                     Ok(items) => items,
                     Err(reason) => {
                         item.rejections.push(Rejection::permanent("unknownItems", reason));
@@ -201,6 +359,19 @@ impl Pipeline {
                     }
                 };
                 item.item_ids = items.clone();
+                let version = match said {
+                    Some(version) => Ok(version),
+                    None => self.version_for(&detail, &[local.quality]).await,
+                };
+                let version = match version {
+                    Ok(version) => version,
+                    Err(unknown) => {
+                        item.rejections.push(unknown);
+                        out.push(item);
+                        continue;
+                    }
+                };
+                item.version_id = Some(version.id);
                 let formats = self.score_for_import(&mut local, &detail, &version, &items).await;
                 item.custom_formats = crate::pipeline::format_names(&formats, &local.custom_formats);
                 item.custom_format_score = local.custom_format_score;
@@ -212,7 +383,7 @@ impl Pipeline {
                 self.identify_candidates(group.as_ref(), pending, grab.as_ref(), &mut out).await?;
             }
         }
-        Ok(out)
+        Ok(once_each(out))
     }
 
     /// The items and decisions of candidates of a media type told apart in groups: the files
@@ -226,17 +397,21 @@ impl Pipeline {
     ) -> Result<()> {
         let entries = pending
             .into_iter()
-            .map(|p| (p.detail.title.id, Some(p.version.id), p.local.path.clone(), p))
+            .map(|p| (p.detail.title.id, p.version.as_ref().map(|v| v.id), p.local.path.clone(), p))
             .collect();
-        for ((title_id, _, _), members) in crate::group::groups(entries) {
+        for ((title_id, version_id, _), members) in crate::group::groups(entries) {
             let Some(first) = members.first() else { continue };
-            let (detail, version) = (first.detail.clone(), first.version.clone());
+            let detail = first.detail.clone();
             let given: Vec<i64> =
                 grab.filter(|g| g.title_id == Some(title_id)).map(|g| g.item_ids.clone()).unwrap_or_default();
-            let locals: Vec<crate::local::LocalFile> = members.iter().map(|m| m.local.clone()).collect();
+            let locals: Vec<LocalFile> = members.iter().map(|m| m.local.clone()).collect();
             let context = crate::group::GroupContext { new_download: true, manual: true };
-            let found = group.identify(&detail, &version, &locals, &given, context).await;
-            let existing = self.core().files().of_version(version.id).await?;
+            let (version, found) =
+                self.identify_group(group, &detail, version_id, &locals, &given, context).await?;
+            let existing = match &version {
+                Ok(version) => self.core().files().of_version(version.id).await?,
+                Err(_) => Vec::new(),
+            };
             for (mut member, identified) in members.into_iter().zip(found) {
                 let item = &mut out[member.index];
                 if let Some(quality) = identified.quality.filter(|_| member.local.quality.quality.id == 0) {
@@ -255,11 +430,18 @@ impl Pipeline {
                     }
                 };
                 item.item_ids = items.clone();
-                let formats = self.score_for_import(&mut member.local, &detail, &version, &items).await;
+                let version = match &version {
+                    Ok(version) => version,
+                    Err(unknown) => {
+                        item.rejections.push(unknown.clone());
+                        continue;
+                    }
+                };
+                item.version_id = Some(version.id);
+                let formats = self.score_for_import(&mut member.local, &detail, version, &items).await;
                 item.custom_formats = crate::pipeline::format_names(&formats, &member.local.custom_formats);
                 item.custom_format_score = member.local.custom_format_score;
-                item.rejections =
-                    self.decide(&member.local, &detail, &version, &items, &existing, true).await;
+                item.rejections = self.decide(&member.local, &detail, version, &items, &existing, true).await;
                 item.rejections.extend(identified.rejections);
             }
         }
@@ -275,7 +457,14 @@ impl Pipeline {
         // Files of one download share its grab, and are imported together: the files of an
         // album are matched to its release as a whole.
         let mut batches: Vec<(Option<String>, Vec<ImportItem>)> = Vec::new();
-        for file in request.files {
+        // A file is imported once: a second time it would be gone, or replace itself.
+        let mut seen = HashSet::new();
+        for mut file in request.files.into_iter().filter(|file| seen.insert(file.path.clone())) {
+            // The download is finished with once its files were imported, however they were found.
+            // A listing of a folder sends it empty.
+            if file.download_id.as_deref().is_none_or(str::is_empty) {
+                file.download_id = self.download_holding(&file.path).await;
+            }
             match batches.iter_mut().find(|(id, _)| *id == file.download_id) {
                 Some((_, files)) => files.push(file),
                 None => batches.push((file.download_id.clone(), vec![file])),
@@ -286,7 +475,7 @@ impl Pipeline {
                 Some(id) => self.grab_by_download(id).await,
                 None => None,
             };
-            let source_must_stay = grab.as_ref().and_then(|g| g.protocol.as_deref()) == Some("torrent");
+            let source_must_stay = self.source_must_stay(grab.as_ref(), download_id.as_deref()).await;
             let import = ImportRequest {
                 items: files,
                 mode: request.import_mode,
@@ -300,23 +489,43 @@ impl Pipeline {
     }
 
     /// Imports what lies in a folder: each file to the title its name says, when the
-    /// decisions allow (upstream's `DownloadedMoviesScan`).
+    /// decisions allow.
     pub async fn import_folder(
         &self,
         folder: &str,
         download_id: Option<&str>,
         mode: ImportMode,
     ) -> Result<Vec<ImportResult>> {
+        self.import_folder_of(None, folder, download_id, mode).await
+    }
+
+    /// As [`Pipeline::import_folder`], for the files of one media type only (upstream's
+    /// `DownloadedMoviesScan` takes films and nothing else).
+    pub async fn import_folder_of(
+        &self,
+        media_type: Option<&str>,
+        folder: &str,
+        download_id: Option<&str>,
+        mode: ImportMode,
+    ) -> Result<Vec<ImportResult>> {
         let query = ManualImportQuery {
+            media_type: media_type.map(str::to_string),
             folder: Some(folder.to_string()),
             download_id: download_id.map(str::to_string),
+            // Nobody chose these files, and those of the library are where they belong.
+            filter_existing_files: true,
             ..Default::default()
         };
         let candidates = self.manual_candidates(&query).await?;
+        // Beside a file that can be imported, those of the same title that cannot go along too. The
+        // import turns them down again, and knows of them: a making-of must not become the film
+        // while the film itself does not fit on the disk. An album is matched with all its files.
+        let titles: HashSet<i64> =
+            candidates.iter().filter(|c| c.rejections.is_empty()).filter_map(|c| c.title_id).collect();
         let mut results = Vec::new();
-        let mut accepted = Vec::new();
+        let mut items = Vec::new();
         for candidate in candidates {
-            if !candidate.rejections.is_empty() {
+            let Some(title_id) = candidate.title_id.filter(|id| titles.contains(id)) else {
                 results.push(ImportResult {
                     path: candidate.path,
                     imported: false,
@@ -326,9 +535,8 @@ impl Pipeline {
                     errors: Vec::new(),
                 });
                 continue;
-            }
-            let Some(title_id) = candidate.title_id else { continue };
-            accepted.push(ImportItem {
+            };
+            items.push(ImportItem {
                 path: candidate.path,
                 folder_name: candidate.folder_name,
                 title_id,
@@ -341,14 +549,14 @@ impl Pipeline {
                 download_id: download_id.map(str::to_string),
             });
         }
-        if !accepted.is_empty() {
+        if !items.is_empty() {
             // Imported together: the files of an album are matched to its release as a whole.
             let grab = match download_id {
                 Some(id) => self.grab_by_download(id).await,
                 None => None,
             };
-            let source_must_stay = grab.as_ref().and_then(|g| g.protocol.as_deref()) == Some("torrent");
-            let import = ImportRequest { items: accepted, mode, source_must_stay, manual: false, grab };
+            let source_must_stay = self.source_must_stay(grab.as_ref(), download_id).await;
+            let import = ImportRequest { items, mode, source_must_stay, manual: false, grab };
             results.extend(self.import(import).await);
         }
         Ok(results)
