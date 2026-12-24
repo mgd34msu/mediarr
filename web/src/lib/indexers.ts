@@ -376,7 +376,8 @@ export function inputOf(
     implementation: source.implementation,
     definition: source.definition ?? null,
     enable: draft.enable,
-    redirect: false,
+    // The form does not offer it: what an indexer has stays.
+    redirect: "id" in source && source.redirect,
     priority: draft.priority,
     appProfileId: draft.appProfileId,
     fields,
