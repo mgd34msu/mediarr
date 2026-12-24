@@ -1,7 +1,7 @@
 //! Reading what is on disk into the record of the library (upstream's `DiskScanService`,
 //! `MediaFileTableCleanupService` and `UpdateMediaInfoService`).
 
-use std::cmp::Reverse;
+use std::cmp::{Ordering, Reverse};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -10,7 +10,7 @@ use std::time::Duration;
 use mediarr_core::announce::{Body, DeleteReason};
 use mediarr_core::files::{MediaFile, MediaFiles, NewMediaFile, relative_to};
 use mediarr_core::folders::Relation;
-use mediarr_core::media::library::{TitleDetail, Version, VersionChange};
+use mediarr_core::media::library::{Item, TitleDetail, Version, VersionChange};
 use mediarr_core::media_info::SCHEMA_REVISION;
 use mediarr_core::{Error, Result};
 use mediarr_fs::Fs;
@@ -97,6 +97,49 @@ fn is_passed_over(kind: ReleaseKind, relative: &str) -> bool {
 fn naming_folder(version: &Version, file: &Path) -> Option<String> {
     let folder = file.parent().filter(|folder| *folder != Path::new(&version.path))?;
     folder.file_name().map(|name| name.to_string_lossy().into_owned())
+}
+
+/// Letters and digits in lower case, so that names can be looked for in each other.
+fn plain(name: &str) -> String {
+    name.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// How well the folders a file lies in are named for the item it is said to hold, by the names
+/// of what the item is part of, such as the album of a track: 2 for that name, with a year at
+/// most, 1 for a folder that has the name among others, else 0. A live album whose songs were
+/// taken for those of a studio album is told from it by this.
+fn named_for(
+    detail: &TitleDetail,
+    version: &Version,
+    items: &HashMap<i64, &Item>,
+    item: i64,
+    file: &Path,
+) -> u8 {
+    let mut names = Vec::new();
+    let mut next = items.get(&item).and_then(|item| item.parent_id);
+    while let Some(parent) = next.and_then(|id| items.get(&id)) {
+        names.push(plain(&parent.name));
+        // A row that is its own parent would lead round and round.
+        next = parent.parent_id.filter(|_| names.len() < 8);
+    }
+    names.retain(|name| !name.is_empty());
+    let title = plain(&detail.title.name);
+    let Some(folders) = file.parent().and_then(|folder| folder.strip_prefix(&version.path).ok()) else {
+        return 0;
+    };
+    let mut best = 0;
+    for folder in folders.iter().map(|folder| plain(&folder.to_string_lossy())) {
+        // `The Artist - The Album`, but an album can also be called what its artist is called.
+        for folder in [folder.replacen(&title, "", 1), folder] {
+            for name in &names {
+                if let Some((before, after)) = folder.split_once(name.as_str()) {
+                    let is_year = |rest: &str| rest.chars().all(|c| c.is_ascii_digit());
+                    best = best.max(if is_year(before) && is_year(after) { 2 } else { 1 });
+                }
+            }
+        }
+    }
+    best
 }
 
 /// Whether nothing is at a path any more. Not when that cannot be said: the path cannot be read,
@@ -344,7 +387,9 @@ impl Pipeline {
         Ok(())
     }
 
-    /// Records the media files that are on disk and not in the record.
+    /// Records the media files that are on disk and not in the record. An item has one file, so
+    /// those that would be a second one are left out: whatever replaces the file of an item
+    /// deletes all that are recorded for it.
     async fn record_unknown(
         &self,
         detail: &TitleDetail,
@@ -369,16 +414,26 @@ impl Pipeline {
             self.leave_the_film(recorded, &mut unknown, result).await;
         }
         let mut identified = self.identify_existing(detail, version, &unknown).await;
+        let mut files = Vec::new();
+        for path in unknown {
+            match self.look_at(detail, version, &path, identified.remove(&path)).await {
+                Ok(file) => files.push(file),
+                Err(error) => result.skipped.push(format!("{}: {error}", path.display())),
+            }
+        }
+        self.sort_by_worth(detail, version, &mut files).await;
+        let mut held: HashSet<i64> = recorded.iter().flat_map(|f| f.item_ids.iter().copied()).collect();
         let group = self.group_handler(&detail.title.media_type);
         let mut accepted = Vec::new();
-        for path in unknown {
-            let looked_at = self.look_at(detail, version, &path, identified.remove(&path)).await;
-            let recorded = match looked_at {
-                Ok((local, items)) => self.record_existing(detail, version, local, items).await,
-                Err(error) => Err(error),
-            };
-            match recorded {
+        for (local, items) in files {
+            let path = local.path.display().to_string();
+            if items.iter().any(|item| held.contains(item)) {
+                result.skipped.push(format!("{path}: another file is recorded for the same item"));
+                continue;
+            }
+            match self.record_existing(detail, version, local, items).await {
                 Ok(Some(file)) => {
+                    held.extend(file.item_ids.iter().copied());
                     if let Some(group) = &group {
                         group.imported(&file, false).await;
                         accepted.extend(file.item_ids.iter().copied());
@@ -386,7 +441,7 @@ impl Pipeline {
                     result.added.push(file.relative_path);
                 }
                 Ok(None) => {}
-                Err(error) => result.skipped.push(format!("{}: {error}", path.display())),
+                Err(error) => result.skipped.push(format!("{path}: {error}")),
             }
         }
         if let Some(group) = &group
@@ -437,6 +492,37 @@ impl Pipeline {
             result.skipped.push(format!("{}: it is not the film, which has one file", path.display()));
         }
         *unknown = film.into_iter().collect();
+    }
+
+    /// Sorts files so that of several for the same item the first is the one to record: the one
+    /// in a folder named for it, then the one of the better quality, then the larger one.
+    async fn sort_by_worth(
+        &self,
+        detail: &TitleDetail,
+        version: &Version,
+        files: &mut [(LocalFile, Vec<i64>)],
+    ) {
+        if files.len() < 2 {
+            return;
+        }
+        let profile = self.profile_of(&detail.title.media_type, version).await;
+        let by_id: HashMap<i64, &Item> = detail.items.iter().map(|item| (item.id, item)).collect();
+        let named: HashMap<PathBuf, u8> = files
+            .iter()
+            .map(|(local, items)| {
+                let named =
+                    items.first().map_or(0, |item| named_for(detail, version, &by_id, *item, &local.path));
+                (local.path.clone(), named)
+            })
+            .collect();
+        files.sort_by(|(a, _), (b, _)| {
+            named[&b.path]
+                .cmp(&named[&a.path])
+                .then_with(|| {
+                    profile.as_ref().map_or(Ordering::Equal, |p| p.compare(&b.quality, &a.quality, false))
+                })
+                .then_with(|| b.size.cmp(&a.size))
+        });
     }
 
     /// What the files of a version's folder that are not recorded hold, for a media type that
@@ -503,7 +589,14 @@ impl Pipeline {
             }
         }
         let items = match identified {
-            Some(found) => found.items.map_err(Error::invalid)?,
+            Some(found) => {
+                let items = found.items.map_err(Error::invalid)?;
+                // The group is too far from even the nearest thing it could be.
+                if let Some(rejection) = found.rejections.into_iter().next() {
+                    return Err(Error::invalid(rejection.message));
+                }
+                items
+            }
             None => handler.items_of(detail, &local).map_err(Error::invalid)?,
         };
         self.score(&mut local, detail, version).await;
