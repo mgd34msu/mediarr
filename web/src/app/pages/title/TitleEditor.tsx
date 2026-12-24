@@ -1,8 +1,8 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { TagPicker } from "@/app/TagPicker";
-import { ApiError, apiDelete, apiPost, apiPut } from "@/lib/api";
-import type { MediaTypeDescriptor, SettingField, Title } from "@/lib/api-types";
+import { ApiError, apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
+import type { Command, MediaTypeDescriptor, SettingField, Title } from "@/lib/api-types";
 import { rootFoldersQuery } from "@/lib/queries";
 import { useAction } from "@/lib/useAction";
 import { Button } from "@/ui/Button";
@@ -29,6 +29,12 @@ function KeepOrSet({ field, value, onChange }: { field: SettingField; value: str
       ))}
     </SelectField>
   );
+}
+
+/** Whether the server is moving files to another root folder, or is about to. */
+async function filesAreMoving(): Promise<boolean> {
+  const commands = await apiGet<Command[]>("/command").catch(() => []);
+  return commands.some((command) => command.name.startsWith("BulkMove") && (command.status === "queued" || command.status === "started"));
 }
 
 /** What a chosen value of a setting is sent as. */
@@ -98,11 +104,19 @@ export function TitleEditor({ type, ids, onClose, onDone }: { type: MediaTypeDes
       });
       // Which albums the library keeps follows the profile when the artists are read again.
       if (metadataProfile !== KEEP) await apiPost("/command", { name: "BulkRefreshArtist", body: { artistIds: ids } });
-      return changed;
+      // Files may take hours to move, so the server may do that after its answer.
+      return { count: changed.length, moving: root !== KEEP && moveFiles && (await filesAreMoving()) };
     },
     {
       refresh: ["title", "mediaFile", "command"],
-      done: (list) => tn("{count} {titleLabel} was changed", "{length} {plural} were changed", list.length, { length: list.length, titleLabel: singular, plural }),
+      done: ({ count, moving }) =>
+        moving
+          ? tn("{count} {titleLabel} was changed. Its files are being moved; System, Queue shows how far that is.", "{length} {plural} were changed. Their files are being moved; System, Queue shows how far that is.", count, {
+              length: count,
+              titleLabel: singular,
+              plural,
+            })
+          : tn("{count} {titleLabel} was changed", "{length} {plural} were changed", count, { length: count, titleLabel: singular, plural }),
       failed: one ? t("The {titleLabel} was not changed.", { titleLabel: singular }) : t("Not all of the {plural} were changed.", { plural }),
       onDone: finish,
     },
