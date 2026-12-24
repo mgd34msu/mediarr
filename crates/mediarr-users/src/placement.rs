@@ -163,6 +163,11 @@ impl Holding {
         self.versions.iter().any(|version| version.newest_file.is_some())
     }
 
+    /// Whether the library was given a file of this form after a moment.
+    fn added_since(&self, moment: chrono::DateTime<chrono::Utc>) -> bool {
+        self.versions.iter().filter_map(|version| version.newest_file).any(|added| added > moment)
+    }
+
     /// Whether a copy of the film is left that lets a fulfilled request stay fulfilled.
     fn film_left(&self) -> bool {
         self.on_silent_server
@@ -996,11 +1001,14 @@ impl Users {
         }
         let kind = self.kind_of(&row.media_type)?;
         let ids: BTreeMap<String, String> = serde_json::from_value(row.ids.clone()).unwrap_or_default();
-        // A server may still list what was deleted; that does not fulfil the request anew.
-        if over(&row, &self.hand_set(&row.media_type, &ids).await?) {
+        let set = self.hand_set(&row.media_type, &ids).await?;
+        let holding = self.holding(&row.media_type, kind, &ids, row.is_4k, &row.version_name).await?;
+        // A server may still list what was deleted; that does not fulfil the request anew. A
+        // file added to the library since then does.
+        let ended = over(&row, &set);
+        if ended && !deleted_at(&set, row.is_4k).is_some_and(|deleted| holding.added_since(deleted)) {
             return self.take_back(row).await;
         }
-        let holding = self.holding(&row.media_type, kind, &ids, row.is_4k, &row.version_name).await?;
         let items = request_item::Entity::find()
             .filter(request_item::Column::RequestId.eq(id))
             .all(self.conn())
@@ -1048,8 +1056,11 @@ impl Users {
             }
             whole_status(status, &statuses)
         };
+        // One that is over says what came back, but stays over: nothing looks for the rest of
+        // what it asked for, which has to be free to be asked for anew.
+        let moved_at = if ended { row.updated_at } else { mediarr_db::now() };
         // What comes back after it was removed was announced when it first arrived.
-        self.move_to(row, next, returned).await
+        self.move_to(row, next, moved_at, returned).await
     }
 
     /// Marks as deleted what a request had been given of a title that was marked deleted. The
@@ -1117,7 +1128,13 @@ impl Users {
 
     /// Moves a request to a status, telling the requester when it became available unless
     /// `quiet`.
-    async fn move_to(&self, row: request::Model, next: MediaRequestStatus, quiet: bool) -> Result<()> {
+    async fn move_to(
+        &self,
+        row: request::Model,
+        next: MediaRequestStatus,
+        moved_at: chrono::DateTime<chrono::Utc>,
+        quiet: bool,
+    ) -> Result<()> {
         let id = row.id;
         if MediaRequestStatus::parse(&row.status) == next {
             return Ok(());
@@ -1126,7 +1143,7 @@ impl Users {
         // once: only the first of them tells of it.
         let moved = request::Entity::update_many()
             .col_expr(request::Column::Status, Expr::value(next.as_str()))
-            .col_expr(request::Column::UpdatedAt, Expr::value(mediarr_db::now()))
+            .col_expr(request::Column::UpdatedAt, Expr::value(moved_at))
             .filter(request::Column::Id.eq(id))
             .filter(request::Column::Status.eq(row.status))
             .exec(self.conn())
