@@ -372,6 +372,9 @@ pub struct Tracker {
     pub(crate) path_problems: HashMap<i64, Vec<String>>,
     /// Counts the times a client was asked for its downloads.
     listing: u64,
+    /// When each client was asked the last time it answered. Its downloads are shown as they
+    /// were then.
+    answered: HashMap<i64, DateTime<Utc>>,
     /// Downloads taken away, each with the count at that time: an answer a client was asked for
     /// before then may still name them.
     gone: HashMap<(i64, String), u64>,
@@ -386,6 +389,7 @@ impl Tracker {
     pub fn forget_client(&mut self, client_id: i64) {
         self.clients.remove(&client_id);
         self.path_problems.remove(&client_id);
+        self.answered.remove(&client_id);
     }
 
     pub fn all(&self) -> impl Iterator<Item = &Tracked> {
@@ -678,6 +682,7 @@ impl Downloads {
             let mut tracker = self.inner.tracker.lock().await;
             tracker.clients.retain(|id, _| known.contains(id));
             tracker.path_problems.retain(|id, _| known.contains(id));
+            tracker.answered.retain(|id, _| known.contains(id));
         }
         self.inner.events.publish("queue", Action::Sync, None, &serde_json::Value::Null);
         self.process_soon().await;
@@ -896,6 +901,7 @@ impl Downloads {
             tracker.taken_along.remove(&entry.queue_id);
         }
         tracker.clients.insert(id, next);
+        tracker.answered.insert(id, asked.at);
         Ok(open)
     }
 
@@ -1844,6 +1850,12 @@ impl Downloads {
                 })
                 .collect(),
         ))
+    }
+
+    /// When each client was asked for its downloads the last time it answered. The queue shows
+    /// them as they were then for as long as the client does not answer again.
+    pub async fn last_answers(&self) -> HashMap<i64, DateTime<Utc>> {
+        self.inner.tracker.lock().await.answered.clone()
     }
 
     pub async fn queue_summary(&self) -> QueueSummary {
