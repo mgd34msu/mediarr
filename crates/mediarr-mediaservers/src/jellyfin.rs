@@ -7,7 +7,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 
-use crate::client::{Http, ServerApi, SyncedItem, UserWatch, each, int, request_error, small, text, time};
+use crate::client::{
+    Http, MOST_REREAD, ServerApi, SyncedItem, UserWatch, each, int, request_error, small, text, time,
+};
 use crate::error::{Error, Result};
 use crate::model::{FoundLibrary, MediaServerAccount, MediaServerIdentity, MediaServerLibraryKind};
 
@@ -15,6 +17,9 @@ use crate::model::{FoundLibrary, MediaServerAccount, MediaServerIdentity, MediaS
 const PAGE: usize = 500;
 
 const CLIENT: &str = "Mediarr";
+
+/// What is asked about each item of a library.
+const FIELDS: &str = "ProviderIds,DateCreated,MediaSources,ChildCount,RecursiveItemCount";
 
 /// A video at least this wide is in 4K.
 const FOUR_K_WIDTH: i32 = 3800;
@@ -103,6 +108,17 @@ impl Jellyfin {
 
     /// Every page of an item query.
     async fn paged(&self, path: &str, query: &[(&str, String)]) -> Result<Vec<Value>> {
+        self.pages(path, query, None).await
+    }
+
+    /// The pages of an item query; with `since`, of one sorted newest first, up to the first
+    /// item that was created before it.
+    async fn pages(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+        since: Option<DateTime<Utc>>,
+    ) -> Result<Vec<Value>> {
         let mut out = Vec::new();
         let mut start = 0usize;
         loop {
@@ -113,12 +129,111 @@ impl Jellyfin {
             let page: Vec<Value> = each(&found, "Items").cloned().collect();
             let total = int(&found, "TotalRecordCount").and_then(|t| usize::try_from(t).ok());
             let got = page.len();
-            out.extend(page);
+            let older = |entry: &Value| {
+                let created = time(entry, "DateCreated");
+                since.is_some_and(|since| created.is_some_and(|created| created < since))
+            };
+            let new = page.iter().position(older);
+            out.extend(page.into_iter().take(new.unwrap_or(got)));
             start += got;
-            if got < PAGE || total.is_some_and(|total| start >= total) {
+            if new.is_some() || got < PAGE || total.is_some_and(|total| start >= total) {
                 return Ok(out);
             }
         }
+    }
+
+    /// The entries of a library that are new since `since`.
+    ///
+    /// The server is asked for what it saved since then, which catches a file that is older
+    /// than its place in the library. Not every server filters by that, so it is asked first
+    /// for what was saved in a time still to come: one that answers with anything does not, and
+    /// is read newest first up to what was created before `since`.
+    async fn new_entries(&self, key: &str, types: &str, since: DateTime<Utc>) -> Result<Vec<Value>> {
+        let path = format!("/Users/{}/Items", self.admin().await?);
+        let mut query = library_query(key, types);
+        query.push(("SortBy", "DateCreated".into()));
+        query.push(("SortOrder", "Descending".into()));
+        let mut probe = query.clone();
+        probe.push(("MinDateLastSaved", "9999-01-01T00:00:00Z".into()));
+        probe.push(("Limit", "1".into()));
+        let answer = self.read(self.get(&path)?.query(&probe)).await?;
+        if int(&answer, "TotalRecordCount") == Some(0) {
+            query.push(("MinDateLastSaved", since.to_rfc3339()));
+            self.paged(&path, &query).await
+        } else {
+            self.pages(&path, &query, Some(since)).await
+        }
+    }
+
+    /// The series of a library that got something since `since`, each read whole.
+    async fn new_series(&self, key: &str, since: DateTime<Utc>) -> Result<Option<Vec<SyncedItem>>> {
+        let new = self.new_entries(key, "Series,Season,Episode", since).await?;
+        let ids: BTreeSet<String> = new
+            .iter()
+            .filter_map(|entry| match text(entry, "Type")?.as_str() {
+                "Series" => text(entry, "Id"),
+                _ => text(entry, "SeriesId"),
+            })
+            .collect();
+        if ids.len() > MOST_REREAD {
+            return Ok(None);
+        }
+        if ids.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
+        let mut out = Vec::new();
+        for series in self.by_ids(&ids, "Series").await? {
+            let Some(id) = text(&series, "Id") else { continue };
+            let below = self
+                .paged(&format!("/Users/{}/Items", self.admin().await?), &library_query(&id, "Season,Episode"))
+                .await?;
+            let (episodes, seasons): (Vec<Value>, Vec<Value>) =
+                below.into_iter().partition(|entry| text(entry, "Type").as_deref() == Some("Episode"));
+            let mut read: Vec<SyncedItem> = std::iter::once(&series).chain(&seasons).filter_map(item).collect();
+            let wide: HashMap<String, (bool, bool)> = episodes
+                .iter()
+                .filter_map(|entry| Some((text(entry, "Id")?, copies(entry))))
+                .collect();
+            count_episodes(&mut read, &episodes, &wide);
+            out.extend(read);
+        }
+        Ok(Some(out))
+    }
+
+    /// The artists and albums that are new, and the artists of the new albums, whose counts
+    /// changed.
+    async fn new_music(&self, key: &str, since: DateTime<Utc>) -> Result<Vec<SyncedItem>> {
+        let new = self.new_entries(key, "MusicArtist,MusicAlbum", since).await?;
+        let mut out: Vec<SyncedItem> = new.iter().filter_map(item).collect();
+        let listed: BTreeSet<&str> =
+            out.iter().filter(|i| i.kind == "artist").map(|i| i.external_id.as_str()).collect();
+        let ids: BTreeSet<String> = out
+            .iter()
+            .filter(|i| i.kind == "album")
+            .filter_map(|i| i.parent_external_id.clone())
+            .filter(|id| !listed.contains(id.as_str()))
+            .collect();
+        if !ids.is_empty() {
+            out.extend(self.by_ids(&ids, "MusicArtist").await?.iter().filter_map(item));
+        }
+        Ok(out)
+    }
+
+    /// The items with these ids that are of the given type.
+    async fn by_ids(&self, ids: &BTreeSet<String>, types: &str) -> Result<Vec<Value>> {
+        let path = format!("/Users/{}/Items", self.admin().await?);
+        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let mut out = Vec::new();
+        for chunk in ids.chunks(MOST_REREAD) {
+            let query = vec![
+                ("Ids", chunk.join(",")),
+                ("IncludeItemTypes", types.to_string()),
+                ("Fields", FIELDS.into()),
+                ("EnableUserData", "true".into()),
+            ];
+            out.extend(self.paged(&path, &query).await?);
+        }
+        Ok(out)
     }
 
     /// Signs a user in with a name and password. Neither is kept.
@@ -206,6 +321,17 @@ fn signed_in(found: Value, server: &str) -> Result<SignedIn> {
         token,
         server_id: text(&found, "ServerId").or_else(|| text(user, "ServerId")),
     })
+}
+
+/// The query for the items of the given types anywhere below `parent`.
+fn library_query(parent: &str, types: &str) -> Vec<(&'static str, String)> {
+    vec![
+        ("ParentId", parent.to_string()),
+        ("Recursive", "true".into()),
+        ("IncludeItemTypes", types.into()),
+        ("Fields", FIELDS.into()),
+        ("EnableUserData", "true".into()),
+    ]
 }
 
 fn library_kind(collection: Option<&str>) -> MediaServerLibraryKind {
@@ -400,18 +526,20 @@ impl ServerApi for Jellyfin {
             MediaServerLibraryKind::Artist => "MusicArtist,MusicAlbum",
             MediaServerLibraryKind::Other => return Ok(Vec::new()),
         };
-        let admin = self.admin().await?;
-        let mut query: Vec<(&str, String)> = vec![
-            ("ParentId", key.to_string()),
-            ("Recursive", "true".into()),
-            ("IncludeItemTypes", types.into()),
-            ("Fields", "ProviderIds,DateCreated,MediaSources,ChildCount,RecursiveItemCount".into()),
-            ("EnableUserData", "true".into()),
-        ];
         if let Some(since) = since {
-            query.push(("MinDateCreated", since.to_rfc3339()));
+            match kind {
+                MediaServerLibraryKind::Show => {
+                    // With very many series to read again, reading the library is less work.
+                    if let Some(found) = self.new_series(key, since).await? {
+                        return Ok(found);
+                    }
+                }
+                MediaServerLibraryKind::Artist => return self.new_music(key, since).await,
+                _ => return Ok(self.new_entries(key, types, since).await?.iter().filter_map(item).collect()),
+            }
         }
-        let entries = self.paged(&format!("/Users/{admin}/Items"), &query).await?;
+        let admin = self.admin().await?;
+        let entries = self.paged(&format!("/Users/{admin}/Items"), &library_query(key, types)).await?;
         let mut out: Vec<SyncedItem> = entries.iter().filter_map(item).collect();
         if kind == MediaServerLibraryKind::Show {
             let listed: Vec<(&str, String)> = vec![

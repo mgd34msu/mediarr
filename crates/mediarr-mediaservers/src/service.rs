@@ -12,7 +12,9 @@ use mediarr_core::tokens::TokenCipher;
 use mediarr_db::Db;
 use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::sea_query::Expr;
-use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
+use mediarr_db::sea_orm::{
+    ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
+};
 use mediarr_http::HttpClient;
 
 use crate::client::UserWatch;
@@ -30,6 +32,10 @@ use crate::plex_tv::PlexTv;
 
 /// Rows inserted in one statement.
 const CHUNK: usize = 300;
+
+/// How far before the last sync a read of what is new looks: the server's clock need not agree
+/// with this one, and it may still have been busy adding.
+const OVERLAP_MINUTES: i64 = 10;
 
 /// The identity of this installation towards Plex, Jellyfin and Emby.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
@@ -834,9 +840,11 @@ impl MediaServers {
                 Err(error) => return Err(error),
             };
             result.servers += 1;
+            // What is added while the server is read is new to the next sync.
+            let started = mediarr_db::now();
             let (synced, error) = match self.sync_server(&row, recent, &mut result).await {
-                Ok(unread) => (true, unread),
-                Err(error) => (false, Some(error.to_string())),
+                Ok(unread) => (Some(started), unread),
+                Err(error) => (None, Some(error.to_string())),
             };
             if let Some(error) = &error {
                 result.failures.push(format!("{}: {error}", row.name));
@@ -847,15 +855,20 @@ impl MediaServers {
         Ok(result)
     }
 
-    /// Keeps how reading the server went: whether its libraries were read, and what went
-    /// wrong. Nothing is kept when its settings were changed meanwhile, for it was the server
+    /// Keeps how reading the server went: since when what it has is known, if its libraries
+    /// were read, and what went wrong. Nothing is kept when its settings were changed meanwhile, for it was the server
     /// of the old settings that was read.
-    async fn note_synced(&self, read: &server::Model, synced: bool, error: Option<String>) -> Result<()> {
+    async fn note_synced(
+        &self,
+        read: &server::Model,
+        synced: Option<DateTime<Utc>>,
+        error: Option<String>,
+    ) -> Result<()> {
         let row = server::Entity::find_by_id(read.id).one(self.inner.db.conn()).await?;
         let Some(row) = row.filter(|row| row.updated_at == read.updated_at) else { return Ok(()) };
         let mut active: server::ActiveModel = row.into();
-        if synced {
-            active.last_sync_at = Set(Some(mediarr_db::now()));
+        if synced.is_some() {
+            active.last_sync_at = Set(synced);
         }
         active.last_error = Set(error);
         let saved = active.update(self.inner.db.conn()).await?;
@@ -873,7 +886,10 @@ impl MediaServers {
         result: &mut MediaServerSyncResult,
     ) -> Result<Option<String>> {
         let api = self.api(row)?;
-        let since = if recent { row.last_sync_at } else { None };
+        let since = row
+            .last_sync_at
+            .filter(|_| recent)
+            .map(|last| last - chrono::Duration::minutes(OVERLAP_MINUTES));
         // A server that did not answer when it was saved, or that came from another program,
         // has no libraries here yet.
         if since.is_none() || self.libraries_of(row.id).await?.is_empty() {
@@ -1133,14 +1149,19 @@ impl MediaServers {
         self.inner
             .db
             .write(|txn| async move {
-                let mut drop = item::Entity::delete_many()
+                let of_library = item::Entity::delete_many()
                     .filter(item::Column::ServerId.eq(server_id))
                     .filter(item::Column::LibraryKey.eq(key.clone()));
-                if !replace {
+                if replace {
+                    of_library.exec(&*txn).await?;
+                } else {
+                    // A statement takes only so many values.
                     let ids: Vec<String> = items.iter().map(|i| i.external_id.clone()).collect();
-                    drop = drop.filter(item::Column::ExternalId.is_in(ids));
+                    for chunk in ids.chunks(CHUNK) {
+                        let again = item::Column::ExternalId.is_in(chunk.to_vec());
+                        of_library.clone().filter(again).exec(&*txn).await?;
+                    }
                 }
-                drop.exec(&*txn).await?;
                 // A server's id of an item is short; one that is not cannot be stored, and an
                 // id cut short would name nothing.
                 let fitting: Vec<&SyncedItem> =
@@ -1180,9 +1201,8 @@ impl MediaServers {
                     .filter(item::Column::ServerId.eq(server_id))
                     .filter(item::Column::LibraryKey.eq(key.clone()))
                     .filter(item::Column::ParentExternalId.is_null())
-                    .all(&*txn)
-                    .await?
-                    .len();
+                    .count(&*txn)
+                    .await?;
                 let library = library::Entity::find_by_id(library_id).one(&*txn).await?;
                 if let Some(library) = library {
                     let mut active: library::ActiveModel = library.into();

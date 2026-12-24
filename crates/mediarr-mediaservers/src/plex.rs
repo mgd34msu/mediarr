@@ -5,12 +5,14 @@
 //! Sections are listed in pages. Plex scans on a GET of `/library/sections/{key}/refresh`,
 //! which is a change: refused in safe mode, and not on the read allowlist either.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
-use crate::client::{Http, ServerApi, SyncedItem, UserWatch, each, from_epoch, guid_id, int, small, text};
+use crate::client::{
+    Http, MOST_REREAD, ServerApi, SyncedItem, UserWatch, each, from_epoch, guid_id, int, small, text,
+};
 use crate::error::{Error, Result};
 use crate::model::{FoundLibrary, MediaServerAccount, MediaServerIdentity, MediaServerLibraryKind};
 
@@ -45,7 +47,16 @@ impl Plex {
     }
 
     /// Every page of a section listing.
-    async fn listing(&self, key: &str, kind: Option<&str>, sort_added: bool) -> Result<Vec<Value>> {
+    async fn listing(&self, key: &str, kind: Option<&str>) -> Result<Vec<Value>> {
+        self.pages(key, kind, None).await
+    }
+
+    /// What of a section listing was added since `since`.
+    async fn added_since(&self, key: &str, kind: Option<&str>, since: DateTime<Utc>) -> Result<Vec<Value>> {
+        self.pages(key, kind, Some(since)).await
+    }
+
+    async fn pages(&self, key: &str, kind: Option<&str>, since: Option<DateTime<Utc>>) -> Result<Vec<Value>> {
         let mut out = Vec::new();
         let mut start = 0usize;
         loop {
@@ -57,7 +68,7 @@ impl Plex {
             if let Some(kind) = kind {
                 query.push(("type", kind.into()));
             }
-            if sort_added {
+            if since.is_some() {
                 query.push(("sort", "addedAt:desc".into()));
             }
             let request = self.get(&format!("/library/sections/{key}/all"))?.query(&query);
@@ -65,11 +76,28 @@ impl Plex {
             let page: Vec<Value> = each(&container, "Metadata").cloned().collect();
             let total = int(&container, "totalSize").and_then(|t| usize::try_from(t).ok());
             let got = page.len();
-            out.extend(page);
+            let older = |entry: &Value| {
+                let added = from_epoch(int(entry, "addedAt"));
+                since.is_some_and(|since| added.is_some_and(|added| added < since))
+            };
+            // Newest first, so from the first that was there before on, all of them were.
+            let new = page.iter().position(older);
+            out.extend(page.into_iter().take(new.unwrap_or(got)));
             start += got;
-            if got < PAGE || total.is_some_and(|total| start >= total) {
+            if new.is_some() || got < PAGE || total.is_some_and(|total| start >= total) {
                 return Ok(out);
             }
+        }
+    }
+
+    /// One item, unless it is gone by now.
+    async fn entry(&self, rating_key: &str) -> Result<Option<Value>> {
+        let request =
+            self.get(&format!("/library/metadata/{rating_key}"))?.query(&[("includeGuids", "1")]);
+        match self.container(request).await {
+            Ok(container) => Ok(each(&container, "Metadata").next().cloned()),
+            Err(Error::NotFound(_)) => Ok(None),
+            Err(error) => Err(error),
         }
     }
 
@@ -219,49 +247,72 @@ impl ServerApi for Plex {
             MediaServerLibraryKind::Artist => ("artist", Some(ALBUM_TYPE), "album"),
             MediaServerLibraryKind::Other => return Ok(Vec::new()),
         };
+        let Some(since) = since else {
+            let mut out: Vec<SyncedItem> =
+                self.listing(key, None).await?.iter().filter_map(|entry| item(entry, top)).collect();
+            if let Some(child_type) = child_type {
+                out.extend(
+                    self.listing(key, Some(child_type)).await?.iter().filter_map(|e| item(e, child)),
+                );
+            }
+            if kind == MediaServerLibraryKind::Show {
+                let episodes = self.listing(key, Some(EPISODE_TYPE)).await?;
+                count_copies(&mut out, &episodes);
+            }
+            return Ok(out);
+        };
+        let new: Vec<SyncedItem> = self
+            .added_since(key, None, since)
+            .await?
+            .iter()
+            .filter_map(|entry| item(entry, top))
+            .collect();
+        if child_type.is_none() {
+            return Ok(new);
+        }
+        // A series or artist keeps the day it was added when something is added to it, so what
+        // is new below them is asked for too.
+        let mut parents: BTreeMap<String, Option<SyncedItem>> =
+            new.into_iter().map(|found| (found.external_id.clone(), Some(found))).collect();
+        let (newest, parent_field) = match kind {
+            MediaServerLibraryKind::Show => (EPISODE_TYPE, "grandparentRatingKey"),
+            _ => (ALBUM_TYPE, "parentRatingKey"),
+        };
+        for entry in self.added_since(key, Some(newest), since).await? {
+            if let Some(parent) = text(&entry, parent_field) {
+                parents.entry(parent).or_insert(None);
+            }
+        }
+        if parents.len() > MOST_REREAD {
+            return self.items(key, kind, None).await;
+        }
         let mut out = Vec::new();
-        match since {
-            None => {
-                out.extend(self.listing(key, None, false).await?.iter().filter_map(|entry| item(entry, top)));
-                if let Some(child_type) = child_type {
-                    out.extend(
-                        self.listing(key, Some(child_type), false)
-                            .await?
-                            .iter()
-                            .filter_map(|e| item(e, child)),
-                    );
-                }
-                if kind == MediaServerLibraryKind::Show {
-                    let episodes = self.listing(key, Some(EPISODE_TYPE), false).await?;
-                    count_copies(&mut out, &episodes);
-                }
-            }
-            Some(since) => {
-                // Newest first, up to the first that was there before.
-                for entry in self.listing(key, None, true).await? {
-                    let Some(found) = item(&entry, top) else { continue };
-                    if found.added_at.is_some_and(|added| added < since) {
-                        break;
-                    }
-                    let mut read = Vec::new();
-                    if child_type.is_some() {
-                        for entry in self.children(&found.external_id).await? {
-                            if let Some(mut below) = item(&entry, child) {
-                                below.parent_external_id.get_or_insert_with(|| found.external_id.clone());
-                                read.push(below);
-                            }
-                        }
-                    }
-                    let episodes = if kind == MediaServerLibraryKind::Show {
-                        self.episodes(&found.external_id).await?
-                    } else {
-                        Vec::new()
-                    };
-                    read.push(found);
-                    count_copies(&mut read, &episodes);
-                    out.extend(read);
+        for (id, found) in parents {
+            let found = match found {
+                Some(found) => found,
+                None => match self.entry(&id).await? {
+                    Some(entry) => match item(&entry, top) {
+                        Some(found) => found,
+                        None => continue,
+                    },
+                    None => continue,
+                },
+            };
+            let mut read = Vec::new();
+            for entry in self.children(&found.external_id).await? {
+                if let Some(mut below) = item(&entry, child) {
+                    below.parent_external_id.get_or_insert_with(|| found.external_id.clone());
+                    read.push(below);
                 }
             }
+            let episodes = if kind == MediaServerLibraryKind::Show {
+                self.episodes(&found.external_id).await?
+            } else {
+                Vec::new()
+            };
+            read.push(found);
+            count_copies(&mut read, &episodes);
+            out.extend(read);
         }
         Ok(out)
     }

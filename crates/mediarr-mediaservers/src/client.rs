@@ -211,6 +211,10 @@ impl SyncedItem {
     }
 }
 
+/// The most series or artists a read of what is new reads again one by one; with more, reading
+/// the whole library is less work.
+pub(crate) const MOST_REREAD: usize = 50;
+
 /// What one account of a server watched of one film or series.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UserWatch {
@@ -232,8 +236,8 @@ pub trait ServerApi: Send + Sync + std::fmt::Debug {
 
     async fn libraries(&self) -> Result<Vec<FoundLibrary>>;
 
-    /// Everything in one library. With `since`, only what was added after it, where the
-    /// server can tell.
+    /// Everything in one library. With `since`, what was added after it: of a series or
+    /// artist that got something new, all of it, so that its counts are whole.
     async fn items(
         &self,
         key: &str,
