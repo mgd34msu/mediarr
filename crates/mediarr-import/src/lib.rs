@@ -164,7 +164,11 @@ impl mediarr_core::commands::CommandHandler for WantedSearch {
         let media_type = body.get("mediaType").and_then(serde_json::Value::as_str).unwrap_or_default();
         let cutoff = body.get("cutoff").and_then(serde_json::Value::as_bool).unwrap_or(false);
         let user = ctx.trigger == mediarr_core::commands::Trigger::Manual;
-        self.0.search_wanted(media_type, cutoff, user).await.map(Some).map_err(|e| e.to_string())
+        self.0
+            .search_wanted_in(ctx, media_type, cutoff, user, None)
+            .await
+            .map(Some)
+            .map_err(|e| e.to_string())
     }
 }
 

@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use chrono::{DateTime, Duration, NaiveDate, NaiveTime, Utc};
+use mediarr_core::commands::CommandContext;
 use mediarr_core::files::MediaFile;
 use mediarr_core::media::library::{Item, Title, Version};
 use mediarr_core::paging::{Page, Paging};
@@ -578,6 +579,30 @@ impl Pipeline {
         user_invoked: bool,
         titles: Option<&[i64]>,
     ) -> Result<String> {
+        self.search_wants(media_type, cutoff, user_invoked, titles, None).await
+    }
+
+    /// As [`Pipeline::search_wanted_of`] for a command, which says how far it is and stops
+    /// between two searches once it is cancelled or the program ends.
+    pub async fn search_wanted_in(
+        &self,
+        command: &CommandContext,
+        media_type: &str,
+        cutoff: bool,
+        user_invoked: bool,
+        titles: Option<&[i64]>,
+    ) -> Result<String> {
+        self.search_wants(media_type, cutoff, user_invoked, titles, Some(command)).await
+    }
+
+    async fn search_wants(
+        &self,
+        media_type: &str,
+        cutoff: bool,
+        user_invoked: bool,
+        titles: Option<&[i64]>,
+        command: Option<&CommandContext>,
+    ) -> Result<String> {
         let search = self
             .core()
             .service::<ReleaseSearch>()
@@ -617,6 +642,14 @@ impl Pipeline {
         let mut searched = 0;
         let mut grabbed = 0;
         for (name, request) in &requests {
+            if let Some(command) = command {
+                if command.is_cancelled() {
+                    break;
+                }
+                if searched % 10 == 0 {
+                    command.progress(format!("{searched} of {} searched for", requests.len())).await;
+                }
+            }
             match search.automatic(request, source).await {
                 Ok(result) => grabbed += result.grabbed.len(),
                 Err(error) => {
