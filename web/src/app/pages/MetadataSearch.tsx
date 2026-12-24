@@ -9,14 +9,14 @@ import { Badge, Banner, EmptyState } from "@/ui/feedback";
 import { PageHeader } from "@/ui/PageHeader";
 import { SearchBox } from "@/ui/SearchBox";
 import { AreaUnknown, useArea } from "./Library";
-import { useInLibrary } from "./useInLibrary";
+import { useAlbumsInLibrary, useInLibrary } from "./useInLibrary";
 import { NotFound } from "./NotFound";
 import { t, tn } from "@/lib/i18n";
 import { moduleOf } from "@/app/media/registry";
 
 /**
  * One answer of the providers, as a picture with its name, leading to all they know of it, or
- * to the title in the library when it is there already.
+ * to the title in the library when it is there already: for an album, its artist.
  */
 export function HitCard({ hit, type, album, titleId, className = "flex flex-col" }: { hit: Hit; type: MediaTypeDescriptor; album: boolean; titleId?: number | undefined; className?: string }) {
   const target = primaryId(hit.source, hit.ids);
@@ -73,8 +73,9 @@ export function HitCard({ hit, type, album, titleId, className = "flex flex-col"
 
 function Results({ type, sources, term, scope }: { type: MediaTypeDescriptor; sources: MediaSources; term: string; scope: "title" | "item" }) {
   const results = useQuery({ ...metadataSearchQuery(sources.id, { term, scope }), enabled: term !== "" });
-  // The library holds artists, not albums, so only a search for titles is looked up there.
   const library = useInLibrary(scope === "title" ? type.id : undefined, term);
+  const albumOwner = useAlbumsInLibrary(scope === "item" ? type.id : undefined, results.data?.results ?? []);
+  const owner = scope === "item" ? albumOwner : library.find;
   if (term === "") {
     return (
       <EmptyState icon="search" title={t("Find {titlePlural}", { titlePlural: type.titlePlural.toLowerCase() })}>
@@ -108,7 +109,7 @@ function Results({ type, sources, term, scope }: { type: MediaTypeDescriptor; so
                 </p>
                 <ul className="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
                   {hits.results.map((hit, index) => (
-                    <HitCard key={`${hit.source}-${Object.values(hit.ids).join("-")}-${index}`} hit={hit} type={type} album={scope === "item"} titleId={library.find(hit.ids)} />
+                    <HitCard key={`${hit.source}-${Object.values(hit.ids).join("-")}-${index}`} hit={hit} type={type} album={scope === "item"} titleId={owner(hit.ids)} />
                   ))}
                 </ul>
               </>

@@ -3,6 +3,7 @@ import { type FormEvent, type ReactNode, useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
 import { formatDateTime, formatRelative } from "@/lib/format";
+import { rootFolderLabel } from "@/lib/library";
 import {
   ACTION_LABEL,
   ACTIONS_OF,
@@ -182,7 +183,8 @@ function RuleForm({ rule, kind, status, onClose }: { rule: MaintenanceRule | nul
 
   const tagOptions: Option[] = (tags.data ?? []).map((tag) => ({ value: tag.id, label: tag.label }));
   const mediaTypeOptions: Option[] = status.mediaTypes.map((type) => ({ value: type.mediaType, label: type.label }));
-  const rootOptions: Option[] = (roots.data ?? []).map((root) => ({ value: root.id, label: root.name || root.path }));
+  const rootList = roots.data ?? [];
+  const rootOptions: Option[] = rootList.map((root) => ({ value: root.id, label: rootFolderLabel(root, rootList) }));
   const profileOptions: Option[] = profileQueries.flatMap((query) => (query.data ?? []).map((profile) => ({ value: profile.id, label: `${profile.name} (${profile.mediaType})` })));
   const clientOptions: Option[] = (clients.data ?? []).map((client) => ({ value: client.id, label: client.name }));
   const userOptions: Option[] = (users.data?.records ?? []).map((user) => ({ value: user.id, label: user.displayName || user.username }));

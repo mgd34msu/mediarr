@@ -4,6 +4,7 @@ import { QueryView } from "@/app/QueryView";
 import { TagPicker } from "@/app/TagPicker";
 import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
 import { useCan } from "@/lib/auth";
+import { rootFolderLabel } from "@/lib/library";
 import { mediaTypesQuery, rootFoldersQuery, settingsQuery, withQuery } from "@/lib/queries";
 import { requestRulesQuery, SLIDER_LABEL, slidersQuery } from "@/lib/requests";
 import type {
@@ -95,7 +96,7 @@ function FolderSelect({ mediaType, label, unset, value, onChange }: { mediaType:
       {other ? <option value={value}>{folders.data ? t("Root folder {id}, which was removed", { id: String(value) }) : t("Root folder {id}", { id: String(value) })}</option> : null}
       {known.map((folder) => (
         <option key={folder.id} value={folder.id}>
-          {folder.name || folder.path}
+          {rootFolderLabel(folder, known)}
         </option>
       ))}
     </SelectField>
