@@ -199,6 +199,7 @@ pub async fn login_local(
         Unauthorized,
         Forbidden,
         Unavailable,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]
@@ -225,6 +226,7 @@ pub async fn login_jellyfin(
         Unauthorized,
         Forbidden,
         Unavailable,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]
@@ -271,6 +273,7 @@ pub async fn plex_pin(State(core): State<Core>) -> ApiResult<AuthPlexPin> {
         Unauthorized,
         Forbidden,
         Unavailable,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]
@@ -490,6 +493,7 @@ pub async fn update_profile(
         answers::OtherSite,
         Unauthorized,
         Forbidden,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]
@@ -521,7 +525,7 @@ pub async fn sessions(State(core): State<Core>, Caller(identity): Caller) -> Api
     operation_id = "revokeMySession",
     tag = "Auth",
     params(("id", description = "The session's id as listed")),
-    responses((status = 204, description = "Ended"), answers::OtherSite, Unauthorized, answers::NotFound, answers::Internal)
+    responses((status = 204, description = "Ended"), answers::Invalid, answers::OtherSite, Unauthorized, answers::NotFound, answers::Internal)
 )]
 pub async fn revoke_session(
     State(core): State<Core>,
@@ -557,6 +561,7 @@ pub async fn api_keys(State(core): State<Core>, Caller(identity): Caller) -> Api
         answers::OtherSite,
         Unauthorized,
         answers::Conflict,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]
@@ -613,6 +618,7 @@ pub async fn watchlist(
         answers::Invalid,
         answers::OtherSite,
         Unauthorized,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]

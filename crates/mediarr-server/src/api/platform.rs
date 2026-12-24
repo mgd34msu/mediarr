@@ -87,6 +87,7 @@ pub async fn quick_connect_check(
         Unauthorized,
         Forbidden,
         Unavailable,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]
@@ -315,6 +316,7 @@ fn whose(me: &mediarr_users::Identity, id: Option<i64>) -> Result<i64, ApiError>
         answers::NotFound,
         answers::Conflict,
         Unavailable,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]
@@ -345,6 +347,7 @@ pub async fn link_mine(
         answers::NotFound,
         answers::Conflict,
         Unavailable,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]
@@ -437,6 +440,7 @@ async fn unlink(core: &Core, id: i64, kind: &str) -> ApiResult<UserDetail> {
         Forbidden,
         answers::Conflict,
         Unavailable,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]
@@ -483,6 +487,7 @@ pub async fn link_quick_connect_start(
         (status = 200, description = "Whether it was accepted", body = AuthQuickConnectState),
         answers::Invalid,
         Unauthorized,
+        Forbidden,
         Unavailable,
         answers::Internal
     )
@@ -509,6 +514,7 @@ pub async fn link_quick_connect_check(
         Unauthorized,
         answers::Conflict,
         Unavailable,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]
@@ -565,6 +571,7 @@ pub async fn known_media(
         Forbidden,
         answers::NotFound,
         Unavailable,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]
@@ -672,6 +679,7 @@ pub async fn list_marks(
         answers::OtherSite,
         Unauthorized,
         Forbidden,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]
@@ -791,6 +799,7 @@ pub async fn tautulli(State(core): State<Core>) -> ApiResult<TautulliSettings> {
         Unauthorized,
         Forbidden,
         Unavailable,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]
@@ -816,6 +825,7 @@ pub async fn save_tautulli(
         Forbidden,
         answers::NotFound,
         Unavailable,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]
