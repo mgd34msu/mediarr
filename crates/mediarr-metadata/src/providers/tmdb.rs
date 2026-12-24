@@ -334,6 +334,7 @@ fn series(found: &Value, seasons: &[Value]) -> Result<Series> {
             })
             .collect(),
         genres: names(found, "genres"),
+        keywords: names(&found["keywords"], "results"),
         ratings: rating(found),
         popularity: float(found, "popularity"),
         website: text(found, "homepage"),
