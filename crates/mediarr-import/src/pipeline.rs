@@ -18,7 +18,7 @@ use mediarr_downloads::Downloads;
 use mediarr_downloads::import::{ImportJob, ImportOutcome, ImportedFile, Importer};
 use mediarr_fs::Program;
 use mediarr_releases::ReleaseKind;
-use mediarr_releases::custom_formats::CustomFormat;
+use mediarr_releases::custom_formats::{CustomFormat, original_language_of};
 use mediarr_releases::decision::DecisionSettings;
 use mediarr_releases::language::Language;
 use mediarr_releases::naming::{NamingCustomFormat, NamingFile, NamingMediaInfo, build_file_name};
@@ -34,6 +34,7 @@ use crate::kind::MediaImport;
 use crate::local::{GrabInfo, LocalFile, Rejection, is_media};
 use crate::specs::{self, SpecContext};
 use crate::transfer::{self, ImportMode};
+use crate::turns::{BUSY, Turns};
 
 /// One file to import.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -113,6 +114,7 @@ pub struct Pipeline {
     releases: Arc<Releases>,
     handlers: RwLock<HashMap<String, Arc<dyn MediaImport>>>,
     groups: RwLock<HashMap<String, Arc<dyn GroupImport>>>,
+    turns: Arc<Turns>,
 }
 
 impl std::fmt::Debug for Pipeline {
@@ -187,7 +189,17 @@ fn grab_from_row(row: mediarr_downloads::entity::grab::Model) -> GrabInfo {
 
 impl Pipeline {
     pub fn new(core: Core, releases: Arc<Releases>) -> Self {
-        Self { core, releases, handlers: RwLock::new(HashMap::new()), groups: RwLock::new(HashMap::new()) }
+        Self {
+            core,
+            releases,
+            handlers: RwLock::new(HashMap::new()),
+            groups: RwLock::new(HashMap::new()),
+            turns: Arc::default(),
+        }
+    }
+
+    pub(crate) fn turns(&self) -> &Arc<Turns> {
+        &self.turns
     }
 
     pub fn core(&self) -> &Core {
@@ -215,12 +227,16 @@ impl Pipeline {
         self.groups.read().unwrap_or_else(|e| e.into_inner()).get(media_type).cloned()
     }
 
-    /// Identifies the files of a request whose media type tells files apart in groups,
+    /// Identifies those of the request's files whose media type tells files apart in groups,
     /// one group at a time; the answers by path.
-    async fn identify_request(&self, request: &ImportRequest) -> HashMap<String, Identified> {
+    async fn identify_request(
+        &self,
+        request: &ImportRequest,
+        items: &[&ImportItem],
+    ) -> HashMap<String, Identified> {
         let mut out = HashMap::new();
         let mut entries = Vec::new();
-        for item in &request.items {
+        for item in items.iter().copied() {
             let Ok(detail) = self.core.library().get_title(item.title_id).await else { continue };
             if self.group_handler(&detail.title.media_type).is_none() {
                 continue;
@@ -355,12 +371,7 @@ impl Pipeline {
         let kind = local.file_info.kind;
         let formats = self.releases.custom_formats(media_type).await.unwrap_or_default();
         let profile = self.profile_of(media_type, version).await;
-        let original = detail
-            .title
-            .data
-            .get("originalLanguage")
-            .and_then(serde_json::Value::as_str)
-            .and_then(Language::by_name);
+        let original = original_language_of(&detail.title);
         local.score(kind, &formats, profile.as_ref(), original, detail.title.year);
         formats
     }
@@ -470,20 +481,60 @@ impl Pipeline {
             .map_err(|e| Error::invalid(format!("the file name could not be built: {e}")))
     }
 
-    /// Imports files; each is decided on, put in place and recorded on its own.
+    /// Imports files; each is decided on, put in place and recorded on its own, and the
+    /// results are in the order of the request. The files of one title are imported in one
+    /// turn of that title (see [`crate::turns`]), so that nothing comes between those of a
+    /// pack. When its files are being moved, scanned or otherwise worked on for longer than an
+    /// import waits, all of them are turned down for the time being, with the reason [`BUSY`].
     pub async fn import(&self, request: ImportRequest) -> Vec<ImportResult> {
-        let identified = self.identify_request(&request).await;
-        let mut results = Vec::with_capacity(request.items.len());
+        let mut title_ids: Vec<i64> = Vec::new();
         for item in &request.items {
-            let result = match self.import_one(&request, item, identified.get(&item.path)).await {
-                Ok(result) => result,
-                Err(error) => {
-                    tracing::warn!(file = %item.path, %error, "a file could not be imported");
-                    ImportResult::failed(&item.path, error)
+            if !title_ids.contains(&item.title_id) {
+                title_ids.push(item.title_id);
+            }
+        }
+        let mut results: Vec<Option<ImportResult>> = request.items.iter().map(|_| None).collect();
+        for title_id in title_ids {
+            let of_title = |item: &ImportItem| item.title_id == title_id;
+            let imported = self
+                .import_in_turn(title_id, async {
+                    let items: Vec<&ImportItem> = request.items.iter().filter(|i| of_title(i)).collect();
+                    let identified = self.identify_request(&request, &items).await;
+                    let mut done = Vec::with_capacity(items.len());
+                    for item in items {
+                        done.push(match self.import_one(&request, item, identified.get(&item.path)).await {
+                            Ok(result) => result,
+                            Err(error) => {
+                                tracing::warn!(file = %item.path, %error, "a file could not be imported");
+                                ImportResult::failed(&item.path, error)
+                            }
+                        });
+                    }
+                    done
+                })
+                .await;
+            let mut imported = match imported {
+                Ok(done) => done.into_iter(),
+                Err(message) => {
+                    tracing::debug!(title_id, %message, "files were not imported for the time being");
+                    let refused = |item: &ImportItem| ImportResult {
+                        path: item.path.clone(),
+                        imported: false,
+                        destination: None,
+                        file_id: None,
+                        rejections: vec![Rejection::temporary(BUSY, message.clone())],
+                        errors: Vec::new(),
+                    };
+                    request.items.iter().filter(|i| of_title(i)).map(refused).collect::<Vec<_>>().into_iter()
                 }
             };
-            results.push(result);
+            for (item, result) in request.items.iter().zip(&mut results) {
+                if of_title(item) {
+                    *result = imported.next();
+                }
+            }
         }
+        let results: Vec<ImportResult> = results.into_iter().flatten().collect();
         self.settle_groups(&request.items, &results).await;
         self.scan_media_servers(&request.items, &results).await;
         results
@@ -530,6 +581,7 @@ impl Pipeline {
         });
     }
 
+    /// Imports one file. The caller has the turn of its title.
     async fn import_one(
         &self,
         request: &ImportRequest,
@@ -1141,6 +1193,22 @@ impl Importer for DownloadImporter {
             grab,
         };
         let results = pipeline.import(request).await;
+        // The title's files are being worked on. The download is looked at again at the next
+        // check, so there is nothing to tell anybody about.
+        if results.iter().all(|r| r.rejections.iter().any(|x| x.reason == BUSY)) {
+            return ImportOutcome {
+                files: results
+                    .into_iter()
+                    .map(|r| ImportedFile {
+                        imported: false,
+                        destination: None,
+                        errors: r.rejections.into_iter().map(|x| x.message).collect(),
+                        path: r.path,
+                    })
+                    .collect(),
+                already_imported: false,
+            };
+        }
         // Samples and other files the decisions turned down permanently do not hold the
         // download back once something of it was imported.
         let imported_any = results.iter().any(|r| r.imported);

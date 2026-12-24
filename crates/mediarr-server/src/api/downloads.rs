@@ -795,6 +795,7 @@ fn release_of(found: &ReleaseResource) -> Result<Release, ApiError> {
         quality: None,
         languages: release.languages.clone(),
         indexer_flags: flags,
+        season_pack: false,
         source: ReleaseSource::InteractiveSearch,
     })
 }
