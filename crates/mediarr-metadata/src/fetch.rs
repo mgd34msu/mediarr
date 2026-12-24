@@ -568,6 +568,8 @@ pub struct Session {
     shared: Arc<Shared>,
     runtime: Arc<Runtime>,
     mode: Mode,
+    /// Nobody waits for the answers: they are only kept current, which is no use of them.
+    background: bool,
     parts: Mutex<Age>,
 }
 
@@ -584,7 +586,11 @@ impl Session {
     }
 
     pub(crate) fn new(shared: Arc<Shared>, runtime: Arc<Runtime>, mode: Mode) -> Self {
-        Self { shared, runtime, mode, parts: Mutex::new(Age::default()) }
+        Self { shared, runtime, mode, background: false, parts: Mutex::new(Age::default()) }
+    }
+
+    pub(crate) fn in_background(self) -> Self {
+        Self { background: true, ..self }
     }
 
     /// The short name of the provider this session belongs to.
@@ -715,6 +721,9 @@ impl Session {
                         Ok(fetched)
                     }
                     (None, Some(row)) if unanswered => {
+                        if !self.background {
+                            self.shared.store.used(&row).await?;
+                        }
                         let since = (row.expires_at <= now).then_some(row.expires_at);
                         self.served(&row, since)
                     }
@@ -778,7 +787,7 @@ impl Session {
             if status == StatusCode::NOT_MODIFIED
                 && let Some(row) = cached
             {
-                self.shared.store.confirm(row.id, class.lifetime()).await?;
+                self.shared.store.confirm(row.id, class.lifetime(), !self.background).await?;
                 self.shared.succeeded(&self.runtime).await;
                 return Ok(Fetched {
                     body: Arc::from(row.body.as_str()),
@@ -801,6 +810,7 @@ impl Session {
                         etag,
                         last_modified,
                         lifetime: class.lifetime(),
+                        used: !self.background,
                     })
                     .await?;
                 self.shared.succeeded(&self.runtime).await;
@@ -818,6 +828,7 @@ impl Session {
                         etag: None,
                         last_modified: None,
                         lifetime: class.lifetime_of_absence(),
+                        used: !self.background,
                     })
                     .await?;
                 // The provider answered; that it has nothing is not a failure of the provider.

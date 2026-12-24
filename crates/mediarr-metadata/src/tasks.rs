@@ -20,7 +20,7 @@ pub struct RefreshRequest {
     #[serde(default)]
     #[schema(required = false)]
     pub provider: Option<String>,
-    /// Also the answers that are still within their time; only the ones past it when false.
+    /// Every answer; when false only the ones past their time that were used lately.
     #[serde(default)]
     #[schema(required = false)]
     pub all: bool,

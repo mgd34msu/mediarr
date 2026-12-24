@@ -145,8 +145,9 @@ impl Extension for Metadata {
         mirror::follow_settings(core);
         core.health().register(Arc::new(mirror::CopyBehindCheck(gateway.clone())));
         core.housekeeping().register(Arc::new(tasks::CacheJob(gateway.clone())));
-        // Answers past their time are asked for again in the background, so that what the
-        // library shows stays current and is there when a provider cannot be reached.
+        // Answers past their time that were used lately are asked for again in the background,
+        // so that what the library shows stays current and is there when a provider cannot be
+        // reached.
         core.scheduler().register(
             TaskDefinition::every(tasks::REFRESH, Duration::from_secs(12 * 3600))
                 .min(Duration::from_secs(3600)),

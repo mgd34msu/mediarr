@@ -1405,8 +1405,8 @@ impl Gateway {
         Ok(purged)
     }
 
-    /// Asks the providers again for the answers that are past their time, or for all of
-    /// them, each with its validators. Stops early when `stop` says so.
+    /// Asks the providers again for the answers that are past their time and still used, or
+    /// for all of them, each with its validators. Stops early when `stop` says so.
     pub async fn refresh(
         &self,
         provider: Option<&str>,
@@ -1436,7 +1436,7 @@ impl Gateway {
                     done.failed += 1;
                     continue;
                 }
-                let session = self.session(runtime, Mode::Refresh);
+                let session = self.session(runtime, Mode::Refresh).in_background();
                 let accept = if class == Class::AnimeList { "*/*" } else { "application/json" };
                 let outcome = match Ask::at(&row.key) {
                     Ok(ask) => session.text(class, ask.accept(accept)).await,

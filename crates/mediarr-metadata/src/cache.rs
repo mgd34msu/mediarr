@@ -21,9 +21,10 @@
 //!
 //! An answer past its time is not thrown away. It is asked for again with the validators the
 //! provider gave (`ETag`, `Last-Modified`), and when the provider cannot be asked it is
-//! served as it is, marked stale. Housekeeping removes answers that have been out of date
-//! for longer than the user allows, and the least recently used ones when the cache is
-//! larger than the user allows.
+//! served as it is, marked stale. Answers somebody asked for in the last thirty days are
+//! asked for again in the background, which does not count as use; the rest goes out of date.
+//! Housekeeping removes answers that have been out of date for longer than the user allows,
+//! and the least recently used ones when the cache is larger than the user allows.
 
 use mediarr_db::sea_orm;
 use std::time::Duration;
@@ -64,6 +65,8 @@ pub enum Class {
 }
 
 const HOUR: u64 = 3600;
+/// An answer nobody asked for in this time is not kept current any more.
+const IN_USE: chrono::TimeDelta = chrono::TimeDelta::days(30);
 
 impl Class {
     pub const ALL: [Class; 7] = [
@@ -126,6 +129,8 @@ pub struct Entry<'a> {
     pub etag: Option<String>,
     pub last_modified: Option<String>,
     pub lifetime: Duration,
+    /// Somebody asked for the answer; false when it is only kept current in the background.
+    pub used: bool,
 }
 
 /// What the cache holds for one provider and class.
@@ -211,21 +216,24 @@ impl Store {
             size: Set(entry.body.len() as i64),
             ..Default::default()
         };
+        let mut replaced = vec![
+            cache::Column::Class,
+            cache::Column::Found,
+            cache::Column::Body,
+            cache::Column::Etag,
+            cache::Column::LastModified,
+            cache::Column::FetchedAt,
+            cache::Column::ValidatedAt,
+            cache::Column::ExpiresAt,
+            cache::Column::Size,
+        ];
+        if entry.used {
+            replaced.push(cache::Column::LastUsedAt);
+        }
         cache::Entity::insert(row)
             .on_conflict(
                 OnConflict::columns([cache::Column::Provider, cache::Column::Key])
-                    .update_columns([
-                        cache::Column::Class,
-                        cache::Column::Found,
-                        cache::Column::Body,
-                        cache::Column::Etag,
-                        cache::Column::LastModified,
-                        cache::Column::FetchedAt,
-                        cache::Column::ValidatedAt,
-                        cache::Column::ExpiresAt,
-                        cache::Column::LastUsedAt,
-                        cache::Column::Size,
-                    ])
+                    .update_columns(replaced)
                     .to_owned(),
             )
             .exec(self.db.conn())
@@ -234,16 +242,16 @@ impl Store {
     }
 
     /// The provider said the answer it gave before still holds: it is good for another
-    /// lifetime, and the body stays as it is.
-    pub async fn confirm(&self, id: i64, lifetime: Duration) -> Result<()> {
+    /// lifetime, and the body stays as it is. `used` as in [`Entry`].
+    pub async fn confirm(&self, id: i64, lifetime: Duration, used: bool) -> Result<()> {
         let now = mediarr_db::now();
-        cache::Entity::update_many()
+        let mut update = cache::Entity::update_many()
             .col_expr(cache::Column::ValidatedAt, Expr::value(now))
-            .col_expr(cache::Column::ExpiresAt, Expr::value(later(now, lifetime)))
-            .col_expr(cache::Column::LastUsedAt, Expr::value(now))
-            .filter(cache::Column::Id.eq(id))
-            .exec(self.db.conn())
-            .await?;
+            .col_expr(cache::Column::ExpiresAt, Expr::value(later(now, lifetime)));
+        if used {
+            update = update.col_expr(cache::Column::LastUsedAt, Expr::value(now));
+        }
+        update.filter(cache::Column::Id.eq(id)).exec(self.db.conn()).await?;
         Ok(())
     }
 
@@ -385,8 +393,9 @@ impl Store {
         Ok(total.flatten().unwrap_or(0).max(0) as u64)
     }
 
-    /// Answers to ask for again: the ones past their time, or all of them, oldest first.
-    /// Searches are left out; nobody waits for an old search to be current again.
+    /// Answers to ask for again, oldest first: the ones past their time that somebody still
+    /// uses, or all of them. Searches are left out; nobody waits for an old search to be
+    /// current again.
     pub async fn due(
         &self,
         provider: Option<&str>,
@@ -401,7 +410,10 @@ impl Store {
             query = query.filter(cache::Column::Provider.eq(provider));
         }
         if !all {
-            query = query.filter(cache::Column::ExpiresAt.lte(mediarr_db::now()));
+            let now = mediarr_db::now();
+            query = query
+                .filter(cache::Column::ExpiresAt.lte(now))
+                .filter(cache::Column::LastUsedAt.gt(now - IN_USE));
         }
         Ok(query.order_by_asc(cache::Column::Id).limit(limit).all(self.db.conn()).await?)
     }
