@@ -404,6 +404,18 @@ pub struct Updater {
     preparing: AtomicBool,
 }
 
+/// Holds the "an update is being prepared" flag up for as long as it is held, and puts it down
+/// on drop. Because the drop runs whether preparing returns, is cancelled (its future dropped)
+/// or unwinds on a panic, the flag can never be left stuck, which would otherwise refuse every
+/// later prepare, install and discard until the process restarted.
+struct PreparingGuard<'a>(&'a AtomicBool);
+
+impl Drop for PreparingGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 impl Updater {
     fn fs(&self) -> &Fs {
         self.core.fs()
@@ -542,6 +554,8 @@ impl Updater {
         if self.preparing.swap(true, Ordering::SeqCst) {
             return Err("an update is being prepared already".into());
         }
+        // From here the flag is lowered on every way out, including a panic or a cancel.
+        let _preparing = PreparingGuard(&self.preparing);
         self.log.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.run.fetch_add(1, Ordering::Relaxed);
         let result = self.prepare_from(ctx, &request).await;
@@ -551,7 +565,6 @@ impl Updater {
         }
         let text = self.log.lock().unwrap_or_else(|e| e.into_inner()).join("\n");
         let _ = self.fs().write_atomic(&self.paths.log(), text).await;
-        self.preparing.store(false, Ordering::SeqCst);
         result
     }
 
