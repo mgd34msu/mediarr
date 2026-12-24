@@ -77,26 +77,41 @@ function MetadataProfileChoices({ value, onChange }: { value: number[]; onChange
   return <Choices legend={t("Metadata profiles")} options={options} chosen={value.map(String)} onChange={(chosen) => onChange(chosen.map(Number))} />;
 }
 
+/** What is typed with commas between, as the list it stands for. */
+function splitTexts(text: string): string[] {
+  return text
+    .split(",")
+    .map((part) => part.trim())
+    .filter((part) => part !== "");
+}
+
+/**
+ * A list typed as text. The list has no place for a comma or a space just typed after the
+ * last word, so the box keeps the text itself, for as long as the text stands for the list.
+ */
+function TextsInput({ value, onChange }: { value: string[]; onChange: (value: string[]) => void }) {
+  const [typed, setTyped] = useState("");
+  const read = splitTexts(typed);
+  const current = read.length === value.length && read.every((part, at) => part === value[at]);
+  return (
+    <TextField
+      label={t("Values")}
+      help={t("Separated by commas. A title meets the condition when it has any of them.")}
+      value={current ? typed : value.join(", ")}
+      onChange={(event) => {
+        setTyped(event.target.value);
+        onChange(splitTexts(event.target.value));
+      }}
+      autoComplete="off"
+    />
+  );
+}
+
 function ValueInput({ kind, value, onChange }: { kind: string; value: unknown; onChange: (value: unknown) => void }) {
   const roots = useQuery(rootFoldersQuery());
   switch (kind) {
     case "texts":
-      return (
-        <TextField
-          label={t("Values")}
-          help={t("Separated by commas. A title meets the condition when it has any of them.")}
-          value={asTexts(value).join(", ")}
-          onChange={(event) =>
-            onChange(
-              event.target.value
-                .split(",")
-                .map((text) => text.trim())
-                .filter((text) => text !== ""),
-            )
-          }
-          autoComplete="off"
-        />
-      );
+      return <TextsInput value={asTexts(value)} onChange={onChange} />;
     case "ids":
       return null;
     case "paths":
