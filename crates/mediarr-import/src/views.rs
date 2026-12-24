@@ -2,7 +2,8 @@
 //! media type, read from its descriptor: titles without items are wanted as a whole, titles
 //! with items by the items releases are searched for.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use mediarr_core::files::MediaFile;
@@ -10,8 +11,10 @@ use mediarr_core::media::library::{Item, Title, Version};
 use mediarr_core::paging::{Page, Paging};
 use mediarr_core::{Error, Result};
 use mediarr_releases::ReleaseKind;
+use mediarr_releases::custom_formats::FileFormats;
 use mediarr_releases::decision::{DecisionSettings, Upgradable};
-use mediarr_releases::quality::{QualityModel, StoredQuality};
+use mediarr_releases::profiles::QualityProfile;
+use mediarr_releases::quality::{ProperDownloadType, QualityModel, StoredQuality};
 use mediarr_releases::search::{ReleaseSearch, SearchRequest};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -187,6 +190,42 @@ fn leaves_below(items: &[Item], exclusive: &[String], item: &Item, version_id: i
     followed.into_iter().flat_map(|c| leaves_below(items, exclusive, c, version_id, all)).collect()
 }
 
+/// The files that fall short of the cutoff of their version's profile, by their quality or by
+/// the score of their custom formats; with `monitored`, only those of monitored versions. Takes a
+/// moment for a large library.
+fn files_short_of_cutoff(
+    kind: ReleaseKind,
+    titles: &[Title],
+    files: &HashMap<i64, Vec<MediaFile>>,
+    profiles: &[QualityProfile],
+    formats: &FileFormats,
+    propers: ProperDownloadType,
+    monitored: bool,
+) -> HashSet<i64> {
+    let default = profiles.iter().min_by_key(|profile| profile.id);
+    let mut out = HashSet::new();
+    for title in titles {
+        for file in files.get(&title.id).into_iter().flatten() {
+            // What is asked for is monitored in a version that is.
+            let version = title.versions.iter().find(|version| version.id == file.version_id);
+            let Some(version) = version.filter(|version| version.monitored || !monitored) else { continue };
+            let own = version.profile_id.and_then(|id| profiles.iter().find(|profile| profile.id == id));
+            let Some(profile) = own.or(default).filter(|profile| profile.upgrade_allowed) else { continue };
+            let quality = serde_json::from_value::<StoredQuality>(file.quality.clone())
+                .map(|quality| quality.resolve(kind))
+                .unwrap_or_else(|_| QualityModel::unknown(kind));
+            let upgradable = Upgradable::new(kind, profile, propers);
+            // Which formats a file matches takes longest to tell, so it is asked last.
+            if upgradable.quality_cutoff_not_met(&quality, None)
+                || upgradable.custom_format_cutoff_not_met(profile.format_score(&formats.ids(file, title)))
+            {
+                out.insert(file.id);
+            }
+        }
+    }
+    out
+}
+
 impl Pipeline {
     async fn wanted(&self, query: &WantedQuery, cutoff: bool) -> Result<Page<WantedEntry>> {
         let paging = Paging::new(query.page, query.page_size)?;
@@ -194,14 +233,22 @@ impl Pipeline {
         let kind = handler.kind();
         let decision = self.core().settings().get::<DecisionSettings>();
         let now = Utc::now();
-        let titles = self.core().library().all_titles(&query.media_type).await?;
+        let titles = Arc::new(self.core().library().all_titles(&query.media_type).await?);
         let ids: Vec<i64> = titles.iter().map(|t| t.id).collect();
-        let files = self.core().files().of_titles(&ids).await?;
-        let mut profiles = HashMap::new();
-        for profile in self.releases().quality_profiles(&query.media_type).await? {
-            profiles.insert(profile.id, profile);
-        }
-        let default_profile = profiles.values().min_by_key(|p| p.id).cloned();
+        let files = Arc::new(self.core().files().of_titles(&ids).await?);
+        let unmet = if cutoff {
+            let profiles = self.releases().quality_profiles(&query.media_type).await?;
+            let formats = FileFormats::load(self.core(), &query.media_type).await?;
+            let (titles, files) = (titles.clone(), files.clone());
+            let (propers, monitored) = (decision.download_propers_and_repacks, query.monitored);
+            tokio::task::spawn_blocking(move || {
+                files_short_of_cutoff(kind, &titles, &files, &profiles, &formats, propers, monitored)
+            })
+            .await
+            .map_err(|error| Error::Internal(error.to_string()))?
+        } else {
+            HashSet::new()
+        };
         let exclusive: Vec<String> = self
             .core()
             .library()
@@ -210,7 +257,7 @@ impl Pipeline {
             .map(|d| d.item_kinds.iter().filter(|k| k.exclusive).map(|k| k.id.clone()).collect())
             .unwrap_or_default();
         let mut entries = Vec::new();
-        for title in &titles {
+        for title in titles.iter() {
             let title_files: Vec<&MediaFile> =
                 files.get(&title.id).map(|f| f.iter().collect()).unwrap_or_default();
             let items = match searched_item(kind) {
@@ -220,28 +267,13 @@ impl Pipeline {
             for version in &title.versions {
                 let version_files: Vec<&MediaFile> =
                     title_files.iter().copied().filter(|f| f.version_id == version.id).collect();
-                let profile =
-                    version.profile_id.and_then(|id| profiles.get(&id)).or(default_profile.as_ref());
-                let unmet = |file: &MediaFile| {
-                    let Some(profile) = profile else { return false };
-                    let quality = serde_json::from_value::<StoredQuality>(file.quality.clone())
-                        .map(|q| q.resolve(kind))
-                        .unwrap_or_else(|_| QualityModel::unknown(kind));
-                    let upgradable = Upgradable::new(kind, profile, decision.download_propers_and_repacks);
-                    profile.upgrade_allowed
-                        && upgradable.cutoff_not_met(
-                            &quality,
-                            profile.format_score(&file.custom_formats),
-                            None,
-                        )
-                };
                 match searched_item(kind) {
                     None => {
                         if version.monitored != query.monitored {
                             continue;
                         }
                         let wanted = if cutoff {
-                            !version_files.is_empty() && version_files.iter().any(|f| unmet(f))
+                            !version_files.is_empty() && version_files.iter().any(|f| unmet.contains(&f.id))
                         } else {
                             version_files.is_empty()
                         };
@@ -283,7 +315,7 @@ impl Pipeline {
                                 .iter()
                                 .any(|leaf| !version_files.iter().any(|f| f.item_ids.contains(leaf)));
                             let wanted = if cutoff {
-                                holding.iter().any(|f| unmet(f))
+                                holding.iter().any(|f| unmet.contains(&f.id))
                             } else {
                                 holding.is_empty() || (wanted_below != [item.id] && incomplete)
                             };

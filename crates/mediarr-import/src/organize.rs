@@ -9,16 +9,18 @@ use mediarr_core::files::{MediaFile, MediaFiles, relative_to};
 use mediarr_core::folders::Relation;
 use mediarr_core::history::{HistoryEventType, NewHistory};
 use mediarr_core::media::folders::FolderOfVersion;
-use mediarr_core::media::library::{TitleDetail, Version, VersionChange};
+use mediarr_core::media::library::{Title, TitleDetail, Version, VersionChange};
 use mediarr_core::{Error, Result};
+use mediarr_releases::custom_formats::FileFormats;
 use mediarr_releases::naming::build_folder_name;
+use mediarr_releases::profiles::QualityProfile;
 use serde::Serialize;
 use utoipa::ToSchema;
 
 use crate::announce::{file_info, item_infos, title_info};
 use crate::local::LocalFile;
 use crate::moving::FolderMove;
-use crate::pipeline::{Pipeline, format_names, pick_version};
+use crate::pipeline::{Pipeline, pick_version};
 use crate::scan::is_gone;
 use crate::transfer;
 use crate::turns::Work;
@@ -74,6 +76,21 @@ pub struct RenamePreview {
     pub new_path: String,
 }
 
+/// A recorded file with the custom formats it matches now and their score, and the names of the
+/// formats. What is recorded of them is how it was when the file was imported.
+fn with_formats_now(
+    file: MediaFile,
+    title: &Title,
+    formats: &FileFormats,
+    profile: Option<&QualityProfile>,
+) -> (MediaFile, Vec<String>) {
+    let matched = formats.of(&file, title);
+    let names = matched.iter().map(|format| format.name.clone()).collect();
+    let custom_formats: Vec<i64> = matched.iter().map(|format| format.id).collect();
+    let custom_format_score = profile.map_or(0, |profile| profile.format_score(&custom_formats));
+    (MediaFile { custom_formats, custom_format_score, ..file }, names)
+}
+
 impl Pipeline {
     /// What a recorded file is as the pipeline describes files being imported.
     async fn local_of(&self, detail: &TitleDetail, file: &MediaFile) -> Result<LocalFile> {
@@ -100,9 +117,12 @@ impl Pipeline {
     pub async fn rename_preview(&self, title_id: i64, version_id: Option<i64>) -> Result<Vec<RenamePreview>> {
         let detail = self.core().library().get_title(title_id).await?;
         let formats = self.releases().custom_formats(&detail.title.media_type).await?;
+        let file_formats = FileFormats::load(self.core(), &detail.title.media_type).await?;
         let mut out = Vec::new();
         for version in detail.title.versions.iter().filter(|v| version_id.is_none_or(|id| id == v.id)) {
+            let profile = self.profile_of(&detail.title.media_type, version).await;
             for file in self.core().files().of_version(version.id).await? {
+                let (file, _) = with_formats_now(file, &detail.title, &file_formats, profile.as_ref());
                 let local = self.local_of(&detail, &file).await?;
                 let new = self.file_name_for(&detail, version, &file.item_ids, &local, &formats).await?;
                 if new != file.relative_path {
@@ -129,7 +149,7 @@ impl Pipeline {
     async fn rename_files_in_turn(&self, title_id: i64, file_ids: &[i64]) -> Result<usize> {
         let detail = self.core().library().get_title(title_id).await?;
         let previews = self.rename_preview(title_id, None).await?;
-        let formats = self.releases().custom_formats(&detail.title.media_type).await?;
+        let formats = FileFormats::load(self.core(), &detail.title.media_type).await?;
         let settings = self.settings();
         let fs = self.core().fs();
         let mut renamed = Vec::new();
@@ -139,6 +159,8 @@ impl Pipeline {
                 continue;
             };
             let file = self.core().files().get(preview.file_id).await?;
+            let profile = self.profile_of(&detail.title.media_type, version).await;
+            let (file, names) = with_formats_now(file, &detail.title, &formats, profile.as_ref());
             let target = PathBuf::from(mediarr_core::files::join_path(&version.path, &preview.new_path));
             if fs.exists(&target).await {
                 tracing::warn!(file = %file.path, to = %target.display(), "a file was not renamed: the new name is taken");
@@ -163,7 +185,6 @@ impl Pipeline {
             let updated = self.core().files().update(file.id, new).await?;
             crate::extras::rename_extras(self, &file, &target, &version.path).await;
             self.remove_empty_parents(Path::new(&file.path), &version.path).await;
-            let names = format_names(&formats, &file.custom_formats);
             self.core()
                 .history()
                 .record(NewHistory {
@@ -509,8 +530,16 @@ impl Pipeline {
         {
             tracing::debug!(%error, "an empty title folder could not be removed");
         }
-        let formats = self.releases().custom_formats(&title.media_type).await.unwrap_or_default();
-        let names = format_names(&formats, &file.custom_formats);
+        let (file, names) = match FileFormats::load(self.core(), &title.media_type).await {
+            Ok(formats) => {
+                let profile = self.profile_of(&title.media_type, &version).await;
+                with_formats_now(file, &title, &formats, profile.as_ref())
+            }
+            Err(error) => {
+                tracing::debug!(%error, "the custom formats of a deleted file are not known");
+                (file, Vec::new())
+            }
+        };
         self.core()
             .history()
             .record(NewHistory {
