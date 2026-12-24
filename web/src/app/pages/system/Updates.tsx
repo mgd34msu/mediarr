@@ -605,7 +605,7 @@ function Updater() {
               failure={t("The update source could not be loaded.")}
             >
               {(saved) => (
-                <>
+                <div className="flex flex-col gap-4">
                   <Staged status={data} />
                   <Prepare
                     settings={saved}
@@ -618,7 +618,7 @@ function Updater() {
                     run={run}
                   />
                   <SourceForm saved={saved} />
-                </>
+                </div>
               )}
             </QueryView>
           )}
