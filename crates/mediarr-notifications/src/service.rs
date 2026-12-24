@@ -522,7 +522,11 @@ impl Notifications {
     }
 
     /// Sends a request notice to each user it is for that the kind can reach one by one.
+    /// What goes wrong with one user (a mailbox that refuses, a bot that was blocked) is only
+    /// logged: it must not get the notification left alone for everyone. An error is returned
+    /// when nobody got the notice and the fault lies with the service itself.
     async fn deliver_personal(&self, stored: &Stored, notice: &RequestNotice) -> Result<()> {
+        let mut reached = false;
         let mut failed = None;
         let kind = self.kind_of(&stored.row.implementation)?;
         for recipient in &notice.recipients {
@@ -535,12 +539,25 @@ impl Notifications {
                 Ok(target) => self.limited(target.send(&self.inner.ctx, &one)).await,
                 Err(error) => Err(error),
             };
-            if let Err(error) = outcome {
-                tracing::warn!(notification = %stored.row.name, user = recipient.user.id, %error, "a request notice could not reach a user");
-                failed = Some(error);
+            match outcome {
+                Ok(()) => reached = true,
+                Err(error) => {
+                    tracing::warn!(notification = %stored.row.name, user = recipient.user.id, %error, "a request notice could not reach a user");
+                    // No user can make a server unreachable, or a mail server refuse the
+                    // credentials; a chat service refuses them for a user who blocked it.
+                    let of_the_service = matches!(error, Error::Unreachable { .. })
+                        || matches!(error, Error::Authentication { .. })
+                            && crate::request::agent_of(kind.id) == Some("email");
+                    if of_the_service {
+                        failed = Some(error);
+                    }
+                }
             }
         }
-        failed.map_or(Ok(()), Err)
+        match failed {
+            Some(error) if !reached => Err(error),
+            _ => Ok(()),
+        }
     }
 
     async fn deliver_to(&self, stored: &Stored, announcement: &Announcement) {
@@ -555,15 +572,20 @@ impl Notifications {
                 let send = target.send(&self.inner.ctx, announcement);
                 let outcome = if target.keeps_its_own_time() { send.await } else { self.limited(send).await };
                 self.keep_changes(id, target.as_ref()).await;
-                match (&announcement.body, outcome) {
-                    (Body::Request { notice }, Ok(())) => self.deliver_personal(stored, notice).await,
-                    (Body::Request { notice }, Err(error)) => {
-                        if let Err(personal) = self.deliver_personal(stored, notice).await {
-                            tracing::warn!(notification = %stored.row.name, error = %personal, "a request notice could not reach a user");
-                        }
-                        Err(error)
+                // Web Push has no channel of its own: each browser is one user's.
+                let outcome = match outcome {
+                    Err(error) if stored.row.implementation == crate::webpush::WEBPUSH.id => {
+                        tracing::warn!(notification = %stored.row.name, %error, "a push message did not reach every browser");
+                        Ok(())
                     }
-                    (_, outcome) => outcome,
+                    outcome => outcome,
+                };
+                match &announcement.body {
+                    Body::Request { notice } => {
+                        let personal = self.deliver_personal(stored, notice).await;
+                        outcome.and(personal)
+                    }
+                    _ => outcome,
                 }
             }
             Err(error) => Err(error),
@@ -638,11 +660,10 @@ impl Notifications {
             .all()
             .await?
             .into_iter()
-            .filter(|s| {
-                matches!(s.row.implementation.as_str(), "Email" | "MailGun" | "SendGrid") && !s.blocked(now)
-            })
+            .filter(|s| matches!(s.row.implementation.as_str(), "Email" | "MailGun" | "SendGrid"))
             .collect();
-        senders.sort_by_key(|s| (!s.row.on_request, s.row.id));
+        // One that is being left alone is still tried when there is no other.
+        senders.sort_by_key(|s| (s.blocked(now), !s.row.on_request, s.row.id));
         Ok(senders.into_iter().next())
     }
 
