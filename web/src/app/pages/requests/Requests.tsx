@@ -9,6 +9,7 @@ import { SelectField } from "@/ui/form";
 import { PageHeader } from "@/ui/PageHeader";
 import { Pagination } from "@/ui/Pagination";
 import { cn } from "@/ui/cn";
+import { RequestBlocklist } from "./RequestBlocklist";
 import { RequestCard } from "./RequestCard";
 import { useLastPage } from "../useLastPage";
 import { t } from "@/lib/i18n";
@@ -115,6 +116,7 @@ export function RequestsPage() {
           )
         }
       </QueryView>
+      <RequestBlocklist />
     </>
   );
 }
