@@ -1045,7 +1045,8 @@ impl Library {
         }
         self.db
             .write(|txn| async move {
-                find_title(&*txn, title_id).await?;
+                let title = find_title(&*txn, title_id).await?;
+                let descriptor = self.registry.require(&title.media_type)?;
                 let all = item::Entity::find().filter(item::Column::TitleId.eq(title_id)).all(&*txn).await?;
                 let mut doomed: HashSet<i64> = HashSet::new();
                 for id in item_ids {
@@ -1078,6 +1079,8 @@ impl Library {
                 for id in order {
                     item::Entity::delete_many().filter(item::Column::Id.eq(id)).exec(&*txn).await?;
                 }
+                // The monitored one of a kind may be among those that went.
+                settle_exclusive(&txn, descriptor, title_id).await?;
                 touch(&txn, title_id).await
             })
             .await?;
