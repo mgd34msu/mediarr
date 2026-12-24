@@ -61,6 +61,47 @@ fn album_folder(version: &Version, file: &Path) -> Option<String> {
     if DISC_FOLDER.is_match(&name) { above.or(Some(name)) } else { Some(name) }
 }
 
+/// The year in the name of an album's folder, wherever it stands: `Stone Garden (2001) [FLAC]`,
+/// `[2001] Stone Garden`, `2001 - Stone Garden`.
+static FOLDER_YEAR: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"[(\[]((?:19|20)\d{2})[)\]]|^\s*((?:19|20)\d{2})\s*[-.]\s+").expect("a fixed pattern")
+});
+
+/// The title and the year (0 when there is none) of the album a folder of this name holds, for
+/// files that say nothing of it themselves. The name mostly has the year in it and sometimes
+/// the artist, but an album can be called so in full, and `parsed` is what the name says when it
+/// is that of a release: what comes nearest to an album of the artist is taken.
+fn album_in(detail: &TitleDetail, name: &str, parsed: Option<String>) -> (String, i32) {
+    let artist = identify::clean(&detail.title.name);
+    let without_artist = |name: &str| match name.split_once(" - ") {
+        Some((first, rest)) if identify::clean(first) == artist => rest.trim().to_string(),
+        _ => name.trim().to_string(),
+    };
+    let bare = without_artist(name);
+    let (title, year) = match FOLDER_YEAR.captures(&bare) {
+        Some(found) => {
+            let year = found.get(1).or(found.get(2)).and_then(|y| y.as_str().parse().ok()).unwrap_or(0);
+            let title = FOLDER_YEAR.replace(&bare, " ");
+            (without_artist(title.trim().trim_start_matches("- ")), year)
+        }
+        None => (bare, 0),
+    };
+    let albums = data::albums(detail);
+    let nearness = |title: &str| {
+        let title = identify::clean(title);
+        albums.iter().map(|a| identify::similarity(&identify::clean(&a.name), &title)).fold(0.0, f64::max)
+    };
+    let mut best = (title, year);
+    // That it says `(Live)` must not get lost: the studio album would be the nearer one.
+    let kinds = identify::recording_kinds(name);
+    for other in [Some((name.to_string(), 0)), parsed.map(|title| (title, year))].into_iter().flatten() {
+        if identify::recording_kinds(&other.0) == kinds && nearness(&other.0) > nearness(&best.0) {
+            best = other;
+        }
+    }
+    best
+}
+
 fn percent(value: f64) -> String {
     format!("{:.1}%", value * 100.0)
 }
@@ -232,9 +273,26 @@ impl GroupImport for MusicImport {
                 }
             };
             let folder = folder_album(file);
-            read.fill_from_name(&file.path, folder.as_ref().map(|(a, b)| (a.as_str(), b.as_str())));
+            if !version.path.is_empty() && file.path.starts_with(&version.path) {
+                // What lies in the artist's folder is the artist's, whatever the folder of the
+                // album is taken to say.
+                read.fill_from_name(&file.path, None);
+                if read.album_artist_or_artist().trim().is_empty() {
+                    read.artist = detail.title.name.clone();
+                }
+            } else {
+                read.fill_from_name(&file.path, folder.as_ref().map(|(a, b)| (a.as_str(), b.as_str())));
+            }
             if read.album.trim().is_empty() {
-                read.album = album_folder(version, &file.path).unwrap_or_default();
+                let parsed = folder.map(|(_, album)| album);
+                let (album, year) = match album_folder(version, &file.path) {
+                    Some(name) => album_in(detail, &name, parsed),
+                    None => (parsed.unwrap_or_default(), 0),
+                };
+                read.album = album;
+                if read.year == 0 {
+                    read.year = year;
+                }
             }
             locals.push(LocalTrack { tags: read, acoustid: None });
         }

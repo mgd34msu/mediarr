@@ -296,7 +296,7 @@ fn title_nearness(tagged: &str, name: &str) -> f64 {
 
 /// What the words in the title of an album say of its recordings, when they say that they are
 /// not those of the studio album of that name.
-fn recording_kinds(title: &str) -> Vec<&'static str> {
+pub(crate) fn recording_kinds(title: &str) -> Vec<&'static str> {
     words(title)
         .iter()
         .filter_map(|word| match word.as_str() {
