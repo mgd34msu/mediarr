@@ -140,24 +140,87 @@ struct Ready {
     items: Vec<i64>,
     /// The decisions of its group, for a media type that tells files apart in groups.
     rejections: Vec<Rejection>,
+    /// What it is answered because of another file of the import, when nothing speaks against the
+    /// file itself.
+    instead: Option<Rejection>,
 }
 
-/// What a larger file of the same import holds. A download can hold the same thing twice, or a
-/// second video beside the film, and one must not replace the other.
-struct Held {
-    version_id: i64,
+/// A file of which it cannot be told what it holds or which version it goes to.
+struct Unplaced {
+    answer: ImportResult,
+    /// What it holds, when that is known.
     items: Vec<i64>,
-    /// It is in the library now. Otherwise it could not be imported yet, and nothing smaller may
+    size: i64,
+}
+
+impl Unplaced {
+    fn unmatched(path: &str, reason: String) -> Box<Self> {
+        Box::new(Self { answer: ImportResult::unmatched(path, reason), items: Vec::new(), size: 0 })
+    }
+}
+
+/// A file of an import that was looked at before the smaller ones with the same content. A
+/// download can hold the same thing twice, or a second video beside the film, and one must not
+/// replace the other.
+struct Held {
+    /// None when that cannot be told: it can be any version of the title.
+    version_id: Option<i64>,
+    items: Vec<i64>,
+    size: i64,
+    became: Became,
+}
+
+/// What became of a file, as far as it matters to the others with the same content.
+enum Became {
+    Imported,
+    /// It could not be imported yet, or a person has to say what to do with it. Nothing else may
     /// take its place meanwhile: that could be a making-of.
-    imported: bool,
+    Waits,
+    /// It was weighed against the library or the grab and turned down for good. Another copy of it
+    /// can still do. A making-of cannot, although it passes for one: it has the quality and the
+    /// formats of the release it came with.
+    TurnedDown {
+        run_time: Option<f64>,
+    },
+}
+
+impl Became {
+    fn of(kind: ReleaseKind, result: &ImportResult, run_time: Option<f64>) -> Option<Self> {
+        let because = |reasons: &[&str]| result.rejections.iter().any(|r| reasons.contains(&&*r.reason));
+        if result.imported {
+            return Some(Self::Imported);
+        }
+        // Neither a clip nor a file named after a whole season stands for the film or the episode.
+        if because(&["sample", "fullSeason"]) {
+            return None;
+        }
+        // A film in two parts or without sound is the film all the same.
+        if !result.errors.is_empty()
+            || result.rejections.iter().any(|r| r.kind == "temporary")
+            || because(&["multiPartMovie", "splitEpisode", "noAudio"])
+        {
+            return Some(Self::Waits);
+        }
+        // An album has no making-of.
+        let another_did = because(&["alreadyInThisImport"]);
+        (kind != ReleaseKind::Music && !another_did).then_some(Self::TurnedDown { run_time })
+    }
 }
 
 impl Held {
+    /// Whether nothing else that holds the same as `file` is to be imported.
+    fn is_in(&self, kind: ReleaseKind, file: &Ready) -> bool {
+        matches!(self.became, Became::Imported) && self.refuses(kind, file).is_some()
+    }
+
     /// Why `file` is not imported, when it holds the same.
     fn refuses(&self, kind: ReleaseKind, file: &Ready) -> Option<Rejection> {
-        let same = self.version_id == file.version.id
-            && (kind == ReleaseKind::Movie || self.items.iter().any(|item| file.items.contains(item)));
-        if !same {
+        let of_version = match self.version_id {
+            Some(id) => id == file.version.id,
+            None => file.local.size < self.size,
+        };
+        let shares = kind == ReleaseKind::Movie || self.items.iter().any(|item| file.items.contains(item));
+        if !of_version || !shares {
             return None;
         }
         let what = match kind {
@@ -165,16 +228,18 @@ impl Held {
             ReleaseKind::Episode => "episode",
             ReleaseKind::Music => "track",
         };
-        Some(if self.imported {
-            Rejection::permanent(
-                "alreadyInThisImport",
-                format!("Another file of this import holds the {what}"),
-            )
-        } else {
-            let message =
-                format!("Another file of this import holds the {what} and could not be imported yet");
-            Rejection::temporary("waitsForAnotherFile", message)
-        })
+        let another = format!("Another file of this import holds the {what}");
+        match self.became {
+            Became::Imported => Some(Rejection::permanent("alreadyInThisImport", another)),
+            Became::Waits => Some(Rejection::temporary(
+                "waitsForAnotherFile",
+                format!("{another} and could not be imported yet"),
+            )),
+            // One with more or fewer episodes in it was weighed against other files.
+            Became::TurnedDown { .. } if self.items != file.items => None,
+            Became::TurnedDown { run_time } if file.local.may_be_copy(run_time) => None,
+            Became::TurnedDown { .. } => Some(Rejection::permanent("alreadyInThisImport", another)),
+        }
     }
 }
 
@@ -1188,12 +1253,23 @@ impl Pipeline {
         let identified = self.identify_request(request, &detail, items).await;
         let mut results: Vec<Option<ImportResult>> = items.iter().map(|_| None).collect();
         let mut ready = Vec::with_capacity(items.len());
+        let mut held: Vec<Held> = Vec::new();
         for (place, item) in items.iter().enumerate() {
-            match self.prepare(request, item, &detail, handler.as_ref(), identified.get(&item.path)).await {
-                Ok(Ok(file)) => ready.push((place, file)),
-                Ok(Err(refused)) => results[place] = Some(*refused),
-                Err(error) => results[place] = Some(failed(item, error)),
-            }
+            let unplaced = match self
+                .prepare(request, item, &detail, handler.as_ref(), identified.get(&item.path))
+                .await
+            {
+                Ok(Ok(file)) => {
+                    ready.push((place, file));
+                    continue;
+                }
+                Ok(Err(unplaced)) => *unplaced,
+                // One that cannot even be looked at can be the largest of all.
+                Err(error) => Unplaced { answer: failed(item, error), items: Vec::new(), size: i64::MAX },
+            };
+            let Unplaced { answer, items, size } = unplaced;
+            held.push(Held { version_id: None, items, size, became: Became::Waits });
+            results[place] = Some(answer);
         }
         // In the order of the title, so that history and announcements follow the episodes. Of
         // several files with the same content the largest comes first: a making-of or a sample
@@ -1220,14 +1296,16 @@ impl Pipeline {
         }
         // Those that did come in, from outside the library.
         let mut arrived: HashMap<i64, Coming> = HashMap::new();
-        let mut held: Vec<Held> = Vec::new();
-        for (place, file) in ready {
+        for (place, mut file) in ready {
             let item = items[place];
-            if let Some(refused) = held.iter().find_map(|other| other.refuses(kind, &file)) {
-                results[place] = Some(ImportResult::refused(&item.path, vec![refused]));
+            if let Some(other) = held.iter().find(|other| other.is_in(kind, &file)) {
+                let refused = other.refuses(kind, &file).into_iter().collect();
+                results[place] = Some(ImportResult::refused(&item.path, refused));
                 continue;
             }
+            file.instead = held.iter().find_map(|other| other.refuses(kind, &file));
             let (version_id, held_items) = (file.version.id, file.items.clone());
+            let (size, run_time) = (file.local.size, file.local.run_time());
             let quality = file.local.quality.quality.id;
             let from_outside = kind == ReleaseKind::Music
                 && !(request.manual
@@ -1240,12 +1318,8 @@ impl Pipeline {
             if result.imported && from_outside {
                 arrived.entry(version_id).or_default().push((held_items.clone(), quality));
             }
-            // A file that was turned down for good leaves its place to the next one.
-            if result.imported
-                || !result.errors.is_empty()
-                || result.rejections.iter().any(|r| r.kind == "temporary")
-            {
-                held.push(Held { version_id, items: held_items, imported: result.imported });
+            if let Some(became) = Became::of(kind, &result, run_time) {
+                held.push(Held { version_id: Some(version_id), items: held_items, size, became });
             }
             results[place] = Some(result);
         }
@@ -1288,7 +1362,7 @@ impl Pipeline {
         detail: &TitleDetail,
         handler: &dyn MediaImport,
         in_group: Option<&InGroup>,
-    ) -> Result<std::result::Result<Ready, Box<ImportResult>>> {
+    ) -> Result<std::result::Result<Ready, Box<Unplaced>>> {
         let kind = handler.kind();
         let source = PathBuf::from(&item.path);
         let grab = self.grab_of(request, item).await;
@@ -1323,15 +1397,13 @@ impl Pipeline {
         let items = match (identified.map(|f| &f.items), &item.item_ids) {
             (Some(_), Some(ids)) if request.manual && !ids.is_empty() && ids.iter().all(track) => ids.clone(),
             (Some(Ok(ids)), _) => ids.clone(),
-            (Some(Err(reason)), _) => {
-                return Ok(Err(Box::new(ImportResult::unmatched(&item.path, reason.clone()))));
-            }
+            (Some(Err(reason)), _) => return Ok(Err(Unplaced::unmatched(&item.path, reason.clone()))),
             // Only a film's file holds nothing in particular. For the others an empty list says that
             // whoever asks does not know, as the list of a manual import does.
             (None, Some(ids)) if !ids.is_empty() || kind == ReleaseKind::Movie => ids.clone(),
             (None, _) => match handler.items_of(detail, &local) {
                 Ok(ids) => ids,
-                Err(reason) => return Ok(Err(Box::new(ImportResult::unmatched(&item.path, reason)))),
+                Err(reason) => return Ok(Err(Unplaced::unmatched(&item.path, reason))),
             },
         };
         let version = match (said, in_group) {
@@ -1341,10 +1413,13 @@ impl Pipeline {
         };
         let version = match version {
             Ok(version) => version,
-            Err(unknown) => return Ok(Err(Box::new(ImportResult::refused(&item.path, vec![unknown])))),
+            Err(unknown) => {
+                let answer = ImportResult::refused(&item.path, vec![unknown]);
+                return Ok(Err(Box::new(Unplaced { answer, items, size: local.size })));
+            }
         };
         let rejections = identified.map(|found| found.rejections.clone()).unwrap_or_default();
-        Ok(Ok(Ready { local, version, items, rejections }))
+        Ok(Ok(Ready { local, version, items, rejections, instead: None }))
     }
 
     /// Decides on one file, puts it in place and records it. The caller has the turn of its
@@ -1360,17 +1435,21 @@ impl Pipeline {
     ) -> Result<ImportResult> {
         let source = PathBuf::from(&item.path);
         if request.manual
+            && file.instead.is_none()
             && let Some(place) = self.place_in(&file.version, &source).await?
         {
             return self.record_in_place(item, detail, handler.kind(), file, place).await;
         }
-        let Ready { mut local, version, items, rejections: of_group } = file;
+        let Ready { mut local, version, items, rejections: of_group, instead } = file;
         let formats = self.score_for_import(&mut local, detail, &version, &items).await;
         let existing = self.core.files().of_version(version.id).await?;
         let mut rejections = self.decide(&local, detail, &version, &items, &existing, request.manual).await;
         rejections.extend(of_group);
         if request.manual {
             rejections.retain(Rejection::holds_for_a_person);
+        }
+        if rejections.is_empty() {
+            rejections.extend(instead);
         }
         if !rejections.is_empty() {
             return Ok(ImportResult::refused(&item.path, rejections));

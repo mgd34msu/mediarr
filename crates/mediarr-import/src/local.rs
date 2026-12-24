@@ -457,6 +457,19 @@ impl LocalFile {
         self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
     }
 
+    /// Seconds a video runs.
+    pub(crate) fn run_time(&self) -> Option<f64> {
+        self.media_info.as_ref().and_then(|info| info.run_time).filter(|seconds| *seconds > 0.0)
+    }
+
+    /// Whether the file can be another copy of a film or an episode that runs for `seconds`: its
+    /// own name says of which quality it is, and it runs about as long. Cuts of one film differ by
+    /// less than a quarter.
+    pub(crate) fn may_be_copy(&self, seconds: Option<f64>) -> bool {
+        let Some((own, other)) = self.run_time().zip(seconds) else { return false };
+        parsed_quality_known(&self.file_info) && own.min(other) * 4.0 >= own.max(other) * 3.0
+    }
+
     /// The parsed name that says most about the release: the file's when it parses as a
     /// release, else the folder's, else the grabbed release's.
     pub fn best_info(&self) -> &ParsedRelease {
