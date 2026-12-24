@@ -658,24 +658,45 @@ pub mod routines {
         Some(Time { hour, minute, second })
     }
 
+    /// The patterns a time of day is looked for with. Building them costs far more than using
+    /// them, so each of the two sets is built once.
+    struct TimePatterns {
+        after_offset: FancyRegex,
+        after: FancyRegex,
+        around: FancyRegex,
+        alone_offset: FancyRegex,
+        alone: FancyRegex,
+    }
+
+    impl TimePatterns {
+        /// `zone`: the pattern of the zone names that may follow a time.
+        fn new(zone: &str) -> Self {
+            Self {
+                after_offset: rx(
+                    r"^(?:\s*,?\s+|\s*at\s*|\s*[T\-]\s*)(?P<hour>\d{2})\s*:\s*(?P<minute>\d{2})\s*:\s*(?P<second>\d{2})\s+(?P<offset_sign>[\+\-])(?P<offset_hh>\d{2}):?(?P<offset_mm>\d{2})(?=$|[^\d\w])",
+                ),
+                after: rx(&format!(
+                    r"^(?:\s*,?\s+|\s*at\s*|\s*[T\-]\s*)(?P<hour>\d{{1,2}})\s*:\s*(?P<minute>\d{{2}})\s*(?::\s*(?P<second>\d{{2}}))?(?:\s*(?P<ampm>AM|am|PM|pm))?{zone}(?=$|[^\d\w])"
+                )),
+                around: rx(&format!(
+                    r"(?:^|[^\d])(?P<hour>\d{{1,2}})\s*:\s*(?P<minute>\d{{2}})\s*(?::\s*(?P<second>\d{{2}}))?(?:\s*(?P<ampm>AM|am|PM|pm))?{zone}(?=$|[\s,]+)"
+                )),
+                alone_offset: rx(
+                    r"(?:^|\s|T)(?P<hour>\d{2})\s*:\s*(?P<minute>\d{2})\s*:\s*(?P<second>\d{2})\s+(?P<offset_sign>[\+\-])(?P<offset_hh>\d{2}):?(?P<offset_mm>\d{2})?(?=$|[^\d\w])",
+                ),
+                alone: rx(&format!(
+                    r"(?:^|\s|T)(?P<hour>\d{{1,2}})\s*:\s*(?P<minute>\d{{2}})\s*(?::\s*(?P<second>\d{{2}}))?(?:\s*(?P<ampm>AM|am|PM|pm))?{zone}(?=$|[^\d\w])"
+                )),
+            }
+        }
+    }
+
     fn find_time(text: &str, uk: bool, date: Option<&Found>) -> Option<Time> {
-        let zone =
-            if uk { r"(?:\s*(?P<time_zone>UTC|GMT))?" } else { r"(?:\s*(?P<time_zone>UTC|GMT|CST|EST))?" };
-        let after_offset = rx(
-            r"^(?:\s*,?\s+|\s*at\s*|\s*[T\-]\s*)(?P<hour>\d{2})\s*:\s*(?P<minute>\d{2})\s*:\s*(?P<second>\d{2})\s+(?P<offset_sign>[\+\-])(?P<offset_hh>\d{2}):?(?P<offset_mm>\d{2})(?=$|[^\d\w])",
-        );
-        let after = rx(&format!(
-            r"^(?:\s*,?\s+|\s*at\s*|\s*[T\-]\s*)(?P<hour>\d{{1,2}})\s*:\s*(?P<minute>\d{{2}})\s*(?::\s*(?P<second>\d{{2}}))?(?:\s*(?P<ampm>AM|am|PM|pm))?{zone}(?=$|[^\d\w])"
-        ));
-        let around = rx(&format!(
-            r"(?:^|[^\d])(?P<hour>\d{{1,2}})\s*:\s*(?P<minute>\d{{2}})\s*(?::\s*(?P<second>\d{{2}}))?(?:\s*(?P<ampm>AM|am|PM|pm))?{zone}(?=$|[\s,]+)"
-        ));
-        let alone_offset = rx(
-            r"(?:^|\s|T)(?P<hour>\d{2})\s*:\s*(?P<minute>\d{2})\s*:\s*(?P<second>\d{2})\s+(?P<offset_sign>[\+\-])(?P<offset_hh>\d{2}):?(?P<offset_mm>\d{2})?(?=$|[^\d\w])",
-        );
-        let alone = rx(&format!(
-            r"(?:^|\s|T)(?P<hour>\d{{1,2}})\s*:\s*(?P<minute>\d{{2}})\s*(?::\s*(?P<second>\d{{2}}))?(?:\s*(?P<ampm>AM|am|PM|pm))?{zone}(?=$|[^\d\w])"
-        ));
+        static US: LazyLock<TimePatterns> =
+            LazyLock::new(|| TimePatterns::new(r"(?:\s*(?P<time_zone>UTC|GMT|CST|EST))?"));
+        static UK: LazyLock<TimePatterns> =
+            LazyLock::new(|| TimePatterns::new(r"(?:\s*(?P<time_zone>UTC|GMT))?"));
+        let TimePatterns { after_offset, after, around, alone_offset, alone } = if uk { &*UK } else { &*US };
         let first = |re: &FancyRegex, s: &str| -> Option<Time> {
             match re.captures(s) {
                 Ok(Some(caps)) => read_time(&caps),
@@ -690,7 +711,7 @@ pub mod routines {
                 let inside = text.get(found.index..found.index + found.length).unwrap_or("");
                 // Upstream takes the first pattern that matches and then validates it; a match
                 // that fails validation is not retried with the next pattern.
-                for (re, s) in [(&after_offset, tail), (&after, tail), (&around, head), (&around, inside)] {
+                for (re, s) in [(after_offset, tail), (after, tail), (around, head), (around, inside)] {
                     if matched(re, s) {
                         return first(re, s);
                     }
@@ -698,10 +719,10 @@ pub mod routines {
                 None
             }
             None => {
-                if matched(&alone_offset, text) {
-                    return first(&alone_offset, text);
+                if matched(alone_offset, text) {
+                    return first(alone_offset, text);
                 }
-                first(&alone, text)
+                first(alone, text)
             }
         }
     }
