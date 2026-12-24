@@ -16,6 +16,7 @@ use mediarr_core::{Error, Result};
 use mediarr_db::sea_orm::{EntityTrait, QuerySelect};
 use mediarr_fs::Fs;
 use mediarr_releases::ReleaseKind;
+use mediarr_releases::quality::StoredQuality;
 use regex::Regex;
 use serde::Serialize;
 use utoipa::ToSchema;
@@ -505,18 +506,37 @@ impl Pipeline {
             }
         }
         self.sort_by_worth(detail, version, &mut files).await;
-        let mut held: HashSet<i64> = recorded.iter().flat_map(|f| f.item_ids.iter().copied()).collect();
+        let mut holding = recorded.to_vec();
         let group = self.group_handler(&detail.title.media_type);
         let mut accepted = Vec::new();
-        for (local, items) in files {
+        for (local, mut items) in files {
             let path = local.path.display().to_string();
-            if items.iter().any(|item| held.contains(item)) {
+            let holders: Vec<&MediaFile> =
+                holding.iter().filter(|file| file.item_ids.iter().any(|item| items.contains(item))).collect();
+            let free = |item: &i64| !holders.iter().any(|file| file.item_ids.contains(item));
+            if !items.is_empty() && !items.iter().any(free) {
                 result.skipped.push(format!("{path}: another file is recorded for the same item"));
                 continue;
             }
+            // Of several episodes in one file, some can have a file already. It gives way to a
+            // better one that holds no less, else this one stands for the others only.
+            let mut outdone: Vec<MediaFile> = Vec::new();
+            if !holders.is_empty() {
+                if self.outdoes(detail, version, &local, &items, &holders).await {
+                    outdone = holders.into_iter().cloned().collect();
+                } else {
+                    let free: Vec<i64> = items.iter().copied().filter(free).collect();
+                    items = free;
+                }
+            }
             match self.record_existing(detail, version, local, items).await {
                 Ok(Some(file)) => {
-                    held.extend(file.item_ids.iter().copied());
+                    for old in &outdone {
+                        self.drop_record(old, "another file holds the same and more, and is better", result)
+                            .await?;
+                    }
+                    holding.retain(|old| !outdone.iter().any(|gone| gone.id == old.id));
+                    holding.push(file.clone());
                     if let Some(group) = &group {
                         group.imported(&file, false).await;
                         accepted.extend(file.item_ids.iter().copied());
@@ -554,6 +574,27 @@ impl Pipeline {
         }
         *unknown = film.into_iter().collect();
         Ok(())
+    }
+
+    /// Whether a file that is not recorded yet is of a better quality than each of the recorded
+    /// files `others` and holds all that they hold.
+    async fn outdoes(
+        &self,
+        detail: &TitleDetail,
+        version: &Version,
+        local: &LocalFile,
+        items: &[i64],
+        others: &[&MediaFile],
+    ) -> bool {
+        let kind = local.file_info.kind;
+        let Some(profile) = self.profile_of(&detail.title.media_type, version).await else { return false };
+        others.iter().all(|file| {
+            let stored = serde_json::from_value::<StoredQuality>(file.quality.clone());
+            file.item_ids.iter().all(|item| items.contains(item))
+                && stored.is_ok_and(|stored| {
+                    profile.compare(&local.quality, &stored.resolve(kind), false) == Ordering::Greater
+                })
+        })
     }
 
     /// Sorts files so that of several for the same item the first is the one to record: the one
