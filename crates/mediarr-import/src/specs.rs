@@ -39,6 +39,8 @@ pub struct SpecContext<'a> {
     pub item_ids: &'a [i64],
     /// The import was asked for by a person who already chose the title.
     pub manual: bool,
+    /// What is in a video can be read here, so one without media info is broken or is none.
+    pub can_analyze: bool,
 }
 
 static MULTI_PART: LazyLock<Vec<Regex>> = LazyLock::new(|| {
@@ -84,6 +86,11 @@ async fn not_sample(local: &LocalFile, ctx: &SpecContext<'_>) -> Option<Rejectio
     match is_sample(local, ctx.runtime) {
         Some(true) => Some(Rejection::permanent("sample", "Sample")),
         Some(false) => None,
+        // Its size says nothing, and it must not replace a file that plays. It is asked for again
+        // later, because a disk that is slow or away has the same effect.
+        None if ctx.can_analyze && local.media_info.is_none() => {
+            Some(Rejection::temporary("sampleIndeterminate", "Unable to determine if file is a sample"))
+        }
         None => {
             // Without media analysis the name decides, as upstream's sample detection falls
             // back on the file name.

@@ -5,13 +5,14 @@
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 use mediarr_core::announce::{Body, DeleteReason, FileInfo, TitleInfo};
 use mediarr_core::files::{MediaFile, MediaFiles, NewMediaFile, join_path, relative_to};
 use mediarr_core::folders::{Folders, Relation};
 use mediarr_core::history::{HistoryEventType, NewHistory};
 use mediarr_core::media::library::{TitleDetail, Version};
-use mediarr_core::media_info::MediaInfo;
+use mediarr_core::media_info::{MediaAnalyzer, MediaInfo};
 use mediarr_core::media_settings::MediaManagementSettings;
 use mediarr_core::{Core, Error, Result};
 use mediarr_db::sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
@@ -549,6 +550,17 @@ impl Pipeline {
         self.core.media_analyzer().analyze(&settings.ffprobe_path, path).await
     }
 
+    /// Whether media analysis works here at all: it is turned on, and ffprobe is there and runs.
+    async fn can_analyze(&self) -> bool {
+        let settings = self.settings();
+        if !settings.enable_media_info {
+            return false;
+        }
+        let Some(ffprobe) = MediaAnalyzer::locate(&settings.ffprobe_path) else { return false };
+        let asked = Program::new().arg("-version").timeout(Duration::from_secs(30));
+        self.core.fs().run_reader(&ffprobe, asked).await.is_ok_and(|answer| answer.success())
+    }
+
     /// Everything known of a file before it is matched to a title.
     pub async fn local_file(
         &self,
@@ -663,6 +675,11 @@ impl Pipeline {
             }
         }
         let folder = PathBuf::from(&version.path);
+        // Only asked for a video that has none: it starts a program.
+        let can_analyze = local.media_info.is_none()
+            && !local.existing_file
+            && kind != ReleaseKind::Music
+            && self.can_analyze().await;
         let ctx = SpecContext {
             kind,
             fs: self.core.fs(),
@@ -680,6 +697,7 @@ impl Pipeline {
             title_id: detail.title.id,
             item_ids: items,
             manual,
+            can_analyze,
         };
         if specs::grabbed_quality_differs(local) {
             tracing::debug!(file = %local.path.display(), "the quality of the grabbed release differs from the file's");
