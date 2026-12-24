@@ -33,10 +33,10 @@ impl From<Error> for ApiError {
             Error::Conflict(_) | Error::ReleaseRejected(_) => {
                 Self { status: StatusCode::CONFLICT, code: "conflict", message: error.to_string() }
             }
-            Error::SafeMode(_) => Self {
+            Error::SafeMode(what) => Self {
                 status: StatusCode::FORBIDDEN,
                 code: "safe_mode",
-                message: format!("Safe mode is on, so this was not done: {error}"),
+                message: format!("Safe mode is on, so {what} was not done"),
             },
             Error::Unreachable { .. }
             | Error::Authentication { .. }
