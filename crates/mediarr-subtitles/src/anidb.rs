@@ -301,6 +301,7 @@ pub async fn refine(
         if let Some((series, number, offset)) = show_information(&list, tvdb, season, episode) {
             video.anidb_id = Some(series);
             video.anidb_season_offset = Some(-offset);
+            video.anidb_episode = Some(number);
             episode_of_series = Some((series, number));
         }
     }
