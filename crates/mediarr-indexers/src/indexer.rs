@@ -171,6 +171,18 @@ pub trait Indexer: Send + Sync + 'static {
         Ok(SessionUpdate::default())
     }
 
+    /// Looks at an answer for a session the site renewed on its own. Returns the cookies to
+    /// store for the next start, when there are any.
+    fn renewed_session(&self, _response: &HttpResponse) -> Option<String> {
+        None
+    }
+
+    /// A server error status that this indexer reads itself, such as a limit the site reports
+    /// with 503.
+    fn claims_status(&self, _status: u16) -> bool {
+        false
+    }
+
     /// The request that fetches a release's file.
     async fn download_request(&self, session: &Session, link: &Url) -> Result<HttpRequest, IndexerError> {
         let mut req = HttpRequest::get(link.as_str());
@@ -331,7 +343,7 @@ pub async fn send_with_retry(
     loop {
         let outcome = session.http.send(req).await;
         let retry = match &outcome {
-            Ok(r) => r.is_server_error() || r.status == 408,
+            Ok(r) => !indexer.claims_status(r.status) && (r.is_server_error() || r.status == 408),
             Err(HttpError::Timeout(_)) => true,
             Err(_) => false,
         };
@@ -385,6 +397,12 @@ pub async fn fetch_response(
         indexer.authorize(&mut again);
         response = session.http.send(&again).await?;
     }
+    if let Some(cookies) = indexer.renewed_session(&response)
+        && session.cookies.as_deref() != Some(cookies.as_str())
+    {
+        session.cookies = Some(cookies.clone());
+        update.cookies = Some(Some(cookies));
+    }
     if tracing::enabled!(target: "mediarr_indexers::response", tracing::Level::DEBUG) {
         let body: &[u8] = &response.body;
         let shown = String::from_utf8_lossy(&body[..body.len().min(RESPONSE_LOG_BYTES)]);
@@ -403,7 +421,7 @@ pub async fn fetch_response(
     if response.status == 429 {
         return Err(IndexerError::TooManyRequests { retry_after: retry_after(&response) });
     }
-    if response.is_server_error() {
+    if response.is_server_error() && !indexer.claims_status(response.status) {
         return Err(IndexerError::Status {
             status: response.status,
             message: "the indexer's server failed".into(),

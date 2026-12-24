@@ -3783,6 +3783,9 @@ pub async fn fetch_file(
         again.timeout = again.timeout.or(Some(session.timeout));
         response = session.http.send(&again).await?;
     }
+    if let Some(cookies) = built.renewed_session(&response) {
+        session.cookies = Some(cookies);
+    }
     if (300..400).contains(&response.status)
         && let Some(location) = response.header("location").filter(|l| l.starts_with("magnet:"))
     {
