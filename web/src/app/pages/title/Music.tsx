@@ -9,11 +9,13 @@ import { type UiSettings, useUiSettings } from "@/lib/uiSettings";
 import type { Item, MediaTypeDescriptor, TitleDetail, Version } from "@/lib/shapes";
 import { useAction } from "@/lib/useAction";
 import { Button, IconButton } from "@/ui/Button";
+import { cn } from "@/ui/cn";
 import { ConfirmDialog, Dialog } from "@/ui/Dialog";
 import { Badge } from "@/ui/feedback";
 import { SelectField, Switch } from "@/ui/form";
 import { Icon } from "@/ui/Icon";
 import { MetadataProfileSelect } from "../AddToLibrary";
+import { Artwork } from "../MetadataSearch";
 import { ReleaseSearch } from "../ReleaseSearch";
 import { metadataProfilesQuery } from "../settings/profiles/MetadataProfiles";
 import { t, tn } from "@/lib/i18n";
@@ -286,14 +288,11 @@ function AlbumCard({
   return (
     <li className={`${card} flex flex-col overflow-hidden`}>
       <button type="button" className="group cursor-pointer text-start" onClick={onOpen} aria-label={t("Open {name}", { name: album.name })}>
-        <div className="aspect-square w-full bg-line/40">
-          {cover ? (
-            <img src={pictureSrc(cover, 250)} alt="" loading="lazy" className="size-full object-cover transition-opacity group-hover:opacity-90" />
-          ) : (
-            <div className="flex size-full items-center justify-center text-ink-muted">
-              <Icon name="music" className="size-10" />
-            </div>
-          )}
+        <div className="relative aspect-square w-full bg-line/40">
+          {cover ? <img src={pictureSrc(cover, 250)} alt="" loading="lazy" className="peer size-full object-cover transition-opacity group-hover:opacity-90" /> : null}
+          <div className={cn("absolute inset-0 items-center justify-center text-ink-muted", cover ? "hidden peer-data-missing:flex" : "flex")}>
+            <Icon name="music" className="size-10" />
+          </div>
         </div>
         <div className="px-3 pt-2">
           <p className="truncate font-medium" title={album.name}>
@@ -408,7 +407,7 @@ function AlbumDialog({
     >
       <div className="flex flex-col gap-5">
         <div className="flex flex-col gap-4 sm:flex-row">
-          {cover ? <img src={pictureSrc(cover, 500)} alt="" className="size-40 shrink-0 rounded-lg object-cover" /> : null}
+          {cover ? <Artwork src={pictureSrc(cover, 500)} alt="" icon="music" className="size-40 shrink-0" /> : null}
           <div className="flex min-w-0 flex-col gap-2">
             <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
               {facts.map(([name, value]) => (

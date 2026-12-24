@@ -129,6 +129,14 @@ body {
 }
 
 /*
+ * A picture the server does not have yet (lib/pictures.ts) leaves its place empty: the browser
+ * would draw its sign for a broken picture there and a frame around it.
+ */
+img[data-missing] {
+  visibility: hidden;
+}
+
+/*
  * The phone's navigation lies over the bottom of the page. What the keyboard moves to is
  * scrolled clear of it, not under it.
  */

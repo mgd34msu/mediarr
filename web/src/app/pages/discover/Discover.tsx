@@ -22,6 +22,7 @@ import {
 import type { DiscoverEntry, DiscoverSlider } from "@/lib/shapes";
 import { usePageTitle } from "@/lib/usePageTitle";
 import { Button } from "@/ui/Button";
+import { cn } from "@/ui/cn";
 import { Badge, ErrorState } from "@/ui/feedback";
 import { Icon } from "@/ui/Icon";
 import { EntryLink, NameTile, PosterShelf, Shelf } from "./Cards";
@@ -71,7 +72,8 @@ function Hero() {
         <div className="absolute inset-0 bg-linear-to-r from-canvas/90 via-canvas/30 to-transparent rtl:bg-linear-to-l" />
         <div className="absolute inset-x-0 bottom-0 flex flex-col gap-3 px-4 pb-8 sm:max-w-2xl sm:px-10">
           <p className="text-xs font-semibold tracking-[0.2em] text-accent uppercase">{entry.media === "series" ? t("Trending series") : t("Trending film")}</p>
-          {logo ? <img src={logo} alt={entry.title} className="h-14 w-auto max-w-full object-contain object-left sm:h-20" /> : <h2 className="text-3xl font-bold tracking-tight sm:text-5xl">{entry.title}</h2>}
+          {logo ? <img src={logo} alt={entry.title} className="peer h-14 w-auto max-w-full object-contain object-left data-missing:hidden sm:h-20" /> : null}
+          <h2 className={cn("text-3xl font-bold tracking-tight sm:text-5xl", logo && "hidden peer-data-missing:block")}>{entry.title}</h2>
           <p className="text-sm text-ink-muted">
             {[entry.year, entry.voteAverage ? `★ ${entry.voteAverage.toFixed(1)}` : null, status].filter(Boolean).join(" · ")}
           </p>
