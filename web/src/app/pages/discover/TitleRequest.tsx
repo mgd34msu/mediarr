@@ -21,6 +21,7 @@ import { ConfirmDialog, Dialog } from "@/ui/Dialog";
 import { Badge, Banner } from "@/ui/feedback";
 import { SelectField } from "@/ui/form";
 import { Icon } from "@/ui/Icon";
+import { useToast } from "@/ui/toast";
 import { ReportIssueDialog } from "../requests/Issues";
 import { type Placement, PlacementFields, RequestCard } from "../requests/RequestCard";
 import { useUserChoices } from "../requests/useUserChoices";
@@ -218,6 +219,7 @@ function RequestDialog({ title, shown, fourK, onClose }: { title: DiscoverTitle;
   const left = quota ? Math.max(0, quota.limit - quota.used) : 0;
   const overQuota = quota !== undefined && Math.max(adding, 1) > left;
 
+  const toast = useToast();
   const send = useAction(
     () =>
       apiPost<MediaRequestView>("/request", {
@@ -232,9 +234,14 @@ function RequestDialog({ title, shown, fourK, onClose }: { title: DiscoverTitle;
       }),
     {
       refresh: ["mediaRequest", "discover"],
-      done: (request) => (request.status === "pending" ? t("{name} was requested", { name: shown.name }) : t("{name} was requested and approved", { name: shown.name })),
+      done: (request) =>
+        request.status === "failed" ? undefined : request.status === "pending" ? t("{name} was requested", { name: shown.name }) : t("{name} was requested and approved", { name: shown.name }),
       failed: t("{name} was not requested.", { name: shown.name }),
-      onDone: onClose,
+      onDone: (request) => {
+        // Approved at once, but the library did not take it: the request is there and says why.
+        if (request.status === "failed") toast.show("danger", [t("{name} was requested, but could not be added to the library.", { name: shown.name }), request.note].filter(Boolean).join(" "));
+        onClose();
+      },
     },
   );
 

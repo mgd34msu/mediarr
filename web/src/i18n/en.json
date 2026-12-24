@@ -3833,6 +3833,7 @@
   "{name} was removed from the library": "{name} was removed from the library",
   "{name} was requested": "{name} was requested",
   "{name} was requested and approved": "{name} was requested and approved",
+  "{name} was requested, but could not be added to the library.": "{name} was requested, but could not be added to the library.",
   "{name} was saved": "{name} was saved",
   "{name} was saved, but the saved password could not be removed": "{name} was saved, but the saved password could not be removed",
   "{name} was saved; it only reports what it would do": "{name} was saved; it only reports what it would do",
