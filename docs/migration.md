@@ -4,7 +4,8 @@ Mediarr imports existing installs of **Sonarr, Radarr, Lidarr, Prowlarr, Bazarr,
 Overseerr**: the library with what is monitored, the files already on disk, profiles, custom
 formats, indexers, download clients, notifications, import lists, history, blocklists, tags,
 subtitle settings and history, users and requests. Nothing is downloaded again and no file is
-moved or renamed.
+moved or renamed. A few things have to be set up again; they are listed under
+[What is not brought over](#what-is-not-brought-over).
 
 The import is built so that it cannot harm the installs you have:
 
@@ -52,6 +53,9 @@ The usual path is: [prepare](#before-you-start), [dry run](#the-dry-run),
 
 ### What can be read how
 
+"Everything" is everything the import takes over, without
+[what is not brought over](#what-is-not-brought-over).
+
 | Install | Over its API | From a database copy |
 |---|---|---|
 | Sonarr, Radarr, Lidarr | everything | everything |
@@ -73,11 +77,23 @@ and listed in the report, so that you can fill them in.
 
 These are not read at all, and the report does not list them. Set them up again in Mediarr:
 
+- which **collections** Radarr monitors. Mediarr too adds the missing films of a monitored
+  collection by itself, but after the import no collection is monitored: turn on those you want
+  under Movies › Collections, or no new film of them is added after the cutover;
+- the **notification services of Jellyseerr, Overseerr and Bazarr** (Discord, Telegram, mail and so
+  on): add them under Settings › Connect. Those of the other applications are imported;
+- what belongs to one user of Jellyseerr or Overseerr: their own request limits, languages, places
+  to be notified at, watchlist, and whether their Plex watchlist is requested (Users, on the page
+  of the user, and each user's own profile);
+- how Sonarr and Radarr clean the library of titles that are on no import list, and the country
+  Radarr takes age ratings from;
 - the auto-tagging rules of Sonarr, Radarr and Lidarr (Settings › Tags; the tags that titles
   already have do come along);
 - saved custom filters, and the settings for metadata files such as Kodi's `.nfo` files;
 - the custom Discover rows, override rules and blocklisted titles of Jellyseerr and Overseerr
-  (Settings › Users: Discover rows, Request rules and Request blocklist);
+  (Settings › Users: Discover rows, Request rules and Request blocklist), and their connection to
+  Tautulli;
+- Bazarr's blacklist of subtitles, and Prowlarr's history and statistics;
 - each application's own sign-in, address and interface settings.
 
 ## Several installs of one application
@@ -318,7 +334,7 @@ When Mediarr shows what you expect, hand the work over to it:
    real programs. Lifting is only possible from the command line, on the stopped application.
 6. **Remove `--safe-mode` / `MEDIARR_SAFE_MODE`** from the options if you had set it.
 7. **Start Mediarr.** It now grabs, imports, renames, talks to download clients and media
-   servers, and sends notifications. Try each notification under Settings › Notifications: in
+   servers, and sends notifications. Try each notification under Settings › Connect: in
    safe mode they could not be tried.
 8. **Point other programs at Mediarr**: download clients' category paths if they changed,
    programs that used Prowlarr's Newznab and Torznab feeds (Mediarr serves them in the same
