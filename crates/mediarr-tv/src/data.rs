@@ -172,6 +172,14 @@ pub fn language_name(code: &str) -> Option<String> {
     mediarr_import::local::language_of_code(code).map(|l| l.name().to_string())
 }
 
+/// The language a series was made in, by its code. A language the library does not know counts as
+/// English, as upstream has it: without any, a profile that wants the original language refuses
+/// every release that names one.
+fn original_language(code: &str) -> Option<String> {
+    let code = code.trim();
+    (!code.is_empty()).then(|| language_name(code).unwrap_or_else(|| "English".into()))
+}
+
 /// The slug the series' page is addressed by (upstream's `TitleSlug`): the title in lower
 /// case, words joined by dashes, with the year when the provider gave one.
 pub fn title_slug(title: &str, year: Option<i32>) -> String {
@@ -239,7 +247,7 @@ pub fn title_data(series: &Series) -> Value {
         "imdbId": series.ids.get("imdb"),
         "titleSlug": title_slug(&series.title, series.year),
         "originalTitle": series.original_title,
-        "originalLanguage": series.original_language.as_deref().and_then(language_name),
+        "originalLanguage": series.original_language.as_deref().and_then(original_language),
         "originalLanguageCode": series.original_language,
         "originalCountry": series.original_country,
         "status": status_of(series),

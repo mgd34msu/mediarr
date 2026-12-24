@@ -128,6 +128,14 @@ pub fn language_name(code: &str) -> Option<String> {
     mediarr_import::local::language_of_code(code).map(|l| l.name().to_string())
 }
 
+/// The language a film was made in, by its code. A language the library does not know counts as
+/// English, as upstream has it: without any, a profile that wants the original language refuses
+/// every release that names one.
+fn original_language(code: &str) -> Option<String> {
+    let code = code.trim();
+    (!code.is_empty()).then(|| language_name(code).unwrap_or_else(|| "English".into()))
+}
+
 /// The title data of a movie, every field the descriptor declares and what the rest of the
 /// application reads (images, ratings, collection, credits).
 pub fn title_data(movie: &Movie, country: &str) -> Value {
@@ -197,7 +205,7 @@ pub fn title_data(movie: &Movie, country: &str) -> Value {
         "tmdbId": tmdb,
         "imdbId": movie.ids.get("imdb"),
         "originalTitle": movie.original_title,
-        "originalLanguage": movie.original_language.as_deref().and_then(language_name),
+        "originalLanguage": movie.original_language.as_deref().and_then(original_language),
         "originalLanguageCode": movie.original_language,
         "tagline": movie.tagline,
         "status": status_of(movie),
