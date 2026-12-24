@@ -198,7 +198,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
     vec![
         // Addresses: credentials in the query string.
         rule(
-            r#"(?i)(?P<behind>[?&])(?:apikey|token|passkey|auth|authkey|user|uid|api|[a-z_]*apikey|account|passwd)=(?P<secret>[^&="]+?)(?P<ahead>[ "&=]|\n?\z)"#,
+            r#"(?i)(?P<behind>[?&])(?:apikey|token|passkey|auth|authkey|user|uid|api|[a-z_]*apikey|account|passwd|key)=(?P<secret>[^&="]+?)(?P<ahead>[ "&=]|\n?\z)"#,
             b'=',
         ),
         rule(
