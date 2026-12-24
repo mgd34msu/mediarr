@@ -532,6 +532,22 @@ impl From<mediarr_core::Error> for ApiError {
                 code: "safe_mode",
                 message: format!("Safe mode is on, so this was not done: {error}"),
             },
+            Error::Fs(e)
+                if matches!(
+                    e.io_kind(),
+                    Some(
+                        std::io::ErrorKind::PermissionDenied
+                            | std::io::ErrorKind::ReadOnlyFilesystem
+                            | std::io::ErrorKind::StorageFull
+                    )
+                ) =>
+            {
+                // A change refused by the filesystem itself: a folder Mediarr may not write to, a
+                // read-only disk, or a full one. The caller is told the path and the reason (as
+                // the error names them) rather than a bare internal error.
+                tracing::warn!(error = %error, "a filesystem change was refused");
+                Self { status: StatusCode::CONFLICT, code: "conflict", message: error.to_string() }
+            }
             Error::Http(e) if e.is_refused() => {
                 Self { status: StatusCode::FORBIDDEN, code: "refused", message: error.to_string() }
             }
