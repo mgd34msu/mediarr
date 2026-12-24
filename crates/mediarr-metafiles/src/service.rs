@@ -5,6 +5,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use mediarr_core::events::{Action, Received, Subscription};
 use mediarr_core::files::{ExtraFile, ExtraKind, MediaFile, MediaFiles, NewExtraFile, join_path};
@@ -90,6 +91,10 @@ struct Inner {
     kinds: HashMap<String, MetadataKind>,
     /// Only one pass over the files at a time.
     working: Mutex<()>,
+    /// Held by the pass over the whole library that runs after a writer was saved.
+    going_through: Mutex<()>,
+    /// Whether another such pass is waiting for it already.
+    another_pass: AtomicBool,
 }
 
 /// The metadata writers.
@@ -201,6 +206,8 @@ impl MetadataFiles {
                 gateway,
                 kinds,
                 working: Mutex::new(()),
+                going_through: Mutex::new(()),
+                another_pass: AtomicBool::new(false),
             }),
         }
     }
@@ -418,10 +425,23 @@ impl MetadataFiles {
         let view = view_of(saved, consumer, &kinds);
         self.inner.events.publish(CONSUMER_RESOURCE, Action::Updated, Some(id), &view);
         if view.enabled {
-            let service = self.clone();
-            tokio::spawn(async move { service.sync_all().await });
+            self.sync_all_later();
         }
         Ok(view)
+    }
+
+    /// Goes over the whole library in the background. A pass reads each writer's settings as it
+    /// goes, so of several saves in a row one that waits for the running pass is enough.
+    fn sync_all_later(&self) {
+        if self.inner.another_pass.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let service = self.clone();
+        tokio::spawn(async move {
+            let _one = service.inner.going_through.lock().await;
+            service.inner.another_pass.store(false, Ordering::SeqCst);
+            service.sync_all().await;
+        });
     }
 
     /// The writers that are on, for a kind of media.
