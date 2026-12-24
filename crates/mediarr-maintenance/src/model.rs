@@ -163,8 +163,7 @@ pub enum WatchedBy {
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 #[schema(as = MaintenanceRating)]
 pub struct Rating {
-    /// The source of the rating as the metadata names it: `tmdb`, `tvmaze` (series) or
-    /// `musicbrainz`.
+    /// The source of the rating as the metadata names it: `tmdb`, or `tvmaze` (series).
     pub source: String,
     #[schema(required = true)]
     pub below: Option<f64>,
