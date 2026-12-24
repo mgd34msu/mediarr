@@ -447,6 +447,9 @@ impl Users {
 
     /// Makes the owner on first run and signs them in.
     pub async fn setup(&self, input: AuthSetup, client: &ClientInfo) -> Result<SignedIn> {
+        // The owner names their own account here, so the name must meet the same rule as any
+        // other; `free_username` would otherwise turn an empty name into "user" unannounced.
+        check_username(input.username.trim())?;
         crypto::check_password(&input.password)?;
         let hash = crypto::hash_password(&input.password)?;
         let user = self
