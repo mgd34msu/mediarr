@@ -9,7 +9,7 @@ use chrono::{DateTime, Utc};
 use mediarr_core::error::{Error, Result};
 use mediarr_core::events::{Action, EventBus};
 use mediarr_core::settings::{Section, SettingsStore};
-use mediarr_core::tags::Tags;
+use mediarr_core::tags::{Tags, replace_links};
 use mediarr_core::text;
 use mediarr_db::Db;
 use mediarr_db::sea_orm::ActiveValue::Set;
@@ -1830,19 +1830,11 @@ impl Indexers {
     }
 
     pub async fn delete(&self, id: i64) -> Result<()> {
-        self.events.allow_change()?;
-        let row = self.row(id).await?;
-        self.tags.clear_for(RESOURCE, id).await?;
-        indexer_row::Entity::delete_by_id(row.id).exec(self.db.conn()).await?;
-        if let Ok(mut live) = self.live.lock() {
-            live.remove(&id);
-        }
-        self.accounts.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
-        self.events.deleted(RESOURCE, id);
-        Ok(())
+        self.bulk_delete(&[id]).await
     }
 
-    /// Changes several indexers at once: enabled, priority, app profile, tags.
+    /// Changes several indexers at once: enabled, priority, app profile, tags. All of them
+    /// change or none does.
     pub async fn bulk_update(&self, change: BulkChange) -> Result<Vec<IndexerResource>> {
         self.events.allow_change()?;
         if let Some(p) = change.priority
@@ -1856,47 +1848,112 @@ impl Indexers {
                 .await?
                 .ok_or_else(|| Error::invalid(format!("there is no app profile {profile}")))?;
         }
-        let mut out = Vec::new();
+        let mut ids = Vec::new();
         for id in &change.ids {
-            let row = self.row(*id).await?;
-            let mut active: indexer_row::ActiveModel = row.into();
-            if let Some(e) = change.enable {
-                active.enable = Set(e);
+            if ids.iter().any(|(known, _)| known == id) {
+                continue;
             }
-            if let Some(p) = change.priority {
-                active.priority = Set(p);
-            }
-            if let Some(p) = change.app_profile_id {
-                active.app_profile_id = Set(p);
-            }
-            active.update(self.db.conn()).await?;
-            if let Some(tags) = &change.tags {
-                let mut current = self.tags.of(RESOURCE, *id).await?;
-                match change.apply_tags {
-                    TagChange::Add => {
-                        for t in tags {
-                            if !current.contains(t) {
-                                current.push(*t);
+            let tags = match &change.tags {
+                Some(tags) => {
+                    let mut current = self.tags.of(RESOURCE, *id).await?;
+                    match change.apply_tags {
+                        TagChange::Add => {
+                            for t in tags {
+                                if !current.contains(t) {
+                                    current.push(*t);
+                                }
                             }
                         }
+                        TagChange::Remove => current.retain(|t| !tags.contains(t)),
+                        TagChange::Replace => current = tags.clone(),
                     }
-                    TagChange::Remove => current.retain(|t| !tags.contains(t)),
-                    TagChange::Replace => current = tags.clone(),
+                    Some(current)
                 }
-                self.tags.set_for(RESOURCE, *id, &current).await?;
-            }
-            let resource = self.get(*id).await?;
-            self.events.publish(RESOURCE, Action::Updated, Some(*id), &resource);
+                None => None,
+            };
+            ids.push((*id, tags));
+        }
+        let (enable, priority, profile) = (change.enable, change.priority, change.app_profile_id);
+        self.db
+            .write(|txn| {
+                let ids = ids.clone();
+                async move {
+                    for (id, tags) in ids {
+                        let row = indexer_row::Entity::find_by_id(id)
+                            .one(&*txn)
+                            .await?
+                            .ok_or_else(|| not_found(id))?;
+                        let mut active: indexer_row::ActiveModel = row.into();
+                        if let Some(e) = enable {
+                            active.enable = Set(e);
+                        }
+                        if let Some(p) = priority {
+                            active.priority = Set(p);
+                        }
+                        if let Some(p) = profile {
+                            active.app_profile_id = Set(p);
+                        }
+                        if active.is_changed() {
+                            active.update(&*txn).await?;
+                        }
+                        if let Some(tags) = tags {
+                            replace_links(&txn, RESOURCE, id, &tags).await?;
+                        }
+                    }
+                    Ok::<_, Error>(())
+                }
+            })
+            .await?;
+        if change.tags.is_some() {
+            self.tags_changed();
+        }
+        let mut out = Vec::new();
+        for (id, _) in ids {
+            let resource = self.get(id).await?;
+            self.events.publish(RESOURCE, Action::Updated, Some(id), &resource);
             out.push(resource);
         }
         Ok(out)
     }
 
+    /// Deletes several indexers: all of them, or none when one of them does not exist.
     pub async fn bulk_delete(&self, ids: &[i64]) -> Result<()> {
+        self.events.allow_change()?;
+        let mut wanted: Vec<i64> = Vec::new();
         for id in ids {
-            self.delete(*id).await?;
+            if !wanted.contains(id) {
+                wanted.push(*id);
+            }
+        }
+        self.db
+            .write(|txn| {
+                let wanted = wanted.clone();
+                async move {
+                    for id in wanted {
+                        replace_links(&txn, RESOURCE, id, &[]).await?;
+                        let deleted = indexer_row::Entity::delete_by_id(id).exec(&*txn).await?;
+                        if deleted.rows_affected == 0 {
+                            return Err(not_found(id));
+                        }
+                    }
+                    Ok::<_, Error>(())
+                }
+            })
+            .await?;
+        self.tags_changed();
+        for id in wanted {
+            if let Ok(mut live) = self.live.lock() {
+                live.remove(&id);
+            }
+            self.accounts.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+            self.events.deleted(RESOURCE, id);
         }
         Ok(())
+    }
+
+    /// Says that what carries which tag changed, as the tags service does after its own writes.
+    fn tags_changed(&self) {
+        self.events.publish("tag", Action::Sync, None, &Json::Null);
     }
 
     // ----- tests ---------------------------------------------------------------------------
@@ -3235,17 +3292,28 @@ impl Indexers {
     pub async fn create_proxy(&self, input: ProxyInput) -> Result<ProxyResource> {
         self.events.allow_change()?;
         let (name, settings) = Self::checked_proxy(&input, None)?;
-        let row = indexer_proxy::ActiveModel {
-            name: Set(name.clone()),
-            implementation: Set(input.implementation.clone()),
-            settings: Set(settings),
-            ..Default::default()
-        }
-        .insert(self.db.conn())
-        .await
-        .map_err(|e| conflict(e, &name))?;
-        self.tags.set_for(PROXY_RESOURCE, row.id, &input.tags).await?;
-        let p = self.proxy(row.id).await?;
+        // The proxy and its tags in one write: a tag that does not exist leaves neither.
+        let id = self
+            .db
+            .write(|txn| {
+                let (name, settings, input) = (name.clone(), settings.clone(), input.clone());
+                async move {
+                    let row = indexer_proxy::ActiveModel {
+                        name: Set(name.clone()),
+                        implementation: Set(input.implementation),
+                        settings: Set(settings),
+                        ..Default::default()
+                    }
+                    .insert(&*txn)
+                    .await
+                    .map_err(|e| conflict(e, &name))?;
+                    replace_links(&txn, PROXY_RESOURCE, row.id, &input.tags).await?;
+                    Ok::<_, Error>(row.id)
+                }
+            })
+            .await?;
+        self.tags_changed();
+        let p = self.proxy(id).await?;
         self.events.publish(PROXY_RESOURCE, Action::Created, Some(p.id), &p);
         Ok(p)
     }
@@ -3260,11 +3328,21 @@ impl Indexers {
             return Err(Error::invalid("the implementation of an indexer proxy cannot change"));
         }
         let (name, settings) = Self::checked_proxy(&input, Some(&row.settings))?;
-        let mut active: indexer_proxy::ActiveModel = row.into();
-        active.name = Set(name.clone());
-        active.settings = Set(settings);
-        active.update(self.db.conn()).await.map_err(|e| conflict(e, &name))?;
-        self.tags.set_for(PROXY_RESOURCE, id, &input.tags).await?;
+        self.db
+            .write(|txn| {
+                let (row, name, settings, tags) =
+                    (row.clone(), name.clone(), settings.clone(), input.tags.clone());
+                async move {
+                    let mut active: indexer_proxy::ActiveModel = row.into();
+                    active.name = Set(name.clone());
+                    active.settings = Set(settings);
+                    active.update(&*txn).await.map_err(|e| conflict(e, &name))?;
+                    replace_links(&txn, PROXY_RESOURCE, id, &tags).await?;
+                    Ok::<_, Error>(())
+                }
+            })
+            .await?;
+        self.tags_changed();
         let p = self.proxy(id).await?;
         self.events.publish(PROXY_RESOURCE, Action::Updated, Some(id), &p);
         Ok(p)
