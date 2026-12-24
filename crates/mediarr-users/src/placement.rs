@@ -998,7 +998,7 @@ impl Users {
         let ids: BTreeMap<String, String> = serde_json::from_value(row.ids.clone()).unwrap_or_default();
         // A server may still list what was deleted; that does not fulfil the request anew.
         if over(&row, &self.hand_set(&row.media_type, &ids).await?) {
-            return Ok(());
+            return self.take_back(row).await;
         }
         let holding = self.holding(&row.media_type, kind, &ids, row.is_4k, &row.version_name).await?;
         let items = request_item::Entity::find()
@@ -1050,6 +1050,33 @@ impl Users {
         };
         // What comes back after it was removed was announced when it first arrived.
         self.move_to(row, next, returned).await
+    }
+
+    /// Marks as deleted what a request had been given of a title that was marked deleted. The
+    /// time it last moved is left as it was: by that it is known to be over.
+    async fn take_back(&self, row: request::Model) -> Result<()> {
+        let given = [MediaRequestStatus::Available.as_str(), MediaRequestStatus::PartiallyAvailable.as_str()];
+        if !given.contains(&row.status.as_str()) {
+            return Ok(());
+        }
+        let deleted = MediaRequestStatus::Deleted.as_str();
+        request_item::Entity::update_many()
+            .col_expr(request_item::Column::Status, Expr::value(deleted))
+            .filter(request_item::Column::RequestId.eq(row.id))
+            .filter(request_item::Column::Status.is_in(given))
+            .exec(self.conn())
+            .await?;
+        let moved = request::Entity::update_many()
+            .col_expr(request::Column::Status, Expr::value(deleted))
+            .filter(request::Column::Id.eq(row.id))
+            .filter(request::Column::Status.eq(row.status))
+            .exec(self.conn())
+            .await?;
+        if moved.rows_affected > 0 {
+            let view = self.request_view(row.id).await?;
+            self.core().events().publish("mediaRequest", Action::Updated, Some(row.id), &view);
+        }
+        Ok(())
     }
 
     /// How many episodes the seasons of a request have that neither it nor the library
