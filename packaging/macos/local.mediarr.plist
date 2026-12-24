@@ -57,8 +57,10 @@
     <key>ExitTimeOut</key>
     <integer>45</integer>
 
+    <!-- Not Background or Standard: macOS slows the processor and disk use of those, and this
+         process also answers the web pages someone is waiting for. -->
     <key>ProcessType</key>
-    <string>Background</string>
+    <string>Interactive</string>
     <key>Umask</key>
     <integer>2</integer>
 </dict>
