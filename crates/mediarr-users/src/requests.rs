@@ -661,7 +661,7 @@ impl Users {
     }
 
     /// Makes a request. It is approved at once when the requester's permissions or a rule say
-    /// so; otherwise those who manage requests are told.
+    /// so, or when who makes it manages requests; otherwise those who do are told.
     pub async fn create_request(&self, input: MediaRequestInput, who: &Identity) -> Result<MediaRequestView> {
         self.core().events().allow_change()?;
         let kind = self.kind_of(&input.media_type)?;
@@ -746,8 +746,11 @@ impl Users {
         }
         let placement = self.placement(media_type, ask.four_k, requester, &summary, &version).await?;
         let requester_permissions = if requester.is_owner { p::ALL } else { requester.permissions };
-        let approve =
+        let approved_as_asked =
             Self::auto_approved(requester_permissions, summary.kind, ask.four_k) || placement.auto_approve;
+        // Who manages requests has nothing to wait for, asking for themselves or for another.
+        let manager = who.has(p::MANAGE_REQUESTS);
+        let approve = approved_as_asked || manager;
         let now = mediarr_db::now();
         let tags = ask.tags.clone().unwrap_or(placement.tags.clone());
         let row = request::ActiveModel {
@@ -810,8 +813,13 @@ impl Users {
             self.notify_request(NotificationType::RequestAutoRequested, &view).await;
         }
         if approve {
-            self.notify_request(NotificationType::RequestAutoApproved, &view).await;
-            return self.approve_inner(id, None, MediaRequestApproval::default(), &summary).await;
+            // What a manager asked for on behalf of someone else was approved by them, and
+            // the requester is told as for any other approval.
+            let by = (manager && who.id() != requester.id).then(|| who.id());
+            if by.is_none() {
+                self.notify_request(NotificationType::RequestAutoApproved, &view).await;
+            }
+            return self.approve_inner(id, by, MediaRequestApproval::default(), &summary).await;
         }
         self.notify_request(NotificationType::RequestPending, &view).await;
         Ok(view)
