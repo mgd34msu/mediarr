@@ -1546,11 +1546,13 @@ impl Gateway {
 
     /// How many series of the library take their seasons and episodes from a provider that
     /// needs a key and has none, by the name of the provider. They are not read again until
-    /// there is a key.
+    /// there is a key. TheTVDB is left out: the module for series has a message of its own about
+    /// it, which also counts a key that was refused.
     pub async fn series_without_key(&self) -> Result<Vec<(&'static str, usize)>> {
         let mut lacking: BTreeMap<&'static str, usize> = BTreeMap::new();
         for runtime in &self.runtimes {
             if !runtime.configured()
+                && runtime.id() != crate::providers::tvdb::ID
                 && runtime.provider.series().is_some()
                 && !self.shared.copies.can_answer(runtime.id()).await
             {

@@ -29,7 +29,7 @@ use crate::provider::{
 
 const API: &str = "https://api4.thetvdb.com/v4";
 const LOGIN: &str = "https://api4.thetvdb.com/v4/login";
-const ID: &str = "tvdb";
+pub(crate) const ID: &str = "tvdb";
 /// The language titles and overviews are taken in when TVDB has them in it.
 const LANGUAGE: &str = "eng";
 
