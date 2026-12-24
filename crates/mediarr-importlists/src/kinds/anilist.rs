@@ -3,6 +3,7 @@
 //! Upstream signs in through a Servarr host. Mediarr reads the list the user made public
 //! straight from AniList's GraphQL API, by the user's name, without signing in.
 
+use mediarr_http::ReadAllowlist;
 use serde_json::{Value, json};
 
 use super::util::{self, int, string};
@@ -95,6 +96,12 @@ impl Source for AniList {
             LIST_STATUSES.iter().filter(|(key, ..)| flag(s, key)).map(|(_, _, name, _)| *name).collect();
         let airing: Vec<&str> =
             MEDIA_STATUSES.iter().filter(|(key, ..)| flag(s, key)).map(|(_, _, name)| *name).collect();
+        // Every question is a POST there, so in safe mode this one is allowed by its text.
+        let allow = ReadAllowlist::builder("AniList")
+            .post_json_field("list", "/", "query", &[QUERY], &["query", "variables"])
+            .build();
+        let http =
+            cx.http.for_service("import list anilist", API, allow).map_err(|e| cx.failed("AniList", e))?;
         let mut items = Vec::new();
         let mut more = false;
         for page in 1..=PAGES {
@@ -103,7 +110,8 @@ impl Source for AniList {
                 "variables": { "user": text(s, "username"), "page": page, "statuses": statuses },
             });
             let (status, answer) = cx
-                .post_json(
+                .post_json_with(
+                    &http,
                     API,
                     &[("accept", "application/json"), ("content-type", "application/json")],
                     &body,

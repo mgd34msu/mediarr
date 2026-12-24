@@ -56,7 +56,8 @@ impl Source for CustomSeries {
     }
 
     async fn fetch(&self, cx: &Context, s: &Value) -> Result<Fetched> {
-        let answer = cx.json(text(s, "baseUrl"), &[("accept", "application/json")]).await?;
+        let url = text(s, "baseUrl");
+        let answer = cx.json_with(&cx.typed(url)?, url, &[("accept", "application/json")]).await?;
         let entries =
             answer.as_array().ok_or_else(|| Error::fetch("the address did not answer with a JSON list"))?;
         if cx.kind == ListKind::Music {
@@ -96,7 +97,8 @@ impl Source for Custom {
     }
 
     async fn fetch(&self, cx: &Context, s: &Value) -> Result<Fetched> {
-        let answer = cx.json(text(s, "url"), &[("accept", "application/json")]).await?;
+        let url = text(s, "url");
+        let answer = cx.json_with(&cx.typed(url)?, url, &[("accept", "application/json")]).await?;
         if let Some(errors) = answer["errors"].as_array().filter(|e| !e.is_empty()) {
             let said: Vec<String> = errors
                 .iter()
