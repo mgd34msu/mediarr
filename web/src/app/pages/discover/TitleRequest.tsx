@@ -418,6 +418,8 @@ function ManageTitle({ title, name, inLibrary }: { title: DiscoverTitle; name: s
   const [status, setStatus] = useState<MediaAvailability>("available");
   const [fourK, setFourK] = useState(false);
   const [confirm, setConfirm] = useState<"clear" | "files" | null>(null);
+  // The version the files are deleted of; without one, every version but the 4K one.
+  const version = fourK ? title.fourKVersionName : null;
   const target = { mediaType: title.mediaType, source: title.source, foreignId: title.foreignId };
   const query = new URLSearchParams({ ...target, is4k: String(fourK) }).toString();
   const mark = useAction((to: MediaAvailability) => apiPost("/media/status", { ...target, status: to, is4k: fourK }), {
@@ -430,9 +432,9 @@ function ManageTitle({ title, name, inLibrary }: { title: DiscoverTitle; name: s
     done: () => t("What was known of {name} was cleared", { name }),
     failed: t("It was not cleared."),
   });
-  const files = useAction(() => apiDelete(`/media/file?${query}`), {
+  const files = useAction((of: string | null) => apiDelete(`/media/file?${new URLSearchParams({ ...target, is4k: String(of !== null) }).toString()}`), {
     refresh: ["discover", "mediaStatusMark"],
-    done: () => t("The files of {name} were deleted", { name }),
+    done: (_, of) => (of !== null ? t("The files of the version “{version}” of {name} were deleted", { version: of, name }) : t("The files of {name} were deleted", { name })),
     failed: t("The files were not deleted."),
   });
   return (
@@ -471,20 +473,24 @@ function ManageTitle({ title, name, inLibrary }: { title: DiscoverTitle; name: s
       </div>
       <ConfirmDialog
         open={confirm !== null}
-        title={confirm === "files" ? t("Delete the files?") : t("Clear requests and marks?")}
+        title={confirm !== "files" ? t("Clear requests and marks?") : version !== null ? t("Delete the files of the version “{version}”?", { version }) : t("Delete the files?")}
         confirmLabel={confirm === "files" ? t("Delete") : t("Clear")}
         destructive
         onConfirm={() => {
-          if (confirm === "files") files.mutate(undefined);
+          if (confirm === "files") files.mutate(version);
           else clear.mutate(undefined);
           setConfirm(null);
         }}
         onClose={() => setConfirm(null)}
       >
         <p>
-          {confirm === "files"
-            ? t("The files of {name} are deleted from the library and it is no longer tracked.", { name })
-            : t("Every request for {name} and every status set by hand are removed. The library and the blocklist stay.", { name })}
+          {confirm !== "files"
+            ? t("Every request for {name} and every status set by hand are removed. The library and the blocklist stay.", { name })
+            : version !== null
+              ? t("The files of the version “{version}” of {name} are deleted from the library, and that version is no longer tracked.", { version, name })
+              : title.fourKVersionName !== null
+                ? t("The files of {name} are deleted from the library in every version but “{version}”, and those versions are no longer tracked.", { name, version: title.fourKVersionName })
+                : t("The files of {name} are deleted from the library and it is no longer tracked.", { name })}
         </p>
       </ConfirmDialog>
     </section>
