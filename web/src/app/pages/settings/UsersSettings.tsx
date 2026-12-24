@@ -89,6 +89,12 @@ function AuthForm({ stored }: { stored: AuthSettings }) {
   const [networks, setNetworks] = useState(stored.trustedNetworks.join(", "));
   const [allowed, setAllowed] = useState(stored.oidcAllowed.join(", "));
   const set = (change: Partial<AuthSettings>) => setDraft({ ...draft, ...change });
+  const discard = () => {
+    setDraft(stored);
+    setProxies(stored.trustedProxies.join(", "));
+    setNetworks(stored.trustedNetworks.join(", "));
+    setAllowed(stored.oidcAllowed.join(", "));
+  };
   const input = { ...draft, trustedProxies: list(proxies), trustedNetworks: list(networks), oidcAllowed: list(allowed) };
   const leaving = useUnsaved(JSON.stringify(input) !== JSON.stringify(stored));
   const save = useAction(() => apiPut<AuthSettings>("/settings/auth", input), {
@@ -245,7 +251,7 @@ function AuthForm({ stored }: { stored: AuthSettings }) {
         <PermissionEditor value={draft.defaultPermissions} onChange={(defaultPermissions) => set({ defaultPermissions })} />
       </div>
       <div className="flex justify-end gap-2">
-        <Button onClick={() => setDraft(stored)}>{t("Discard")}</Button>
+        <Button onClick={discard}>{t("Discard")}</Button>
         <Button variant="primary" type="submit" busy={save.isPending}>
           {t("Save")}
         </Button>
@@ -458,7 +464,14 @@ function RequestForm({ stored }: { stored: MediaRequestSettings }) {
         );
       })}
       <div className="flex justify-end gap-2">
-        <Button onClick={() => setDraft(stored)}>{t("Discard")}</Button>
+        <Button
+          onClick={() => {
+            setDraft(stored);
+            setKeywords(stored.blocklistedKeywords.join(", "));
+          }}
+        >
+          {t("Discard")}
+        </Button>
         <Button variant="primary" type="submit" busy={save.isPending}>
           {t("Save")}
         </Button>
