@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use chrono::{DateTime, Duration, Utc};
 use mediarr_core::announce::{Body, DeleteReason};
-use mediarr_core::commands::{Priority, Trigger};
+use mediarr_core::commands::{CommandContext, Priority, Trigger};
 use mediarr_core::media::library::{
     AddFromSource, Item, ItemChange, NewTitle, NewVersion, Title, TitleAdder, TitleChange, TitleDetail,
     VersionChange,
@@ -778,14 +778,32 @@ impl ArtistService {
     /// that are due with their releases and tracks (upstream's `RefreshArtistService`). A
     /// newly added artist then gets the monitoring and search it was added with.
     pub async fn refresh(&self, title_id: i64, trigger: Trigger, force_albums: bool) -> Result<Title> {
+        self.refresh_until(title_id, trigger, force_albums, &|| false).await
+    }
+
+    /// [`Self::refresh`] that reads no further album when `stop` says so. What the artist was
+    /// added with then waits for the next refresh.
+    pub(crate) async fn refresh_until(
+        &self,
+        title_id: i64,
+        trigger: Trigger,
+        force_albums: bool,
+        stop: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Title> {
         let before = retag::wanted_now(&self.core, title_id).await?;
-        let refreshed = self.read_artist(title_id, trigger, force_albums).await;
+        let refreshed = self.read_artist(title_id, trigger, force_albums, stop).await;
         // Also after a failure half way: what was read by then is in the library.
         retag::sync(&self.core, title_id, before).await;
         refreshed
     }
 
-    async fn read_artist(&self, title_id: i64, trigger: Trigger, force_albums: bool) -> Result<Title> {
+    async fn read_artist(
+        &self,
+        title_id: i64,
+        trigger: Trigger,
+        force_albums: bool,
+        stop: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Title> {
         let detail = self.detail(title_id).await?;
         let title = &detail.title;
         let mbid =
@@ -831,7 +849,7 @@ impl ArtistService {
             links: Some(data::links_of(&artist)),
         };
         self.core.library().update_title(title_id, change).await?;
-        let outcome = self.refresh_albums(title_id, &artist, force_albums).await?;
+        let outcome = self.albums_until(title_id, &artist, force_albums, stop).await?;
         self.show_newest_cover(title_id).await?;
         tracing::info!(
             artist = %artist.name,
@@ -840,6 +858,9 @@ impl ArtistService {
             removed = outcome.removed,
             "refreshed an artist"
         );
+        if stop() {
+            return Ok(self.core.library().get_title(title_id).await?.title);
+        }
         let settings = self.core.settings().get::<mediarr_core::media_settings::MediaManagementSettings>();
         use mediarr_core::media_settings::RescanAfterRefresh;
         let pending =
@@ -963,6 +984,16 @@ impl ArtistService {
     /// longer kept removed unless they have files or were added by hand, and every album
     /// that is due refreshed with its releases.
     pub async fn refresh_albums(&self, title_id: i64, artist: &Artist, force: bool) -> Result<AlbumRefresh> {
+        self.albums_until(title_id, artist, force, &|| false).await
+    }
+
+    async fn albums_until(
+        &self,
+        title_id: i64,
+        artist: &Artist,
+        force: bool,
+        stop: &(dyn Fn() -> bool + Sync),
+    ) -> Result<AlbumRefresh> {
         let library = self.core.library();
         // Before anything is added or removed: an album no longer listed may have been merged
         // into one that is.
@@ -1055,6 +1086,9 @@ impl ArtistService {
         let now = Utc::now();
         let mut covers = Vec::new();
         for album in data::albums(&detail) {
+            if stop() {
+                break;
+            }
             let fresh = !data::releases_of(&detail, album.id).is_empty();
             if !force && fresh && !should_refresh_album(album, now) {
                 if data::moment(&album.data, "lastImageSync").is_none()
@@ -1504,15 +1538,23 @@ impl ArtistService {
 
     /// Refreshes the artists that are due (upstream's `ShouldRefreshArtist`); all of them
     /// when `force` is set.
-    pub async fn refresh_due(&self, force: bool, trigger: Trigger) -> Result<String> {
+    pub async fn refresh_due(&self, force: bool, ctx: &CommandContext) -> Result<String> {
         let now = Utc::now();
         let mut refreshed = 0;
         let mut failed = 0;
-        for title in self.core.library().all_titles(MEDIA_TYPE).await? {
-            if !force && !self.should_refresh(&title, now).await {
+        let stop = || ctx.is_cancelled();
+        let titles = self.core.library().all_titles(MEDIA_TYPE).await?;
+        for (index, title) in titles.iter().enumerate() {
+            if stop() {
+                break;
+            }
+            if index.is_multiple_of(10) {
+                ctx.progress(format!("Refreshing artists ({index} of {} looked at)", titles.len())).await;
+            }
+            if !force && !self.should_refresh(title, now).await {
                 continue;
             }
-            match self.refresh(title.id, trigger, false).await {
+            match self.refresh_until(title.id, ctx.trigger, false, &stop).await {
                 Ok(_) => refreshed += 1,
                 Err(error) => {
                     failed += 1;

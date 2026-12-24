@@ -227,8 +227,18 @@ pub async fn write_file(core: &Core, detail: &TitleDetail, file: &MediaFile) -> 
 /// Writes the tags of the files of an artist (all, or those given); how many changed. With
 /// files given, the first that fails ends it.
 pub async fn retag(core: &Core, title_id: i64, file_ids: Option<&[i64]>) -> Result<usize> {
+    retag_until(core, title_id, file_ids, &|| false).await
+}
+
+/// [`retag`] that ends before the next file when `stop` says so.
+pub(crate) async fn retag_until(
+    core: &Core,
+    title_id: i64,
+    file_ids: Option<&[i64]>,
+    stop: &(dyn Fn() -> bool + Sync),
+) -> Result<usize> {
     core.events().allow_change()?;
-    write_files(core, title_id, file_ids, file_ids.is_some()).await
+    write_files(core, title_id, file_ids, file_ids.is_some(), stop).await
 }
 
 /// What a file would get written into its tags: the values, and where its cover is from.
@@ -274,7 +284,7 @@ pub(crate) async fn sync(core: &Core, title_id: i64, before: Wanted) {
         if changed.is_empty() {
             return Ok(0);
         }
-        write_files(core, title_id, Some(&changed), false).await
+        write_files(core, title_id, Some(&changed), false, &|| false).await
     };
     match written.await {
         Ok(0) => {}
@@ -285,13 +295,14 @@ pub(crate) async fn sync(core: &Core, title_id: i64, before: Wanted) {
     }
 }
 
-/// The work of [`retag`] and [`sync`], while nothing else moves, renames or replaces the
+/// The work of [`retag_until`] and [`sync`], while nothing else moves, renames or replaces the
 /// artist's files.
 async fn write_files(
     core: &Core,
     title_id: i64,
     file_ids: Option<&[i64]>,
     stop_at_error: bool,
+    stop: &(dyn Fn() -> bool + Sync),
 ) -> Result<usize> {
     let work = async {
         let detail = core.library().get_title(title_id).await?;
@@ -302,6 +313,9 @@ async fn write_files(
         for file in core.files().of_title(title_id).await? {
             if file_ids.is_some_and(|ids| !ids.contains(&file.id)) {
                 continue;
+            }
+            if stop() {
+                break;
             }
             match write_file(core, &detail, &file).await {
                 Ok(true) => {

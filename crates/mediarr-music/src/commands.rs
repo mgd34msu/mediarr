@@ -90,6 +90,13 @@ impl Tally {
     }
 }
 
+/// Says how far a command is, every `step` things of more than that.
+async fn report(ctx: &CommandContext, doing: &str, done: usize, of: usize, step: usize) {
+    if of > step && done.is_multiple_of(step) {
+        ctx.progress(format!("{doing} ({done} of {of} done)")).await;
+    }
+}
+
 fn source(ctx: &CommandContext) -> DecisionSource {
     if ctx.trigger == Trigger::Manual { DecisionSource::UserInvokedSearch } else { DecisionSource::Search }
 }
@@ -136,16 +143,18 @@ impl CommandHandler for RefreshArtist {
         let new = body.get("isNewArtist").and_then(Value::as_bool).unwrap_or(false);
         if wanted.is_empty() {
             let force = new || ctx.trigger == Trigger::Manual;
-            return self.artists.refresh_due(force, ctx.trigger).await.map(Some).map_err(|e| e.to_string());
+            return self.artists.refresh_due(force, ctx).await.map(Some).map_err(|e| e.to_string());
         }
         let force_albums = new || ctx.trigger == Trigger::Manual;
         let mut tally = Tally::default();
-        for id in wanted {
-            tally.count(
-                "refreshing an artist",
-                id,
-                self.artists.refresh(id, ctx.trigger, force_albums).await,
-            );
+        let stop = || ctx.is_cancelled();
+        for (index, &id) in wanted.iter().enumerate() {
+            if stop() {
+                break;
+            }
+            report(ctx, "Refreshing artists", index, wanted.len(), 10).await;
+            let refreshed = self.artists.refresh_until(id, ctx.trigger, force_albums, &stop).await;
+            tally.count("refreshing an artist", id, refreshed);
         }
         tally.outcome("Refreshed", "artists")
     }
@@ -167,9 +176,12 @@ impl CommandHandler for RefreshAlbum {
         Ok(())
     }
 
-    async fn run(&self, _ctx: &CommandContext, body: Value) -> Outcome {
+    async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
         let mut tally = Tally::default();
         for id in ids(&body, "albumIds", "albumId") {
+            if ctx.is_cancelled() {
+                break;
+            }
             let refreshed = async {
                 let (detail, album) = self.0.album_detail(id).await?;
                 self.0.refresh_album(detail.title.id, album.id, true).await
@@ -194,7 +206,7 @@ impl CommandHandler for RescanFolders {
         true
     }
 
-    async fn run(&self, _ctx: &CommandContext, body: Value) -> Outcome {
+    async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
         let pipeline = pipeline(&self.0)?;
         let mut wanted = artist_ids(&body);
         if wanted.is_empty() {
@@ -215,7 +227,11 @@ impl CommandHandler for RescanFolders {
             }
         }
         let mut tally = Tally::default();
-        for id in wanted {
+        for (index, &id) in wanted.iter().enumerate() {
+            if ctx.is_cancelled() {
+                break;
+            }
+            report(ctx, "Scanning artists", index, wanted.len(), 50).await;
             tally.count("scanning an artist", id, pipeline.rescan_title(id).await);
         }
         tally.outcome("Scanned", "artists")
@@ -374,7 +390,11 @@ impl CommandHandler for ArtistSearch {
         let mut grabbed = 0;
         let wanted = artist_ids(&body);
         let now = chrono::Utc::now();
-        for id in &wanted {
+        for (index, id) in wanted.iter().enumerate() {
+            if ctx.is_cancelled() {
+                break;
+            }
+            report(ctx, "Searching for artists", index, wanted.len(), 10).await;
             let detail = self.0.library().get_title(*id).await.map_err(|e| e.to_string())?;
             for version in
                 detail.title.versions.iter().filter(|v| v.monitored || ctx.trigger == Trigger::Manual)
@@ -436,8 +456,14 @@ impl CommandHandler for AlbumSearch {
             by_title.entry(*title_id).or_default().push(*id);
         }
         let mut grabbed = 0;
+        let mut searched = 0;
         for (title_id, items) in by_title {
             for item in items {
+                if ctx.is_cancelled() {
+                    break;
+                }
+                report(ctx, "Searching for albums", searched, wanted.len(), 10).await;
+                searched += 1;
                 let request =
                     SearchRequest { title_id, version_id: None, item_ids: vec![item], protocol: None };
                 match search.automatic(&request, source(ctx)).await {
@@ -535,12 +561,17 @@ impl CommandHandler for RetagArtist {
         Ok(())
     }
 
-    async fn run(&self, _ctx: &CommandContext, body: Value) -> Outcome {
+    async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
         let wanted = artist_ids(&body);
         let mut written = 0;
         let mut tally = Tally::default();
-        for &id in &wanted {
-            let outcome = crate::retag::retag(&self.0, id, None).await;
+        let stop = || ctx.is_cancelled();
+        for (index, &id) in wanted.iter().enumerate() {
+            if stop() {
+                break;
+            }
+            report(ctx, "Writing the tags of artists", index, wanted.len(), 10).await;
+            let outcome = crate::retag::retag_until(&self.0, id, None, &stop).await;
             written += *outcome.as_ref().unwrap_or(&0);
             tally.count("retagging an artist", id, outcome);
         }
@@ -572,10 +603,12 @@ impl CommandHandler for RetagFiles {
         Ok(())
     }
 
-    async fn run(&self, _ctx: &CommandContext, body: Value) -> Outcome {
+    async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
         let artist = body.get("artistId").and_then(Value::as_i64).ok_or("RetagFiles needs artistId")?;
         let files = ids(&body, "files", "fileId");
-        let written = crate::retag::retag(&self.0, artist, Some(&files)).await.map_err(|e| e.to_string())?;
+        let written = crate::retag::retag_until(&self.0, artist, Some(&files), &|| ctx.is_cancelled())
+            .await
+            .map_err(|e| e.to_string())?;
         Ok(Some(format!("Wrote the tags of {written} files")))
     }
 }
