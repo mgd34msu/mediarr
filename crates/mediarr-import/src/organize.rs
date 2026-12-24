@@ -153,10 +153,17 @@ impl Pipeline {
         let formats = FileFormats::load(self.core(), &detail.title.media_type).await?;
         let settings = self.settings();
         let fs = self.core().fs();
+        let wanted = |p: &&RenamePreview| file_ids.is_empty() || file_ids.contains(&p.file_id);
+        // Before anything is made: a new folder would make a disk that is away seem to be back.
+        for version in &detail.title.versions {
+            if previews.iter().filter(wanted).any(|p| p.version_id == version.id) {
+                self.refuse_when_away(version).await?;
+            }
+        }
         let mut renamed = Vec::new();
         let mut versions_touched = Vec::new();
         let mut looked_at = HashSet::new();
-        for preview in previews.iter().filter(|p| file_ids.is_empty() || file_ids.contains(&p.file_id)) {
+        for preview in previews.iter().filter(wanted) {
             let Some(version) = detail.title.versions.iter().find(|v| v.id == preview.version_id) else {
                 continue;
             };
@@ -167,6 +174,10 @@ impl Pipeline {
             let from = Path::new(&file.path);
             if fs.symlink_metadata(&target).await.is_ok() && !moving::is_respelling(fs, from, &target).await {
                 tracing::warn!(file = %file.path, to = %target.display(), "a file was not renamed: the new name is taken");
+                continue;
+            }
+            if fs.symlink_metadata(from).await.is_err() {
+                tracing::warn!(file = %file.path, "a file was not renamed: it is not there");
                 continue;
             }
             if let Some(parent) = target.parent()
