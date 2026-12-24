@@ -999,7 +999,10 @@ impl Subtitles {
                         f.hash_verifiable |= info.hash_verifiable;
                         f.hi_verifiable |= info.hi_verifiable;
                     }
-                    let _ = self.inner.pool.succeeded(info.key, false).await;
+                    // One with none of the languages was not asked.
+                    if !wanted.is_empty() {
+                        let _ = self.inner.pool.succeeded(info.key, false).await;
+                    }
                     found.extend(list);
                 }
                 Err(error) => {
