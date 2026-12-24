@@ -14,7 +14,7 @@ use serde_json::Value;
 use utoipa::ToSchema;
 
 /// The version of the analysis; files analysed by an older one are analysed again.
-pub const SCHEMA_REVISION: i32 = 3;
+pub const SCHEMA_REVISION: i32 = 4;
 
 /// What is in a media file.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -141,11 +141,27 @@ impl MediaAnalyzer {
     /// Analyses a file; `None` when ffprobe is not there or cannot read the file.
     pub async fn analyze(&self, configured: &str, file: &Path) -> Option<MediaInfo> {
         let program = Self::locate(configured)?;
+        let mut probe = self.probe(&program, file, &["-show_format", "-show_streams"]).await?;
+        // HDR10+ is marked on the frames and not in the header of the stream, so for a
+        // picture that may be it the first frame is read as well.
+        if let Some(picture) = pq_picture(&probe) {
+            let stream = format!("v:{picture}");
+            let first = ["-show_frames", "-read_intervals", "%+#1", "-select_streams", &stream];
+            if let Some(frames) = self.probe(&program, file, &first).await {
+                add_frame_data(&mut probe, picture, &frames);
+            }
+        }
+        Some(from_probe(&probe))
+    }
+
+    /// What ffprobe says of a file when asked to `show` something of it.
+    async fn probe(&self, program: &Path, file: &Path, show: &[&str]) -> Option<Value> {
         let spec = Program::new()
-            .args(["-v", "error", "-print_format", "json", "-show_format", "-show_streams"])
+            .args(["-v", "error", "-print_format", "json"])
+            .args(show)
             .arg(file.as_os_str())
             .timeout(Duration::from_secs(60));
-        let output = match self.fs.run_reader(&program, spec).await {
+        let output = match self.fs.run_reader(program, spec).await {
             Ok(output) if output.success() => output,
             Ok(output) => {
                 tracing::debug!(file = %file.display(), error = %output.stderr_text(), "ffprobe could not read a file");
@@ -156,8 +172,37 @@ impl MediaAnalyzer {
                 return None;
             }
         };
-        let probe: Value = serde_json::from_slice(&output.stdout).ok()?;
-        Some(from_probe(&probe))
+        serde_json::from_slice(&output.stdout).ok()
+    }
+}
+
+/// Whether a video stream is the picture and not a cover, which comes as a video stream too.
+fn is_picture(stream: &Value) -> bool {
+    stream.get("disposition").and_then(|d| d.get("attached_pic")).and_then(Value::as_i64) != Some(1)
+}
+
+fn is_video(stream: &Value) -> bool {
+    text(stream, "codec_type").as_deref() == Some("video")
+}
+
+/// Which of the video streams the picture is, counted from 0, when it uses the transfer
+/// function of HDR10 and HDR10+ (PQ).
+fn pq_picture(probe: &Value) -> Option<usize> {
+    let streams = probe.get("streams").and_then(Value::as_array)?;
+    let (number, picture) =
+        streams.iter().filter(|s| is_video(s)).enumerate().find(|(_, s)| is_picture(s))?;
+    (text(picture, "color_transfer").as_deref() == Some("smpte2084")).then_some(number)
+}
+
+/// Adds what the first frame says of the picture to what the header of its stream says.
+fn add_frame_data(probe: &mut Value, picture: usize, frames: &Value) {
+    let Some(found) = frames.pointer("/frames/0/side_data_list").and_then(Value::as_array) else { return };
+    let Some(streams) = probe.get_mut("streams").and_then(Value::as_array_mut) else { return };
+    let Some(stream) = streams.iter_mut().filter(|s| is_video(s)).nth(picture) else { return };
+    let Some(stream) = stream.as_object_mut() else { return };
+    let list = stream.entry("side_data_list").or_insert_with(|| Value::Array(Vec::new()));
+    if let Some(list) = list.as_array_mut() {
+        list.extend(found.iter().cloned());
     }
 }
 
@@ -266,29 +311,41 @@ fn channels(stream: &Value) -> Option<f64> {
     })
 }
 
+/// Upstream's `GetHdrFormat`.
 fn dynamic_range(stream: &Value) -> (Option<String>, Option<String>) {
     let transfer = text(stream, "color_transfer").unwrap_or_default();
     let primaries = text(stream, "color_primaries").unwrap_or_default();
-    let side: Vec<String> = stream
+    let side: Vec<(String, &Value)> = stream
         .get("side_data_list")
         .and_then(Value::as_array)
-        .map(|list| list.iter().filter_map(|s| text(s, "side_data_type")).collect())
+        .map(|list| list.iter().filter_map(|s| Some((text(s, "side_data_type")?, s))).collect())
         .unwrap_or_default();
-    let dolby = side.iter().any(|s| s.contains("DOVI"));
-    let hdr10_plus = side.iter().any(|s| s.contains("HDR Dynamic Metadata") || s.contains("2094-40"));
+    let has = |marks: &[&str]| side.iter().any(|(kind, _)| marks.iter().any(|mark| kind.contains(mark)));
+    let dolby = side.iter().find(|(kind, _)| kind.contains("DOVI")).map(|(_, record)| *record);
+    let hdr10_plus = has(&["HDR Dynamic Metadata", "2094-40"]);
+    // What HDR10 adds to the PQ transfer function: the data of the mastering display or of
+    // the light level of the content.
+    let mastered = has(&["Mastering display metadata", "Content light level metadata"]);
     let pq = transfer == "smpte2084";
     let hlg = transfer == "arib-std-b67";
     let wide = primaries == "bt2020";
-    let kind = match (dolby, hdr10_plus, pq, hlg) {
-        (true, true, _, _) => Some("DV HDR10Plus"),
-        (true, false, true, _) => Some("DV HDR10"),
-        (true, false, false, true) => Some("DV HLG"),
-        (true, false, false, false) => Some("DV"),
-        (false, true, _, _) => Some("HDR10Plus"),
-        (false, false, true, _) if wide => Some("HDR10"),
-        (false, false, true, _) => Some("PQ"),
-        (false, false, false, true) => Some("HLG"),
-        _ => None,
+    let kind = if let Some(record) = dolby {
+        // What a player without Dolby Vision gets to see of it.
+        Some(match number(record, "dv_bl_signal_compatibility_id").map(|id| id as i64) {
+            Some(1 | 6) if hdr10_plus => "DV HDR10Plus",
+            Some(1 | 6) => "DV HDR10",
+            Some(2) => "DV SDR",
+            Some(4) => "DV HLG",
+            _ => "DV",
+        })
+    } else if hdr10_plus {
+        Some("HDR10Plus")
+    } else if pq {
+        Some(if wide && mastered { "HDR10" } else { "PQ" })
+    } else if hlg {
+        Some("HLG")
+    } else {
+        None
     };
     (kind.map(|_| "HDR".to_string()), kind.map(str::to_string))
 }
@@ -301,9 +358,7 @@ pub fn from_probe(probe: &Value) -> MediaInfo {
         streams.iter().copied().filter(|s| text(s, "codec_type").as_deref() == Some(kind)).collect()
     };
     // Cover pictures come as video streams; the first real one is the picture.
-    let video = of("video").into_iter().find(|s| {
-        s.get("disposition").and_then(|d| d.get("attached_pic")).and_then(Value::as_i64) != Some(1)
-    });
+    let video = of("video").into_iter().find(|s| is_picture(s));
     let audio = of("audio");
     let subtitles = of("subtitle");
     let format = probe.get("format").cloned().unwrap_or(Value::Null);
