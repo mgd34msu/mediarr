@@ -620,6 +620,7 @@ impl Downloads {
     }
 
     pub(crate) async fn record_success(&self, id: i64) {
+        self.heard_from(id, true);
         match self.inner.store.record_success(id).await {
             Ok(true) => {
                 if let Ok(view) = self.client(id).await {
@@ -637,6 +638,7 @@ impl Downloads {
         if !error.is_client_failure() {
             return;
         }
+        self.heard_from(id, false);
         if let Err(problem) =
             self.inner.store.record_failure(id, &error.to_string(), self.inner.started_at).await
         {

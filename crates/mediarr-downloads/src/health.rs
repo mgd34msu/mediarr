@@ -4,7 +4,8 @@
 //! `RemotePathMappingCheck`), and one for categories the client does not have.
 //!
 //! The checks that need the clients' own answers share one round of questions, kept for a
-//! few minutes ([`Probe`]); only reading requests are sent.
+//! few minutes ([`Probe`]) unless every check is run or a client goes away or comes back; only
+//! reading requests are sent.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -77,6 +78,15 @@ impl Downloads {
         *self.inner.probe.lock().unwrap_or_else(|e| e.into_inner()) = ProbeRound::default();
     }
 
+    /// Has the clients asked again when one that answered fails now, or one that did not does.
+    pub(crate) fn heard_from(&self, id: i64, answers: bool) {
+        let mut round = self.inner.probe.lock().unwrap_or_else(|e| e.into_inner());
+        let known = round.get().and_then(|(_, probes)| probes.iter().find(|p| p.client_id == id));
+        if known.is_some_and(|probe| probe.answer.is_ok() != answers) {
+            *round = ProbeRound::default();
+        }
+    }
+
     /// Asks every enabled client, all at the same time.
     async fn ask_clients(&self) -> Result<(Instant, Vec<Probe>)> {
         let mut asked = JoinSet::new();
@@ -139,6 +149,11 @@ impl HealthCheck for DownloadClientCheck {
                 Ok(_) => None,
             })
             .collect()
+    }
+
+    /// The answers are those of all the checks here, so one of them forgets for all.
+    fn forget(&self) {
+        self.0.forget_probe();
     }
 }
 
