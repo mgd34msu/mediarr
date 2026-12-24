@@ -29,7 +29,7 @@ use crate::output::{self, PostVars, WebhookAction};
 use crate::pool::FORCED_OFF;
 use crate::profiles::{self, Entry, HiMode, Requirements, SubtitleProfile};
 use crate::providers::{self, Cx, Found, Provider};
-use crate::score::{self, Scored};
+use crate::score::{self, Matches, Scored};
 use crate::service::{HISTORY_RESOURCE, SUBTITLE_RESOURCE, Subtitles, WANTED_RESOURCE, language_name};
 use crate::settings::SubtitleSettings;
 use crate::video::Video;
@@ -864,13 +864,7 @@ impl Subtitles {
         found: &Found,
         hi_wanted: bool,
     ) -> (i32, i32, Vec<String>, Vec<String>) {
-        let mut matches = found.matches.clone();
-        if !found.own_matches {
-            matches.extend(crate::providers::util::release_matches(video, &found.releases));
-        }
-        if video.is_episode() && found.matches.contains("series") {
-            matches.insert("series".into());
-        }
+        let mut matches = Self::claimed_matches(video, found);
         let (score, without_hash) = score::compute_score(
             &settings.scores,
             &mut matches,
@@ -884,6 +878,15 @@ impl Subtitles {
         let not_matched: Vec<String> =
             keys.iter().filter(|k| !matches.contains(**k) && **k != "hash").map(|k| k.to_string()).collect();
         (score, without_hash, matched, not_matched)
+    }
+
+    /// What a find says it matches: the provider's claims and what its release names tell.
+    fn claimed_matches(video: &Video, found: &Found) -> Matches {
+        let mut matches = found.matches.clone();
+        if !found.own_matches {
+            matches.extend(crate::providers::util::release_matches(video, &found.releases));
+        }
+        matches
     }
 
     /// Whether a find is acceptable for a wanted entry (Bazarr's `download_best_subtitles`
@@ -903,17 +906,24 @@ impl Subtitles {
         true
     }
 
-    fn episode_verified(video: &Video, found: &Found, matches: &BTreeSet<String>) -> bool {
+    /// Whether a find for an episode is known to be for that episode; `matched` is what the
+    /// score counted. It is judged by what the find claims, not by what the score adds to that:
+    /// the score takes an IMDb id for the season and episode too, and it is often the series'.
+    /// A hash proves the episode where the score accepted it; one that cannot be checked is
+    /// taken as it is.
+    fn episode_verified(video: &Video, found: &Found, matched: &[String]) -> bool {
         if !video.is_episode() {
             return true;
         }
-        let can_verify = !(!found.hash_verifiable && matches.contains("hash"));
-        let matches_series = matches.contains("season")
-            && matches.contains("episode")
-            && (matches.contains("series")
-                || matches.contains("imdb_id")
-                || matches.contains("series_imdb_id"));
-        !can_verify || matches_series || matches.contains("hash")
+        let claimed = Self::claimed_matches(video, found);
+        if !found.hash_verifiable && claimed.contains("hash") {
+            return true;
+        }
+        let numbered = claimed.contains("season")
+            && claimed.contains("episode")
+            && ["series", "imdb_id", "series_imdb_id"].iter().any(|k| claimed.contains(*k));
+        // The episode's own TheTVDB id names it without numbers.
+        numbered || claimed.contains("tvdb_id") || matched.iter().any(|m| m == "hash")
     }
 
     // ----- automatic search -------------------------------------------------------------------
@@ -1015,9 +1025,7 @@ impl Subtitles {
                 if !Self::fits(f, entry) {
                     continue;
                 }
-                let set: BTreeSet<String> =
-                    matched.iter().cloned().chain(f.matches.iter().cloned()).collect();
-                if !Self::episode_verified(video, f, &set) {
+                if !Self::episode_verified(video, f, &matched) {
                     continue;
                 }
                 if !profiles::release_allowed(
@@ -1381,6 +1389,9 @@ impl Subtitles {
         for f in found {
             let wanted_hi = asked.iter().any(|l| l.language.code2 == f.language && l.hi);
             let (score, without_hash, matched, not_matched) = self.score_of(&settings, &video, &f, wanted_hi);
+            if !Self::episode_verified(&video, &f, &matched) {
+                continue;
+            }
             let filtered = profile.as_ref().is_some_and(|p| {
                 !profiles::release_allowed(&f.release_info(), &p.must_contain, &p.must_not_contain)
             });
