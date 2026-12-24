@@ -106,6 +106,11 @@ function allowsSpecials(title: DiscoverTitle): boolean | undefined {
   return (title as DiscoverTitle & { allowSpecials?: boolean }).allowSpecials;
 }
 
+/** Whether seasons can be asked for one by one; they can when the answer does not say. */
+function allowsSeasonChoice(title: DiscoverTitle): boolean {
+  return (title as DiscoverTitle & { partialRequests?: boolean }).partialRequests !== false;
+}
+
 /**
  * Whether anything of a title can still be asked for: the title itself, or a season or album
  * nobody asked for yet. The status of a whole series says nothing about its other seasons.
@@ -168,7 +173,10 @@ function RequestDialog({ title, shown, fourK, onClose }: { title: DiscoverTitle;
     const id = album.ids.musicbrainz;
     return id !== undefined && open(availabilityOf(partOf(title.parts, undefined, id)));
   });
-  const [chosenSeasons, setChosenSeasons] = useState<Set<number>>(() => new Set(seasons.filter((season) => season.number > 0).map((season) => season.number)));
+  const [picked, setChosenSeasons] = useState<Set<number>>(() => new Set(seasons.filter((season) => season.number > 0).map((season) => season.number)));
+  // Without a choice of seasons the server takes every one that is left.
+  const choice = allowsSeasonChoice(title);
+  const chosenSeasons = choice ? picked : new Set(seasons.map((season) => season.number));
   const [chosenAlbums, setChosenAlbums] = useState<Set<string>>(
     () => new Set(albums.filter((album) => (album.kind ?? "album").toLowerCase() === "album" && album.secondaryTypes.length === 0).map((album) => album.ids.musicbrainz ?? "")),
   );
@@ -193,7 +201,7 @@ function RequestDialog({ title, shown, fourK, onClose }: { title: DiscoverTitle;
         source: title.source,
         foreignId: title.foreignId,
         is4k: fourK,
-        seasons: isSeries ? [...chosenSeasons].sort((a, b) => a - b) : [],
+        seasons: isSeries && choice ? [...chosenSeasons].sort((a, b) => a - b) : [],
         albums: isArtist ? [...chosenAlbums] : [],
         ...(userId !== null ? { userId } : {}),
         ...(advanced ? { rootFolderId: placement.rootFolderId, profileId: placement.profileId, tags: placement.tags.length > 0 ? placement.tags : null } : {}),
@@ -233,7 +241,7 @@ function RequestDialog({ title, shown, fourK, onClose }: { title: DiscoverTitle;
           <fieldset>
             <div className="mb-2 flex items-center justify-between gap-2">
               <legend className="text-sm font-medium">{t("Seasons")}</legend>
-              {seasons.length > 0 ? (
+              {choice && seasons.length > 0 ? (
                 <Button
                   variant="quiet"
                   onClick={() => setChosenSeasons(everySeason ? new Set() : new Set([...chosenSeasons, ...seasons.map((season) => season.number)]))}
@@ -242,6 +250,7 @@ function RequestDialog({ title, shown, fourK, onClose }: { title: DiscoverTitle;
                 </Button>
               ) : null}
             </div>
+            {choice ? null : <p className="mb-2 text-sm text-ink-muted">{t("The whole series is requested: seasons cannot be chosen one by one.")}</p>}
             <ul className="divide-y divide-line rounded-lg border border-line">
               {listed.map((season) => {
                 const part = partOf(title.parts, season.number);
@@ -253,7 +262,7 @@ function RequestDialog({ title, shown, fourK, onClose }: { title: DiscoverTitle;
                       <input
                         type="checkbox"
                         className="size-5 accent-(--color-accent)"
-                        disabled={!free}
+                        disabled={!free || !choice}
                         checked={free && chosenSeasons.has(season.number)}
                         onChange={(event) => setChosenSeasons(toggle(chosenSeasons, season.number, event.target.checked))}
                       />
