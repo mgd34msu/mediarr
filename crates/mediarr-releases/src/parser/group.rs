@@ -100,10 +100,12 @@ re!(
     r"^(.*?[-._ ](S\d+E\d+)[-._ ])|(-(RP|1|NZBGeek|\[N-Z-B\]|Obfuscated|Scrambled|sample|Pre|postbot|xpost|Rakuv[a-z0-9]*|WhiteRev|BUYMORE|AsRequested|AlternativeToRequested|GEROV|Z0iDS3N|Chamele0n|4P|4Planet|AlteZachen|RePACKPOST))+$"
 );
 
+// The second form, a name in brackets at the end, also leaves out the words that name a
+// format: `Album [FLAC]` names no group.
 re!(
     LIDARR_RELEASE_GROUP,
     I,
-    r"-(?<releasegroup>[a-z0-9]+(?!.+?(?:MP3|ALAC|FLAC|WEB)))(?<!.*?MP3|ALAC|FLAC|WEB)(?:\b|[-._ ]|$)|[-._ ]\[(?<releasegroup>[a-z0-9]+)\]$"
+    r"-(?<releasegroup>[a-z0-9]+(?!.+?(?:MP3|ALAC|FLAC|WEB)))(?<!.*?MP3|ALAC|FLAC|WEB)(?:\b|[-._ ]|$)|[-._ ]\[(?!(?:MP3|ALAC|FLAC|WEB|AAC|OGG|WAV|CD|V0|V2|16bit|24bit)\])(?<releasegroup>[a-z0-9]+)\]$"
 );
 re!(LIDARR_EXCEPTION_EXACT, I, r"(?<releasegroup>(?:D\-Z0N3|Fight-BB|VARYG|E\.N\.D)\b)");
 re!(
