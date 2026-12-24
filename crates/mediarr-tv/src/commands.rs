@@ -19,6 +19,7 @@ use crate::service::SeriesService;
 pub const REFRESH_SERIES: &str = "RefreshSeries";
 pub const RESCAN_SERIES: &str = "RescanSeries";
 pub const RENAME_SERIES: &str = "RenameSeries";
+pub const RENAME_SERIES_FOLDER: &str = "RenameSeriesFolder";
 pub const MOVE_SERIES: &str = "MoveSeries";
 pub const BULK_MOVE_SERIES: &str = "BulkMoveSeries";
 pub const SERIES_SEARCH: &str = "SeriesSearch";
@@ -63,6 +64,7 @@ pub fn all(core: &Core, series: &Arc<SeriesService>) -> Vec<Arc<dyn CommandHandl
         Arc::new(RefreshSeries(series.clone())),
         Arc::new(RescanSeries(core.clone())),
         Arc::new(RenameSeries(core.clone())),
+        Arc::new(RenameSeriesFolder(core.clone())),
         Arc::new(MoveSeries(core.clone())),
         Arc::new(BulkMoveSeries(core.clone())),
         Arc::new(SeriesSearch(core.clone())),
@@ -131,13 +133,32 @@ impl CommandHandler for RescanSeries {
     }
 }
 
-/// Upstream's `RenameSeries`: the series' folders get the name the naming settings give.
+/// Upstream's `RenameSeries`: the series' files get the names the naming settings give.
 struct RenameSeries(Core);
 
 #[async_trait::async_trait]
 impl CommandHandler for RenameSeries {
     fn name(&self) -> &'static str {
         RENAME_SERIES
+    }
+
+    async fn run(&self, _ctx: &CommandContext, body: Value) -> Outcome {
+        let pipeline = pipeline(&self.0)?;
+        let mut count = 0;
+        for id in series_ids(&body) {
+            count += pipeline.rename_files(id, &[]).await.map_err(|e| e.to_string())?;
+        }
+        Ok(Some(format!("Renamed {count} files")))
+    }
+}
+
+/// The series' folders get the name the naming settings give.
+struct RenameSeriesFolder(Core);
+
+#[async_trait::async_trait]
+impl CommandHandler for RenameSeriesFolder {
+    fn name(&self) -> &'static str {
+        RENAME_SERIES_FOLDER
     }
 
     async fn run(&self, _ctx: &CommandContext, body: Value) -> Outcome {
