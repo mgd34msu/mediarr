@@ -323,11 +323,21 @@ With Authelia, Authentik or another proxy that signs people in:
    Docker, see [Trusted proxies in Docker](#trusted-proxies-in-docker).
 
 A request from a trusted proxy without the header is not signed in; one with a user name
-Mediarr does not know is refused (unless users are created). Programs with an API key need no
-user header: let the proxy pass the Newznab/Torznab feeds (`/<id>/api`, `/<id>/download`) and
-requests with an `apikey` parameter through without signing in, because Mediarr checks the key
-itself. Ready-made configurations for nginx, Caddy and Traefik with Authelia and Authentik
-are in [`packaging/reverse-proxy/`](../packaging/reverse-proxy/).
+Mediarr does not know is refused (unless users are created).
+
+Programs with an API key need no user header. The proxy can let two kinds of request through
+without signing in, because Mediarr checks the key itself and refuses a wrong one:
+
+- the Newznab/Torznab feeds (`/<id>/api`, `/<id>/download`);
+- requests to the API with an `apikey` parameter that is not empty. An empty one counts as none,
+  and Mediarr then looks at the session cookie.
+
+Keep Mediarr's own sign-in, everything below `/api/v1/auth`, behind the proxy even when the
+address carries an `apikey`. Whoever reaches it from outside can sign in with a Mediarr password
+alone, and the proxy's second factor is not asked for.
+
+Ready-made configurations for nginx, Caddy and Traefik with Authelia and Authentik are in
+[`packaging/reverse-proxy/`](../packaging/reverse-proxy/).
 
 ## Safe mode
 
