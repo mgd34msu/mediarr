@@ -231,6 +231,13 @@ fn is_sql(logger: &str) -> bool {
     logger.starts_with("sqlx") || logger.starts_with("sea_orm")
 }
 
+/// Whether a record is a PostgreSQL server's answer to the driver ending a transaction that the
+/// server has ended already. That happens whenever two writes collide and one of them is made
+/// again; nothing is wrong then, although the server calls it a warning.
+fn is_second_rollback(logger: &str, message: &str) -> bool {
+    logger == "sqlx::postgres::notice" && message == "there is no transaction in progress"
+}
+
 enum Matcher {
     Regex(regex::Regex),
     Folded(String),
@@ -645,9 +652,10 @@ impl Entry {
         if logger.chars().count() > MAX_LOGGER {
             logger = logger.chars().take(MAX_LOGGER).collect();
         }
+        let level = if is_second_rollback(&logger, &raw.message) { LogLevel::Debug } else { raw.level };
         Entry {
             time: raw.time,
-            level: raw.level,
+            level,
             logger,
             message: storable(cleanse(&raw.message), MAX_MESSAGE),
             fields,
