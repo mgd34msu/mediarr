@@ -13,7 +13,7 @@ import type {
 } from "@/lib/api-types";
 import { formatBytes, formatDateTime } from "@/lib/format";
 import { t } from "@/lib/i18n";
-import { settingsQuery } from "@/lib/queries";
+import { commandsQuery, settingsQuery } from "@/lib/queries";
 import { useAction } from "@/lib/useAction";
 import { Button } from "@/ui/Button";
 import { ConfirmDialog } from "@/ui/Dialog";
@@ -182,15 +182,17 @@ function SourceForm({ saved }: { saved: UpdateSettings }) {
 function Prepare({
   settings,
   preparing,
+  queued,
 }: {
   settings: UpdateSettings;
   preparing: boolean;
+  queued: boolean;
 }) {
   const picker = useRef<HTMLInputElement>(null);
   const [path, setPath] = useState("");
   const [sha256, setSha256] = useState("");
   const options = {
-    refresh: STATUS,
+    refresh: [...STATUS, "command"],
     done: () => t("The update is being prepared"),
     failed: t("The update could not be prepared."),
   };
@@ -204,10 +206,15 @@ function Prepare({
     if (sha256.trim()) query.set("sha256", sha256.trim());
     return apiUpload<Command>(`/system/update/archive?${query}`, file);
   }, options);
-  const busy = preparing || prepare.isPending || upload.isPending;
+  const busy = preparing || queued || prepare.isPending || upload.isPending;
   return (
     <section className={`${card} flex flex-col gap-3`}>
       <h3 className="text-base font-semibold">{t("Get an update")}</h3>
+      {queued && !preparing ? (
+        <p className="text-sm" role="status">
+          {t("The preparation starts once the tasks before it have finished.")}
+        </p>
+      ) : null}
       <div className="flex flex-wrap gap-2">
         <Button
           variant="primary"
@@ -524,11 +531,22 @@ function LastOutcome({ status }: { status: UpdateStatus }) {
 
 /** Updating in place: the source, preparing, and installing. */
 function Updater() {
+  const queryClient = useQueryClient();
+  // Nothing announces that a preparation starts, and one can wait for other tasks: the state is
+  // read for as long as its command waits or runs, and once more when that ends.
+  const commands = useQuery(commandsQuery());
+  const command = commands.data?.find(
+    (one) => one.name === "PrepareUpdate" && (one.status === "queued" || one.status === "started"),
+  );
+  const pending = command !== undefined;
   const status = useQuery({
     queryKey: STATUS,
     queryFn: ({ signal }) => apiGet<UpdateStatus>("/system/update", signal),
-    refetchInterval: (query) => (query.state.data?.preparing ? 3000 : false),
+    refetchInterval: (query) => (pending || query.state.data?.preparing ? 3000 : false),
   });
+  useEffect(() => {
+    void queryClient.invalidateQueries({ queryKey: STATUS });
+  }, [pending, queryClient]);
   const settings = useQuery(settingsQuery<UpdateSettings>("updates"));
   return (
     <QueryView
@@ -577,7 +595,11 @@ function Updater() {
               {(saved) => (
                 <>
                   <Staged status={data} />
-                  <Prepare settings={saved} preparing={data.preparing} />
+                  <Prepare
+                    settings={saved}
+                    preparing={data.preparing}
+                    queued={command?.status === "queued"}
+                  />
                   <BuildLog preparing={data.preparing} />
                   <SourceForm saved={saved} />
                 </>

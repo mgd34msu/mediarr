@@ -2818,6 +2818,7 @@
   "The picks for {label} were saved; preview the sync to see what it changes": "The picks for {label} were saved; preview the sync to see what it changes",
   "The picks were not saved.": "The picks were not saved.",
   "The pinned values could not be loaded.": "The pinned values could not be loaded.",
+  "The preparation starts once the tasks before it have finished.": "The preparation starts once the tasks before it have finished.",
   "The prepared update was not thrown away.": "The prepared update was not thrown away.",
   "The prepared update was thrown away": "The prepared update was thrown away",
   "The preview could not be made.": "The preview could not be made.",
