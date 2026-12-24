@@ -90,8 +90,12 @@ function SourceForm({ view }: { view: TrashSettingsView }) {
   const [settings, setSettings] = useState<TrashSettings>(view.settings);
   const [hours, setHours] = useState(String(view.intervalMinutes / 60));
   const minutes = Math.round(Number(hours) * 60);
-  const valid = Number.isFinite(minutes) && minutes >= view.minIntervalMinutes && minutes <= view.maxIntervalMinutes && settings.reference.trim() !== "";
-  const input: TrashSettingsInput = { settings: { ...settings, reference: settings.reference.trim() }, intervalMinutes: minutes };
+  const intervalValid = Number.isFinite(minutes) && minutes >= view.minIntervalMinutes && minutes <= view.maxIntervalMinutes;
+  // The copy built into Mediarr reads no branch and its box is greyed out, so what is stored
+  // stands in for an emptied one.
+  const reference = settings.reference.trim() || (settings.source === "bundled" ? view.settings.reference : "");
+  const valid = intervalValid && reference !== "";
+  const input: TrashSettingsInput = { settings: { ...settings, reference }, intervalMinutes: minutes };
   const save = useAction(() => apiPut<TrashSettingsView>("/trash/settings", input), {
     refresh: ["trashSettings", "task"],
     done: () => t("The guide sync settings were saved"),
@@ -124,6 +128,7 @@ function SourceForm({ view }: { view: TrashSettingsView }) {
           value={settings.reference}
           disabled={settings.source === "bundled"}
           onChange={(event) => set("reference", event.target.value)}
+          error={reference === "" ? t("Give a branch, tag or commit.") : undefined}
           autoComplete="off"
           autoCapitalize="none"
           spellCheck={false}
@@ -139,7 +144,7 @@ function SourceForm({ view }: { view: TrashSettingsView }) {
           step="any"
           value={hours}
           onChange={(event) => setHours(event.target.value)}
-          error={valid || hours === "" ? undefined : t("This is not an interval the sync can run at.")}
+          error={intervalValid || hours === "" ? undefined : t("This is not an interval the sync can run at.")}
         />
         <Switch
           label={t("Apply automatically")}
