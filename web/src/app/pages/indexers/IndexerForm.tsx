@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { type FormEvent, useMemo, useState } from "react";
+import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { TagPicker } from "@/app/TagPicker";
 import { apiPost, apiPut } from "@/lib/api";
 import {
@@ -84,6 +84,12 @@ export function IndexerForm({ source, onClose }: { source: IndexerSchema | Index
     onDone: (result) => setTested(result),
   });
 
+  // The result is drawn at the top of the form, which may be scrolled past it.
+  const result = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (tested) result.current?.scrollIntoView({ block: "nearest" });
+  }, [tested]);
+
   const set = (name: string, value: FieldDraftValue) => setDraft((current) => ({ ...current, values: { ...current.values, [name]: value } }));
   const formId = "indexer-form";
   const ready = draft.name.trim() !== "";
@@ -102,7 +108,15 @@ export function IndexerForm({ source, onClose }: { source: IndexerSchema | Index
       onClose={onClose}
       footer={
         <>
-          <Button onClick={() => test.mutate(undefined)} busy={test.isPending} disabled={!ready}>
+          <Button
+            onClick={() => {
+              // What the last test said is not about what is in the form now.
+              setTested(null);
+              test.mutate(undefined);
+            }}
+            busy={test.isPending}
+            disabled={!ready}
+          >
             {t("Test")}
           </Button>
           <Button onClick={onClose}>{t("Cancel")}</Button>
@@ -125,9 +139,11 @@ export function IndexerForm({ source, onClose }: { source: IndexerSchema | Index
           </Banner>
         ) : null}
         {tested ? (
-          <Banner tone={tested.ok ? "ok" : "danger"} title={tested.ok ? t("The test worked") : t("The test failed")}>
-            {tested.message}
-          </Banner>
+          <div ref={result}>
+            <Banner tone={tested.ok ? "ok" : "danger"} title={tested.ok ? t("The test worked") : t("The test failed")}>
+              {tested.message}
+            </Banner>
+          </div>
         ) : null}
         <InfoBlocks fields={source.fields} />
         <TextField label={t("Name")} value={draft.name} required onChange={(event) => setDraft({ ...draft, name: event.target.value })} autoComplete="off" />
