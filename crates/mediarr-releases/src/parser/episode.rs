@@ -989,7 +989,29 @@ pub(crate) fn clean_series_title(title: &str) -> String {
         return title.to_string();
     }
     let title = PERCENT.replace(title, "percent");
-    remove_accent(&NORMALIZE.replace(&title, "").to_lowercase())
+    plain_letters(&remove_accent(&NORMALIZE.replace(&title, "").to_lowercase()))
+}
+
+/// Letters that have no accent to take off but are written with plain letters in release
+/// names (part of upstream's `RemoveDiacritics`). The text is in lower case.
+fn plain_letters(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            'æ' => out.push_str("ae"),
+            'œ' => out.push_str("oe"),
+            'ß' => out.push_str("ss"),
+            'þ' => out.push_str("th"),
+            'ð' | 'đ' => out.push('d'),
+            'ø' => out.push('o'),
+            'ł' => out.push('l'),
+            'ħ' => out.push('h'),
+            'ŧ' => out.push('t'),
+            'ı' => out.push('i'),
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 /// Sonarr's `NormalizeTitle`.
