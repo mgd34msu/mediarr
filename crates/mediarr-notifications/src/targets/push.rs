@@ -12,6 +12,7 @@ use crate::fields::{Cfg, Field};
 use crate::message::{Note, describe, links, poster};
 use crate::model::{COMMON, Ctx, Kind, Target};
 use crate::net::{self, built};
+use crate::targets::cut_text;
 use crate::usage::NotificationUse;
 
 type Problems = Vec<(String, String)>;
@@ -893,8 +894,9 @@ impl Pushover {
             ("token", c.str("apiKey").to_string()),
             ("user", c.str("userKey").to_string()),
             ("device", c.list("devices").join(",")),
-            ("title", title.to_string()),
-            ("message", text.to_string()),
+            // Pushover refuses a longer title or message.
+            ("title", cut_text(title, 250)),
+            ("message", cut_text(text, 1024)),
             ("priority", c.str("priority").to_string()),
         ];
         if c.str("priority") == "2" {
@@ -1307,7 +1309,12 @@ fn html(text: &str) -> String {
 impl Telegram {
     async fn push(&self, ctx: &Ctx, title: &str, text: &str, links: &[(String, String)]) -> Result<()> {
         let c = &self.0;
-        let mut message = format!("<b>{}</b>\n{}\n", html(title), html(text));
+        // Telegram refuses a message of more than 4096 characters, counting a link by its
+        // label.
+        let title = cut_text(title, 256);
+        let labels: usize = links.iter().map(|(label, _)| label.chars().count() + 1).sum();
+        let text = cut_text(text, 4000_usize.saturating_sub(title.chars().count() + labels));
+        let mut message = format!("<b>{}</b>\n{}\n", html(&title), html(&text));
         for (label, url) in links {
             message.push_str(&format!("<a href=\"{}\">{}</a>\n", html(url), html(label)));
         }

@@ -334,8 +334,15 @@ impl Discord {
         url
     }
 
-    async fn post(&self, ctx: &Ctx, embed: Value) -> Result<()> {
+    async fn post(&self, ctx: &Ctx, mut embed: Value) -> Result<()> {
         let c = &self.0;
+        // Discord refuses the message over a longer title or description; a season pack with
+        // many refused files says a lot.
+        for (key, max) in [("title", 256), ("description", 4096)] {
+            if let Some(text) = embed[key].as_str() {
+                embed[key] = crate::targets::cut_text(text, max).into();
+            }
+        }
         let mut payload = json!({ "embeds": [embed] });
         if !c.text("username").is_empty() {
             payload["username"] = c.text("username").into();
