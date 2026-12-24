@@ -402,7 +402,10 @@ impl ImportLists {
             if let Some(ctx) = ctx {
                 ctx.progress(format!("Reading {}", list.row.name)).await;
             }
-            let cx = self.context(&list.row.name, &list.row.media_type, Some(&list), list.last_sync());
+            // Only of titles that are all the list held can a service say that nothing changed.
+            let whole = list.status.as_ref().is_some_and(|status| status.incomplete.is_none());
+            let since = list.last_sync().filter(|_| whole);
+            let cx = self.context(&list.row.name, &list.row.media_type, Some(&list), since);
             match (kind.source)().fetch(&cx, &list.row.settings).await {
                 Ok(fetched) => {
                     // Titles that could not be identified the last time get another chance,
