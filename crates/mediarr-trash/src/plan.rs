@@ -950,7 +950,10 @@ fn plan_profile(
         let id = format_ids.get(trash_id).copied().flatten().or_else(|| {
             cx.links.iter().find(|l| l.kind == FORMAT_LINK && l.trash_id == trash_id).map(|l| l.local_id)
         });
-        Some(id.and_then(|id| local.format_items.iter().find(|f| f.format == id)).map_or(0, |f| f.score))
+        // A format that is not there has no score of the user's: the guide's applies when it
+        // is created (again).
+        let id = id.filter(|id| cx.formats.iter().any(|f| f.id == *id))?;
+        Some(local.format_items.iter().find(|f| f.format == id).map_or(0, |f| f.score))
     };
     let mut scores = BTreeMap::new();
     let mut snapshot_scores = serde_json::Map::new();
@@ -975,7 +978,7 @@ fn plan_profile(
         );
         let score = as_i32(decided.target.clone(), guide_score);
         // On a new profile a score of 0 is no change worth listing.
-        if local.is_some() || score != 0 {
+        if local_value.is_some() || score != 0 {
             item.changes.extend(decided.change);
         }
         item.kept.extend(decided.kept);
