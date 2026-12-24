@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use mediarr_db::sea_orm::EntityTrait;
 use mediarr_db::{Db, MigrationSet};
 use mediarr_fs::Fs;
 use mediarr_http::HttpClient;
@@ -12,6 +13,7 @@ use mediarr_http::HttpClient;
 use crate::backups::{BackupSettings, Backups, StartupRestore};
 use crate::commands::CommandQueue;
 use crate::config::Config;
+use crate::entity::root_folder;
 use crate::error::{Error, Result};
 use crate::events::EventBus;
 use crate::events::Received;
@@ -718,8 +720,18 @@ impl Core {
 
     /// Applies the auto tagging rules to some titles; says how many changed.
     pub async fn apply_auto_tags(&self, title_ids: &[i64]) -> Result<usize> {
-        let roots: Vec<(i64, String)> =
-            self.inner.root_folders.list(None).await?.into_iter().map(|r| (r.id, r.path)).collect();
+        // Every scan and refresh of a title comes here, most of them without a rule to apply.
+        if self.inner.auto_tags.list().await?.is_empty() {
+            return Ok(0);
+        }
+        // The rules go by id and path alone; listing the root folders would look at each
+        // one on disk.
+        let roots: Vec<(i64, String)> = root_folder::Entity::find()
+            .all(self.inner.db.conn())
+            .await?
+            .into_iter()
+            .map(|r| (r.id, r.path))
+            .collect();
         self.inner.auto_tags.apply(&self.inner.library, &roots, title_ids).await
     }
 
