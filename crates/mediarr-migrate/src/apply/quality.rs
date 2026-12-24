@@ -17,7 +17,6 @@ use mediarr_indexers::model::Protocol;
 use mediarr_releases::ReleaseKind;
 use mediarr_releases::custom_formats::import::import_json_for;
 use mediarr_releases::custom_formats::{CustomFormat, validate};
-use mediarr_releases::decision::terms::check_term;
 use mediarr_releases::language::Language;
 use mediarr_releases::profiles::{
     DelayProfile, FormatScore, PreferredTerm, ProfileItem, QualityProfile, ReleaseProfile,
@@ -25,7 +24,7 @@ use mediarr_releases::profiles::{
 use mediarr_releases::quality;
 use mediarr_releases::service::{
     CustomFormatInput, DelayProfileInput, FormatScoreInput, QualityDefinitionInput, QualityProfileInput,
-    ReleaseProfileInput, Releases,
+    ReleaseProfileInput, Releases, check_release_profile,
 };
 use serde_json::Value;
 
@@ -819,11 +818,9 @@ pub async fn release_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             tags: input.tags.clone(),
         };
         if ctx.dry_run {
-            let preferred = planned.preferred.iter().map(|p| &p.term);
-            let mut terms = planned.required.iter().chain(&planned.ignored).chain(preferred);
-            if let Some(why) = terms.find_map(|term| check_term(term).err()) {
+            if let Err(why) = check_release_profile(&input) {
                 ctx.tally.take_back(mark);
-                ctx.tally.failed(&src.key, "releaseProfile", &name, why);
+                ctx.tally.failed(&src.key, "releaseProfile", &name, why.to_string());
                 continue;
             }
             let stand_in = match target {
