@@ -719,7 +719,7 @@ fn media_fields() -> Vec<SchemaField> {
             .advanced(),
         SchemaField::new("animeCategories", "Anime categories", "multiselect", json!([]))
             .options(family(5000, 6000))
-            .help("The categories anime series are searched in on this indexer; none chosen uses the series categories")
+            .help("The categories anime series are searched in on this indexer; none chosen uses the series categories. The regular check for new releases asks for both")
             .advanced(),
         SchemaField::new("animeStandardFormatSearch", "Anime standard format search", "checkbox", json!(true))
             .help("Search anime by season and episode number as well as by absolute number")
@@ -3705,6 +3705,14 @@ impl Indexers {
             let mut categories = if query.anime { chosen("animeCategories") } else { Vec::new() };
             if categories.is_empty() {
                 categories = chosen(usage.setting);
+                // The check for new releases is one for all series, anime among them.
+                if mode == SearchMode::Rss && usage.setting == "tvCategories" && !categories.is_empty() {
+                    for category in chosen("animeCategories") {
+                        if !categories.contains(&category) {
+                            categories.push(category);
+                        }
+                    }
+                }
             }
             if categories.is_empty() {
                 categories = if query.categories.is_empty() {
