@@ -220,7 +220,9 @@ fn gemini_instruction(language: &str) -> String {
 fn json_array(text: &str) -> Result<Vec<Value>, String> {
     let start = text.find('[').ok_or("the answer has no JSON array")?;
     let end = text.rfind(']').ok_or("the answer has no JSON array")?;
-    serde_json::from_str(&text[start..=end]).map_err(|e| format!("the answer is not valid JSON: {e}"))
+    // The last bracket can stand before the first one.
+    let array = text.get(start..=end).ok_or("the answer has no JSON array")?;
+    serde_json::from_str(array).map_err(|e| format!("the answer is not valid JSON: {e}"))
 }
 
 async fn gemini(
