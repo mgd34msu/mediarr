@@ -1277,7 +1277,7 @@ impl Subtitles {
         let why = if !paused.is_empty() {
             Some("Subtitle providers are paused after errors, so not every file was searched")
         } else if unasked && searched == 0 {
-            Some("No enabled subtitle provider has the missing languages")
+            Some("No available subtitle provider has the missing languages")
         } else {
             None
         };
