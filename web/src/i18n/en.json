@@ -1764,6 +1764,7 @@
   "OIDC client secret": "OIDC client secret",
   "OR": "OR",
   "Octal mode given to folders, such as 755. Files get the same without the execute bits.": "Octal mode given to folders, such as 755. Files get the same without the execute bits.",
+  "Of a failed request only where it goes can be changed. Use Try again afterwards.": "Of a failed request only where it goes can be changed. Use Try again afterwards.",
   "Of the interface and of what Discover lists. Saving it shows the page again in the language chosen.": "Of the interface and of what Discover lists. Saving it shows the page again in the language chosen.",
   "Off": "Off",
   "Off, characters a file name cannot hold are removed instead.": "Off, characters a file name cannot hold are removed instead.",
