@@ -2,9 +2,7 @@ import { type ReactNode, useEffect, useId, useRef } from "react";
 import { Button, IconButton } from "./Button";
 import { dialogShown } from "./topDialog";
 import { t } from "@/lib/i18n";
-
-// What the keyboard can reach and use.
-const USABLE = ':is(a[href], button, input, select, textarea, summary, [tabindex]):not([disabled], [tabindex="-1"], [type="hidden"])';
+import { startOfDialog } from "@/lib/keepKeyboard";
 
 export interface DialogProps {
   open: boolean;
@@ -21,9 +19,10 @@ export interface DialogProps {
  * phone it is a sheet rising from the bottom edge; on larger screens a centred panel.
  *
  * When it opens, reading starts at what the dialog is for: the first thing in its body that
- * can be used, or else its first button below (the one that changes nothing), and at the
- * cross in its corner only when there is nothing else. When it closes, the reader is back where they were: on what opened
- * it, or at the top of the page's content when that is no longer there.
+ * can be used, or else its first button below (the one that changes nothing). When it closes,
+ * the reader is back where they were: on what opened it, or at the top of the page's content
+ * when that is no longer there. What happens to the keyboard when a part of the dialog goes
+ * while it is open is in lib/keepKeyboard.ts.
  */
 export function Dialog({ open, title, onClose, children, footer }: DialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -35,11 +34,7 @@ export function Dialog({ open, title, onClose, children, footer }: DialogProps) 
     const opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
     if (!dialog.open) dialog.showModal();
     const gone = dialogShown(dialog);
-    const first =
-      dialog.querySelector<HTMLElement>(`[data-dialog-body] ${USABLE}`) ??
-      dialog.querySelector<HTMLElement>(`[data-dialog-footer] ${USABLE}`) ??
-      dialog.querySelector<HTMLElement>(USABLE);
-    first?.focus();
+    startOfDialog(dialog)?.focus();
     // Runs when the dialog closes and when it is taken off the page while open.
     return () => {
       gone();
