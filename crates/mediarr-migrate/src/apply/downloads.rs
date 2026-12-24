@@ -177,14 +177,26 @@ struct Say {
     everything: bool,
     /// Those of the install's own media type.
     own_media: bool,
+    /// Only where the media type's setting is still the usual one of its kind.
+    usual_media: bool,
 }
 
 /// A setting that was not taken: its key, the record's value and the one that stays.
 type Left = (String, Value, Value);
 
+/// What is remembered of a record whose client was found by its name alone: it keeps the
+/// connection it has here, on every later run too.
+const BY_NAME: &str = "downloadClientByName";
+
 /// The settings of a client as it is with those of a record filled in. Mediarr keeps a secret
 /// it is sent masked.
-fn merged(current: &Value, mine: Map<String, Value>, say: Say, left: &mut Vec<Left>) -> Map<String, Value> {
+fn merged(
+    kind: &DownloadClientKind,
+    current: &Value,
+    mine: Map<String, Value>,
+    say: Say,
+    left: &mut Vec<Left>,
+) -> Map<String, Value> {
     let mut out = current.as_object().cloned().unwrap_or_default();
     let mut keep = |key: &str, value: Value, have: &Value| {
         if *have != value && !v::is_masked(have) {
@@ -194,9 +206,11 @@ fn merged(current: &Value, mine: Map<String, Value>, say: Say, left: &mut Vec<Le
     for (key, value) in mine {
         match (out.get_mut(&key), value) {
             (Some(Value::Object(per)), Value::Object(mine)) => {
+                let usual = kind.fields.iter().find(|f| f.key == key).map(|f| &f.default);
                 for (scope, value) in mine {
+                    let unset = say.usual_media && per.get(&scope) == usual.and_then(|u| u.get(&scope));
                     match per.get(&scope) {
-                        Some(have) if !say.own_media => keep(&key, value, have),
+                        Some(have) if !say.own_media && !unset => keep(&key, value, have),
                         _ => {
                             per.insert(scope, value);
                         }
@@ -364,7 +378,7 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 && !given.contains(&c.id)
                 && others_that_became(ctx, src, records, &id, c.id).next().is_none()
         };
-        let mut by_name_only = false;
+        let mut found_by_name = false;
         let target = before
             .or_else(|| {
                 // Of several for one program the one of the same name, else the oldest.
@@ -385,9 +399,11 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     .iter()
                     .find(|c| fits_here(c) && c.name.eq_ignore_ascii_case(&name))
                     .map(|c| c.id);
-                by_name_only = found.is_some();
+                found_by_name = found.is_some();
                 found
             });
+        let by_name = found_by_name
+            || target.is_some() && ctx.mapped(src, BY_NAME, &id) == target && before == target;
         let area = format!("download client: {name}");
         let current = target.and_then(|t| existing.iter().find(|c| c.id == t));
         let input = match current {
@@ -397,12 +413,15 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 let comes_first =
                     |(a, instance): &&(SourceApp, String)| rank(app, &src.instance) < rank(*a, instance);
                 let mut rivals = owners.iter().filter(|(a, _)| a.media_type() == app.media_type());
+                // Another install of the same media type has a say in its settings too.
+                let unrivalled = rivals.all(|o| before.is_some() && comes_first(&o));
                 let say = Say {
-                    everything: before.is_some() && owners.iter().all(|o| comes_first(&o)),
-                    own_media: !by_name_only && rivals.all(|o| before.is_some() && comes_first(&o)),
+                    everything: before.is_some() && !by_name && owners.iter().all(|o| comes_first(&o)),
+                    own_media: !by_name && unrivalled,
+                    usual_media: by_name && unrivalled,
                 };
                 let mut left = Vec::new();
-                let settings = merged(&current.settings, settings, say, &mut left);
+                let settings = merged(kind, &current.settings, settings, say, &mut left);
                 let priority = priority_of(record);
                 if !say.everything && priority != current.priority {
                     left.push(("priority".into(), json!(priority), json!(current.priority)));
@@ -509,6 +528,9 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             };
             given.insert(stand_in);
             ctx.remember(src, "downloadClient", &id, stand_in).await?;
+            if by_name {
+                ctx.remember(src, BY_NAME, &id, stand_in).await?;
+            }
             continue;
         }
         let missing = match input.settings.as_object() {
@@ -547,6 +569,9 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 existing.retain(|c| c.id != client.id);
                 given.insert(client.id);
                 ctx.remember(src, "downloadClient", &id, client.id).await?;
+                if by_name {
+                    ctx.remember(src, BY_NAME, &id, client.id).await?;
+                }
                 existing.push(client);
             }
             Err(e) => ctx.tally.failed(&src.key, "downloadClient", &name, e.to_string()),
