@@ -176,8 +176,9 @@ fn fingerprint(
 ) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    serde_json::to_string(values).unwrap_or_default().hash(&mut hasher);
-    serde_json::to_string(&settings.anidb).unwrap_or_default().hash(&mut hasher);
+    // Everything of the settings that a provider reads from its context.
+    let used = (values, &settings.anidb, &settings.captcha, settings.disable_ssl_verify, secrets);
+    serde_json::to_string(&used).unwrap_or_default().hash(&mut hasher);
     format!("{tools:?}").hash(&mut hasher);
     hasher.finish()
 }
@@ -189,6 +190,7 @@ impl Pool {
     }
 
     /// The context of a provider with these settings; kept while they stay the same, so that
+    secrets: &SubtitleSecrets,
     /// sign-ins and cookies last.
     pub fn context(
         &self,
@@ -208,7 +210,7 @@ impl Pool {
                 values.insert(k.clone(), v.clone());
             }
         }
-        let print = fingerprint(&values, settings, tools);
+        let print = fingerprint(&values, settings, secrets, tools);
         let mut contexts = self.contexts.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((existing, cx)) = contexts.get(info.key)
             && *existing == print
