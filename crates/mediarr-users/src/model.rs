@@ -1357,6 +1357,50 @@ pub struct DiscoverCollection {
     pub parts: Vec<DiscoverEntry>,
 }
 
+/// What one person did in one title, with the marks of the title.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoverCredit {
+    pub title: DiscoverEntry,
+    /// The part played, for cast.
+    #[schema(required = true)]
+    pub character: Option<String>,
+    /// The job done, for crew.
+    #[schema(required = true)]
+    pub job: Option<String>,
+    #[schema(required = true)]
+    pub department: Option<String>,
+    /// For a series: in how many episodes.
+    #[schema(required = true)]
+    pub episode_count: Option<i32>,
+}
+
+/// A person with everything they were in and the marks of each title.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoverPerson {
+    pub ids: BTreeMap<String, String>,
+    pub name: String,
+    #[schema(required = true)]
+    pub biography: Option<String>,
+    #[schema(required = true)]
+    pub birthday: Option<String>,
+    #[schema(required = true)]
+    pub deathday: Option<String>,
+    #[schema(required = true)]
+    pub place_of_birth: Option<String>,
+    #[schema(required = true)]
+    pub known_for_department: Option<String>,
+    #[schema(required = true)]
+    pub homepage: Option<String>,
+    pub also_known_as: Vec<String>,
+    #[schema(required = true)]
+    pub popularity: Option<f64>,
+    pub images: Vec<mediarr_metadata::model::Image>,
+    pub cast: Vec<DiscoverCredit>,
+    pub crew: Vec<DiscoverCredit>,
+}
+
 // ---- linked accounts, Quick Connect, password resets ----
 
 /// A Quick Connect sign-in that was started: the code to enter on the Jellyfin server, and

@@ -11,7 +11,7 @@ use mediarr_db::sea_orm::{
 };
 use mediarr_metadata::Kind;
 use mediarr_metadata::discover::{
-    CollectionDetail, DiscoverHit, DiscoverList, DiscoverMedia, DiscoverPage, DiscoverQuery,
+    CollectionDetail, DiscoverHit, DiscoverList, DiscoverMedia, DiscoverPage, DiscoverQuery, PersonCredit,
 };
 use mediarr_metadata::gateway::Title;
 
@@ -20,9 +20,9 @@ use crate::error::{Error, Result};
 use crate::marks::{deleted_at, over, standing};
 use crate::media::default_source;
 use crate::model::{
-    DiscoverCollection, DiscoverEntry, DiscoverMediaStatus, DiscoverPartStatus, DiscoverRecent,
-    DiscoverResults, DiscoverSlider, DiscoverSliderInput, DiscoverSliderKind, DiscoverSliderOrder,
-    DiscoverTitle, MediaAvailability, MediaRequestStatus,
+    DiscoverCollection, DiscoverCredit, DiscoverEntry, DiscoverMediaStatus, DiscoverPartStatus,
+    DiscoverPerson, DiscoverRecent, DiscoverResults, DiscoverSlider, DiscoverSliderInput, DiscoverSliderKind,
+    DiscoverSliderOrder, DiscoverTitle, MediaAvailability, MediaRequestStatus,
 };
 use crate::permissions as p;
 use crate::placement::{
@@ -554,6 +554,42 @@ impl Users {
             images: detail.images,
             parts,
         })
+    }
+
+    /// A person with the marks of the titles they were in.
+    pub async fn discover_person(&self, id: &str) -> Result<DiscoverPerson> {
+        let (person, _) = self.gateway()?.person(id).await?;
+        Ok(DiscoverPerson {
+            ids: person.ids,
+            name: person.name,
+            biography: person.biography,
+            birthday: person.birthday,
+            deathday: person.deathday,
+            place_of_birth: person.place_of_birth,
+            known_for_department: person.known_for_department,
+            homepage: person.homepage,
+            also_known_as: person.also_known_as,
+            popularity: person.popularity,
+            images: person.images,
+            cast: self.credits(person.cast).await?,
+            crew: self.credits(person.crew).await?,
+        })
+    }
+
+    async fn credits(&self, credits: Vec<PersonCredit>) -> Result<Vec<DiscoverCredit>> {
+        let titles = credits.iter().map(|credit| credit.title.clone()).collect();
+        let titles = self.entries(titles, false).await?;
+        Ok(credits
+            .into_iter()
+            .zip(titles)
+            .map(|(credit, title)| DiscoverCredit {
+                title,
+                character: credit.character,
+                job: credit.job,
+                department: credit.department,
+                episode_count: credit.episode_count,
+            })
+            .collect())
     }
 
     /// Everything the request page of one title shows.
