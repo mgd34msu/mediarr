@@ -543,14 +543,14 @@ function ItemRow({
     </span>
   );
   const tools = (
-    <span className="flex shrink-0 items-center gap-1">
+    <span className="ms-auto flex shrink-0 items-center gap-1">
       {status}
       {below.length === 0 ? <IconButton icon="info" label={t("About {label}{value}", { label, value: name ? `, ${name}` : "" })} onClick={() => onOpen(item)} /> : null}
       <IconButton icon="search" label={t("Search for {label}{value}", { label, value: name ? `, ${name}` : "" })} onClick={() => onSearch(item)} />
     </span>
   );
   const monitor = (
-    <label className="flex min-h-11 shrink-0 cursor-pointer items-center gap-2 text-sm text-ink-muted">
+    <label className="flex min-h-11 shrink-0 cursor-pointer items-center gap-2 text-sm text-ink-muted max-sm:min-w-11 max-sm:justify-center">
       <input
         type="checkbox"
         className="size-5 shrink-0 accent-(--color-accent) aria-disabled:opacity-50"
@@ -563,7 +563,9 @@ function ItemRow({
         }}
         aria-label={t("Monitor {label}{value} in {name}", { label, value: name ? `, ${name},` : "", name: version.name })}
       />
-      <span aria-hidden="true">{t("Monitor")}</span>
+      <span aria-hidden="true" className="max-sm:hidden">
+        {t("Monitor")}
+      </span>
     </label>
   );
   // A long list starts folded, so that the page is not all of it.
@@ -571,8 +573,10 @@ function ItemRow({
   const belowId = useId();
   if (below.length === 0)
     return (
-      <li className="flex min-h-11 items-center gap-3 px-4">
-        {what}
+      // On a phone the name has a line to itself: beside the badge and the buttons there is
+      // no room left to read it in.
+      <li className="flex min-h-11 flex-wrap items-center gap-x-3 px-4 sm:flex-nowrap">
+        <span className="flex min-w-0 basis-full max-sm:pt-2 sm:flex-1 sm:basis-0">{what}</span>
         {tools}
         {monitor}
       </li>

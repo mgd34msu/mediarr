@@ -278,7 +278,9 @@ export function TitleFiles({ title }: { title: TitleDetail }) {
       header: t("File"),
       primary: true,
       cell: (file) => (
-        <span className="wrap-anywhere">
+        // Never narrower than this: the other columns would leave the name a letter a line.
+        // The table scrolls sideways instead.
+        <span className="block min-w-48 wrap-anywhere">
           {file.relativePath}
           {title.versions.length > 1 ? <span className="text-ink-muted"> · {versions.get(file.versionId)}</span> : null}
         </span>
@@ -301,13 +303,17 @@ export function TitleFiles({ title }: { title: TitleDetail }) {
           list.length === 0 ? (
             <p className={`${card} p-4 text-sm text-ink-muted`}>{t("Nothing is on disk for this yet.")}</p>
           ) : (
-            <DataList
-              label={t("Files")}
-              columns={columns}
-              rows={list}
-              rowKey={(file) => file.id}
-              actions={(file) => <IconButton icon="trash" label={t("Delete {relativePath}", { relativePath: file.relativePath })} onClick={() => setRemoving(file)} />}
-            />
+            // Cut off here: what the table hides for screen readers is placed out of its
+            // scrolling box, and would make the whole page scroll sideways.
+            <div className="relative overflow-x-clip">
+              <DataList
+                label={t("Files")}
+                columns={columns}
+                rows={list}
+                rowKey={(file) => file.id}
+                actions={(file) => <IconButton icon="trash" label={t("Delete {relativePath}", { relativePath: file.relativePath })} onClick={() => setRemoving(file)} />}
+              />
+            </div>
           )
         }
       </QueryView>
