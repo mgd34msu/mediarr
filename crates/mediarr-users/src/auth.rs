@@ -476,10 +476,18 @@ impl Users {
     /// A Plex PIN to send the visitor to plex.tv with.
     pub async fn plex_pin(&self) -> Result<AuthPlexPin> {
         let setup = self.user_count().await? == 0;
-        if !setup && !self.auth_settings().plex_login {
-            return Err(Error::forbidden("signing in with Plex is turned off"));
+        let servers = self.servers()?;
+        if !setup {
+            if !self.auth_settings().plex_login {
+                return Err(Error::forbidden("signing in with Plex is turned off"));
+            }
+            // Outside first-run setup a Plex account can only sign in against a Plex server set
+            // up here; without one there is nothing to check its access against.
+            if servers.first_of_kind(MediaServerKind::Plex).await?.is_none() {
+                return Err(Error::forbidden("no Plex server is set up, so Plex accounts cannot sign in"));
+            }
         }
-        let pin = self.servers()?.plex_tv()?.create_pin().await?;
+        let pin = servers.plex_tv()?.create_pin().await?;
         let mut pins = self.inner.pins.lock().unwrap_or_else(|e| e.into_inner());
         pins.retain(|_, at| at.elapsed() < PIN_LIFETIME);
         if pins.len() > 1000 {
@@ -515,6 +523,10 @@ impl Users {
             .one(self.conn())
             .await?;
         let setup = self.user_count().await? == 0;
+        // Outside first-run setup, signing in needs a Plex server to check access against.
+        if !setup && servers.first_of_kind(MediaServerKind::Plex).await?.is_none() {
+            return Err(Error::forbidden("no Plex server is set up, so Plex accounts cannot sign in"));
+        }
         let user = match found {
             Some(row) => {
                 let row = Self::usable(row)?;
@@ -542,10 +554,17 @@ impl Users {
                 if let Some(email) = account.email.as_deref() {
                     // A user made here with the same email takes the Plex account on.
                     if let Some(row) = self.user_by_email(email).await? {
-                        let row = Self::usable(row)?;
-                        if !row.is_owner {
-                            self.plex_access(&token).await?;
+                        if row.is_owner {
+                            // The owner is never adopted by a plex.tv email match: an account
+                            // that merely carries the owner's address, without proven access to
+                            // the Plex server, must not become the owner. The owner links Plex
+                            // from their own account while signed in.
+                            return Err(Error::forbidden(
+                                "this Plex account cannot sign in as the owner; link it from the owner's account",
+                            ));
                         }
+                        let row = Self::usable(row)?;
+                        self.plex_access(&token).await?;
                         let mut active: user::ActiveModel = row.into();
                         active.plex_id = Set(Some(account.external_id.clone()));
                         active.plex_username = Set(Some(account.name.clone()));
