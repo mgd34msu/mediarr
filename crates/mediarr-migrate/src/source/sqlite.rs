@@ -256,6 +256,22 @@ fn custom_formats(rows: Vec<Value>) -> Vec<Value> {
         .collect()
 }
 
+/// Gives every movie the names it has besides its title, which are in a table of their own.
+fn name_movies(movies: &mut [Value], key: &str, names: Vec<Value>) {
+    let mut of_movie: HashMap<i64, Vec<Value>> = HashMap::new();
+    for name in names {
+        if let Some(id) = v::i(&name, "movieMetadataId").or_else(|| v::i(&name, "movieId")) {
+            of_movie.entry(id).or_default().push(name);
+        }
+    }
+    for movie in movies {
+        let id = v::i(movie, "movieMetadataId").or_else(|| v::i(movie, "id"));
+        if let Some(names) = id.and_then(|id| of_movie.remove(&id)) {
+            set(movie, key, Value::Array(names));
+        }
+    }
+}
+
 async fn read_radarr(db: &SourceDb, data: &mut SourceData) -> Result<(), String> {
     let metadata = by_id(&table(db, "MovieMetadata").await?);
     let mut movies = table(db, "Movies").await?;
@@ -265,6 +281,13 @@ async fn read_radarr(db: &SourceDb, data: &mut SourceData) -> Result<(), String>
         }
         let tags = tags_of(movie);
         set(movie, "tags", tags);
+    }
+    name_movies(&mut movies, "alternateTitles", table(db, "AlternativeTitles").await?);
+    // The films of the oldest versions have no metadata of their own, nor these names.
+    if db.has_table("MovieMetadata") {
+        let wanted = ["MovieMetadataId", "Language", "Title"];
+        let names = db.columns("MovieTranslations", &wanted).await.map_err(|e| e.to_string())?;
+        name_movies(&mut movies, "translations", names.into_iter().map(shaped).collect());
     }
     data.put("title", movies);
     data.put("mediaFile", table(db, "MovieFiles").await?);

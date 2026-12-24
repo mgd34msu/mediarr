@@ -3,8 +3,8 @@
 //!
 //! The file is opened read-only and as immutable: SQLite neither writes to it nor creates a
 //! journal, a write-ahead log or a shared-memory file beside it, and takes no locks. Nothing
-//! but reading whole tables is offered, and a table is named only when the file itself lists
-//! it, so no text from outside becomes part of a statement.
+//! but reading all rows of a table is offered, and a table is named only when the file itself
+//! lists it, so no text from outside becomes part of a statement.
 //!
 //! An immutable file is read without the write-ahead log beside it, which may hold the newest
 //! records, so a file with a log is not read at all.
@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use sea_orm::sea_query::{Alias, Asterisk, Query, SqliteQueryBuilder};
+use sea_orm::sea_query::{Alias, Asterisk, Query, SelectStatement, SqliteQueryBuilder};
 use sea_orm::sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sea_orm::sqlx::{Column, ConnectOptions, Connection, Row, TypeInfo, ValueRef};
 use serde_json::{Map, Number, Value};
@@ -111,8 +111,18 @@ impl SourceDb {
     /// are numbers, text is text, binary values are left out. A table the file does not hold
     /// has no rows.
     pub async fn rows(&self, table: &str) -> Result<Vec<Map<String, Value>>, Error> {
+        self.read(table, Query::select().column(Asterisk).take()).await
+    }
+
+    /// Every row of a table as [`Self::rows`] gives them, but only these columns of it: for a
+    /// table with long texts nobody asks for. All of them have to be there.
+    pub async fn columns(&self, table: &str, columns: &[&str]) -> Result<Vec<Map<String, Value>>, Error> {
+        self.read(table, Query::select().columns(columns.iter().map(|c| Alias::new(*c))).take()).await
+    }
+
+    async fn read(&self, table: &str, mut query: SelectStatement) -> Result<Vec<Map<String, Value>>, Error> {
         let Some(name) = self.table_name(table) else { return Ok(Vec::new()) };
-        let sql = Query::select().column(Asterisk).from(Alias::new(name)).to_string(SqliteQueryBuilder);
+        let sql = query.from(Alias::new(name)).to_string(SqliteQueryBuilder);
         let mut conn = self.conn.lock().await;
         // The name is one the file lists among its tables, a plain identifier, quoted by the
         // query builder: nothing in the statement comes from outside the file.
