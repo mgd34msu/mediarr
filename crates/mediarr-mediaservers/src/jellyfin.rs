@@ -467,6 +467,12 @@ fn item(entry: &Value) -> Option<SyncedItem> {
                 )
             })
         };
+    // An album can carry the id of its artist beside its own, and without the id of its release
+    // group it has only that of the release its files are from.
+    let musicbrainz: &[&str] = match kind {
+        "album" => &["MusicBrainzReleaseGroup", "MusicBrainzAlbum"],
+        _ => &["MusicBrainzArtist"],
+    };
     let data = &entry["UserData"];
     let child_count = small(entry, "RecursiveItemCount").or_else(|| small(entry, "ChildCount")).unwrap_or(0);
     let unplayed = small(data, "UnplayedItemCount");
@@ -480,7 +486,7 @@ fn item(entry: &Value) -> Option<SyncedItem> {
         tmdb_id: provider(&["Tmdb"]),
         tvdb_id: provider(&["Tvdb"]),
         imdb_id: provider(&["Imdb"]),
-        musicbrainz_id: provider(&["MusicBrainzReleaseGroup", "MusicBrainzArtist", "MusicBrainzAlbum"]),
+        musicbrainz_id: provider(musicbrainz),
         season_number: if kind == "season" { small(entry, "IndexNumber") } else { None },
         child_count,
         viewed_child_count: unplayed.map(|u| (child_count - u).max(0)).unwrap_or(0),

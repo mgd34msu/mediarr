@@ -240,7 +240,8 @@ pub struct MediaServerPresence {
     pub has_standard: bool,
     /// For a series: the seasons there are, with how many episodes each has on the server.
     pub seasons: Vec<SeasonPresence>,
-    /// For an artist: the albums there are, by MusicBrainz release group.
+    /// For an artist: the albums there are, by the MusicBrainz id the server has for each: of
+    /// its release group, or of one of its releases.
     pub albums: Vec<String>,
     pub play_count: i32,
     /// For a series: episodes watched, of all there are.
