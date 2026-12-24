@@ -745,6 +745,33 @@ impl Gateway {
         }
     }
 
+    /// Refuses a title by identifiers of a source that no provider of the media type can start
+    /// from, with or without a key. Asked all the same, each provider would only tell what it
+    /// lacks, such as a key.
+    fn check_source(&self, media: &MediaType, source: &str) -> Result<()> {
+        let kind = media.needs.kind;
+        let mut known = Vec::new();
+        for provider in self.runtimes.iter().map(|runtime| runtime.provider.as_ref()) {
+            if !has_details(provider, kind) {
+                continue;
+            }
+            let others = provider.cross_references().map_or(&[][..], |others| others.known_schemes(kind));
+            for scheme in std::iter::once(&provider.info().id).chain(others) {
+                if !known.contains(scheme) {
+                    known.push(*scheme);
+                }
+            }
+        }
+        if known.contains(&source) {
+            return Ok(());
+        }
+        Err(Error::invalid(format!(
+            "{source} is not a source of ids for {}: name one of {}",
+            media.plural.to_lowercase(),
+            known.join(", ")
+        )))
+    }
+
     /// The error for a question no provider answered. `source` says whose identifier was asked
     /// for: only that provider can say that there is no such thing. That another one does not
     /// know the identifier means nothing.
@@ -1080,6 +1107,7 @@ impl Gateway {
         mode: Mode,
     ) -> Result<(Title, Freshness)> {
         let media = self.media(media_type)?;
+        self.check_source(media, source)?;
         let mut ids = crate::model::id(source, id);
         let mut reports = Vec::new();
         let mut titles = self.all_details(media, None, mode, &mut ids, &mut reports).await.into_iter();
@@ -1120,6 +1148,7 @@ impl Gateway {
         if !has_details(runtime.provider.as_ref(), media.needs.kind) {
             return Err(Error::invalid(format!("{name} has no {}", media.plural.to_lowercase())));
         }
+        self.check_source(media, source)?;
         let mut ids = crate::model::id(source, id);
         let session = self.session(&runtime, mode);
         let found = match self.unusable(&runtime).await {
@@ -1217,6 +1246,7 @@ impl Gateway {
         id: &str,
     ) -> Result<(Vec<Credit>, Freshness)> {
         let media = self.media(media_type)?;
+        self.check_source(media, source)?;
         let kind = media.needs.kind;
         let mut ids = crate::model::id(source, id);
         let mut reports = Vec::new();
