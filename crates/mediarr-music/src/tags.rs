@@ -14,7 +14,7 @@ use lofty::config::{ParseOptions, WriteOptions};
 use lofty::file::{AudioFile, FileType, TaggedFile, TaggedFileExt};
 use lofty::picture::{Picture, PictureType};
 use lofty::probe::Probe;
-use lofty::tag::{Accessor, ItemKey, Tag, TagExt};
+use lofty::tag::{Accessor, ItemKey, Tag, TagExt, TagType};
 use mediarr_core::media_info::MediaInfo;
 use mediarr_core::{Core, Error, Result};
 use regex::Regex;
@@ -303,6 +303,10 @@ fn tags_of(tagged: &TaggedFile) -> FileTags {
     out.year = year_of(&out.date);
     out.country = text_of(tag, ItemKey::ReleaseCountry);
     out.label = text_of(tag, ItemKey::Label);
+    // ID3 has one frame for both, which is read back as the publisher.
+    if out.label.is_empty() && tag.tag_type() == TagType::Id3v2 {
+        out.label = text_of(tag, ItemKey::Publisher);
+    }
     out.catalog_number = text_of(tag, ItemKey::CatalogNumber);
     out.media_format = text_of(tag, ItemKey::OriginalMediaType);
     out.comment = tag.comment().map(|t| t.trim().to_string()).unwrap_or_default();
@@ -452,6 +456,11 @@ pub fn write_bytes(
     set_text(&mut tag, ItemKey::Year, &if wanted.year > 0 { wanted.year.to_string() } else { String::new() });
     set_text(&mut tag, ItemKey::OriginalReleaseDate, &wanted.original_date);
     set_text(&mut tag, ItemKey::ReleaseCountry, &wanted.country);
+    // The publisher read from ID3 is the frame the label goes into: it would be written back
+    // over the label, or stay when there is none.
+    if tag.tag_type() == TagType::Id3v2 {
+        tag.remove_key(ItemKey::Publisher);
+    }
     set_text(&mut tag, ItemKey::Label, &wanted.label);
     set_text(&mut tag, ItemKey::CatalogNumber, &wanted.catalog_number);
     set_text(&mut tag, ItemKey::OriginalMediaType, &wanted.media_format);
