@@ -547,20 +547,27 @@ impl CommandHandler for EpisodeSearch {
         // The episodes of one series are searched for together.
         let mut by_title: std::collections::BTreeMap<i64, Vec<i64>> = std::collections::BTreeMap::new();
         let found = self.0.library().titles_of_items(&wanted).await.map_err(|e| e.to_string())?;
+        let mut tally = Tally::default();
         for id in &wanted {
-            let Some((_, title_id, kind)) = found.iter().find(|(item, ..)| item == id) else {
-                return Err(format!("there is no episode {id}"));
-            };
-            if kind != "episode" {
-                return Err(format!("item {id} is not an episode"));
+            match found.iter().find(|(item, ..)| item == id) {
+                Some((_, title_id, kind)) if kind == "episode" => {
+                    by_title.entry(*title_id).or_default().push(*id);
+                }
+                Some(_) => return Err(format!("item {id} is not an episode")),
+                // Removed from the library since the search was asked for.
+                None => tally.failed.push(format!("there is no episode {id}")),
             }
-            by_title.entry(*title_id).or_default().push(*id);
         }
         let mut grabbed = 0;
         let mut searched = 0;
-        let mut tally = Tally::default();
         for (title_id, items) in by_title {
-            let detail = self.0.library().get_title(title_id).await.map_err(|e| e.to_string())?;
+            let detail = match self.0.library().get_title(title_id).await {
+                Ok(detail) => detail,
+                Err(error) => {
+                    tally.failed(&self.0, title_id, error).await;
+                    continue;
+                }
+            };
             let versions = &detail.title.versions;
             // Upstream searches each episode on its own.
             for item in items {
