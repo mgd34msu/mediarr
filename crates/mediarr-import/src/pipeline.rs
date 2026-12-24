@@ -877,9 +877,10 @@ impl Pipeline {
             return Ok(relative_to(&version.path, &local.path).unwrap_or(original));
         }
         let folder = handler.subfolder(detail, version, items, &config).filter(|f| !f.trim().is_empty());
+        // Also a name with folders of its own goes into the season folder.
         let within = |name: String| match &folder {
-            Some(folder) if !name.contains('/') => format!("{folder}/{name}"),
-            _ => name,
+            Some(folder) => format!("{folder}/{name}"),
+            None => name,
         };
         // Without renaming a film or an episode is named after its release, where that is known,
         // else it keeps its name; the naming does that. It keeps its own name too where the
