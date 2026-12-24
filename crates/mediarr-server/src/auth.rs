@@ -264,6 +264,12 @@ pub async fn authenticate(State(core): State<Core>, mut request: Request, next: 
         }
         Err(error) => return challenge(ApiError::from(error), settings.method),
     };
+    // Across origins, under CORS, only a real API key may act. A page of another site can set
+    // the key header only after the browser's preflight, and cannot make the browser attach
+    // the session cookie for a read; a waiver or the cookie must never stand in for a key here.
+    let cross_site = request.extensions().get::<crate::guard::CrossSite>().is_some();
+    let identity = identity.filter(|identity| !cross_site || identity.via == "apiKey");
+    let key_authorised = cross_site && identity.is_some();
     match (rule, &identity) {
         (Rule::Open, _) => {}
         (_, None) => {
@@ -288,7 +294,12 @@ pub async fn authenticate(State(core): State<Core>, mut request: Request, next: 
     }
     request.extensions_mut().insert(MaybeCaller(identity));
     request.extensions_mut().insert(client);
-    next.run(request).await
+    let mut response = next.run(request).await;
+    // Let the guard send the cross-origin headers for this answer: a valid key authorised it.
+    if key_authorised {
+        response.extensions_mut().insert(crate::guard::ApiKeyCors);
+    }
+    response
 }
 
 /// The Newznab and Torznab addresses: a program with an API key of a user who manages the
