@@ -225,13 +225,31 @@ impl NzbVortex {
         }
     }
 
-    async fn queue(&self, limit_done: &str) -> Result<Vec<Value>> {
-        let call = Call {
-            path: "nzb".into(),
-            query: vec![("limitDone", limit_done.into())],
-            upload: None,
-            change: None,
-        };
+    /// The downloads of Mediarr's groups. They are asked for one group at a time, or the limit
+    /// of finished ones would be used up by what others finish in NZBVortex.
+    async fn downloads(&self) -> Result<Vec<Value>> {
+        let mut groups = self.settings.category.set_values();
+        if groups.is_empty() || self.settings.category.any_blank() {
+            groups.push("");
+        }
+        let mut out: Vec<Value> = Vec::new();
+        for group in groups {
+            for entry in self.queue(DONE_LIMIT, group).await? {
+                if !out.iter().any(|known| member(known, "id") == member(&entry, "id")) {
+                    out.push(entry);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// What NZBVortex has in `group`, or in all with an empty one.
+    async fn queue(&self, limit_done: &str, group: &str) -> Result<Vec<Value>> {
+        let mut query = vec![("limitDone", limit_done.into())];
+        if !group.is_empty() {
+            query.push(("groupName", group.into()));
+        }
+        let call = Call { path: "nzb".into(), query, upload: None, change: None };
         Ok(match member(&self.authed(call).await?, "nzbs") {
             Value::Array(items) => items.clone(),
             _ => Vec::new(),
@@ -308,7 +326,7 @@ impl DownloadClient for NzbVortex {
 
     async fn items(&self) -> Result<Vec<ClientItem>> {
         let mut out = Vec::new();
-        for entry in self.queue(DONE_LIMIT).await? {
+        for entry in self.downloads().await? {
             let group = text(member(&entry, "groupName"));
             if !self.settings.category.takes(&group) {
                 continue;
@@ -347,7 +365,7 @@ impl DownloadClient for NzbVortex {
         let id = match item.download_id.parse::<i64>() {
             Ok(id) => Some(id),
             Err(_) => self
-                .queue(DONE_LIMIT)
+                .downloads()
                 .await?
                 .iter()
                 .find(|e| text(member(e, "addUUID")) == item.download_id)
@@ -409,7 +427,7 @@ impl DownloadClient for NzbVortex {
                 return failures;
             }
         }
-        if let Err(error) = self.queue("1").await {
+        if let Err(error) = self.queue("1", "").await {
             let field = if matches!(error, Error::Authentication { .. }) { "apiKey" } else { "host" };
             failures.push(TestFailure::error(Some(field), error.to_string()));
             return failures;

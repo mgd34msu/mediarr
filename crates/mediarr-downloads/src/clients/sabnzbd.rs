@@ -315,10 +315,38 @@ impl Sabnzbd {
         Ok(out)
     }
 
+    /// The newest finished downloads of each category. They are asked for one category at a
+    /// time, or the limit would be used up by what others finish in SABnzbd.
     async fn history(&self) -> Result<Vec<ClientItem>> {
+        let categories = &self.settings.category;
+        let mut asked: Vec<Option<String>> = Vec::new();
+        for category in categories.set_values() {
+            // SABnzbd compares letter by letter, and keeps its categories in small letters.
+            asked.push(Some(category.to_lowercase()));
+        }
+        if asked.is_empty() {
+            asked.push(None);
+        } else if categories.any_blank() {
+            asked.push(Some("*".into()));
+        }
+        let mut out: Vec<ClientItem> = Vec::new();
+        for category in asked {
+            for item in self.history_of(category.as_deref()).await? {
+                if !out.iter().any(|known| known.download_id == item.download_id) {
+                    out.push(item);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    async fn history_of(&self, category: Option<&str>) -> Result<Vec<ClientItem>> {
         let limit = self.context.handling.download_client_history_limit.to_string();
-        let value =
-            self.json(self.request("history")?.query(&[("start", "0"), ("limit", limit.as_str())])).await?;
+        let mut request = self.request("history")?.query(&[("start", "0"), ("limit", limit.as_str())]);
+        if let Some(category) = category {
+            request = request.query(&[("category", category)]);
+        }
+        let value = self.json(request).await?;
         let mut out = Vec::new();
         if let Value::Array(slots) = &value["history"]["slots"] {
             for slot in slots {
