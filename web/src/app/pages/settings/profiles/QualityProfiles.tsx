@@ -270,11 +270,9 @@ function ProfileForm({ media, catalog, profile, onClose }: { media: ReleaseMedia
             ? t("Every group needs a name.")
             : draft.minUpgradeFormatScore < 1
               ? t("The minimum score increment is at least 1.")
-              : draft.upgradeAllowed && draft.cutoffFormatScore < draft.minFormatScore
-                ? t("The upgrade-until score cannot be below the minimum score.")
-                : catalog.kind === "movie" && draft.language === null
-                  ? t("Choose a language.")
-                  : null;
+              : catalog.kind === "movie" && draft.language === null
+                ? t("Choose a language.")
+                : null;
   const formId = "quality-profile-form";
   const submit = (event: FormEvent) => {
     event.preventDefault();

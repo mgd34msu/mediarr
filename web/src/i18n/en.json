@@ -3148,7 +3148,6 @@
   "The update source was saved": "The update source was saved",
   "The update state could not be loaded.": "The update state could not be loaded.",
   "The update was not installed.": "The update was not installed.",
-  "The upgrade-until score cannot be below the minimum score.": "The upgrade-until score cannot be below the minimum score.",
   "The user could not be loaded.": "The user could not be loaded.",
   "The user has no password yet; with one, they can sign in with it.": "The user has no password yet; with one, they can sign in with it.",
   "The user name or the password is not right.": "The user name or the password is not right.",
