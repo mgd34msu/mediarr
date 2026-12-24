@@ -397,6 +397,7 @@ pub async fn titles(
     State(core): State<Core>,
     Query(query): Query<TitlesQuery>,
 ) -> ApiResult<Vec<ListedTitle>> {
+    core.media_types().require(&query.media_type)?;
     Ok(Json(service(&core)?.titles(&query.media_type).await?))
 }
 
@@ -446,6 +447,12 @@ pub async fn list_exclusions(
     Query(query): Query<ExclusionsQuery>,
 ) -> ApiResult<Page<ExclusionView>> {
     let paging = Paging::new(query.page, query.page_size)?;
+    if let Some(media_type) = &query.media_type {
+        core.media_types().require(media_type)?;
+    }
+    if let Some(search) = &query.search {
+        mediarr_core::text::without_nul("what is searched for", search)?;
+    }
     let filter = ExclusionQuery {
         media_type: query.media_type,
         search: query.search,
@@ -465,6 +472,7 @@ pub async fn create_exclusion(
     State(core): State<Core>,
     Body(input): Body<ExclusionInput>,
 ) -> Result<(StatusCode, Json<ExclusionView>), ApiError> {
+    core.media_types().require(input.media_type.trim())?;
     Ok((StatusCode::CREATED, Json(service(&core)?.exclusions().add(input).await?)))
 }
 
@@ -477,6 +485,9 @@ pub async fn create_exclusions(
     State(core): State<Core>,
     Body(inputs): Body<Vec<ExclusionInput>>,
 ) -> ApiResult<Vec<ExclusionView>> {
+    for input in &inputs {
+        core.media_types().require(input.media_type.trim())?;
+    }
     Ok(Json(service(&core)?.exclusions().add_many(inputs).await?))
 }
 
@@ -516,6 +527,7 @@ pub async fn update_exclusion(
     Path(id): Path<i64>,
     Body(input): Body<ExclusionInput>,
 ) -> ApiResult<ExclusionView> {
+    core.media_types().require(input.media_type.trim())?;
     Ok(Json(service(&core)?.exclusions().update(id, input).await?))
 }
 
