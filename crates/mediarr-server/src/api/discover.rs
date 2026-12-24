@@ -8,10 +8,10 @@ use axum::http::StatusCode;
 use mediarr_core::Core;
 use mediarr_metadata::discover::{
     DiscoverCatalog, DiscoverCompany, DiscoverKeyword, DiscoverList, DiscoverMedia, DiscoverOption,
-    DiscoverQuery, PersonDetail,
+    DiscoverQuery,
 };
 use mediarr_users::model::{
-    DiscoverCollection, DiscoverRecent, DiscoverResults, DiscoverSlider, DiscoverSliderInput,
+    DiscoverCollection, DiscoverPerson, DiscoverRecent, DiscoverResults, DiscoverSlider, DiscoverSliderInput,
     DiscoverSliderKind, DiscoverSliderOrder, DiscoverTitle, UserWatchlistEntry,
 };
 use mediarr_users::permissions as p;
@@ -328,17 +328,17 @@ pub async fn named(
     Ok(Json(DiscoverNamed { results, total_pages }))
 }
 
-/// A person with what they were in.
+/// A person with what they were in, each title with the marks of what is requested and available.
 #[utoipa::path(
     get,
     path = "/discover/person/{id}",
     operation_id = "discoverPerson",
     tag = "Discover",
     params(("id", description = "The person's id")),
-    responses((status = 200, description = "The person", body = PersonDetail), Unauthorized, answers::NotFound, Unavailable, answers::Internal)
+    responses((status = 200, description = "The person", body = DiscoverPerson), Unauthorized, answers::NotFound, Unavailable, answers::Internal)
 )]
-pub async fn person(State(core): State<Core>, Path(id): Path<String>) -> ApiResult<PersonDetail> {
-    Ok(Json(gateway(&core)?.person(&id).await?.0))
+pub async fn person(State(core): State<Core>, Path(id): Path<String>) -> ApiResult<DiscoverPerson> {
+    Ok(Json(users(&core)?.discover_person(&id).await?))
 }
 
 /// A collection of films, with the marks of each.

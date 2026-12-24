@@ -404,7 +404,8 @@ fn no_section(section: &str) -> ApiError {
 /// stored value.
 ///
 /// The recycle bin is emptied by itself, so a folder that is or contains a root folder, or has
-/// to do with a title's folder, the data directory or the system, is refused as one.
+/// to do with a title's folder, the data directory or the system, is refused as one. So is a
+/// group for imported files that this system does not have.
 ///
 /// Answered with `409` while a backup is being restored, and after a restore that requires a
 /// restart, until the restart.
@@ -450,6 +451,11 @@ pub async fn put_settings(
         // for long must not keep the other settings from being changed.
         if !bin.is_empty() && bin != core.settings().get::<MediaManagementSettings>().recycle_bin.trim() {
             core.root_folders().check_recycle_bin(bin).await?;
+        }
+        // What does not parse is refused below, in the words of the section.
+        if let Ok(new) = serde_json::from_value::<MediaManagementSettings>(value.clone()) {
+            let before = core.settings().get::<MediaManagementSettings>();
+            new.check_group(core.fs(), &before).await?;
         }
     }
     let saved = core.settings().set_named(&section, value).await?;

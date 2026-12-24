@@ -296,6 +296,7 @@ pub async fn test_all(State(core): State<Core>) -> ApiResult<Vec<TestResult>> {
         (status = 200, description = "What the action found", body = serde_json::Value),
         answers::Invalid,
         answers::OtherSite,
+        answers::NotFound,
         answers::BodyTooLarge,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,

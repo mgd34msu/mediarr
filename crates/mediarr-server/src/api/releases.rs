@@ -278,7 +278,10 @@ pub async fn import_custom_formats(
     Query(p): Query<MediaTypeParam>,
     Body(document): Body<serde_json::Value>,
 ) -> Result<(StatusCode, Json<Vec<CustomFormat>>), ApiError> {
-    let drafts: Vec<CustomFormatDraft> = custom_formats::import_json(&document).map_err(ApiError::invalid)?;
+    let releases = service(&core)?;
+    let kind = releases.kind_of(&p.media_type)?;
+    let drafts: Vec<CustomFormatDraft> =
+        custom_formats::import_json_for(&document, kind).map_err(ApiError::invalid)?;
     let inputs = drafts
         .into_iter()
         .map(|d| CustomFormatInput {
@@ -287,7 +290,7 @@ pub async fn import_custom_formats(
             specifications: d.specifications,
         })
         .collect();
-    Ok((StatusCode::CREATED, Json(service(&core)?.create_custom_formats(&p.media_type, inputs).await?)))
+    Ok((StatusCode::CREATED, Json(releases.create_custom_formats(&p.media_type, inputs).await?)))
 }
 
 /// Ids of custom formats.
@@ -351,8 +354,10 @@ pub async fn export_custom_format(
     State(core): State<Core>,
     Path(id): Path<i64>,
 ) -> ApiResult<serde_json::Value> {
-    let format = service(&core)?.custom_format(id).await?;
-    Ok(Json(custom_formats::export_json(&format)))
+    let releases = service(&core)?;
+    let format = releases.custom_format(id).await?;
+    let kind = releases.kind_of(&format.media_type)?;
+    Ok(Json(custom_formats::export_json_for(&format, kind)))
 }
 
 /// Changes a custom format.

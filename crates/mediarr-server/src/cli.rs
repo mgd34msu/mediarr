@@ -3,9 +3,12 @@
 //! Every option can also be given as an environment variable. Options that are not given are
 //! left to the configuration file and the built-in defaults (see `mediarr_core::config`).
 
+pub mod restore;
+
 use std::net::IpAddr;
 use std::path::PathBuf;
 
+use clap::builder::{OsStringValueParser, TypedValueParser};
 use mediarr_core::config::{LogLevel, Overrides};
 
 /// Mediarr: movies, series, music, indexers, subtitles and requests in one application.
@@ -47,7 +50,12 @@ pub struct Cli {
     pub postgres_schema: Option<String>,
 
     /// SQLite database file [default: mediarr.db in the data directory].
-    #[arg(long, env = "MEDIARR_SQLITE_PATH", value_name = "FILE")]
+    #[arg(
+        long,
+        env = "MEDIARR_SQLITE_PATH",
+        value_name = "FILE",
+        value_parser = OsStringValueParser::new().map(PathBuf::from)
+    )]
     pub sqlite_path: Option<PathBuf>,
 
     /// Lowest level shown on the console: trace, debug, info, warn or error [default: info].
@@ -123,6 +131,18 @@ pub enum Command {
     /// the application is stopped. Installs are only read: over their API with GET requests,
     /// or from a copy of their database. A real import puts the data into safe mode for good.
     Migrate(Migrate),
+    /// Restore a backup while the application is stopped. This also works on a database that a
+    /// newer version has upgraded, which this version does not start on.
+    Restore(Restore),
+}
+
+/// The flags of `restore`.
+#[derive(Debug, Clone, clap::Args)]
+pub struct Restore {
+    /// Name of a backup in the backup folder, or the path of a backup file. Without it, the
+    /// backups are listed and nothing is changed.
+    #[arg(value_name = "BACKUP")]
+    pub backup: Option<String>,
 }
 
 /// The flags of `migrate`.
@@ -174,7 +194,8 @@ impl Cli {
             data_dir: self.data_dir.clone(),
             postgres_url: self.postgres_url.clone(),
             postgres_schema: self.postgres_schema.clone(),
-            sqlite_path: self.sqlite_path.clone(),
+            // Empty is what a compose file gives that passes on every variable it knows.
+            sqlite_path: self.sqlite_path.clone().filter(|path| !path.as_os_str().is_empty()),
             log_level: self.log_level,
             safe_mode: self.safe_mode,
             workers: self.workers,

@@ -8,10 +8,13 @@ use axum::Json;
 use axum::extract::{DefaultBodyLimit, FromRequest, Request, State};
 use axum::http::StatusCode;
 use mediarr_core::Core;
+use mediarr_core::files::MediaFile;
 use mediarr_core::media::library::{
     ListQuery, NewItem, NewTitle, NewVersion, Page, Title, TitleDetail, Version, VersionChange,
 };
 use mediarr_core::paging::Paging;
+use mediarr_core::root_folders::UnmappedFolder;
+use mediarr_import::{Pipeline, Work};
 use mediarr_metadata::Gateway;
 
 use super::{ApiError, ApiResult, Body, Path, Query, answers};
@@ -217,6 +220,60 @@ pub(crate) async fn titles_to_change(
         .collect()
 }
 
+/// Changes what is known of a title while nothing else moves, renames, scans, deletes or imports
+/// its files: something being imported at the same time would be recorded where it does not lie,
+/// or not at all.
+async fn in_turn<T>(
+    core: &Core,
+    title_id: i64,
+    work: Work,
+    change: impl Future<Output = mediarr_core::Result<T>>,
+) -> mediarr_core::Result<T> {
+    match core.service::<Pipeline>() {
+        Some(pipeline) => pipeline.for_title(title_id, work, change).await,
+        None => change.await,
+    }
+}
+
+/// Which of the folders that no title uses are asked for, and whether with what they fit.
+#[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
+#[serde(default, rename_all = "camelCase")]
+#[into_params(parameter_in = Query)]
+pub struct ImportFoldersQuery {
+    /// `false` answers every folder at once, with no matches: looking one up at the metadata
+    /// providers takes up to a second, and a root folder can hold thousands. `folder` then
+    /// gives the matches of one after the other.
+    pub look_up: bool,
+    /// Only the folder of this name, looked up whatever `lookUp` says.
+    #[param(value_type = String, required = false)]
+    pub folder: Option<String>,
+}
+
+impl Default for ImportFoldersQuery {
+    fn default() -> Self {
+        Self { look_up: true, folder: None }
+    }
+}
+
+/// The folder of that name in a root folder of the media type.
+pub(crate) async fn folder_in(
+    core: &Core,
+    root_folder_id: i64,
+    media_type: &str,
+    name: &str,
+) -> Result<UnmappedFolder, ApiError> {
+    // Asked once for every folder of the root folder: what else is in it must not be read each time.
+    let root = core.root_folders().get_without_unmapped(root_folder_id).await?;
+    if root.media_type != media_type {
+        return Err(ApiError::invalid(format!("that root folder is not for the media type {media_type}")));
+    }
+    if std::path::Path::new(name).file_name() != Some(name.as_ref()) {
+        return Err(ApiError::invalid(format!("{name:?} is not the name of a folder")));
+    }
+    let path = std::path::Path::new(&root.path).join(name);
+    Ok(UnmappedFolder { name: name.to_string(), path: path.display().to_string() })
+}
+
 /// Which titles the figures of a whole media type are asked for.
 #[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
 #[serde(default, rename_all = "camelCase")]
@@ -238,7 +295,7 @@ impl Default for StatisticsQuery {
 }
 
 /// The ids of the titles whose figures the query asks for, in order.
-pub(crate) async fn statistics_ids(
+async fn statistics_ids(
     core: &Core,
     media_type: &str,
     query: &StatisticsQuery,
@@ -250,6 +307,38 @@ pub(crate) async fn statistics_ids(
     let paging = Paging::new(query.page, query.page_size)?;
     let skipped = usize::try_from(paging.offset()).unwrap_or(usize::MAX);
     Ok(ids.into_iter().skip(skipped).take(paging.page_size() as usize).collect())
+}
+
+/// The figures of the titles the query asks for, of a few of them at a time: reading each on its
+/// own takes a dozen questions to the database for every one.
+pub(crate) async fn statistics_of<T: Send + 'static>(
+    core: &Core,
+    media_type: &str,
+    query: &StatisticsQuery,
+    figures: fn(&TitleDetail, &[MediaFile]) -> Vec<T>,
+) -> Result<Vec<T>, ApiError> {
+    const AT_ONCE: usize = 50;
+    let mut out = Vec::new();
+    for ids in statistics_ids(core, media_type, query).await?.chunks(AT_ONCE) {
+        // One that was removed since its id was read is not among the titles.
+        let titles = core.library().details(ids).await?;
+        let mut files = core.files().of_titles(ids).await?;
+        // Long series have thousands of episodes to go through.
+        let some = tokio::task::spawn_blocking(move || {
+            titles
+                .iter()
+                .flat_map(|title| {
+                    let mut files = files.remove(&title.title.id).unwrap_or_default();
+                    files.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+                    figures(title, &files)
+                })
+                .collect::<Vec<T>>()
+        });
+        out.extend(
+            some.await.map_err(|error| ApiError::internal(format!("the figures of titles: {error}")))?,
+        );
+    }
+    Ok(out)
 }
 
 /// How many titles each media type has.
@@ -342,7 +431,8 @@ pub async fn get_title(State(core): State<Core>, Path(id): Path<i64>) -> ApiResu
 
 /// Stops tracking a title.
 ///
-/// Its files are not touched.
+/// Its files are not touched. Answered with `409` while they are being moved, scanned, renamed
+/// or imported for longer than a moment.
 #[utoipa::path(
     delete,
     path = "/title/{id}",
@@ -353,11 +443,12 @@ pub async fn get_title(State(core): State<Core>, Path(id): Path<i64>) -> ApiResu
         (status = 204, description = "The title is no longer tracked"),
         answers::OtherSite,
         answers::NotFound,
+        answers::Conflict,
         answers::Internal
     )
 )]
 pub async fn delete_title(State(core): State<Core>, Path(id): Path<i64>) -> Result<StatusCode, ApiError> {
-    core.library().delete_title(id).await?;
+    in_turn(&core, id, Work::Deleting, core.library().delete_title(id)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -474,7 +565,8 @@ pub async fn add_items(
 /// Its name, where it lives, whether it is monitored, its settings and its tags can change;
 /// what is left out stays as it is. Nothing on disk is moved: giving a root folder or a
 /// folder tells the application where the version's folder is. The folder must lie inside a
-/// root folder of the title's media type.
+/// root folder of the title's media type. While files of the title are being moved, scanned,
+/// renamed or imported for longer than a moment, a change of the folder is answered with `409`.
 #[utoipa::path(
     put,
     path = "/version/{id}",
@@ -499,13 +591,22 @@ pub async fn update_version(
     Path(id): Path<i64>,
     Body(change): Body<VersionChange>,
 ) -> ApiResult<Version> {
-    Ok(Json(core.library().update_version(id, change).await?))
+    let place = change.folder.is_some() || change.root_folder_id.is_some();
+    let update = core.library().update_version(id, change);
+    let version = if place {
+        let (title, _) = core.library().version(id).await?;
+        in_turn(&core, title.id, Work::Changing, update).await?
+    } else {
+        update.await?
+    };
+    Ok(Json(version))
 }
 
 /// Stops tracking a version.
 ///
 /// Its files are not touched. A title's only version cannot be removed; delete the title
-/// instead.
+/// instead. Answered with `409` as well while files of the title are being moved, scanned,
+/// renamed or imported for longer than a moment.
 #[utoipa::path(
     delete,
     path = "/version/{id}",
@@ -521,7 +622,8 @@ pub async fn update_version(
     )
 )]
 pub async fn delete_version(State(core): State<Core>, Path(id): Path<i64>) -> Result<StatusCode, ApiError> {
-    core.library().delete_version(id).await?;
+    let (title, _) = core.library().version(id).await?;
+    in_turn(&core, title.id, Work::Deleting, core.library().delete_version(id)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

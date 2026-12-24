@@ -9,7 +9,7 @@ use axum::http::StatusCode;
 use mediarr_core::Core;
 use mediarr_core::paging::{Page, Paging};
 use mediarr_maintenance::Maintenance;
-use mediarr_maintenance::model::{Rule, RuleInput, RunDetail, RunRequest, RunSummary, Status};
+use mediarr_maintenance::model::{Rule, RuleInput, RunDetail, RunItem, RunRequest, RunSummary, Status};
 use utoipa::OpenApi as _;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -30,6 +30,7 @@ pub fn routes() -> OpenApiRouter<Core> {
         .routes(routes!(run))
         .routes(routes!(runs, clear_runs))
         .routes(routes!(run_detail))
+        .routes(routes!(run_items))
 }
 
 fn service(core: &Core) -> Result<Arc<Maintenance>, ApiError> {
@@ -75,6 +76,29 @@ pub struct ClearQuery {
 
 /// A page of runs, under one name for the description.
 type MaintenanceRunPage = Page<RunSummary>;
+
+/// Which of the entries of a run to list.
+#[derive(Debug, Clone, serde::Deserialize, utoipa::IntoParams)]
+#[serde(default, rename_all = "camelCase")]
+#[into_params(parameter_in = Query)]
+pub struct RunItemsQuery {
+    /// Page to return, counted from 1.
+    #[param(maximum = 1_000_000_000_000u64)]
+    #[serde(deserialize_with = "mediarr_core::paging::count")]
+    pub page: u64,
+    /// Entries per page, at most 1000.
+    #[serde(deserialize_with = "mediarr_core::paging::count")]
+    pub page_size: u64,
+}
+
+impl Default for RunItemsQuery {
+    fn default() -> Self {
+        Self { page: 1, page_size: 50 }
+    }
+}
+
+/// A page of what a run found, under one name for the description.
+type MaintenanceRunItemPage = Page<RunItem>;
 
 /// Whether rules can act now: safe mode, the recycle bin, watch status from media servers.
 #[utoipa::path(get, path = "/maintenance/status", operation_id = "getMaintenanceStatus", tag = "Maintenance rules",
@@ -170,10 +194,25 @@ pub async fn clear_runs(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// One run with everything it found and did.
+/// One run with everything it found and did, which can be tens of thousands of entries. The
+/// address with `/items` gives them by page.
 #[utoipa::path(get, path = "/maintenance/run/{id}", operation_id = "getMaintenanceRun", tag = "Maintenance rules",
     params(("id", description = "Id of the run")),
     responses((status = 200, description = "The run", body = RunDetail), answers::NotFound, answers::Internal))]
 pub async fn run_detail(State(core): State<Core>, Path(id): Path<i64>) -> ApiResult<RunDetail> {
     Ok(Json(service(&core)?.run_detail(id).await?))
+}
+
+/// What a run found and did, by page, in the order it was found.
+#[utoipa::path(get, path = "/maintenance/run/{id}/items", operation_id = "listMaintenanceRunItems", tag = "Maintenance rules",
+    params(("id", description = "Id of the run"), RunItemsQuery),
+    responses((status = 200, description = "One page of entries", body = MaintenanceRunItemPage), answers::Invalid,
+        answers::NotFound, answers::Internal))]
+pub async fn run_items(
+    State(core): State<Core>,
+    Path(id): Path<i64>,
+    Query(query): Query<RunItemsQuery>,
+) -> ApiResult<MaintenanceRunItemPage> {
+    let paging = Paging::new(query.page, query.page_size)?;
+    Ok(Json(service(&core)?.run_items(id, paging).await?))
 }

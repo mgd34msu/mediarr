@@ -6,7 +6,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use mediarr_core::Core;
-use mediarr_core::commands::{Command, Priority, Trigger};
+use mediarr_core::commands::{Command, Priority, Status, Trigger};
 use mediarr_core::paging::{Page, Paging};
 use mediarr_importlists::exclusions::{ExclusionInput, ExclusionQuery, ExclusionView};
 use mediarr_importlists::service::{ActionResult, ListedTitle, Schema, TestOutcome};
@@ -95,7 +95,33 @@ pub async fn list(State(core): State<Core>) -> ApiResult<Vec<ListView>> {
     Ok(Json(service(&core)?.lists().await?))
 }
 
-/// Adds an import list. Its settings are checked, the list is not read; test it for that.
+/// Has a list read now that is in use and has not been read with the settings it has: its next
+/// turn can be hours away.
+async fn read_soon(core: &Core, list: &ListView) {
+    if !list.enabled || list.health.last_sync.is_some() {
+        return;
+    }
+    // The queue answers a command it already has with that one, also when it is reading the list
+    // as it was before. A second one, told apart by its body, then waits for the first and reads
+    // the list as it is now.
+    let id = list.id;
+    for body in [serde_json::json!({ "listId": id }), serde_json::json!({ "listId": id, "again": true })] {
+        let pushed =
+            core.commands().push(mediarr_importlists::sync::COMMAND, body, Priority::Normal, Trigger::System);
+        match pushed.await {
+            Ok(command) if command.status == Status::Started => {}
+            Ok(_) => return,
+            Err(error) => {
+                // It is saved all the same, and read when its turn comes.
+                tracing::warn!(list = %list.name, %error, "the import list is not read at once");
+                return;
+            }
+        }
+    }
+}
+
+/// Adds an import list. Its settings are checked before it is saved; when it is enabled, the
+/// command `ImportListSync` then reads it at once. Test it to see first what it holds.
 #[utoipa::path(post, path = "/importlist", operation_id = "createImportList", tag = "Import lists", request_body = ListInput,
     responses((status = 201, description = "The list", body = ListView), answers::Invalid, answers::OtherSite,
         answers::NotFound, answers::Conflict, answers::BodyTooLarge, answers::BodyNotJson, answers::BodyOfWrongShape,
@@ -104,7 +130,9 @@ pub async fn create(
     State(core): State<Core>,
     Body(input): Body<ListInput>,
 ) -> Result<(StatusCode, Json<ListView>), ApiError> {
-    Ok((StatusCode::CREATED, Json(service(&core)?.create(input).await?)))
+    let list = service(&core)?.create(input).await?;
+    read_soon(&core, &list).await;
+    Ok((StatusCode::CREATED, Json(list)))
 }
 
 /// One import list, secrets masked.
@@ -116,7 +144,8 @@ pub async fn get(State(core): State<Core>, Path(id): Path<i64>) -> ApiResult<Lis
 }
 
 /// Changes an import list. A secret sent as `********` keeps the stored one; the kind and the
-/// media type cannot change.
+/// media type cannot change. When its settings changed, the command `ImportListSync` reads it
+/// again at once.
 #[utoipa::path(put, path = "/importlist/{id}", operation_id = "updateImportList", tag = "Import lists", request_body = ListInput,
     params(("id", description = "Id of the list")),
     responses((status = 200, description = "The list", body = ListView), answers::Invalid, answers::OtherSite,
@@ -127,7 +156,9 @@ pub async fn update(
     Path(id): Path<i64>,
     Body(input): Body<ListInput>,
 ) -> ApiResult<ListView> {
-    Ok(Json(service(&core)?.update(id, input).await?))
+    let list = service(&core)?.update(id, input).await?;
+    read_soon(&core, &list).await;
+    Ok(Json(list))
 }
 
 /// Removes an import list and what it returned. Titles it added stay in the library.
@@ -164,6 +195,9 @@ pub async fn bulk_update(
         }
         let one = mediarr_importlists::service::BulkChange { ids: vec![id], ..change.clone() };
         changed.extend(changes.keep(name, service.bulk_update(one).await).into_iter().flatten());
+    }
+    for list in &changed {
+        read_soon(&core, list).await;
     }
     changes.finish("Changed", total)?;
     Ok(Json(changed))
@@ -373,6 +407,7 @@ pub async fn titles(
     State(core): State<Core>,
     Query(query): Query<TitlesQuery>,
 ) -> ApiResult<Vec<ListedTitle>> {
+    core.media_types().require(&query.media_type)?;
     Ok(Json(service(&core)?.titles(&query.media_type).await?))
 }
 
@@ -422,6 +457,12 @@ pub async fn list_exclusions(
     Query(query): Query<ExclusionsQuery>,
 ) -> ApiResult<Page<ExclusionView>> {
     let paging = Paging::new(query.page, query.page_size)?;
+    if let Some(media_type) = &query.media_type {
+        core.media_types().require(media_type)?;
+    }
+    if let Some(search) = &query.search {
+        mediarr_core::text::without_nul("what is searched for", search)?;
+    }
     let filter = ExclusionQuery {
         media_type: query.media_type,
         search: query.search,
@@ -441,6 +482,7 @@ pub async fn create_exclusion(
     State(core): State<Core>,
     Body(input): Body<ExclusionInput>,
 ) -> Result<(StatusCode, Json<ExclusionView>), ApiError> {
+    core.media_types().require(input.media_type.trim())?;
     Ok((StatusCode::CREATED, Json(service(&core)?.exclusions().add(input).await?)))
 }
 
@@ -453,6 +495,9 @@ pub async fn create_exclusions(
     State(core): State<Core>,
     Body(inputs): Body<Vec<ExclusionInput>>,
 ) -> ApiResult<Vec<ExclusionView>> {
+    for input in &inputs {
+        core.media_types().require(input.media_type.trim())?;
+    }
     Ok(Json(service(&core)?.exclusions().add_many(inputs).await?))
 }
 
@@ -492,6 +537,7 @@ pub async fn update_exclusion(
     Path(id): Path<i64>,
     Body(input): Body<ExclusionInput>,
 ) -> ApiResult<ExclusionView> {
+    core.media_types().require(input.media_type.trim())?;
     Ok(Json(service(&core)?.exclusions().update(id, input).await?))
 }
 

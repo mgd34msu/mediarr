@@ -19,7 +19,10 @@ use mediarr_tv::service::{
 };
 use mediarr_tv::stats::SeriesStatistics;
 
-use super::library::{Bulk, LargeBody, StatisticsQuery, statistics_ids, titles_named, titles_to_change};
+use super::library::{
+    Bulk, ImportFoldersQuery, LargeBody, StatisticsQuery, folder_in, statistics_of, titles_named,
+    titles_to_change,
+};
 use super::{ApiError, ApiResult, Body, Path, Query, answers};
 
 pub(crate) fn series(core: &Core) -> Result<Arc<SeriesService>, ApiError> {
@@ -115,16 +118,7 @@ pub async fn all_statistics(
     Query(query): Query<StatisticsQuery>,
 ) -> ApiResult<Vec<SeriesStatistics>> {
     series(&core)?;
-    let mut out = Vec::new();
-    for id in statistics_ids(&core, mediarr_tv::MEDIA_TYPE, &query).await? {
-        match mediarr_tv::stats::of(&core, id).await {
-            Ok(figures) => out.extend(figures),
-            // Removed since the ids were read.
-            Err(mediarr_core::Error::NotFound(_)) => {}
-            Err(error) => return Err(error.into()),
-        }
-    }
-    Ok(Json(out))
+    Ok(Json(statistics_of(&core, mediarr_tv::MEDIA_TYPE, &query, mediarr_tv::stats::of_title).await?))
 }
 
 #[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
@@ -334,6 +328,9 @@ pub struct EditorDelete {
 ///
 /// Nothing is changed when one of the ids is not there. A title that cannot be changed does not
 /// keep the others; the answer then names it and says how many were changed.
+///
+/// With `moveFiles` and another root folder, the answer comes once the rest is saved. The command
+/// `BulkMoveSeries` then moves the files, and each version has its new folder when its files are there.
 #[utoipa::path(
     put,
     path = "/series/editor",
@@ -472,7 +469,7 @@ pub async fn season_pass(
     path = "/series/import/{rootFolderId}",
     operation_id = "seriesImportCandidates",
     tag = "Series",
-    params(("rootFolderId", description = "Id of the root folder")),
+    params(("rootFolderId", description = "Id of the root folder"), ImportFoldersQuery),
     responses(
         (status = 200, description = "The folders", body = Vec<ImportCandidate>),
         answers::Invalid,
@@ -483,8 +480,23 @@ pub async fn season_pass(
 pub async fn import_candidates(
     State(core): State<Core>,
     Path(root): Path<i64>,
+    Query(query): Query<ImportFoldersQuery>,
 ) -> ApiResult<Vec<ImportCandidate>> {
-    Ok(Json(series(&core)?.import_candidates(root).await?))
+    let service = series(&core)?;
+    let folders = match &query.folder {
+        Some(name) => vec![folder_in(&core, root, mediarr_tv::MEDIA_TYPE, name).await?],
+        None => service.import_folders(root).await?,
+    };
+    if query.look_up || query.folder.is_some() {
+        return Ok(Json(service.look_up_folders(folders).await?));
+    }
+    let unmatched = folders.into_iter().map(|folder| ImportCandidate {
+        name: folder.name,
+        path: folder.path,
+        matches: Vec::new(),
+        existing_title_id: None,
+    });
+    Ok(Json(unmatched.collect()))
 }
 
 /// Takes in folders already on disk as series of the library.
