@@ -31,6 +31,10 @@ const NEAR_TITLE: f64 = 0.7;
 /// because of their fingerprints (upstream's).
 const COMMON_RECORDINGS: f64 = 0.6;
 
+/// What it costs to pair a file with a track of another disc than its own: about as much as one of
+/// another number. A title that is right counts for more, since the tags can name a wrong disc.
+const OTHER_DISC: f64 = 0.15;
+
 /// Countries preferred when the files say none (upstream `PreferredCountries`).
 const PREFERRED_COUNTRIES: [&str; 4] = ["US", "GB", "XE", "XW"];
 
@@ -197,6 +201,8 @@ impl Distance {
 #[derive(Debug, Clone, Default)]
 pub struct LocalTrack {
     pub tags: FileTags,
+    /// The disc the file is of, as its tags, its name or its folder say; 0 when none does.
+    pub disc: i32,
     /// Recordings AcoustID says the file is, when it was fingerprinted.
     pub acoustid: Option<Vec<String>>,
 }
@@ -490,14 +496,26 @@ fn total_number(track: &CandidateTrack<'_>, all: &[CandidateTrack<'_>]) -> i32 {
     data::medium_position(track.item) + i32::try_from(before).unwrap_or(0)
 }
 
-/// Pairs files with tracks at the least total distance (upstream `MapReleaseTracks`).
+/// The disc a file is of, when the release has one of that number.
+fn own_disc(local: &LocalTrack, tracks: &[CandidateTrack<'_>]) -> Option<i32> {
+    tracks.iter().any(|t| t.medium == local.disc).then_some(local.disc)
+}
+
+/// Pairs files with tracks at the least total distance (upstream `MapReleaseTracks`). Each disc of
+/// a release has a track of the same number, and perhaps of the same name and length, when one is
+/// in stereo and one in mono for example: a file goes to the one on its own disc.
 pub fn map_tracks(locals: &[LocalTrack], tracks: &[CandidateTrack<'_>]) -> TrackMapping {
     let mut distances: Vec<Vec<Distance>> = Vec::with_capacity(locals.len());
     let mut costs: Vec<Vec<f64>> = Vec::with_capacity(locals.len());
     for local in locals {
         let row: Vec<Distance> =
             tracks.iter().map(|t| track_distance(local, t, total_number(t, tracks), false)).collect();
-        costs.push(row.iter().map(Distance::normalized).collect());
+        let disc = own_disc(local, tracks);
+        let cost = |(distance, track): (&Distance, &CandidateTrack<'_>)| {
+            let other_disc = disc.is_some_and(|disc| disc != track.medium);
+            distance.normalized() + if other_disc { OTHER_DISC } else { 0.0 }
+        };
+        costs.push(row.iter().zip(tracks).map(cost).collect());
         distances.push(row);
     }
     let pairs = munkres(&costs);

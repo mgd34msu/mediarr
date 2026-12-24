@@ -49,6 +49,12 @@ fn folder_album(local: &LocalFile) -> Option<(String, String)> {
 static DISC_FOLDER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^\s*(?:cd|dis[ck])[\W_]*(\d+)\b").expect("a fixed pattern"));
 
+/// The number of the disc whose folder a file lies in.
+fn disc_of_folder(file: &Path) -> Option<i32> {
+    let folder = file.parent()?.file_name()?.to_string_lossy();
+    DISC_FOLDER.captures(&folder)?[1].parse().ok()
+}
+
 /// The name of the folder of an album a file lies in, for files that say nothing of it
 /// themselves: `Stone Garden (2001)`, also above the folder of a disc. The folder of the
 /// artist is not one.
@@ -148,11 +154,8 @@ impl MediaImport for MusicImport {
         let mut name = FileTags::default();
         name.fill_from_name(&local.path, None);
         // Renamed files of a later disc count from 1 again: the folder says which disc.
-        if name.disc_number == 0
-            && let Some(folder) = local.path.parent().and_then(Path::file_name)
-            && let Some(disc) = DISC_FOLDER.captures(&folder.to_string_lossy())
-        {
-            name.disc_number = disc[1].parse().unwrap_or(0);
+        if name.disc_number == 0 {
+            name.disc_number = disc_of_folder(&local.path).and_then(|disc| disc.try_into().ok()).unwrap_or(0);
         }
         let tracks = data::tracks_of(detail, release.id);
         let found = tracks
@@ -308,7 +311,11 @@ impl GroupImport for MusicImport {
                     read.year = year;
                 }
             }
-            locals.push(LocalTrack { tags: read, acoustid: None });
+            let disc = match i32::try_from(read.disc_number) {
+                Ok(0) | Err(_) => disc_of_folder(&file.path).unwrap_or(0),
+                Ok(disc) => disc,
+            };
+            locals.push(LocalTrack { tags: read, disc, acoustid: None });
         }
         let (albums_given, release_given) = given(detail, items_given);
         // Files a person has imported, not the list a person chooses them from: that one still
