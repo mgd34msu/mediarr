@@ -249,6 +249,10 @@ async fn matches_grab(_local: &LocalFile, ctx: &SpecContext<'_>) -> Option<Rejec
             "The file is not of the title the release was grabbed for",
         ));
     }
+    // A grab of music names its albums, and the files are matched to the tracks of those alone.
+    if ctx.kind == ReleaseKind::Music {
+        return None;
+    }
     if !items.is_empty() && !ctx.item_ids.is_empty() && !ctx.item_ids.iter().all(|i| items.contains(i)) {
         return Some(Rejection::permanent(
             "episodeNotFoundInRelease",
