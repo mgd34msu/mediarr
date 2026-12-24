@@ -16,7 +16,7 @@ use std::sync::{Arc, RwLock};
 
 use tracing_subscriber::layer::{Context, Layer};
 
-use super::{DEFAULT_QUEUE_CAPACITY, Entry, LogLayer, WRITING, level_of};
+use super::{DEFAULT_QUEUE_CAPACITY, Entry, LogLayer, WRITING, is_sql, level_of};
 use crate::config::LogLevel;
 
 /// Which records the console shows: a level for everything, and levels for single components.
@@ -73,6 +73,11 @@ impl ConsoleFilter {
             .find(|(component, _)| logger.starts_with(component.as_str()))
             .map_or(self.everything, |(_, lowest)| *lowest);
         lowest.is_some_and(|lowest| level >= lowest)
+    }
+
+    /// Whether the text named a component this logger belongs to.
+    fn names(&self, logger: &str) -> bool {
+        self.components.iter().any(|(component, _)| logger.starts_with(component.as_str()))
     }
 
     /// Whether a record of this level is shown for any logger at all.
@@ -141,8 +146,18 @@ impl Console {
         }
     }
 
-    fn shows(&self, logger: &str, level: LogLevel) -> bool {
-        match self.chosen() {
+    /// The database's own detail is shown only when the settings ask for it (`sql`) or the
+    /// filter names it: a low level for everything does not bury the rest in statements.
+    fn shows(&self, logger: &str, level: LogLevel, sql: bool) -> bool {
+        let chosen = self.chosen();
+        if is_sql(logger)
+            && level < LogLevel::Info
+            && !sql
+            && (chosen.is_some() || !self.filter.names(logger))
+        {
+            return false;
+        }
+        match chosen {
             Some(lowest) => level >= lowest,
             None => self.filter.shows(logger, level),
         }
@@ -255,6 +270,15 @@ impl ProcessLog {
         }
     }
 
+    /// Whether the settings ask for the database's own detail; not known, and so no, until the
+    /// stored log is connected.
+    fn takes_sql(&self) -> bool {
+        match &*self.inner.stored.read().unwrap_or_else(|e| e.into_inner()) {
+            Stored::Connected(layer) => layer.takes_sql(),
+            Stored::Waiting { .. } | Stored::Gone => false,
+        }
+    }
+
     fn store(&self, entry: Entry) {
         {
             let stored = self.inner.stored.read().unwrap_or_else(|e| e.into_inner());
@@ -286,7 +310,7 @@ impl<S: tracing::Subscriber> Layer<S> for ProcessLog {
         // The one place an event becomes something a target is given.
         let entry = Entry::of(event);
         if let Some(console) = console
-            && console.shows(&entry.logger, level)
+            && console.shows(&entry.logger, entry.level, self.takes_sql())
         {
             (console.write)(&entry.console_line());
         }

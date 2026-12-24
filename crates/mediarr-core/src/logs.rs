@@ -31,7 +31,7 @@ mod cleanse;
 mod process;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
@@ -391,6 +391,8 @@ struct Shared {
     dropped: AtomicU64,
     /// Rank of the lowest level either sink takes. Events below it are not even formatted.
     gate: AtomicU8,
+    /// Whether the settings ask for the database's own detail; the console goes by it, too.
+    sql: AtomicBool,
     settings: SettingsStore,
     /// Announcements of changed settings, read when an event is about to be turned away, so a
     /// lowered level applies to the very next event. Also held while the gate is recomputed.
@@ -401,8 +403,14 @@ impl Shared {
     /// The settings in force, with the gate brought in line with them.
     fn current(&self) -> LogSettings {
         let _recomputing = self.changes.lock().unwrap_or_else(|e| e.into_inner());
+        self.follow()
+    }
+
+    /// Reads the settings and goes by them from here on.
+    fn follow(&self) -> LogSettings {
         let settings = self.settings.get::<LogSettings>();
         self.gate.store(settings.lowest(), Ordering::Relaxed);
+        self.sql.store(settings.log_sql, Ordering::Relaxed);
         settings
     }
 
@@ -424,7 +432,7 @@ impl Shared {
                 }
             }
             if changed {
-                self.gate.store(self.settings.get::<LogSettings>().lowest(), Ordering::Relaxed);
+                self.follow();
             }
         }
         rank >= self.gate.load(Ordering::Relaxed)
@@ -465,6 +473,11 @@ impl LogLayer {
     /// Whether a sink takes records of this level at the moment.
     fn wants(&self, level: LogLevel) -> bool {
         self.shared.wants(rank(level) as u8)
+    }
+
+    /// Whether the database's own detail is to be logged.
+    fn takes_sql(&self) -> bool {
+        self.shared.sql.load(Ordering::Relaxed)
     }
 
     /// Queues a record for the writer without waiting. A record that finds the queue full is
@@ -1133,6 +1146,7 @@ impl Logs {
         let shared = Arc::new(Shared {
             dropped: AtomicU64::new(0),
             gate: AtomicU8::new(0),
+            sql: AtomicBool::new(false),
             settings: settings.clone(),
             changes: Mutex::new(events.subscribe()),
         });
