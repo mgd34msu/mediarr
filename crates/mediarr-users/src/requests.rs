@@ -17,7 +17,7 @@ use mediarr_metadata::Kind;
 use crate::entity::{blocklist, request, request_item, rule, user};
 use crate::error::{Error, Result};
 use crate::marks::over;
-use crate::media::{Summary, default_source};
+use crate::media::{Summary, default_source, kept_id};
 use crate::model::{
     MediaAvailability, MediaRequestApproval, MediaRequestBlock, MediaRequestBlockInput, MediaRequestChange,
     MediaRequestCounts, MediaRequestDecline, MediaRequestInput, MediaRequestItemView, MediaRequestPage,
@@ -1333,15 +1333,16 @@ impl Users {
         if input.title.trim().is_empty() || input.foreign_id.trim().is_empty() {
             return Err(Error::invalid("name the title and its id"));
         }
-        let ids = BTreeMap::from([(source.clone(), input.foreign_id.trim().to_string())]);
+        let (source, foreign_id) = kept_id(&source, &input.foreign_id)?;
+        let ids = BTreeMap::from([(source.clone(), foreign_id.clone())]);
         if self.blocked(&input.media_type, &ids).await? {
             return Err(Error::conflict(format!("{} is already on the blocklist", input.title.trim())));
         }
         let row = blocklist::ActiveModel {
             media_type: Set(input.media_type),
             source: Set(source),
-            foreign_id: Set(input.foreign_id.trim().to_string()),
-            title: Set(input.title.trim().chars().take(500).collect()),
+            foreign_id: Set(foreign_id),
+            title: Set(mediarr_core::text::fitted(input.title.trim(), 500)),
             user_id: Set(Some(who.id())),
             reason: Set(input
                 .reason

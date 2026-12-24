@@ -8,7 +8,7 @@ use mediarr_metadata::Kind;
 
 use crate::entity::{request, user, watchlist};
 use crate::error::{Error, Result};
-use crate::media::default_source;
+use crate::media::{default_source, kept_id};
 use crate::model::MediaRequestStatus;
 use crate::model::{UserWatchlistEntry, UserWatchlistInput};
 use crate::permissions as p;
@@ -65,11 +65,12 @@ impl Users {
         if title.is_empty() || input.foreign_id.trim().is_empty() {
             return Err(Error::invalid("name the title and its id"));
         }
+        let (source, foreign_id) = kept_id(&source, &input.foreign_id)?;
         let existing = watchlist::Entity::find()
             .filter(watchlist::Column::UserId.eq(who.id()))
             .filter(watchlist::Column::MediaType.eq(input.media_type.clone()))
             .filter(watchlist::Column::Source.eq(source.clone()))
-            .filter(watchlist::Column::ForeignId.eq(input.foreign_id.trim()))
+            .filter(watchlist::Column::ForeignId.eq(foreign_id.clone()))
             .one(self.conn())
             .await?;
         if let Some(existing) = existing {
@@ -79,8 +80,8 @@ impl Users {
             user_id: Set(who.id()),
             media_type: Set(input.media_type),
             source: Set(source),
-            foreign_id: Set(input.foreign_id.trim().to_string()),
-            title: Set(title.chars().take(500).collect()),
+            foreign_id: Set(foreign_id),
+            title: Set(mediarr_core::text::fitted(title, 500)),
             created_at: Set(mediarr_db::now()),
             ..Default::default()
         }

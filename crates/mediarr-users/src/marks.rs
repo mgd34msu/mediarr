@@ -9,7 +9,7 @@ use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, Condition, EntityTrait,
 
 use crate::entity::{media_status, request, request_item};
 use crate::error::{Error, Result};
-use crate::media::default_source;
+use crate::media::{default_source, kept_id};
 use crate::model::{MediaAvailability, MediaRequestStatus, MediaStatusInput, MediaStatusMark, MediaTitleRef};
 use crate::placement::{Named, library_titles};
 use crate::service::{Identity, Users};
@@ -115,10 +115,7 @@ impl Users {
             .clone()
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| default_source(kind).to_string());
-        let foreign_id = input.foreign_id.trim().to_string();
-        if foreign_id.is_empty() || foreign_id.len() > 200 {
-            return Err(Error::invalid("name the title by its id"));
-        }
+        let (source, foreign_id) = kept_id(&source, &input.foreign_id)?;
         if input.status == MediaAvailability::Blocklisted {
             return Err(Error::invalid("titles are blocklisted on the blocklist"));
         }

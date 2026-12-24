@@ -175,6 +175,15 @@ fn sources(kind: Kind) -> &'static [&'static str] {
     }
 }
 
+/// The source and id of a title as a caller gave them, when they fit where they are kept:
+/// PostgreSQL answers a longer text with an internal error.
+pub(crate) fn kept_id(source: &str, id: &str) -> Result<(String, String)> {
+    Ok((
+        mediarr_core::text::required("the source of an id", source, 40)?,
+        mediarr_core::text::required("the id of a title", id, 190)?,
+    ))
+}
+
 /// The provider ids are of when a request names none.
 pub fn default_source(kind: Kind) -> &'static str {
     match kind {
