@@ -32,6 +32,7 @@ const STEP_TIMEOUT: Duration = Duration::from_secs(30);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Encryption {
     /// Encrypt when the server offers it (`STARTTLS`), and go on without when it does not.
+    /// Port 465 is for TLS from the first byte, so there it is encrypted as with `Always`.
     Preferred,
     /// Always encrypt: TLS from the first byte on port 465, `STARTTLS` on any other port.
     Always,
@@ -121,7 +122,7 @@ impl HttpClient {
         })?;
         let addresses = self.mail_addresses(host, server.port).await?;
         let stream = connect(&addresses, host, server.port).await?;
-        let implicit_tls = server.encryption == Encryption::Always && server.port == 465;
+        let implicit_tls = server.encryption != Encryption::Never && server.port == 465;
         let io: Box<dyn Io> = if implicit_tls { upgrade(stream, host).await? } else { Box::new(stream) };
         let mut session = Session { io: BufReader::new(io), tls: implicit_tls };
         let outcome = session.run(server, &message).await;
