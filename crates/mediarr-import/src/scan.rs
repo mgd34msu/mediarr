@@ -206,6 +206,7 @@ impl Pipeline {
             self.scan_missing_folder(detail, version, recorded, &mut result).await?;
             return Ok(result);
         }
+        self.recover_set_aside(&recorded).await;
         let mut found = self.files_in(kind, folder).await?;
         let others = self.folders_of_others(version, &found).await?;
         let kept = self.check_recorded(detail, version, recorded, &found, &others, &mut result).await?;

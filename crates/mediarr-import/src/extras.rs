@@ -294,6 +294,77 @@ pub async fn import_extras(
     }
 }
 
+/// Takes files that an import script made anew off the record of the file they were of, so that
+/// they are not deleted with it.
+pub(crate) async fn keep(pipeline: &Pipeline, version_id: i64, made: &[PathBuf]) {
+    let store = pipeline.core().files();
+    if made.is_empty() {
+        return;
+    }
+    let Ok(extras) = store.extras_of_version(version_id).await else { return };
+    for extra in extras.iter().filter(|extra| made.iter().any(|path| Path::new(&extra.path) == path)) {
+        if let Err(error) = store.remove_extra(extra.id).await {
+            tracing::warn!(%error, "the record of an extra file could not be removed");
+        }
+    }
+}
+
+/// Records files that an import script made beside the media file, which it made as `before` and
+/// which may have another name since.
+pub(crate) async fn record_made(
+    pipeline: &Pipeline,
+    version: &Version,
+    record: &MediaFile,
+    before: &Path,
+    made: &[PathBuf],
+) {
+    let fs = pipeline.core().fs();
+    let now = Path::new(&record.path);
+    let kind = if is_media(ReleaseKind::Music, now) { ReleaseKind::Music } else { ReleaseKind::Movie };
+    for path in made {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let is_file = fs.metadata(path).await.is_ok_and(|meta| meta.is_file());
+        if !is_file || is_media(kind, path) || relative_to(&version.path, path).is_none() {
+            tracing::warn!(file = %path.display(), "an extra file named by an import script is not one of the title's folder");
+            continue;
+        }
+        let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        let suffix = rest_after(&stem_of(before), &name);
+        let mut path = path.clone();
+        if let Some(suffix) = suffix
+            && before != now
+        {
+            let target = now.with_file_name(format!("{}{suffix}.{ext}", stem_of(now)));
+            if fs.symlink_metadata(&target).await.is_err() {
+                match moving::rename_file(fs, &path, &target).await {
+                    Ok(()) => path = target,
+                    Err(error) => {
+                        tracing::warn!(file = %path.display(), %error, "an extra file could not be renamed");
+                    }
+                }
+            }
+        }
+        let Some(relative_path) = relative_to(&version.path, &path) else { continue };
+        let subtitle = is_subtitle(&path) || is_text_subtitle(&stem_of(before), &name, &ext);
+        let (language, language_tags) =
+            if subtitle { subtitle_language(suffix.unwrap_or_default()) } else { (None, Vec::new()) };
+        let new = NewExtraFile {
+            title_id: record.title_id,
+            version_id: record.version_id,
+            media_file_id: Some(record.id),
+            kind: if subtitle { ExtraKind::Subtitle } else { ExtraKind::Other },
+            consumer: None,
+            relative_path,
+            language,
+            language_tags,
+            hash: None,
+        };
+        if let Err(error) = pipeline.core().files().put_extra(new).await {
+            tracing::warn!(%error, "an extra file made by an import script could not be recorded");
+        }
+    }
+}
+
 /// The folder of a media file's version, from its whole and relative paths.
 fn pipeline_version_path(file: &MediaFile) -> String {
     file.path

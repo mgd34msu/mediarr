@@ -19,6 +19,7 @@ pub mod organize;
 pub mod pipeline;
 mod rows;
 pub mod scan;
+mod script;
 pub mod specs;
 pub mod transfer;
 pub mod turns;

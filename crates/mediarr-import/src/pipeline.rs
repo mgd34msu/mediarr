@@ -11,6 +11,7 @@ use mediarr_core::announce::{Body, DeleteReason, FileInfo, TitleInfo};
 use mediarr_core::files::{MediaFile, MediaFiles, NewMediaFile, join_path, relative_to};
 use mediarr_core::folders::{Folders, Relation};
 use mediarr_core::history::{HistoryEventType, HistoryRecord, NewHistory};
+use mediarr_core::host::HostSettings;
 use mediarr_core::media::library::{Item, TitleDetail, Version};
 use mediarr_core::media_info::{MediaAnalyzer, MediaInfo};
 use mediarr_core::media_settings::MediaManagementSettings;
@@ -18,7 +19,7 @@ use mediarr_core::{Core, Error, Result};
 use mediarr_db::sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 use mediarr_downloads::Downloads;
 use mediarr_downloads::import::{ImportJob, ImportOutcome, ImportedFile, Importer};
-use mediarr_fs::{Fs, Program};
+use mediarr_fs::Program;
 use mediarr_mediaservers::model::MediaServerLibraryKind;
 use mediarr_releases::ReleaseKind;
 use mediarr_releases::custom_formats::{CustomFormat, FileFormats, original_language_of};
@@ -37,6 +38,7 @@ use crate::announce::{file_info, item_infos, release_info, title_info};
 use crate::group::{ByAlbum, GroupContext, GroupImport, Identified};
 use crate::kind::MediaImport;
 use crate::local::{GrabInfo, LocalFile, Rejection, is_media, three_letter_code};
+use crate::script::{self, Status};
 use crate::specs::{self, SpecContext};
 use crate::transfer::{self, ImportMode};
 use crate::turns::{BUSY, Turns};
@@ -1408,7 +1410,7 @@ impl Pipeline {
         let formats = self.releases.custom_formats(&detail.title.media_type).await.unwrap_or_default();
         self.score_as_now(&mut old, detail, version, &formats).await;
         let title = title_info(&self.core, &detail.title, Some(version)).await;
-        self.delete_replaced(detail, version, &title, &old, &formats).await.map(|_| ())
+        self.delete_replaced(detail, version, &title, &old, &formats, None).await.map(|_| ())
     }
 
     /// Gathers what is known of a file: where it goes and what it holds. `Err` is the answer for
@@ -1516,7 +1518,7 @@ impl Pipeline {
             Some(name) => name.clone(),
             None => self.file_name_for(detail, &version, &items, &local, &formats).await?,
         };
-        let destination = PathBuf::from(join_path(&version.path, &relative));
+        let mut destination = PathBuf::from(join_path(&version.path, &relative));
         let mut replaced: Vec<MediaFile> =
             existing.iter().filter(|f| takes_the_place_of(handler.kind(), &items, f)).cloned().collect();
         // A file of another release of the album can have the very name of the new one.
@@ -1545,17 +1547,12 @@ impl Pipeline {
         let settings = self.settings();
         let title = title_info(&self.core, &detail.title, Some(&version)).await;
         // The new file first, then the old ones go, so that an import that fails leaves them. An
-        // import script puts the file at its final place itself: only where an old file has that
-        // place do the old ones go before the script runs.
+        // import script puts the file at its final place itself: an old file that is in its way
+        // there is set aside until the script is done.
         let fs = self.core.fs();
-        let mut waiting = replaced.as_slice();
-        let mut deleted = Vec::new();
         let mut scripted = None;
         if settings.use_script_import && !settings.script_import_path.trim().is_empty() {
-            if fs.symlink_metadata(&destination).await.is_ok() {
-                let old = std::mem::take(&mut waiting);
-                deleted = self.delete_replaced(detail, &version, &title, old, &formats).await?;
-            }
+            script::set_aside(fs, &replaced, &destination).await?;
             let placing = Placing {
                 handler,
                 detail,
@@ -1568,18 +1565,44 @@ impl Pipeline {
                 destination: &destination,
                 request,
             };
-            scripted = self.script_import(&placing).await?;
+            let done = self.script_import(&placing).await;
+            if !matches!(done, Ok(Some(_))) {
+                script::put_back(fs, &replaced, &source, &destination).await;
+            }
+            scripted = done?;
         }
-        let moved = match scripted {
+        let deleted;
+        let moved = match &scripted {
             Some(done) => {
-                match self.delete_replaced(detail, &version, &title, waiting, &formats).await {
-                    Ok(more) => deleted.extend(more),
+                crate::extras::keep(self, version.id, &done.extra_files).await;
+                let made = Some(done.file.as_path());
+                match self.delete_replaced(detail, &version, &title, &replaced, &formats, made).await {
+                    Ok(gone) => deleted = gone,
                     Err(error) => {
-                        take_back_from_script(fs, &source, &destination).await;
+                        script::take_back(fs, &source, &done.file).await;
+                        script::put_back(fs, &replaced, &source, &destination).await;
                         return Err(error);
                     }
                 }
-                done
+                // It can have made another file of the one it was given.
+                if let Ok(meta) = fs.metadata(&done.file).await {
+                    local.size = i64::try_from(meta.len()).unwrap_or(local.size);
+                }
+                if let Some(info) = self.analyze(&done.file).await {
+                    local.media_info = Some(info);
+                }
+                destination = done.file.clone();
+                if done.rename && local.library_name.is_none() {
+                    match self.file_name_for(detail, &version, &items, &local, &formats).await {
+                        Ok(name) => {
+                            let mut wanted = PathBuf::from(join_path(&version.path, &name));
+                            wanted.set_extension(destination.extension().unwrap_or_default());
+                            destination = self.name_made_file(destination, &wanted).await;
+                        }
+                        Err(error) => tracing::warn!(%error, "a file keeps the name the script gave it"),
+                    }
+                }
+                done.how
             }
             None => {
                 let (mode, must_stay) = (request.mode, request.source_must_stay);
@@ -1588,8 +1611,8 @@ impl Pipeline {
                     transfer::stage_within(fs, &settings, &source, &destination, mode, must_stay, within)
                         .await
                         .map_err(Error::invalid)?;
-                match self.delete_replaced(detail, &version, &title, waiting, &formats).await {
-                    Ok(more) => deleted.extend(more),
+                match self.delete_replaced(detail, &version, &title, &replaced, &formats, None).await {
+                    Ok(gone) => deleted = gone,
                     Err(error) => {
                         staged.take_back(fs).await;
                         return Err(error);
@@ -1620,7 +1643,10 @@ impl Pipeline {
                 ..record_of(&local, &version, items.clone(), relative)
             })
             .await?;
-        if settings.import_extra_files {
+        if let Some(done) = &scripted {
+            crate::extras::record_made(self, &version, &record, &done.file, &done.extra_files).await;
+        }
+        if settings.import_extra_files && !scripted.is_some_and(|done| done.leave_extras) {
             crate::extras::import_extras(self, &local, &record, request).await;
         }
         if let Some(group) = self.group_handler(&detail.title.media_type) {
@@ -1755,7 +1781,8 @@ impl Pipeline {
     }
 
     /// Deletes the files a new one takes the place of (into the recycle bin when one is set),
-    /// with what lies beside them, and tells of it.
+    /// with what lies beside them, and tells of it. `made` is where an import script has put the
+    /// new one already.
     async fn delete_replaced(
         &self,
         detail: &TitleDetail,
@@ -1763,14 +1790,19 @@ impl Pipeline {
         title: &TitleInfo,
         replaced: &[MediaFile],
         formats: &[CustomFormat],
+        made: Option<&Path>,
     ) -> Result<Vec<FileInfo>> {
         let title_folder = Path::new(&version.path).file_name().map(|n| n.to_string_lossy().into_owned());
         let mut deleted: Vec<FileInfo> = Vec::new();
         for old in replaced {
             let names = format_names(formats, &old.custom_formats);
+            let path = Path::new(&old.path);
+            let aside = script::aside(old);
+            let lies = if self.core.fs().symlink_metadata(&aside).await.is_ok() { &*aside } else { path };
             // The file before its subtitles: when it cannot be deleted, it keeps them.
-            if self.core.fs().exists(Path::new(&old.path)).await {
-                self.core.recycle_bin().delete_file(Path::new(&old.path), title_folder.as_deref()).await?;
+            if made != Some(lies) && self.core.fs().exists(lies).await {
+                let name = path.file_name().unwrap_or(lies.as_os_str());
+                self.core.recycle_bin().delete_file_named(lies, name, title_folder.as_deref()).await?;
             }
             crate::extras::delete_extras_of(self, old).await;
             self.core.files().remove(old.id).await?;
@@ -1957,7 +1989,8 @@ impl Pipeline {
     /// What an import script is told, by the names Sonarr, Radarr and Lidarr use (upstream's
     /// `ScriptImportDecider`), without the program's prefix.
     async fn script_variables(&self, placing: &Placing<'_>) -> Vec<(String, String)> {
-        let Placing { handler, detail, title: info, version, local, items, replaced, .. } = *placing;
+        let Placing { handler, detail, title: info, version, local, items, replaced, destination, .. } =
+            *placing;
         let title = &detail.title;
         let label = self
             .core
@@ -1997,8 +2030,15 @@ impl Pipeline {
             data.get(key).and_then(serde_json::Value::as_str).unwrap_or_default().to_string()
         };
         match kind {
-            ReleaseKind::Movie => of_title("Overview", title.overview.clone().unwrap_or_default()),
-            ReleaseKind::Episode => of_title("Type", text(&title.data, "seriesType")),
+            ReleaseKind::Movie => {
+                of_title("Overview", title.overview.clone().unwrap_or_default());
+                of_title("In_Cinemas_Date", text(&title.data, "inCinemas"));
+                of_title("Physical_Release_Date", text(&title.data, "physicalRelease"));
+            }
+            ReleaseKind::Episode => {
+                of_title("Type", text(&title.data, "seriesType"));
+                of_title("TitleSlug", text(&title.data, "titleSlug"));
+            }
             ReleaseKind::Music => of_title("Name", title.name.clone()),
         }
 
@@ -2010,7 +2050,12 @@ impl Pipeline {
         let number = |i: &Item| i.number.map(|n| n.to_string()).unwrap_or_default();
         let parent = |i: &Item| i.parent_id.and_then(|id| detail.items.iter().find(|p| p.id == id));
         match kind {
-            ReleaseKind::Movie => {}
+            ReleaseKind::Movie => {
+                // It has no record yet.
+                of_file("Id", "0".into());
+                of_file("RelativePath", relative_to(&version.path, destination).unwrap_or_default());
+                of_file("Path", destination.display().to_string());
+            }
             ReleaseKind::Episode => {
                 of_file("EpisodeCount", held.len().to_string());
                 of_file("EpisodeIds", joined(",", &|i| i.id.to_string()));
@@ -2099,8 +2144,8 @@ impl Pipeline {
     /// with the usual one (`[MoveStatus] DeferMove`). It runs in the turn of the title, so it
     /// cannot have Mediarr scan, rename, move or delete files of the same title and wait for
     /// that: such a request is turned down while it runs, and a command cannot begin.
-    async fn script_import(&self, placing: &Placing<'_>) -> Result<Option<transfer::Transferred>> {
-        let Placing { handler, detail, source, destination, request, .. } = *placing;
+    async fn script_import(&self, placing: &Placing<'_>) -> Result<Option<script::Done>> {
+        let Placing { handler, detail, version, replaced, source, destination, request, .. } = *placing;
         let settings = self.settings();
         if let Some(parent) = destination.parent() {
             transfer::ensure_folder(self.core.fs(), &settings, parent).await.map_err(Error::invalid)?;
@@ -2126,6 +2171,7 @@ impl Pipeline {
             .env(name("SourcePath"), source.display().to_string())
             .env(name("DestinationPath"), destination.display().to_string())
             .env(name("InstanceName"), "Mediarr")
+            .env(name("ApplicationUrl"), self.core.settings().get::<HostSettings>().application_url)
             .env(name("TransferMode"), mode);
         for (variable, value) in self.script_variables(placing).await {
             program = program.env(name(&variable), value);
@@ -2135,7 +2181,7 @@ impl Pipeline {
             let _runs = self.turns.script_runs(title.id);
             self.core.fs().run_program(&script, program).await?
         };
-        let text = output.stdout_text();
+        let says = script::read(&output.stdout_text());
         if !output.success() {
             return Err(Error::invalid(format!(
                 "the import script failed ({}): {}",
@@ -2143,20 +2189,20 @@ impl Pipeline {
                 output.stderr_text().trim()
             )));
         }
-        if text.contains("[MoveStatus] DeferMove") {
+        if says.status == Status::DeferMove {
             return Ok(None);
         }
-        let done =
-            if text.contains("[MoveStatus] MoveComplete") || text.contains("[MoveStatus] RenameRequested") {
-                transfer::Transferred::Moved
-            } else {
-                transfer::Transferred::Copied
-            };
-        if !self.core.fs().exists(destination).await {
-            return Err(Error::invalid("the import script did not put the file at its destination"));
-        }
-        transfer::apply_permissions(self.core.fs(), &settings, destination, false).await;
-        Ok(Some(done))
+        let kind = handler.kind();
+        let file = self.made_by_script(kind, version, replaced, destination, &says.media_files).await?;
+        transfer::apply_permissions(self.core.fs(), &settings, &file, false).await;
+        let unsaid = says.status == Status::Unsaid;
+        Ok(Some(script::Done {
+            how: if unsaid { transfer::Transferred::Copied } else { transfer::Transferred::Moved },
+            file,
+            rename: says.status == Status::RenameRequested,
+            extra_files: says.extra_files,
+            leave_extras: says.leave_extras,
+        }))
     }
 
     /// Every media file below a folder, or the file itself.
@@ -2237,17 +2283,6 @@ fn keep_of_version(history: &mut Vec<HistoryRecord>, job: &ImportJob) {
     }
 }
 
-/// Undoes what an import script did for a file that is not recorded after all: the original is
-/// where it was, and nothing lies where the file was to go.
-async fn take_back_from_script(fs: &Fs, source: &Path, destination: &Path) {
-    let undone = if fs.exists(source).await {
-        fs.remove_file(destination).await
-    } else {
-        fs.rename(destination, source).await
-    };
-    if let Err(error) = undone {
-        tracing::warn!(file = %destination.display(), %error, "a file whose import failed could not be taken back");
-    }
 }
 
 fn is_pack(kind: ReleaseKind, name: &str) -> bool {

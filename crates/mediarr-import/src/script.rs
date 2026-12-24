@@ -1,0 +1,235 @@
+//! What goes with an import script (upstream's `ImportScriptService`) besides running it: the
+//! old files are out of its way while it runs, and what it says on its output is read.
+
+use std::path::{Path, PathBuf};
+
+use mediarr_core::files::{MediaFile, relative_to};
+use mediarr_core::media::library::Version;
+use mediarr_core::{Error, Result};
+use mediarr_fs::Fs;
+use mediarr_releases::ReleaseKind;
+
+use crate::local::is_media;
+use crate::pipeline::Pipeline;
+use crate::transfer::Transferred;
+
+/// How the script left the file.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Status {
+    /// It is in the library; the script did not say more.
+    #[default]
+    Unsaid,
+    MoveComplete,
+    /// It is in the library and is to get the name the naming settings give it.
+    RenameRequested,
+    /// It is where it was, and Mediarr is to put it in place itself.
+    DeferMove,
+}
+
+/// What a script says, a line each, in the words Sonarr and Radarr read.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Says {
+    pub status: Status,
+    /// The files it made of the one it was given.
+    pub media_files: Vec<PathBuf>,
+    /// Files that belong to it, such as subtitles the script took out of it.
+    pub extra_files: Vec<PathBuf>,
+    /// What lies beside the file in the download is not to be imported.
+    pub leave_extras: bool,
+}
+
+/// Reads what a script wrote to its output.
+pub fn read(output: &str) -> Says {
+    let mut says = Says::default();
+    for line in output.lines().map(str::trim) {
+        let after = |word: &str| line.strip_prefix(word).map(str::trim).filter(|rest| !rest.is_empty());
+        if let Some(path) = after("[MediaFile]") {
+            says.media_files.push(PathBuf::from(path));
+        } else if let Some(path) = after("[ExtraFile]") {
+            says.extra_files.push(PathBuf::from(path));
+        } else if line == "[PreventExtraImport]" {
+            says.leave_extras = true;
+        } else {
+            match after("[MoveStatus]") {
+                Some("DeferMove") => says.status = Status::DeferMove,
+                Some("MoveComplete") => says.status = Status::MoveComplete,
+                Some("RenameRequested") => says.status = Status::RenameRequested,
+                _ => {}
+            }
+        }
+    }
+    says
+}
+
+/// What a script did with a file.
+#[derive(Debug)]
+pub struct Done {
+    pub how: Transferred,
+    /// Where the file is now.
+    pub file: PathBuf,
+    pub rename: bool,
+    pub extra_files: Vec<PathBuf>,
+    pub leave_extras: bool,
+}
+
+/// Where a file lies while a script puts another in its place: beside it, under a name that
+/// says which record it has, so that a scan can give it its name back if Mediarr is stopped
+/// before the script is done.
+pub fn aside(file: &MediaFile) -> PathBuf {
+    Path::new(&file.path).with_file_name(format!(".mediarr-replaced-{}~", file.id))
+}
+
+/// Whether a script that is told `destination` may write to `path`: the same place, or the same
+/// name with another ending, for a script that makes another container of the file.
+fn is_in_the_way(path: &Path, destination: &Path) -> bool {
+    path.parent() == destination.parent() && path.file_stem() == destination.file_stem()
+}
+
+/// Puts those of the files to be replaced aside that are in the way of the script.
+pub async fn set_aside(fs: &Fs, replaced: &[MediaFile], destination: &Path) -> Result<()> {
+    for (nth, file) in replaced.iter().enumerate() {
+        let path = Path::new(&file.path);
+        if !is_in_the_way(path, destination) || fs.symlink_metadata(path).await.is_err() {
+            continue;
+        }
+        if let Err(error) = fs.rename(path, &aside(file)).await {
+            for file in &replaced[..nth] {
+                give_name_back(fs, file).await;
+            }
+            return Err(error.into());
+        }
+    }
+    Ok(())
+}
+
+/// Gives the files that were set aside their names back. What the script put there of `source`
+/// is taken back first.
+pub async fn put_back(fs: &Fs, replaced: &[MediaFile], source: &Path, destination: &Path) {
+    for file in replaced {
+        let path = Path::new(&file.path);
+        if is_in_the_way(path, destination)
+            && fs.symlink_metadata(&aside(file)).await.is_ok()
+            && fs.symlink_metadata(path).await.is_ok()
+        {
+            take_back(fs, source, path).await;
+        }
+        give_name_back(fs, file).await;
+    }
+}
+
+/// Gives a file its name back if it was set aside and the name is free.
+async fn give_name_back(fs: &Fs, file: &MediaFile) {
+    let (aside, path) = (aside(file), Path::new(&file.path));
+    if fs.symlink_metadata(&aside).await.is_err() {
+        return;
+    }
+    if fs.symlink_metadata(path).await.is_ok() {
+        tracing::warn!(file = %file.path, lies = %aside.display(), "a file was set aside and its name is taken now");
+        return;
+    }
+    match fs.rename(&aside, path).await {
+        Ok(()) => {
+            tracing::info!(file = %file.path, "a file that was set aside for a script has its name again")
+        }
+        Err(error) => tracing::error!(
+            file = %file.path, lies = %aside.display(), %error,
+            "a file that was set aside could not be given its name back; the next scan tries again"
+        ),
+    }
+}
+
+/// Undoes what an import script did with a file whose import cannot be finished. Whether it
+/// moved or copied shows in whether the original is still there.
+pub async fn take_back(fs: &Fs, source: &Path, made: &Path) {
+    let undone =
+        if fs.exists(source).await { fs.remove_file(made).await } else { fs.rename(made, source).await };
+    if let Err(error) = undone {
+        tracing::warn!(file = %made.display(), %error, "a file whose import failed could not be taken back");
+    }
+}
+
+impl Pipeline {
+    /// Gives recorded files their names back that were set aside for an import script when
+    /// Mediarr was stopped. The caller has the turn of the title.
+    pub(crate) async fn recover_set_aside(&self, recorded: &[MediaFile]) {
+        for file in recorded {
+            give_name_back(self.core().fs(), file).await;
+        }
+    }
+
+    /// The file a script made, which is the one at `destination` unless it names another. What
+    /// cannot be the file of the version is refused and left where it is.
+    pub(crate) async fn made_by_script(
+        &self,
+        kind: ReleaseKind,
+        version: &Version,
+        replaced: &[MediaFile],
+        destination: &Path,
+        named: &[PathBuf],
+    ) -> Result<PathBuf> {
+        let fs = self.core().fs();
+        let is_file =
+            |path: PathBuf| async move { fs.metadata(&path).await.is_ok_and(|meta| meta.is_file()) };
+        let refused = |path: &Path, why: &str| {
+            Err(Error::invalid(format!(
+                "the import script names {} as the media file, {why}",
+                path.display()
+            )))
+        };
+        let made = match named {
+            [] if is_file(destination.to_path_buf()).await => return Ok(destination.to_path_buf()),
+            [] => {
+                return Err(Error::invalid("the import script did not put the file at its destination"));
+            }
+            [made] => made,
+            [first, second, ..] => {
+                return refused(first, &format!("and {} as well; there can be one only", second.display()));
+            }
+        };
+        if !is_media(kind, made) {
+            return refused(made, "which has not the ending of one");
+        }
+        if !is_file(made.clone()).await {
+            return refused(made, "which is not there");
+        }
+        let inside = !made.components().any(|part| part == std::path::Component::ParentDir)
+            && relative_to(&version.path, made).is_some();
+        if !inside {
+            return refused(made, &format!("which is not in {}", version.path));
+        }
+        let recorded = self.core().files().of_version(version.id).await?;
+        let of_another =
+            |file: &MediaFile| Path::new(&file.path) == made && !replaced.iter().any(|old| old.id == file.id);
+        if recorded.iter().any(of_another) {
+            return refused(made, "which is recorded in the library as something else");
+        }
+        Ok(made.clone())
+    }
+
+    /// The name a file made by a script gets from the naming settings, when it asked for one. A
+    /// file that cannot be given it keeps the name it has.
+    pub(crate) async fn name_made_file(&self, made: PathBuf, wanted: &Path) -> PathBuf {
+        let fs = self.core().fs();
+        if made == wanted {
+            return made;
+        }
+        if fs.symlink_metadata(wanted).await.is_ok() && !crate::moving::is_respelling(fs, &made, wanted).await
+        {
+            tracing::warn!(file = %made.display(), to = %wanted.display(), "a file was not renamed: the new name is taken");
+            return made;
+        }
+        if let Some(folder) = wanted.parent()
+            && let Err(error) = crate::transfer::ensure_folder(fs, &self.settings(), folder).await
+        {
+            tracing::warn!(%error, "the folder of a renamed file could not be created");
+            return made;
+        }
+        match crate::moving::rename_file(fs, &made, wanted).await {
+            Ok(()) => wanted.to_path_buf(),
+            Err(error) => {
+                tracing::warn!(file = %made.display(), %error, "a file could not be renamed");
+                made
+            }
+        }
+    }
+}
