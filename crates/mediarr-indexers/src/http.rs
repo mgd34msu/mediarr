@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use cookie_store::CookieStore;
-use mediarr_http::{HttpClient, Method, OutboundProxy, ProxyKind, Request, Url};
+use mediarr_http::{HttpClient, Method, OutboundProxy, ProxyKind, ReadAllowlist, Request, Url};
 use tokio::time::Instant;
 
 use crate::cardigann::encoding::{self, Encoding};
@@ -416,6 +416,38 @@ fn redirect(req: &HttpRequest, url: &Url, response: &HttpResponse) -> Option<Htt
 
 const MAX_REDIRECTS: usize = 10;
 
+/// How requests go out: directly, or through a proxy.
+#[derive(Debug, Clone)]
+struct Route {
+    client: HttpClient,
+    /// The clients made from it in safe mode, by the address each is for.
+    registered: Arc<Mutex<HashMap<String, HttpClient>>>,
+}
+
+impl Route {
+    fn new(client: HttpClient) -> Self {
+        Self { client, registered: Arc::default() }
+    }
+
+    /// The client for an address. Safe mode contacts registered addresses only, so the one an
+    /// indexer is asked at is registered there, for reading, searching and signing in.
+    fn client_for(&self, url: &Url) -> Result<HttpClient, HttpError> {
+        if !self.client.policy().safe_mode() {
+            return Ok(self.client.clone());
+        }
+        let origin = url.origin().ascii_serialization();
+        let mut registered = self.registered.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(known) = registered.get(&origin) {
+            return Ok(known.clone());
+        }
+        let allow =
+            ReadAllowlist::builder("indexer").get("read", ".*").post_auth("search or sign in", ".*").build();
+        let own = self.client.for_service("indexer", &origin, allow).map_err(classify)?;
+        registered.insert(origin, own.clone());
+        Ok(own)
+    }
+}
+
 /// What the clients of all indexers share.
 #[derive(Debug, Default)]
 struct Shared {
@@ -426,16 +458,17 @@ struct Shared {
 /// Sends indexer requests.
 #[derive(Debug, Clone)]
 pub struct IndexerHttp {
-    client: HttpClient,
-    /// The client without a proxy of its own; FlareSolverr is asked with it.
-    plain: HttpClient,
+    route: Route,
+    /// The route without a proxy of the indexer's own; FlareSolverr is asked on it.
+    plain: Route,
     shared: Arc<Shared>,
     via: Option<FlareSolverr>,
 }
 
 impl IndexerHttp {
     pub fn new(client: HttpClient) -> Self {
-        Self { plain: client.clone(), client, shared: Arc::default(), via: None }
+        let route = Route::new(client);
+        Self { plain: route.clone(), route, shared: Arc::default(), via: None }
     }
 
     /// The same client, asking FlareSolverr to get past a site's challenge.
@@ -445,11 +478,15 @@ impl IndexerHttp {
 
     /// The same pacing over another client (one that sends through a proxy).
     pub fn with_client(&self, client: HttpClient) -> Self {
-        Self { client, ..self.clone() }
+        Self { route: Route::new(client), ..self.clone() }
     }
 
     pub fn client(&self) -> &HttpClient {
-        &self.client
+        &self.route.client
+    }
+
+    pub fn safe_mode(&self) -> bool {
+        self.route.client.policy().safe_mode()
     }
 
     fn prepare(&self, req: &HttpRequest) -> Result<Request, HttpError> {
@@ -482,14 +519,15 @@ impl IndexerHttp {
     /// opened by FlareSolverr, when the indexer has one, and asked again with the clearance it
     /// got, which is kept for the requests that follow.
     pub async fn send(&self, req: &HttpRequest) -> Result<HttpResponse, HttpError> {
-        let Some(solver) = &self.via else {
-            return self.transmit(&self.client, self.prepare(req)?, req.rate_limit).await;
-        };
-        let way = solver.way();
-        let first = self.follow(&way, req).await?;
-        if !first.is_cloudflare_challenge() {
-            return Ok(first);
+        // In safe mode a redirect can lead to an address that is not registered yet.
+        if self.via.is_none() && !self.safe_mode() {
+            return self.transmit(&self.route, self.prepare(req)?, req.rate_limit).await;
         }
+        let way = self.via.as_ref().map(FlareSolverr::way).unwrap_or_default();
+        let first = self.follow(&way, req).await?;
+        let Some(solver) = self.via.as_ref().filter(|_| first.is_cloudflare_challenge()) else {
+            return Ok(first);
+        };
         let wrapped = self.prepare(&solver.wrap(req)?)?;
         let answer = self.transmit(&self.plain, wrapped, Duration::ZERO).await.map_err(|e| match e {
             // A request that ran out of time is sent once more; this one took long enough.
@@ -524,7 +562,7 @@ impl IndexerHttp {
         for _ in 0..=MAX_REDIRECTS {
             let url = self.prepare(&hop)?.url;
             let sent = self.prepare(&self.with_clearances(way, |kept| kept.applied(&hop, &url)))?;
-            let response = self.transmit(&self.client, sent.without_redirects(), hop.rate_limit).await?;
+            let response = self.transmit(&self.route, sent.without_redirects(), hop.rate_limit).await?;
             self.with_clearances(way, |kept| {
                 for (_, set) in response.headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case("set-cookie"))
                 {
@@ -543,13 +581,14 @@ impl IndexerHttp {
 
     async fn transmit(
         &self,
-        client: &HttpClient,
+        route: &Route,
         prepared: Request,
         rate_limit: Duration,
     ) -> Result<HttpResponse, HttpError> {
         let request_url = prepared.url.clone();
         let host = request_url.host_str().unwrap_or("").to_string();
         self.shared.pace.wait(&host, rate_limit).await;
+        let client = route.client_for(&request_url)?;
         let started = Instant::now();
         let response = client.execute(prepared).await.map_err(classify)?;
         let status = response.status().as_u16();

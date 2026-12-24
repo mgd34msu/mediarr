@@ -26,7 +26,7 @@ use crate::cardigann::definition::Definition;
 use crate::cardigann::engine::{Cardigann, CardigannSettings, SettingValue, definition_info};
 use crate::cardigann::{self, Entry};
 use crate::categories::{self, Category};
-use crate::http::{FlareSolverr, HttpRequest, IndexerHttp};
+use crate::http::{FlareSolverr, HttpError, HttpRequest, IndexerHttp};
 use crate::indexer::{
     self, FeedPosition, FetchResult, Indexer, IndexerError, IndexerInfo, LibrarySearch, Session,
 };
@@ -1704,7 +1704,14 @@ impl Indexers {
             capabilities: None,
         };
         let built = self.build(&row)?;
-        let mut session = if row.id > 0 { self.session(&row).await? } else { self.blank_session() };
+        let mut session = if row.id == 0 {
+            self.blank_session()
+        } else {
+            match self.session(&row).await {
+                Ok(session) => session,
+                Err(e) => return Ok(test_result(Err(e.to_string()))),
+            }
+        };
         let outcome = test_indexer(built.as_ref(), &mut session).await;
         if row.id > 0 {
             self.keep_session(row.id, &session, &outcome).await?;
@@ -1810,18 +1817,21 @@ impl Indexers {
             Ok(b) => b,
             Err(e) => return Ok(TestResult { ok: false, message: e.to_string(), problems: Vec::new() }),
         };
-        let mut session = self.session(&row).await?;
-        let outcome = test_indexer(built.as_ref(), &mut session).await;
-        if outcome.ok {
-            self.record_success(id).await?;
-        } else {
-            self.record_failure(id, &outcome.message, chrono::Duration::zero(), true).await?;
+        let mut session = match self.session(&row).await {
+            Ok(session) => session,
+            Err(e) => return Ok(test_result(Err(e.to_string()))),
+        };
+        let outcome = try_indexer(built.as_ref(), &mut session).await;
+        match &outcome {
+            Ok(_) => self.record_success(id).await?,
+            Err(e) if self.refused_by_safe_mode(e) => {}
+            Err(e) => self.record_failure(id, &e.to_string(), chrono::Duration::zero(), true).await?,
         }
         self.store_cookies(id, session.cookies.clone()).await?;
         if let Some(caps) = known_caps(built.as_ref()) {
             self.store_caps(&row, &caps).await?;
         }
-        Ok(outcome)
+        Ok(test_result(outcome.map_err(|e| e.to_string())))
     }
 
     /// Tests every enabled indexer.
@@ -2119,14 +2129,7 @@ impl Indexers {
             let built = match self.live(&row) {
                 Ok(b) => b,
                 Err(e) => {
-                    outcomes.push(IndexerOutcome {
-                        indexer_id: row.id,
-                        indexer: row.name.clone(),
-                        releases: 0,
-                        elapsed_ms: 0,
-                        error: Some(e.to_string()),
-                        skipped: None,
-                    });
+                    outcomes.push(not_searched(&row, e.to_string()));
                     continue;
                 }
             };
@@ -2141,7 +2144,13 @@ impl Indexers {
             if let Some(library) = library.as_mut().filter(|_| request.mode == SearchMode::Rss) {
                 library.position = self.feed_position(row.id, request.query.kind).await?;
             }
-            let session = self.session(&row).await?;
+            let session = match self.session(&row).await {
+                Ok(session) => session,
+                Err(e) => {
+                    outcomes.push(not_searched(&row, e.to_string()));
+                    continue;
+                }
+            };
             let timeout = Duration::from_secs(u64::from(self.settings().search_timeout_secs));
             tasks.push(tokio::spawn(async move {
                 let mut session = session;
@@ -2157,7 +2166,7 @@ impl Indexers {
                 let fetched = match tokio::time::timeout(timeout, fetch).await {
                     Ok(f) => f,
                     Err(_) => FetchResult {
-                        error: Some(IndexerError::Http(crate::http::HttpError::Timeout(
+                        error: Some(IndexerError::Http(HttpError::Timeout(
                             "the search took too long".into(),
                         ))),
                         ..FetchResult::default()
@@ -2204,6 +2213,12 @@ impl Indexers {
         Ok(SearchResults { releases, indexers: outcomes })
     }
 
+    /// Whether an error is a request safe mode did not let out. It says nothing about how the
+    /// indexer is doing.
+    fn refused_by_safe_mode(&self, error: &IndexerError) -> bool {
+        self.http.safe_mode() && matches!(error, IndexerError::Http(HttpError::Refused(_)))
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn after_fetch(
         &self,
@@ -2226,6 +2241,9 @@ impl Indexers {
         // An indexer nothing was asked of neither worked nor failed.
         if let Some(why) = &fetched.skipped {
             tracing::debug!(indexer = %row.name, query = %describe_query(&request.query), %why, "indexer not asked");
+            return Ok(());
+        }
+        if fetched.error.as_ref().is_some_and(|e| self.refused_by_safe_mode(e)) {
             return Ok(());
         }
         if request.mode == SearchMode::Rss
@@ -2387,6 +2405,10 @@ impl Indexers {
         let row = self.row(indexer_id).await?;
         if !row.enable {
             return Err(Error::conflict(format!("indexer {} is disabled", row.name)));
+        }
+        // To the site, fetching a file is a grab.
+        if self.http.safe_mode() && !link.starts_with("magnet:") {
+            return Err(Error::conflict(format!("safe mode is on: no release is fetched from {}", row.name)));
         }
         if self.limit_reached(&row, true).await? {
             return Err(Error::conflict(format!("the grab limit of {} is reached", row.name)));
@@ -3214,6 +3236,18 @@ fn known_caps(indexer: &dyn Indexer) -> Option<String> {
     any.downcast_ref::<Newznab>().and_then(Newznab::caps_document)
 }
 
+/// The outcome of an indexer that could not be asked at all.
+fn not_searched(row: &indexer_row::Model, why: String) -> IndexerOutcome {
+    IndexerOutcome {
+        indexer_id: row.id,
+        indexer: row.name.clone(),
+        releases: 0,
+        elapsed_ms: 0,
+        error: Some(why),
+        skipped: None,
+    }
+}
+
 fn describe_query(q: &SearchQuery) -> String {
     let mut parts = Vec::new();
     if let Some(t) = q.term.as_deref().filter(|t| !t.trim().is_empty()) {
@@ -3243,19 +3277,30 @@ fn describe_query(q: &SearchQuery) -> String {
 /// Tests an indexer as Prowlarr does: a search that must bring back releases, and for Newznab
 /// and Torznab capabilities that allow a useful search.
 pub async fn test_indexer(built: &dyn Indexer, session: &mut Session) -> TestResult {
-    let fail = |message: String| TestResult { ok: false, message, problems: Vec::new() };
-    if let Err(e) = built.prepare(session).await {
-        return fail(e.to_string());
-    }
+    test_result(try_indexer(built, session).await.map_err(|e| e.to_string()))
+}
+
+fn test_result(outcome: std::result::Result<String, String>) -> TestResult {
+    let (ok, message) = match outcome {
+        Ok(message) => (true, message),
+        Err(message) => (false, message),
+    };
+    TestResult { ok, message, problems: Vec::new() }
+}
+
+/// Tests an indexer: what it brought back, or why it does not work.
+async fn try_indexer(
+    built: &dyn Indexer,
+    session: &mut Session,
+) -> std::result::Result<String, IndexerError> {
+    built.prepare(session).await?;
     let any: &dyn std::any::Any = built.as_any();
     if let Some(nz) = any.downcast_ref::<Newznab>() {
-        let caps = match nz.fetch_caps(session).await {
-            Ok(c) => c,
-            Err(e) => return fail(format!("the capabilities could not be read: {e}")),
-        };
-        if let Err(e) = Newznab::check_caps(&caps.capabilities) {
-            return fail(e.to_string());
-        }
+        let caps = nz.fetch_caps(session).await.map_err(|e| match e {
+            IndexerError::Http(HttpError::Refused(_)) => e,
+            e => IndexerError::Config(format!("the capabilities could not be read: {e}")),
+        })?;
+        Newznab::check_caps(&caps.capabilities)?;
     }
     let query = SearchQuery {
         kind: SearchType::Search,
@@ -3268,19 +3313,15 @@ pub async fn test_indexer(built: &dyn Indexer, session: &mut Session) -> TestRes
         session.cookies = cookies;
     }
     if let Some(e) = fetched.error {
-        return fail(e.to_string());
+        return Err(e);
     }
     if fetched.releases.is_empty() {
-        return fail(
+        return Err(IndexerError::Config(
             "the query brought back no results; check the settings and that the site works in a browser"
                 .into(),
-        );
+        ));
     }
-    TestResult {
-        ok: true,
-        message: format!("{} releases found", fetched.releases.len()),
-        problems: Vec::new(),
-    }
+    Ok(format!("{} releases found", fetched.releases.len()))
 }
 
 /// Fetches a release's file: a magnet link as it is, a link through the indexer's download
