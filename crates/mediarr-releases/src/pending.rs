@@ -128,7 +128,13 @@ impl Pending {
         self.title_id == title_id
             && resource.release.title.as_deref() == Some(self.title.as_str())
             && resource.indexer == self.indexer
-            && resource.release.publish_date == self.published_at
+            && self.published_then(resource.release.publish_date)
+    }
+
+    /// Whether this came out at that time, to the microsecond: a database keeps no more, and a
+    /// pushed release without a date is given one to the nanosecond.
+    pub(crate) fn published_then(&self, date: Option<DateTime<Utc>>) -> bool {
+        date.map(|d| d.timestamp_micros()) == self.published_at.map(|d| d.timestamp_micros())
     }
 
     /// The release as the indexer gave it, with its age as of now.

@@ -784,7 +784,7 @@ impl ReleaseSearch {
                 && decisions.iter().filter(|d| d.permanently_rejected()).any(|d| {
                     d.candidate.title() == pending.title
                         && d.candidate.indexer.name == pending.indexer
-                        && d.candidate.release.publish_date == pending.published_at
+                        && pending.published_then(d.candidate.release.publish_date)
                 });
             if replaced || refused {
                 drop.push(pending.id);
