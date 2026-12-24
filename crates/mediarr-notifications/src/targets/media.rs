@@ -928,6 +928,34 @@ pub const MEDIA_BROWSER: Kind = Kind {
 
 struct MediaBrowser(Cfg);
 
+/// The paths of the items of an `/Items` answer that are `title`: those that share a provider
+/// id with it, else those of the same name.
+fn matching_paths(answer: &Value, title: &TitleInfo) -> Vec<String> {
+    let text = |value: &Value| match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Number(number) => Some(number.to_string()),
+        _ => None,
+    };
+    let (mut by_id, mut by_name) = (Vec::new(), Vec::new());
+    for item in answer["Items"].as_array().into_iter().flatten() {
+        let Some(path) = item["Path"].as_str().filter(|p| !p.is_empty()) else { continue };
+        let same_id = item["ProviderIds"].as_object().is_some_and(|ids| {
+            ids.iter().any(|(source, id)| {
+                title.links.get(&source.to_ascii_lowercase()).is_some_and(|ours| Some(ours) == text(id).as_ref())
+            })
+        });
+        if same_id {
+            by_id.push(path.to_string());
+        } else if item["Name"].as_str() == Some(title.name.as_str()) {
+            by_name.push(path.to_string());
+        }
+    }
+    let mut paths = if by_id.is_empty() { by_name } else { by_id };
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
 impl MediaBrowser {
     fn url(&self, path: &str) -> String {
         let c = &self.0;
@@ -970,9 +998,52 @@ impl MediaBrowser {
         }
     }
 
-    async fn update(&self, ctx: &Ctx, path: &str, kind: &str) -> Result<()> {
+    /// The paths under which the server itself has the title, which need not be ours: it may
+    /// see the library mounted elsewhere. Found by the provider ids, else by the name.
+    async fn server_paths(&self, ctx: &Ctx, usage: &NotificationUse, title: &TitleInfo) -> Vec<String> {
+        // Upstream looks up films and series; an artist is not a folder to the server.
+        if usage.by_album() {
+            return Vec::new();
+        }
+        let mut query = vec![
+            ("recursive", "true".to_string()),
+            ("includeItemTypes", usage.emby_item.to_string()),
+            ("fields", "Path,ProviderIds".to_string()),
+        ];
+        if let Some(year) = title.year {
+            query.push(("years", year.to_string()));
+        }
+        let found = async {
+            let request = self.authorised(
+                built(Request::get(&self.url("/Items")))?
+                    .query(&query)
+                    .timeout(std::time::Duration::from_secs(30)),
+            )?;
+            net::json(ctx, "Emby / Jellyfin", request).await
+        };
+        match found.await {
+            Ok(answer) => matching_paths(&answer, title),
+            Err(error) => {
+                tracing::debug!(%error, "Emby / Jellyfin did not say where it has the title");
+                Vec::new()
+            }
+        }
+    }
+
+    async fn update(&self, ctx: &Ctx, usage: &NotificationUse, title: &TitleInfo, kind: &str) -> Result<()> {
         let c = &self.0;
-        let list = [json!({ "Path": mapped(path, c.str("mapFrom"), c.str("mapTo")), "UpdateType": kind })];
+        let mut paths = self.server_paths(ctx, usage, title).await;
+        if let Some(path) = title.path.as_deref().filter(|p| !p.is_empty()) {
+            let ours = mapped(path, c.str("mapFrom"), c.str("mapTo"));
+            if !paths.contains(&ours) {
+                paths.push(ours);
+            }
+        }
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let list: Vec<Value> =
+            paths.iter().map(|path| json!({ "Path": path, "UpdateType": kind })).collect();
         let request = self.authorised(
             built(Request::post(&self.url("/Library/Media/Updated")))?
                 .json(&json!({ "Updates": list }))
@@ -1005,7 +1076,7 @@ impl Target for MediaBrowser {
             return self.notify(ctx, &note.branded, &note.body, level).await;
         };
         // The library comes first and alone decides: a message neither delays nor fails it.
-        let updated = self.update(ctx, title.path.as_deref().unwrap_or_default(), kind).await;
+        let updated = self.update(ctx, &ctx.usage_of(announcement), title, kind).await;
         if let Err(error) = self.notify(ctx, &note.branded, &note.body, level).await {
             tracing::warn!(%error, "Emby / Jellyfin did not take a message");
         }
