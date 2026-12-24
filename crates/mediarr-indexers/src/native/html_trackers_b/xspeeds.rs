@@ -228,7 +228,8 @@ impl XSpeeds {
             grabs: page.text_of(row, "td:nth-child(6)")?.and_then(|g| parse_util::coerce_int(&g)),
             download_volume_factor: Some(download_volume_factor),
             upload_volume_factor: Some(if double_upload { 2.0 } else { 1.0 }),
-            minimum_ratio: Some(0.8),
+            minimum_ratio: Some(1.0),
+            minimum_seed_time: Some(259_200),
             publish_date,
             ..Release::default()
         }))
