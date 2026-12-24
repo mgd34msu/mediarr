@@ -849,6 +849,7 @@ pub async fn history(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     }
     let tables = ctx.core.service::<Subtitles>().map(|s| s.settings().scores).unwrap_or_default();
     let mut batch: Vec<(MapKey, history_row::ActiveModel)> = Vec::new();
+    let mut written: Vec<i64> = Vec::new();
     for record in records {
         let of = v::text(record, "_of");
         let movie = of == "movie";
@@ -911,16 +912,28 @@ pub async fn history(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         };
         batch.push((Ctx::key(src, "subtitleHistory", &id), row));
         if batch.len() >= 500 {
-            write(ctx, std::mem::take(&mut batch)).await?;
+            written.extend(write(ctx, std::mem::take(&mut batch)).await?);
         }
     }
     if !batch.is_empty() {
-        write(ctx, batch).await?;
+        written.extend(write(ctx, batch).await?);
+    }
+    // Only a subtitle that is known as the one of its history is replaced by a better one.
+    if !written.is_empty()
+        && let Err(e) = subtitles(ctx)?.adopt_history(&written).await
+    {
+        ctx.tally.failed(
+            &src.key,
+            "subtitleHistory",
+            "the subtitle files of the history",
+            format!("not all were taken over as downloaded, and those are not replaced by better ones: {e}"),
+        );
     }
     Ok(())
 }
 
-async fn write(ctx: &mut Ctx, batch: Vec<(MapKey, history_row::ActiveModel)>) -> Result<()> {
+/// Stores history records, and returns their ids.
+async fn write(ctx: &mut Ctx, batch: Vec<(MapKey, history_row::ActiveModel)>) -> Result<Vec<i64>> {
     let rows = &batch;
     let written: Vec<(MapKey, i64)> = ctx
         .core
@@ -935,8 +948,9 @@ async fn write(ctx: &mut Ctx, batch: Vec<(MapKey, history_row::ActiveModel)>) ->
             Ok::<_, Error>(out)
         })
         .await?;
+    let ids = written.iter().map(|(_, id)| *id).collect();
     for (key, id) in written {
         ctx.note_key(key, id);
     }
-    Ok(())
+    Ok(ids)
 }
