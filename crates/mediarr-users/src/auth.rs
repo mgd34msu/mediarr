@@ -438,7 +438,15 @@ impl Users {
             emby_server: emby,
             signed_in,
             ui_language: ui.ui_language,
-            application_title: ui.application_title,
+            // The installation's name is kept under Host settings; the sign-in page shows it as
+            // its heading, matching the browser tab and notifications.
+            application_title: self
+                .inner
+                .core
+                .settings()
+                .get::<mediarr_core::host::HostSettings>()
+                .instance_name()
+                .to_string(),
             // The server knows whether mail can be sent; it fills these in.
             password_reset: settings.password_reset,
             email_enabled: false,

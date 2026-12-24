@@ -110,13 +110,13 @@ pub async fn quick_connect_login(
 /// caller aim the mailed link at a server of their own.
 fn public_base(core: &Core) -> String {
     let settings = core.settings();
+    if let Some(url) = settings.get::<mediarr_core::host::HostSettings>().application_url() {
+        return url.to_string();
+    }
     let ui = settings.get::<mediarr_core::ui::UiSettings>();
     let configured = ui.application_url.trim().trim_end_matches('/');
     if !configured.is_empty() {
         return configured.to_string();
-    }
-    if let Some(url) = settings.get::<mediarr_core::host::HostSettings>().application_url() {
-        return url.to_string();
     }
     let config = core.config();
     let host = if config.bind.is_unspecified() { "localhost".to_string() } else { config.bind.to_string() };
@@ -158,8 +158,7 @@ pub async fn password_reset(
         return Err(mediarr_core::Error::Internal("the notification service is not running".into()).into());
     };
     if let Some(reset) = users.start_password_reset(&input.email, &client.info).await? {
-        let title = core.settings().get::<mediarr_core::ui::UiSettings>().application_title;
-        let app = if title.trim().is_empty() { "Mediarr".to_string() } else { title };
+        let app = core.settings().get::<mediarr_core::host::HostSettings>().instance_name().to_string();
         let link = format!("{}/reset-password/{}", public_base(&core), reset.token);
         let text = format!(
             "Hello {},\n\nSomeone asked to reset the password of your {app} account. Open this link within 24 hours to choose a new one:\n\n{link}\n\nIf it was not you, ignore this mail: your password stays as it is.",
