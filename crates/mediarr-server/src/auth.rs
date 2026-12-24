@@ -40,12 +40,41 @@ const LIBRARY_READ: Rule = Rule::Any(&[p::MANAGE_SETTINGS, p::MANAGE_REQUESTS]);
 const CHOICES: Rule = Rule::Any(&[p::MANAGE_SETTINGS, p::MANAGE_REQUESTS, p::REQUEST_ADVANCED]);
 const USERS: Rule = Rule::Any(&[p::MANAGE_USERS]);
 
+/// Percent-decodes one path segment the way the router does before it matches a handler, so a
+/// rule cannot be slipped past by writing a letter of a segment as `%xx`: without this
+/// `settings/%75pdates` would miss the administrator-only rule for `settings/updates` and fall
+/// to the weaker default. Only `%xx` is decoded, and `+` is left as is, exactly as in a path;
+/// bytes that are not valid UTF-8 become the replacement character, which matches no keyword.
+fn decode_segment(segment: &str) -> std::borrow::Cow<'_, str> {
+    if !segment.contains('%') {
+        return std::borrow::Cow::Borrowed(segment);
+    }
+    let bytes = segment.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    let hex = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 3 <= bytes.len()
+            && let (Some(h), Some(l)) = (hex(bytes[i + 1]), hex(bytes[i + 2]))
+        {
+            out.push(h << 4 | l);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    std::borrow::Cow::Owned(String::from_utf8_lossy(&out).into_owned())
+}
+
 /// What an address below `/api/v1` needs, by method and path.
 pub fn rule_for(method: &Method, path: &str) -> Rule {
     let reads = matches!(*method, Method::GET | Method::HEAD);
-    let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
-    let first = segments.first().copied().unwrap_or_default();
-    let second = segments.get(1).copied().unwrap_or_default();
+    let segments: Vec<std::borrow::Cow<'_, str>> =
+        path.trim_matches('/').split('/').map(decode_segment).collect();
+    let first = segments.first().map(|s| s.as_ref()).unwrap_or_default();
+    let second = segments.get(1).map(|s| s.as_ref()).unwrap_or_default();
     match first {
         "ping" | "openapi.json" => Rule::Open,
         // The words of the interface are those of the web pages, which anyone may load.
@@ -67,7 +96,7 @@ pub fn rule_for(method: &Method, path: &str) -> Rule {
         },
         // Those who manage users import them from the servers: they see the list of servers
         // (never their tokens) and their accounts.
-        "mediaserver" if reads && (second.is_empty() || segments.get(2) == Some(&"accounts")) => {
+        "mediaserver" if reads && (second.is_empty() || segments.get(2).map(|s| s.as_ref()) == Some("accounts")) => {
             Rule::Any(&[p::MANAGE_SETTINGS, p::MANAGE_USERS])
         }
         "mediaserver" => SETTINGS,
@@ -85,7 +114,7 @@ pub fn rule_for(method: &Method, path: &str) -> Rule {
         "settings" if reads && second == "ui" => Rule::SignedIn,
         "mediatype" => Rule::SignedIn,
         "metadata" => {
-            let third = segments.get(2).copied().unwrap_or_default();
+            let third = segments.get(2).map(|s| s.as_ref()).unwrap_or_default();
             let lookup = matches!(third, "search" | "lookup" | "title" | "album" | "credits" | "artwork");
             if reads && (second == "image" || second == "mediatype" || lookup) {
                 Rule::SignedIn
