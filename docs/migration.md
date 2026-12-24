@@ -28,7 +28,9 @@ The usual path is: [prepare](#before-you-start), [dry run](#the-dry-run),
    at another path than the installs do (Radarr has the movies at `/smbshares/movies`, Mediarr
    at `/mnt/movies`), give a [folder mapping](#folder-mappings); otherwise use the same paths,
    or in Docker the same container paths as the old containers.
-2. Start Mediarr once and create the owner account.
+2. Start Mediarr once and create the owner account. When its SQLite database is kept outside the
+   data directory (`--sqlite-path`), move it in first: an import needs it there
+   ([safe mode](configuration.md#safe-mode)).
 3. Note each install's address (with its URL base, like `192.168.1.10:8989/sonarr`) and API key
    (Settings › General in each install). The address needs no `http://` or `https://`: Mediarr
    tries https first, then http, and keeps the one the install answers on.

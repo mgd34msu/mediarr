@@ -37,7 +37,7 @@ environment is never combined with a SQLite path from the file.
 | `--allowed-host NAME` (repeatable) | `MEDIARR_ALLOWED_HOSTS` (comma-separated) | `[server] allowed-hosts` (list) | none | Host names Mediarr answers to, besides IP addresses and `localhost`. `*` accepts any name. |
 | `--postgres-url URL` | `MEDIARR_POSTGRES_URL` | `[database] postgres-url` | none | Use PostgreSQL. `postgres://USER:PASSWORD@HOST:PORT/DATABASE`. Prefer the environment or the file: command lines are visible to other users. |
 | `--postgres-schema NAME` | `MEDIARR_POSTGRES_SCHEMA` | `[database] postgres-schema` | the server's default (`public`) | PostgreSQL schema the tables live in. Only with a PostgreSQL URL. |
-| `--sqlite-path FILE` | `MEDIARR_SQLITE_PATH` | `[database] sqlite-path` | `mediarr.db` | SQLite database file. A relative path is inside the data directory. |
+| `--sqlite-path FILE` | `MEDIARR_SQLITE_PATH` | `[database] sqlite-path` | `mediarr.db` | SQLite database file. A relative path is inside the data directory. [Safe mode](#safe-mode), and so an import from other applications, needs it inside the data directory. |
 | `--log-level LEVEL` | `MEDIARR_LOG_LEVEL` | `[log] level` | `info` | Lowest level shown on the console: `trace`, `debug`, `info`, `warn` or `error`. |
 | `--safe-mode [BOOL]` | `MEDIARR_SAFE_MODE` | `safe-mode` | `false` | Run in safe mode. `--safe-mode` alone means `true`. See [Safe mode](#safe-mode). |
 | `--workers N` | `MEDIARR_WORKERS` | `workers` | `4` | How many background commands may run at once, 1 to 64. |
@@ -366,6 +366,13 @@ mediarr --data-dir /var/lib/mediarr lift-safe-mode --real-data-may-change
 
 with the same data directory and database options the application uses. There is no way to
 lift it from the web interface or the API.
+
+With SQLite, safe mode needs the database **inside the data directory**, because nothing outside
+it may be written. When `--sqlite-path` points elsewhere, or the database file is a link that
+leads elsewhere, Mediarr does not start in safe mode, and it cannot take an import. Stop Mediarr
+first, move the file into the data directory as `mediarr.db` (together with the `-wal` and `-shm`
+files beside it, if there are any, as `mediarr.db-wal` and `mediarr.db-shm`), and take the setting
+out.
 
 ## Read-only services
 
