@@ -61,17 +61,19 @@ impl HealthCheck for SlackUrlCheck {
     }
 
     async fn check(&self) -> Vec<HealthIssue> {
-        let Ok(list) = self.0.list().await else { return Vec::new() };
+        // The stored settings: the address as it is shown no longer has its path.
+        let Ok(list) = self.0.store().all().await else { return Vec::new() };
         let names: Vec<String> = list
             .into_iter()
-            .filter(|n| n.implementation == "Slack")
+            .filter(|n| n.row.implementation == "Slack")
             .filter(|n| {
-                n.settings
+                n.row
+                    .settings
                     .get("webHookUrl")
                     .and_then(serde_json::Value::as_str)
                     .is_some_and(|url| url.to_ascii_lowercase().contains("discord"))
             })
-            .map(|n| n.name)
+            .map(|n| n.row.name)
             .collect();
         if names.is_empty() {
             return Vec::new();

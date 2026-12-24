@@ -77,6 +77,7 @@ fn apprise_fields(_: &Ctx) -> Vec<Field> {
             "Apprise Stateless URLs",
             "One or more service URLs separated by commas or spaces, such as discord://webhook_id/webhook_token. Every service and its URL scheme is listed below the form. Leave empty if Persistent Storage is used.",
         )
+        .secret()
         .link("https://github.com/caronc/apprise#productivity-based-notifications"),
         Field::path(
             "programPath",
@@ -101,11 +102,7 @@ fn apprise_fields(_: &Ctx) -> Vec<Field> {
 
 /// The service URLs of a list separated by commas, spaces or lines.
 fn apprise_urls(text: &str) -> Vec<String> {
-    text.split([',', ' ', '\n', '\r', '\t'])
-        .map(str::trim)
-        .filter(|u| !u.is_empty())
-        .map(str::to_string)
-        .collect()
+    crate::fields::addresses(text).map(str::to_string).collect()
 }
 
 /// What is wrong with one service URL, if anything: a scheme Apprise does not know, or a host
@@ -556,7 +553,7 @@ pub const NTFY: Kind = Kind {
                 .placeholder("warning,skull")
                 .link("https://ntfy.sh/docs/emojis/"),
             Field::url("clickUrl", "Click Url", "Optional link when user clicks notification"),
-            Field::key_values("headers", "Headers", "").advanced(),
+            Field::key_values("headers", "Headers", "").advanced().secret(),
         ]
     },
     validate: |settings| {

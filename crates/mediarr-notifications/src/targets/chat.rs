@@ -89,6 +89,7 @@ pub const MATTERMOST: Kind = Kind {
         vec![
             Field::url("webHookUrl", "Webhook URL", "The incoming webhook of the channel")
                 .required()
+                .secret()
                 .link("https://developers.mattermost.com/integrate/webhooks/incoming/"),
             Field::text("username", "Username", "The name the messages are posted under"),
             Field::url("iconUrl", "Icon URL", "The picture the messages are posted with"),
@@ -140,6 +141,7 @@ pub const ROCKET_CHAT: Kind = Kind {
         vec![
             Field::url("webHookUrl", "Webhook URL", "The incoming webhook integration of the room")
                 .required()
+                .secret()
                 .link("https://docs.rocket.chat/use-rocket.chat/workspace-administration/integrations"),
             Field::text("alias", "Alias", "The name the messages are posted under"),
             Field::url("avatar", "Avatar", "The picture the messages are posted with"),
@@ -191,6 +193,7 @@ pub const GOOGLE_CHAT: Kind = Kind {
         vec![
             Field::url("webHookUrl", "Webhook URL", "The webhook of the space, with its key and token")
                 .required()
+                .secret()
                 .link("https://developers.google.com/workspace/chat/quickstart/webhooks"),
             Field::text("threadKey", "Thread Key", "Keep the messages in one thread of this name").advanced(),
         ]
@@ -242,6 +245,7 @@ pub const TEAMS: Kind = Kind {
                 "The address of a Teams workflow that posts a card to a channel when a webhook request is received",
             )
             .required()
+                .secret()
             .link("https://support.microsoft.com/office/create-incoming-webhooks-with-workflows-for-microsoft-teams-8ae491c7-0394-4861-ba59-055e33f75498"),
         ]
     },

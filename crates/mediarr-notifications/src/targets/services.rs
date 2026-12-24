@@ -189,6 +189,7 @@ pub const SLACK: Kind = Kind {
         vec![
             Field::url("webHookUrl", "Webhook URL", "Slack channel webhook url")
                 .required()
+                .secret()
                 .link("https://my.slack.com/services/new/incoming-webhook/"),
             Field::text("username", "Username", "Username to post to Slack as")
                 .required()

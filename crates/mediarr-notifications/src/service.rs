@@ -120,9 +120,13 @@ fn lenient(fields: &[Field], given: &Value, stored: Option<&Value>) -> Value {
     let mut out = Map::new();
     for field in fields {
         let before = stored.and_then(|s| s.get(&field.key));
+        let kept = || before.cloned().unwrap_or_else(|| field.default.clone());
         let value = match given.get(&field.key) {
-            None | Some(Value::Null) => before.cloned().unwrap_or_else(|| field.default.clone()),
-            Some(Value::String(s)) if s == MASK => before.cloned().unwrap_or_else(|| field.default.clone()),
+            None | Some(Value::Null) => kept(),
+            Some(Value::String(s)) if s == MASK => kept(),
+            Some(value) if field.is_secret() => {
+                field.restored(value.clone(), before).unwrap_or_else(|_| kept())
+            }
             Some(value) => value.clone(),
         };
         out.insert(field.key.clone(), value);
@@ -427,10 +431,7 @@ impl Notifications {
         // to be read, and no program is run.
         if self.inner.ctx.fs.safe_mode() {
             if !due.is_empty() {
-                tracing::info!(
-                    kind = announcement.kind().as_str(),
-                    "safe mode: notifications are not sent"
-                );
+                tracing::info!(kind = announcement.kind().as_str(), "safe mode: notifications are not sent");
             }
             return;
         }

@@ -84,7 +84,7 @@ pub const DISCORD: Kind = Kind {
     supports: ALL,
     fields: |_| {
         vec![
-            Field::url("webHookUrl", "Webhook URL", "Discord channel webhook url").required(),
+            Field::url("webHookUrl", "Webhook URL", "Discord channel webhook url").required().secret(),
             Field::text(
                 "username",
                 "Username",

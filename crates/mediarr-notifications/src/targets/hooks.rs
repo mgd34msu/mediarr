@@ -931,7 +931,7 @@ pub const WEBHOOK: Kind = Kind {
     supports: ALL,
     fields: |_| {
         vec![
-            Field::url("url", "Webhook URL", "").required(),
+            Field::url("url", "Webhook URL", "").required().secret(),
             Field::select(
                 "method",
                 "Method",
@@ -941,7 +941,7 @@ pub const WEBHOOK: Kind = Kind {
             ),
             Field::text("username", "Username", ""),
             Field::password("password", "Password", ""),
-            Field::key_values("headers", "Headers", "").advanced(),
+            Field::key_values("headers", "Headers", "").advanced().secret(),
             Field::password(
                 "authHeader",
                 "Authorization Header",
