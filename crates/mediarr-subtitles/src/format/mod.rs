@@ -445,26 +445,29 @@ impl SubDoc {
     fn parse_srt(&mut self, text: &str) {
         let mut current: Option<Event> = None;
         let mut lines: Vec<&str> = Vec::new();
-        let flush = |current: &mut Option<Event>, lines: &mut Vec<&str>, events: &mut Vec<Event>| {
-            if let Some(mut event) = current.take() {
-                while lines.last().is_some_and(|l| l.trim().is_empty()) {
-                    lines.pop();
+        // `followed`: a timing line comes next, not the end of the file.
+        let flush =
+            |current: &mut Option<Event>, lines: &mut Vec<&str>, events: &mut Vec<Event>, followed: bool| {
+                if let Some(mut event) = current.take() {
+                    while lines.last().is_some_and(|l| l.trim().is_empty()) {
+                        lines.pop();
+                    }
+                    // A number alone just before the next timing line belongs to that cue.
+                    if followed && lines.last().is_some_and(|l| l.trim().chars().all(|c| digit(c).is_some()))
+                    {
+                        lines.pop();
+                    }
+                    while lines.last().is_some_and(|l| l.trim().is_empty()) {
+                        lines.pop();
+                    }
+                    event.text = html_to_ass(&lines.join("\n"));
+                    events.push(event);
                 }
-                // A number alone just before the next timing line belongs to that cue.
-                if lines.last().is_some_and(|l| l.trim().chars().all(|c| digit(c).is_some())) {
-                    lines.pop();
-                }
-                while lines.last().is_some_and(|l| l.trim().is_empty()) {
-                    lines.pop();
-                }
-                event.text = html_to_ass(&lines.join("\n"));
-                events.push(event);
-            }
-            lines.clear();
-        };
+                lines.clear();
+            };
         for line in text.lines() {
             if let Some(c) = SRT_TIME.captures(line) {
-                flush(&mut current, &mut lines, &mut self.events);
+                flush(&mut current, &mut lines, &mut self.events, true);
                 current = ms(&c[1], &c[2], &c[3], &c[4])
                     .zip(ms(&c[5], &c[6], &c[7], &c[8]))
                     .map(|(start, end)| Event { start, end, style: "Default".into(), ..Event::default() });
@@ -472,7 +475,7 @@ impl SubDoc {
                 lines.push(line);
             }
         }
-        flush(&mut current, &mut lines, &mut self.events);
+        flush(&mut current, &mut lines, &mut self.events, false);
     }
 
     fn parse_vtt(&mut self, text: &str) {
