@@ -19,6 +19,7 @@ use mediarr_downloads::store::{DownloadClientInput, DownloadClientKind, Download
 use mediarr_downloads::tracking::{QueueItem, QueueRemoval, QueueSummary};
 use mediarr_downloads::{Downloads, Error};
 use mediarr_indexers::service::{Download, Indexers, ReleaseResource};
+use mediarr_releases::ReleaseKind;
 
 use super::{ApiError, ApiResult, Body, Path, Query, answers};
 
@@ -770,6 +771,9 @@ fn release_of(found: &ReleaseResource) -> Result<Release, ApiError> {
         mediarr_indexers::model::Protocol::Torrent => Protocol::Torrent,
         mediarr_indexers::model::Protocol::Usenet => Protocol::Usenet,
     };
+    let season_pack = mediarr_releases::parser::parse(ReleaseKind::Episode, &title)
+        .episode
+        .is_some_and(|episode| episode.full_season);
     let flags = release
         .indexer_flags
         .iter()
@@ -787,15 +791,14 @@ fn release_of(found: &ReleaseResource) -> Result<Release, ApiError> {
         download_client_id: None,
         size: release.size,
         published_at: release.publish_date,
-        seed: SeedConfig {
-            ratio: release.minimum_ratio,
-            seed_time: release.minimum_seed_time.map(|s| s / 60),
-        },
+        // The goals set on the indexer are filled in when it is grabbed. What the feed states is
+        // only the least the tracker asks for, and would take the place of the owner's own limits.
+        seed: SeedConfig::default(),
         download_headers: Default::default(),
         quality: None,
         languages: release.languages.clone(),
         indexer_flags: flags,
-        season_pack: false,
+        season_pack,
         source: ReleaseSource::InteractiveSearch,
     })
 }

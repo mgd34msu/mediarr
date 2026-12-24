@@ -15,7 +15,7 @@ use mediarr_http::Request;
 use crate::clients::DownloadClient;
 use crate::entity::grab;
 use crate::error::{Error, Result};
-use crate::model::{AddRequest, GrabTarget, Payload, Protocol, Release};
+use crate::model::{AddRequest, GrabTarget, Payload, Protocol, Release, SeedConfig};
 use crate::service::Downloads;
 use crate::torrent;
 use crate::tracking::TrackedState;
@@ -53,6 +53,28 @@ fn is_magnet(url: &str) -> bool {
     url.trim_start().get(..7).is_some_and(|s| s.eq_ignore_ascii_case("magnet:"))
 }
 
+/// A number among an indexer's settings, when it is filled in.
+async fn indexer_number(through: &dyn IndexerFetch, indexer_id: i64, name: &str) -> Option<f64> {
+    let value = through.setting(indexer_id, name).await?;
+    value.as_f64().or_else(|| value.as_str().and_then(|text| text.trim().parse().ok()))
+}
+
+/// How long the owner wants torrents of an indexer seeded (upstream `SeedConfigProvider`).
+/// Nothing for what is not set there: then the download client's own limits apply.
+async fn seed_goals(through: &dyn IndexerFetch, indexer_id: i64, season_pack: bool) -> SeedConfig {
+    let mut minutes = None;
+    if season_pack {
+        minutes = indexer_number(through, indexer_id, "packSeedTime").await;
+    }
+    if minutes.is_none() {
+        minutes = indexer_number(through, indexer_id, "seedTime").await;
+    }
+    SeedConfig {
+        ratio: indexer_number(through, indexer_id, "seedRatio").await,
+        seed_time: minutes.map(|m| m as i64),
+    }
+}
+
 impl Downloads {
     /// Sends `request.release` to a download client.
     pub async fn grab(&self, request: GrabRequest) -> Result<GrabResult> {
@@ -61,7 +83,7 @@ impl Downloads {
             tracing::warn!(target: "mediarr::safe_mode", release = %request.release.title, "a grab was refused");
             return Err(Error::SafeMode(format!("sending {} to a download client", request.release.title)));
         }
-        let GrabRequest { release, target, download_client_id } = request;
+        let GrabRequest { mut release, target, download_client_id } = request;
         if release.title.trim().is_empty() {
             return Err(Error::invalid("the release has no title"));
         }
@@ -108,6 +130,11 @@ impl Downloads {
                 return Err(error);
             }
         };
+        if release.protocol == Protocol::Torrent
+            && let (Some(indexer_id), Some(through)) = (release.indexer_id, self.indexer_fetch())
+        {
+            release.seed = seed_goals(&*through, indexer_id, release.season_pack).await;
+        }
         let request = AddRequest {
             payload: Payload::Magnet { uri: String::new(), hash: String::new() },
             release: &release,
