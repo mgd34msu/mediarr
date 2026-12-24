@@ -519,7 +519,7 @@ fn variables(ctx: &Ctx, announcement: &Announcement, usages: &[NotificationUse])
                 );
                 env.put(
                     "DeletedRecycleBinPaths",
-                    &deleted_files.iter().map(|_| String::new()).collect::<Vec<_>>().join("|"),
+                    &joined_by(deleted_files, "|", |f| f.recycle_bin_path.clone().unwrap_or_default()),
                 );
             }
             env
@@ -1062,7 +1062,12 @@ pub fn payload(ctx: &Ctx, announcement: &Announcement, detail: Option<&TitleDeta
             put("downloadClientType", release.as_ref().and_then(|r| r.download_client_type.clone()).into());
             put("downloadId", release.as_ref().and_then(|r| r.download_id.clone()).into());
             if !deleted_files.is_empty() {
-                put("deletedFiles", deleted_files.iter().map(file_object).collect::<Vec<_>>().into());
+                let gone = |file: &FileInfo| {
+                    let mut value = file_object(file);
+                    value["recycleBinPath"] = file.recycle_bin_path.clone().into();
+                    value
+                };
+                put("deletedFiles", deleted_files.iter().map(gone).collect::<Vec<_>>().into());
             }
             put("customFormatInfo", format_info(&file.custom_formats, file.custom_format_score));
         }
