@@ -273,12 +273,24 @@ impl CommandHandler for MoveMovie {
 }
 
 /// The folder a version moves to when it goes to the folder `root`, whose id is given when it
-/// is a root folder: with as many levels as it has below its present one, and apart from
-/// another version of the same title that is there already.
-async fn place_below(core: &Core, version_id: i64, root: &str, root_id: Option<i64>) -> Result<String> {
+/// is a root folder: with as many levels as it has below its present one. When its files go
+/// along, it keeps apart from another version of the same title that is there already.
+async fn place_below(
+    core: &Core,
+    version_id: i64,
+    root: &str,
+    root_id: Option<i64>,
+    move_files: bool,
+) -> Result<String> {
     if root_id.is_some() {
+        let library = core.library();
+        let held = if move_files {
+            library.hold_folder_apart(version_id, root_id, None).await?
+        } else {
+            // The files are there already, so a folder of another name would have none of them.
+            library.hold_folder(version_id, root_id, None).await?
+        };
         // Kept only until this returns: the move asks for the folder itself.
-        let held = core.library().hold_folder_apart(version_id, root_id, None).await?;
         return Ok(held.path().to_string());
     }
     // Scripts can also name a folder inside a root folder.
@@ -332,7 +344,7 @@ impl CommandHandler for BulkMoveMovie {
             ctx.progress(format!("Moving {title} ({} of {})", index + 1, movies.len())).await;
             for version in detail.title.versions.iter().filter(|v| only.is_none_or(|id| id == v.id)) {
                 let in_turn = async {
-                    let target = place_below(&self.0, version.id, root, root_id).await?;
+                    let target = place_below(&self.0, version.id, root, root_id, move_files).await?;
                     pipeline.move_version(id, version.id, &target, move_files).await
                 };
                 match pipeline.for_title(id, Work::Moving, in_turn).await {
