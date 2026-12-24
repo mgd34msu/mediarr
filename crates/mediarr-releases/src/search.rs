@@ -1890,8 +1890,9 @@ fn query_of(
 }
 
 /// A name as it is typed into an indexer's search (upstream's `GetCleanSceneTitle` and
-/// `GetQueryTitle`): releases are named without accents, apostrophes or punctuation, and
-/// indexers look for the words as they stand.
+/// `GetQueryTitle`): releases are named without accents or punctuation, and indexers look for
+/// the words as they stand. An apostrophe stays part of the word in names of music, and is left
+/// out of those of films and series.
 fn search_words(kind: ReleaseKind, name: &str) -> String {
     let mut text = name.trim();
     if kind == ReleaseKind::Music && text == "Various Artists" {
@@ -1915,6 +1916,7 @@ fn search_words(kind: ReleaseKind, name: &str) -> String {
         }
         latin = c.is_ascii_alphabetic();
         match c {
+            '\'' | '`' | '\u{b4}' | '\u{2018}' | '\u{2019}' if kind == ReleaseKind::Music => out.push('\''),
             '\'' | '.' | '`' | '\u{b4}' | '\u{2018}' | '\u{2019}' if kind != ReleaseKind::Music => {}
             c if c.is_alphanumeric() || c == '_' => out.push(c),
             _ => out.push(' '),
