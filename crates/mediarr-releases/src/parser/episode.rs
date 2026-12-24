@@ -646,7 +646,12 @@ re!(
     r"(?<=[_.-])(?<airdate>(?<!\d)(?<airyear>[1-9]\d{1})(?<airmonth>[0-1][0-9])(?<airday>[0-3][0-9]))(?=[_.-])"
 );
 re!(CLEAN_QUALITY_BRACKETS, I, r"\[[a-z0-9 ._-]+\]$");
-re!(YEAR_IN_TITLE, I, r"^(?<title>.+?)[-_. ]+?[\(\[]?(?<year>\d{4})[\]\)]?");
+// The last year-like number of the name: `Series 2099 (2026)` is `Series 2099` of 2026.
+re!(
+    YEAR_IN_TITLE,
+    I,
+    r"^(?<title>.+?)[-_. ]+[\(\[]?(?<year>\d{4})(?!\d)[\]\)]?(?!.*[-_. ][\(\[]?\d{4}(?!\d))"
+);
 re!(
     TITLE_COMPONENTS,
     I,
