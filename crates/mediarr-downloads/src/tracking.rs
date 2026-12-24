@@ -34,8 +34,8 @@ use chrono::{DateTime, Duration, Utc};
 use mediarr_core::commands::{Priority, Trigger};
 use mediarr_core::events::Action;
 use mediarr_core::paging::{Page, Paging};
-use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::ActiveModelTrait;
+use mediarr_db::sea_orm::ActiveValue::Set;
 
 use crate::blocklist::{Block, title_names};
 use crate::clients::DownloadClient;
@@ -770,8 +770,12 @@ impl Downloads {
                     next.push(tracked);
                     continue;
                 }
-                let before_state =
-                    (tracked.state, tracked.status, tracked.messages.clone(), tracked.item.output_path.clone());
+                let before_state = (
+                    tracked.state,
+                    tracked.status,
+                    tracked.messages.clone(),
+                    tracked.item.output_path.clone(),
+                );
                 self.assess(stored, client, &mut tracked, handling, &mut problems).await;
                 if (tracked.state, tracked.status, tracked.messages.clone(), tracked.item.output_path.clone())
                     != before_state
@@ -1037,8 +1041,9 @@ impl Downloads {
             return;
         }
         let commands = &self.inner.commands;
-        if let Err(error) =
-            commands.push(crate::tasks::PROCESS, serde_json::Value::Null, Priority::High, Trigger::System).await
+        if let Err(error) = commands
+            .push(crate::tasks::PROCESS, serde_json::Value::Null, Priority::High, Trigger::System)
+            .await
         {
             tracing::warn!(%error, "the finished and failed downloads could not be handled");
         }
@@ -1730,9 +1735,7 @@ impl Downloads {
         {
             let _book = self.inner.book.lock().await;
             self.save(&tracked).await;
-            if turned_away
-                && let Some(release) = bare_release(&tracked.item, tracked.protocol)
-            {
+            if turned_away && let Some(release) = bare_release(&tracked.item, tracked.protocol) {
                 let recorded = Recorded {
                     media_type: None,
                     title_id: None,

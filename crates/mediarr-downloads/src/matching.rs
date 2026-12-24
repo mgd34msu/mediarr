@@ -38,9 +38,8 @@ fn names_one_download(stored: &Stored, download_id: &str) -> bool {
 
 /// The ids as they may have been stored: clients do not agree on the case of a torrent's hash.
 fn spellings<'a>(ids: impl Iterator<Item = &'a str>) -> Vec<String> {
-    let mut all: Vec<String> = ids
-        .flat_map(|id| [id.to_string(), id.to_ascii_lowercase(), id.to_ascii_uppercase()])
-        .collect();
+    let mut all: Vec<String> =
+        ids.flat_map(|id| [id.to_string(), id.to_ascii_lowercase(), id.to_ascii_uppercase()]).collect();
     all.sort_unstable();
     all.dedup();
     all
@@ -211,10 +210,8 @@ impl Recorded {
     /// The grab of one version as the history tells it, `records` being those of one download
     /// with the oldest first.
     fn of(records: &[history::Model], title_id: i64, version_id: Option<i64>) -> Option<Self> {
-        let of_version: Vec<&history::Model> = records
-            .iter()
-            .filter(|r| r.title_id == Some(title_id) && r.version_id == version_id)
-            .collect();
+        let of_version: Vec<&history::Model> =
+            records.iter().filter(|r| r.title_id == Some(title_id) && r.version_id == version_id).collect();
         let is = |r: &&history::Model, event: HistoryEventType| r.event_type == event.as_str();
         let grabs = || of_version.iter().filter(|r| is(r, HistoryEventType::Grabbed));
         let grabbed = grabs().next_back()?;
