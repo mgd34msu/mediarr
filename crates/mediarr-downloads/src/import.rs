@@ -177,7 +177,9 @@ impl FolderImporter {
     async fn transfer(&self, from: &Path, to: &Path, root: &Path, job: &ImportJob) -> Result<(), String> {
         let folder = to.parent().unwrap_or(to);
         self.fs.create_dir_all(folder).await.map_err(|e| e.to_string())?;
-        let mut stays = job.protocol == Protocol::Torrent || !job.can_move_files;
+        // A client says when it is done with the files, which for a torrent is when it is done
+        // seeding.
+        let mut stays = !job.can_move_files;
         let is_link = self.is_link(from).await;
         let download = if from == root { root.parent().unwrap_or(root) } else { root };
         let real = self.fs.real_path(from).await;
