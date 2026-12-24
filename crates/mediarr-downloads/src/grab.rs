@@ -348,7 +348,7 @@ impl Downloads {
     /// Fetches a release's file from its indexer.
     async fn fetch(&self, release: &Release, url: &str) -> Result<Fetched> {
         if let (Some(indexer_id), Some(through)) = (release.indexer_id, self.indexer_fetch()) {
-            let fetched = through.fetch(indexer_id, url).await.map_err(|e| {
+            let fetched = through.fetch_release(indexer_id, url, &release.title).await.map_err(|e| {
                 Error::ReleaseUnavailable(format!("the file of {} could not be fetched: {e}", release.title))
             })?;
             if let Fetched::File(bytes) = &fetched {
@@ -438,6 +438,16 @@ pub enum Fetched {
 #[async_trait::async_trait]
 pub trait IndexerFetch: Send + Sync + 'static {
     async fn fetch(&self, indexer_id: i64, link: &str) -> std::result::Result<Fetched, String>;
+
+    /// [`Self::fetch`] of a release with this title, for the indexer's history.
+    async fn fetch_release(
+        &self,
+        indexer_id: i64,
+        link: &str,
+        _title: &str,
+    ) -> std::result::Result<Fetched, String> {
+        self.fetch(indexer_id, link).await
+    }
 
     /// The value of one of the indexer's settings, when the indexer and the setting exist.
     async fn setting(&self, _indexer_id: i64, _name: &str) -> Option<serde_json::Value> {
