@@ -256,7 +256,7 @@ macro_rules! discovering {
         let mut answer = None;
         for runtime in &gateway.runtimes {
             let Some($discovery) = runtime.provider.discovery() else { continue };
-            if let Some(report) = gateway.unusable(runtime) {
+            if let Some(report) = gateway.unusable(runtime).await {
                 reports.push(report);
                 continue;
             }
@@ -371,7 +371,7 @@ impl Gateway {
         mode: crate::fetch::Mode,
     ) -> Result<serde_json::Value> {
         let runtime = self.runtime(provider_id)?.clone();
-        if let Some(report) = self.unusable(&runtime) {
+        if let Some(report) = self.unusable(&runtime).await {
             return Err(Error::Unavailable {
                 reason: report.detail.clone().unwrap_or_default(),
                 sources: vec![report],
@@ -458,7 +458,7 @@ impl Gateway {
         body: &serde_json::Value,
     ) -> Result<serde_json::Value> {
         let runtime = self.runtime(provider_id)?.clone();
-        if let Some(report) = self.unusable(&runtime) {
+        if let Some(report) = self.unusable(&runtime).await {
             return Err(Error::Unavailable {
                 reason: report.detail.clone().unwrap_or_default(),
                 sources: vec![report],
@@ -662,9 +662,12 @@ impl Gateway {
     // ----- asking ----------------------------------------------------------------------------
 
     /// Why a provider is not asked at all, when it is not. A key that was refused some time
-    /// ago is tried again by whatever is asked next.
-    fn unusable(&self, runtime: &Runtime) -> Option<SourceReport> {
-        self.lacks_key(runtime).filter(|_| !runtime.configured() || runtime.key_rests())
+    /// ago is tried again by whatever is asked next, and a provider whose local copy is filled
+    /// answers from the copy without a key.
+    async fn unusable(&self, runtime: &Runtime) -> Option<SourceReport> {
+        let report = self.lacks_key(runtime)?;
+        let try_again = runtime.configured() && !runtime.key_rests();
+        (!try_again && !self.shared.copies.can_answer(runtime.id()).await).then_some(report)
     }
 
     /// Whether a provider is without a key it needs, or has refused the one it was given.
@@ -758,7 +761,7 @@ impl Gateway {
         let mut ids = crate::model::id(source, id);
         for runtime in self.ordered(&order.lookup) {
             let Some(references) = runtime.provider.cross_references() else { continue };
-            if self.unusable(&runtime).is_some() {
+            if self.unusable(&runtime).await.is_some() {
                 continue;
             }
             let session = self.session(&runtime, Mode::Normal);
@@ -792,7 +795,7 @@ impl Gateway {
         let mut reports = Vec::new();
         for runtime in self.ordered(&self.order(media).lookup) {
             let Some(search) = runtime.provider.search() else { continue };
-            if let Some(report) = self.unusable(&runtime) {
+            if let Some(report) = self.unusable(&runtime).await {
                 reports.push(report);
                 continue;
             }
@@ -894,7 +897,7 @@ impl Gateway {
                 ));
                 continue;
             }
-            if let Some(report) = self.unusable(&runtime) {
+            if let Some(report) = self.unusable(&runtime).await {
                 reports.push(report);
                 continue;
             }
@@ -935,7 +938,7 @@ impl Gateway {
             if !has_details(provider, kind) {
                 continue;
             }
-            if let Some(report) = self.unusable(&runtime) {
+            if let Some(report) = self.unusable(&runtime).await {
                 reports.push(report);
                 continue;
             }
@@ -1011,7 +1014,7 @@ impl Gateway {
                 ));
                 continue;
             }
-            if let Some(report) = self.unusable(&runtime) {
+            if let Some(report) = self.unusable(&runtime).await {
                 reports.push(report);
                 continue;
             }
@@ -1051,7 +1054,7 @@ impl Gateway {
         let mut reports = Vec::new();
         for runtime in self.ordered(&self.order(media).lookup) {
             let Some(credits) = runtime.provider.credits() else { continue };
-            if let Some(report) = self.unusable(&runtime) {
+            if let Some(report) = self.unusable(&runtime).await {
                 reports.push(report);
                 continue;
             }
@@ -1101,7 +1104,7 @@ impl Gateway {
         for runtime in self.ordered(&order.artwork) {
             let Some(artwork) = runtime.provider.artwork() else { continue };
             let Some(scheme) = artwork.artwork_scheme(kind) else { continue };
-            if let Some(report) = self.unusable(&runtime) {
+            if let Some(report) = self.unusable(&runtime).await {
                 reports.push(report);
                 continue;
             }
@@ -1157,7 +1160,7 @@ impl Gateway {
         let mut reports = Vec::new();
         for runtime in self.ordered(&order.mappings) {
             let provider = runtime.provider.as_ref();
-            if let Some(report) = self.unusable(&runtime) {
+            if let Some(report) = self.unusable(&runtime).await {
                 reports.push(report);
                 continue;
             }
@@ -1294,7 +1297,7 @@ impl Gateway {
                 else {
                     continue;
                 };
-                if resting.contains(&row.provider) || self.unusable(runtime).is_some() {
+                if resting.contains(&row.provider) || self.unusable(runtime).await.is_some() {
                     done.failed += 1;
                     continue;
                 }
@@ -1365,11 +1368,14 @@ impl Gateway {
         let mut out = Vec::new();
         for media in &self.media {
             let providers = self.ordered(&self.order(media).lookup);
-            let reasons: Vec<String> = providers
-                .iter()
-                .filter_map(|r| self.lacks_key(r))
-                .filter_map(|report| report.detail)
-                .collect();
+            let mut reasons = Vec::new();
+            for runtime in &providers {
+                if let Some(report) = self.lacks_key(runtime)
+                    && !self.shared.copies.can_answer(runtime.id()).await
+                {
+                    reasons.extend(report.detail);
+                }
+            }
             if reasons.len() < providers.len() {
                 continue;
             }

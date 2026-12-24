@@ -673,6 +673,7 @@ impl Session {
             crate::mirror::Answer::Pass => {}
         }
         let cached = self.shared.store.get(self.runtime.id(), &key).await?;
+        let in_copy = copied.is_some();
         // The source may have said something else since the copy was written, which notes its
         // times in whole seconds.
         let second = chrono::TimeDelta::seconds(1);
@@ -704,6 +705,9 @@ impl Session {
                     error,
                     Error::RateLimited { .. } | Error::Unreachable { .. } | Error::Unexpected { .. }
                 );
+                // The local copy is there for good, whatever became of the key.
+                let unanswered = unanswered
+                    || (in_copy && matches!(error, Error::NoKey { .. } | Error::KeyRejected { .. }));
                 // The provider cannot be asked: what it said last is better than nothing.
                 match (copied, cached) {
                     (Some(fetched), _) if unanswered => {

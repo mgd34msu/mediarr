@@ -351,6 +351,20 @@ impl Copies {
         Ok(client)
     }
 
+    /// Whether the copy of `provider` is filled and in use, so that it answers what it holds
+    /// even when the provider itself cannot be asked.
+    pub(crate) async fn can_answer(&self, provider: &str) -> bool {
+        let settings = self.settings();
+        if settings.mode(provider) == CopyMode::Live {
+            return false;
+        }
+        if provider == "musicbrainz" {
+            return true;
+        }
+        let Some(store) = self.existing(provider).await else { return false };
+        store.state("ready").await.ok().flatten().is_some()
+    }
+
     /// What the copy of `provider` says to the question kept under `key`.
     pub(crate) async fn answer(&self, provider: &str, key: &str) -> Answer {
         let settings = self.settings();
