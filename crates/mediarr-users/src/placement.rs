@@ -279,9 +279,10 @@ impl Users {
         Ok(Holding { kind, form, by_servers, servers_read, presence, versions })
     }
 
-    /// The seasons or albums the media servers have in full of a series or artist asked for
-    /// as a whole, which the request left out: they are not to be fetched again.
-    async fn left_on_servers(
+    /// The seasons or albums a request for a whole series or artist leaves out: those the
+    /// media servers have in full, which are not to be fetched again, and those another
+    /// request asks for that nobody has decided yet.
+    async fn left_out(
         &self,
         row: &request::Model,
         summary: &Summary,
@@ -293,14 +294,29 @@ impl Users {
         let ids: BTreeMap<String, String> = serde_json::from_value(row.ids.clone()).unwrap_or_default();
         let presence = self.presence_of(summary.kind, &ids).await?;
         let form = self.form(&row.media_type, row.is_4k);
+        let undecided: Vec<i64> = self
+            .beside(&row.media_type, &summary.ids, &row.version_name, Some(row.id))
+            .await?
+            .iter()
+            .filter(|other| other.status == MediaRequestStatus::Pending.as_str())
+            .map(|other| other.id)
+            .collect();
+        let elsewhere = request_item::Entity::find()
+            .filter(request_item::Column::RequestId.is_in(undecided))
+            .all(self.conn())
+            .await?;
+        let names = |items: &[request_item::Model], part: &Part| {
+            items.iter().any(|item| item.number == part.number && item.foreign_id == part.foreign_id)
+        };
         Ok(summary
             .parts
             .iter()
             .filter(|part| {
                 let foreign_id = part.foreign_id.as_deref();
-                !items.iter().any(|item| item.number == part.number && item.foreign_id == part.foreign_id)
-                    && part_status(summary.kind, form, part.number, foreign_id, part.expected, &presence)
-                        == MediaRequestStatus::Available
+                !names(items, part)
+                    && (names(&elsewhere, part)
+                        || part_status(summary.kind, form, part.number, foreign_id, part.expected, &presence)
+                            == MediaRequestStatus::Available)
             })
             .cloned()
             .collect())
@@ -380,7 +396,8 @@ impl Users {
         let existing = self.library_title(&row.media_type, summary).await?;
         let title_is_new = existing.is_none();
         let mut was_unmonitored = false;
-        let there = self.left_on_servers(row, summary, &items).await?;
+        let mut new_albums = None;
+        let left_out = self.left_out(row, summary, &items).await?;
         let (title_id, version_id, fresh_version) = match existing {
             None if library.can_add_from_source(&row.media_type) => {
                 // The media type builds its own titles: data, items, the folder name.
@@ -391,7 +408,7 @@ impl Users {
                         Error::invalid(format!("{} has no id the library can keep it by", summary.title))
                     })?;
                 let mut options = serde_json::json!({ "addMethod": "request" });
-                if named_albums || (summary.kind == Kind::Music && !there.is_empty()) {
+                if named_albums || (summary.kind == Kind::Music && !left_out.is_empty()) {
                     // An artist is read in full after it was added, and what it was added
                     // with is applied then. This leaves its albums as they are set below.
                     options["monitor"] = serde_json::json!("unknown");
@@ -449,6 +466,12 @@ impl Users {
                 match detail.title.versions.iter().find(|v| v.name.eq_ignore_ascii_case(&row.version_name)) {
                     Some(version) => {
                         was_unmonitored = !version.monitored;
+                        // A whole artist is followed from now on, also where an earlier
+                        // request for some albums, or anybody else, had turned that off.
+                        let none = version.data.get("monitorNewItems") == Some(&serde_json::json!("none"));
+                        if summary.kind == Kind::Music && row.whole && none {
+                            new_albums = Some("all");
+                        }
                         (title_id, version.id, false)
                     }
                     None => {
@@ -515,7 +538,7 @@ impl Users {
             asked = top
                 .iter()
                 .filter(|have| {
-                    (row.whole && !specials(have) && !there.iter().any(|part| is_part(part, have)))
+                    (row.whole && !specials(have) && !left_out.iter().any(|part| is_part(part, have)))
                         || items.iter().any(|item| same_part(item, have))
                 })
                 .map(|item| item.id)
@@ -547,9 +570,12 @@ impl Users {
             }
         }
         // The search refuses every release for a version nobody monitors.
-        if was_unmonitored {
-            let change =
-                mediarr_core::media::library::VersionChange { monitored: Some(true), ..Default::default() };
+        if was_unmonitored || new_albums.is_some() {
+            let change = mediarr_core::media::library::VersionChange {
+                monitored: was_unmonitored.then_some(true),
+                data: new_albums.map(|new| serde_json::json!({ "monitorNewItems": new })),
+                ..Default::default()
+            };
             library.update_version(version_id, change).await?;
         }
         // The tracks of albums added here come with a refresh, which a new artist gets anyway.

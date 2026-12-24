@@ -524,18 +524,12 @@ impl Users {
         by_itself: bool,
     ) -> Result<Target> {
         let set = if by_itself { Vec::new() } else { self.hand_set(media_type, &summary.ids).await? };
-        let rows = request::Entity::find()
-            .filter(request::Column::MediaType.eq(media_type))
-            .filter(request::Column::Status.is_not_in(["declined", "failed"]))
-            .all(self.conn())
-            .await?;
         let gone = |status: &str| !by_itself && status == MediaRequestStatus::Deleted.as_str();
-        let same: Vec<_> = rows
+        let same: Vec<_> = self
+            .beside(media_type, &summary.ids, version, except)
+            .await?
             .into_iter()
-            .filter(|row| Some(row.id) != except && !gone(&row.status))
-            .filter(|row| row.version_name.eq_ignore_ascii_case(version))
-            .filter(|row| summary.ids.get(&row.source) == Some(&row.foreign_id))
-            .filter(|row| !over(row, &set))
+            .filter(|row| !gone(&row.status) && !over(row, &set))
             .collect();
         if same.is_empty() {
             return Ok(target);
@@ -562,8 +556,32 @@ impl Users {
                 summary.title
             )));
         }
-        target.whole = false;
+        // The rest of a series is so many seasons. A whole artist stays one: it also asks for
+        // what is still to come, and its albums are those its metadata profile keeps.
+        target.whole &= summary.kind == Kind::Music;
         Ok(target)
+    }
+
+    /// The requests for one version of a title that were not turned down, without the one
+    /// numbered `except`.
+    pub(crate) async fn beside(
+        &self,
+        media_type: &str,
+        ids: &BTreeMap<String, String>,
+        version: &str,
+        except: Option<i64>,
+    ) -> Result<Vec<request::Model>> {
+        let rows = request::Entity::find()
+            .filter(request::Column::MediaType.eq(media_type))
+            .filter(request::Column::Status.is_not_in(["declined", "failed"]))
+            .all(self.conn())
+            .await?;
+        Ok(rows
+            .into_iter()
+            .filter(|row| Some(row.id) != except)
+            .filter(|row| row.version_name.eq_ignore_ascii_case(version))
+            .filter(|row| ids.get(&row.source) == Some(&row.foreign_id))
+            .collect())
     }
 
     /// The rule that fits a request best: the one with the most conditions met, the oldest of
