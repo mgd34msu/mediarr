@@ -1141,8 +1141,7 @@ impl Pipeline {
             let from_outside = kind == ReleaseKind::Music
                 && !(request.manual
                     && matches!(self.place_in(&file.version, Path::new(&item.path)).await, Ok(Some(_))));
-            let imported =
-                self.import_one(request, item, &detail, handler.as_ref(), file, &outdated).await;
+            let imported = self.import_one(request, item, &detail, handler.as_ref(), file, &outdated).await;
             let result = match imported {
                 Ok(result) => result,
                 Err(error) => failed(item, error),
@@ -1856,9 +1855,8 @@ impl Pipeline {
         out.push(("Download_Client_Type".into(), client_type));
         out.push(("Download_Id".into(), grab.and_then(|g| g.download_id.clone()).unwrap_or_default()));
         if !replaced.is_empty() {
-            let each = |of: &dyn Fn(&MediaFile) -> String| {
-                replaced.iter().map(of).collect::<Vec<_>>().join("|")
-            };
+            let each =
+                |of: &dyn Fn(&MediaFile) -> String| replaced.iter().map(of).collect::<Vec<_>>().join("|");
             out.push(("DeletedRelativePaths".into(), each(&|f| f.relative_path.clone())));
             out.push(("DeletedPaths".into(), each(&|f| f.path.clone())));
             out.push(("DeletedDateAdded".into(), each(&|f| f.added_at.to_rfc3339())));
