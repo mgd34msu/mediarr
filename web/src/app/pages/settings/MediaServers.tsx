@@ -6,7 +6,7 @@ import { useMe } from "@/lib/auth";
 import { formatDateTime, formatRelative } from "@/lib/format";
 import { settingsQuery, statusQuery } from "@/lib/queries";
 import { mediaServersQuery, plexDevicesQuery, SERVER_KIND_LABEL } from "@/lib/requests";
-import type { Command, MediaServerInput, MediaServerKind, MediaServerTest, MediaServerView, TokenEncryptionResult, TokenEncryptionSettings } from "@/lib/shapes";
+import type { Command, MediaServerInput, MediaServerKind, MediaServerTest, MediaServerView, PlexConnection, TokenEncryptionResult, TokenEncryptionSettings } from "@/lib/shapes";
 import { useAction } from "@/lib/useAction";
 import { usePageTitle } from "@/lib/usePageTitle";
 import { Button } from "@/ui/Button";
@@ -52,6 +52,20 @@ function inputOf(server: MediaServerView | null, kind: MediaServerKind): ServerF
   };
 }
 
+/**
+ * Where one of Plex's connections is reached. The host comes from its URI: over HTTPS the
+ * certificate is for the name in it, not for the IP address Plex gives beside it.
+ */
+function addressOf(connection: PlexConnection): { host: string; port: number; useSsl: boolean } {
+  const useSsl = connection.protocol === "https";
+  try {
+    const url = new URL(connection.uri);
+    return { host: url.hostname, port: Number(url.port) || (url.protocol === "https:" ? 443 : 80), useSsl };
+  } catch {
+    return { host: connection.address, port: connection.port, useSsl };
+  }
+}
+
 /** The Plex servers of the signed-in Plex account, to fill the address in from. */
 function PlexDevices({ onPick }: { onPick: (host: string, port: number, ssl: boolean, name: string) => void }) {
   const me = useMe();
@@ -69,7 +83,9 @@ function PlexDevices({ onPick }: { onPick: (host: string, port: number, ssl: boo
       value=""
       onChange={(event) => {
         const found = connections[Number(event.target.value)];
-        if (found) onPick(found.connection.address, found.connection.port, found.connection.protocol === "https", found.device.name);
+        if (!found) return;
+        const { host, port, useSsl } = addressOf(found.connection);
+        onPick(host, port, useSsl, found.device.name);
       }}
     >
       <option value="">{t("Choose…")}</option>
