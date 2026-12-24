@@ -122,8 +122,9 @@ pub use policy::{
     WEB_LOGIN_BODY_LIMIT, WebContent, servarr_domain,
 };
 
-/// How large an answer may be that is read as a whole, unless the request says otherwise.
-pub const LARGEST_ANSWER: usize = 64 * 1024 * 1024;
+/// How large an answer may be that is read as a whole, unless the request says otherwise. A
+/// listing of a very large library is well over a hundred megabytes.
+pub const LARGEST_ANSWER: usize = 256 * 1024 * 1024;
 
 /// Why a request came to nothing.
 ///
