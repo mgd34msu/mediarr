@@ -693,15 +693,12 @@ impl Pipeline {
             reason: DeleteReason::MissingFromDisk,
         });
         tracing::info!(file = %file.path, "a file of the library is no longer on disk");
-        let settings = self.settings();
-        let unmonitor = settings.auto_unmonitor_previously_downloaded
-            || self
-                .core()
-                .settings()
-                .get::<mediarr_releases::decision::DecisionSettings>()
-                .auto_unmonitor_previously_downloaded;
-        if unmonitor {
-            if file.item_ids.is_empty() {
+        if self.settings().auto_unmonitor_previously_downloaded {
+            if !file.item_ids.is_empty() {
+                self.core().library().set_items_monitored(version.id, &file.item_ids, false, false).await?;
+            } else if self.handler(&detail.title.media_type)?.kind() == ReleaseKind::Movie {
+                // A file of a series or an artist without items stands for nothing known, and
+                // the whole version is not what went missing.
                 self.core()
                     .library()
                     .update_version(
@@ -709,8 +706,6 @@ impl Pipeline {
                         VersionChange { monitored: Some(false), ..Default::default() },
                     )
                     .await?;
-            } else {
-                self.core().library().set_items_monitored(version.id, &file.item_ids, false, false).await?;
             }
         }
         Ok(())
