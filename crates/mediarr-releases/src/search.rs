@@ -10,6 +10,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc};
+use mediarr_core::commands::CommandContext;
 use mediarr_core::entity::title;
 use mediarr_core::files::MediaFile;
 use mediarr_core::media::library::{Item, Title, TitleDetail, Version};
@@ -240,6 +241,9 @@ pub struct RssSyncResult {
     pub approved: usize,
     pub grabbed: Vec<String>,
     pub failed: Vec<String>,
+    /// Whether it was asked to stop before it had looked at all of them.
+    #[serde(skip)]
+    pub stopped: bool,
 }
 
 /// The files of a version as the engine reads them, with the custom formats they match as the
@@ -411,6 +415,14 @@ enum Years {
     /// That one, or else the one before or after it: a release can go by the year of a festival
     /// or of another country.
     Near,
+}
+
+/// What `work` gives, or nothing when the command is asked to stop first; `work` is then dropped.
+async fn unless_cancelled<T>(ctx: &CommandContext, work: impl Future<Output = T>) -> Option<T> {
+    tokio::select! {
+        done = work => Some(done),
+        () = ctx.cancelled() => None,
+    }
 }
 
 /// Whether the year a release names can be that of a film: a year apart at most, or a number
@@ -966,12 +978,16 @@ impl ReleaseSearch {
 
     /// Reads the newest releases of every indexer for every media type that searches them,
     /// and grabs those the library wants (upstream's `RssSyncService`).
-    pub async fn rss_sync(&self) -> Result<RssSyncResult> {
+    ///
+    /// Asked to stop through `ctx`, it does so while the indexers are asked and between two
+    /// titles: what was sent to a download client is recorded, and the rest is looked at by the
+    /// next check.
+    pub async fn rss_sync(&self, ctx: &CommandContext) -> Result<RssSyncResult> {
         let indexers = self.indexers()?;
         let mut total = RssSyncResult::default();
         let mut media: Vec<(&String, &IndexerUse)> = self.uses.iter().collect();
         media.sort_by(|a, b| a.0.cmp(b.0));
-        for (media_type, usage) in media {
+        'media: for (media_type, usage) in media {
             let kind = self.releases.kind_of(media_type)?;
             let query = SearchQuery {
                 kind: match kind {
@@ -981,13 +997,22 @@ impl ReleaseSearch {
                 },
                 ..Default::default()
             };
-            let results = indexers.search_for(usage, query, SearchMode::Rss, "rss").await?;
+            let search = indexers.search_for(usage, query, SearchMode::Rss, "rss");
+            let Some(results) = unless_cancelled(ctx, search).await.transpose()? else {
+                total.stopped = true;
+                break;
+            };
             total.found += results.releases.len();
             let known: HashMap<i64, IndexerResource> =
                 indexers.for_use(usage).await?.into_iter().map(|i| (i.id, i)).collect();
             let minimums = app_minimum_seeders(&indexers).await?;
             let planner = self.planner(media_type);
-            let index = self.title_index(kind, media_type).await?;
+            // The first check after a start reads the names of the whole library.
+            let index = self.title_index(kind, media_type);
+            let Some(index) = unless_cancelled(ctx, index).await.transpose()? else {
+                total.stopped = true;
+                break;
+            };
             // With each release, the versions it is decided on for: all of them when the feed
             // lists it (`None`), else those it waits for.
             type Listed = (ReleaseResource, ParsedRelease, Option<Vec<i64>>);
@@ -1016,6 +1041,10 @@ impl ReleaseSearch {
                 }
             }
             for (title_id, releases) in by_title {
+                if ctx.is_cancelled() {
+                    total.stopped = true;
+                    break 'media;
+                }
                 total.mapped += releases.len();
                 let detail = match self.core.library().get_title(title_id).await {
                     Ok(detail) => detail,
@@ -2445,16 +2474,20 @@ impl mediarr_core::commands::CommandHandler for RssSyncCommand {
 
     async fn run(
         &self,
-        _ctx: &mediarr_core::commands::CommandContext,
+        ctx: &mediarr_core::commands::CommandContext,
         _body: serde_json::Value,
     ) -> std::result::Result<Option<String>, String> {
-        let result = self.0.rss_sync().await.map_err(|e| e.to_string())?;
-        Ok(Some(format!(
+        let result = self.0.rss_sync(ctx).await.map_err(|e| e.to_string())?;
+        let mut said = format!(
             "{} releases listed, {} of the library, {} grabbed",
             result.found,
             result.mapped,
             result.grabbed.len()
-        )))
+        );
+        if result.stopped {
+            said.push_str(", stopped before all were looked at");
+        }
+        Ok(Some(said))
     }
 }
 
