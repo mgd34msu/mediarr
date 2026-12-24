@@ -322,17 +322,8 @@ impl Language {
         CUSTOM.iter().find(|c| c.0 == self.code2).map(|c| c.4).unwrap_or(self.code2)
     }
 
-    /// The standard ISO 639-2/B code behind it, as most providers want it.
-    pub fn official_code3b(&self) -> &'static str {
-        Language::from_code2(self.official_code2()).map(|l| l.code3b).unwrap_or(self.code3b)
-    }
-
     pub fn official_code3(&self) -> &'static str {
         Language::from_code2(self.official_code2()).map(|l| l.code3).unwrap_or(self.code3)
-    }
-
-    pub fn is_custom(&self) -> bool {
-        CUSTOM.iter().any(|c| c.0 == self.code2)
     }
 }
 

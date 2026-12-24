@@ -115,19 +115,10 @@ impl Video {
         imdb_number(self.imdb_id.as_deref()?)
     }
 
-    pub fn series_imdb_number(&self) -> Option<u64> {
-        imdb_number(self.series_imdb_id.as_deref()?)
-    }
-
     /// The episode's number on AniDB: what the mapping says, else the library's number
     /// moved by the season's offset.
     pub fn anidb_episode_number(&self) -> Option<i32> {
         self.anidb_episode.or_else(|| Some(self.episode? + self.anidb_season_offset?))
-    }
-
-    /// The IMDb id that identifies what is searched for: the film's, or the series'.
-    pub fn main_imdb_id(&self) -> Option<&str> {
-        if self.is_movie() { self.imdb_id.as_deref() } else { self.series_imdb_id.as_deref() }
     }
 
     /// Builds the video from the library's media file, the file name and the scene name.
@@ -334,21 +325,6 @@ pub fn source_class(source: QualitySource) -> Option<String> {
         QualitySource::Television | QualitySource::TelevisionRaw => "TV",
         QualitySource::Web | QualitySource::WebRip => "Web",
         QualitySource::Bluray | QualitySource::BlurayRaw => "Disk-HD",
-    };
-    Some(class.to_string())
-}
-
-/// The source class of a word as providers write it: `WEB-DL`, `BluRay`, `HDTV`.
-pub fn source_class_of_word(word: &str) -> Option<String> {
-    let w = word.to_ascii_lowercase().replace(['-', '.', ' '], "");
-    let class = match w.as_str() {
-        "webdl" | "web" | "webrip" | "webdlrip" | "amzn" | "nf" | "dsnp" => "Web",
-        "bluray" | "bdrip" | "brrip" | "bd" | "bdremux" | "hddvd" | "uhdbluray" | "bdmv" => "Disk-HD",
-        "dvd" | "dvdrip" | "dvdscr" | "vhs" | "dvd5" | "dvd9" => "Disk-SD",
-        "hdtv" | "tv" | "pdtv" | "sdtv" | "uhdtv" | "hdtvrip" | "tvrip" => "TV",
-        "satrip" | "dvb" | "ppv" | "dvbrip" => "Air",
-        "cam" | "ts" | "telesync" | "tc" | "telecine" | "hdcam" => "Cam",
-        _ => return None,
     };
     Some(class.to_string())
 }

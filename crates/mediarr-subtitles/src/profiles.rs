@@ -190,14 +190,6 @@ impl SubtitleProfileInput {
         }
         Ok(())
     }
-
-    /// Every item, of the groups too.
-    pub fn all_items(&self) -> Vec<SubtitleProfileItem> {
-        match self.profile_type {
-            ProfileType::Basic => self.items.clone(),
-            ProfileType::Enhanced => self.groups.iter().flat_map(|g| g.items.clone()).collect(),
-        }
-    }
 }
 
 /// `pt:pb`, `en@hi:en`: two languages counted as one another. Returns both sides as

@@ -880,11 +880,6 @@ impl Subtitles {
         Ok(missing)
     }
 
-    pub async fn index_file(&self, media_file_id: i64) -> Result<()> {
-        let media = self.media(media_file_id).await?;
-        self.index_media(&media).await.map(|_| ())
-    }
-
     pub async fn index_title(&self, ctx: &CommandContext, title_id: i64) -> Result<()> {
         for media in self.inner.files.of_title(title_id).await? {
             if ctx.is_cancelled() {
