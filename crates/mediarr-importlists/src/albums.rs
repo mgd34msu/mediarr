@@ -91,7 +91,12 @@ impl ImportLists {
                 return Ok(());
             };
             adder.add(id, search).await?;
-            read.remove(&title_id);
+            // Asked for from now on: whoever stops monitoring it is not overruled the next time.
+            let detail = library.get_title(title_id).await?;
+            if let Some(added) = album.find(&detail.items) {
+                self.store().set_album_asked(added.id).await?;
+            }
+            read.insert(title_id, detail);
             return Ok(());
         };
         // A list that names an album by its title can mean one that is excluded by its id.
