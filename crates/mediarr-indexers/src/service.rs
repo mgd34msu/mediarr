@@ -2354,6 +2354,12 @@ impl Indexers {
     // ----- searching -----------------------------------------------------------------------
 
     async fn limit_reached(&self, row: &indexer_row::Model, grab: bool) -> Result<bool> {
+        Ok(self.left_of_limit(row, grab).await? == Some(0))
+    }
+
+    /// How many grabs, or requests for releases, the indexer's limit still allows in the period
+    /// it is set for. None when it has no limit.
+    async fn left_of_limit(&self, row: &indexer_row::Model, grab: bool) -> Result<Option<u64>> {
         let fields = fields_from_json(&row.settings);
         let name = if grab { "grabLimit" } else { "queryLimit" };
         // A setting that was never stored has its tracker's default; one stored empty does not.
@@ -2362,7 +2368,7 @@ impl Indexers {
             Some(f) => f.value.as_i64().or_else(|| f.value.as_str().and_then(|s| s.parse().ok())),
             None => usual.filter(|_| !grab),
         };
-        let Some(limit) = limit else { return Ok(false) };
+        let Some(limit) = limit else { return Ok(None) };
         let unit = field_text(&fields, "limitsUnit").or_else(|| usual.map(|_| "hour".to_string()));
         let period = if unit.as_deref() == Some("hour") {
             chrono::Duration::hours(1)
@@ -2377,7 +2383,7 @@ impl Indexers {
             .filter(indexer_history::Column::EventType.is_in(types.iter().copied()))
             .count(self.db.conn())
             .await?;
-        Ok(count as i64 >= limit)
+        Ok(Some(u64::try_from(limit).unwrap_or(0).saturating_sub(count)))
     }
 
     /// The indexers a search goes to, with the reason each other one is left out.
@@ -2492,6 +2498,7 @@ impl Indexers {
             let mut library = library.clone();
             if let Some(library) = library.as_mut().filter(|_| request.mode == SearchMode::Rss) {
                 library.position = self.feed_position(row.id, request.query.kind).await?;
+                library.requests_left = self.left_of_limit(&row, false).await?;
             }
             let session = match self.session(&row).await {
                 Ok(session) => session,
@@ -3704,7 +3711,7 @@ impl Indexers {
             }
         }
         let mut out = SearchResults { releases: Vec::new(), indexers: Vec::new() };
-        let library = LibrarySearch { categories: usage.categories.clone(), position: None };
+        let library = LibrarySearch { categories: usage.categories.clone(), ..LibrarySearch::default() };
         // The groups are asked at the same time: indexers that do not answer hold the search up
         // for one timeout, not for one in each group.
         let searches = groups.into_iter().map(|(categories, indexer_ids)| {

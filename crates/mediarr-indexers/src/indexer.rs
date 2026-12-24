@@ -452,6 +452,8 @@ pub struct LibrarySearch {
     pub categories: Vec<u32>,
     /// Where the last check for new releases ended.
     pub position: Option<FeedPosition>,
+    /// How many requests the indexer's query limit still allows, when it has one.
+    pub requests_left: Option<u64>,
 }
 
 /// The most pages one check for new releases reads.
@@ -529,7 +531,7 @@ async fn search_library(
     if query.is_rss() {
         // The search as a whole is given up at the timeout, with everything read by then.
         let until = started + session.timeout * 9 / 10;
-        read_feed(indexer, session, query, search.position.as_ref(), until, result).await;
+        read_feed(indexer, session, query, search, until, result).await;
     } else {
         for query in query.for_indexer(&capabilities) {
             result.releases = ask(indexer, session, &query, result).await;
@@ -542,15 +544,17 @@ async fn search_library(
 }
 
 /// Reads the newest releases of an indexer, page by page back to where the last check ended.
-/// The first check of an indexer reads one page.
+/// The first check of an indexer reads one page. No further page is read that would go over
+/// the indexer's query limit.
 async fn read_feed(
     indexer: &dyn Indexer,
     session: &mut Session,
     query: &SearchQuery,
-    last: Option<&FeedPosition>,
+    search: &LibrarySearch,
     until: std::time::Instant,
     result: &mut FetchResult,
 ) {
+    let last = search.position.as_ref();
     let page_size =
         if indexer.info().supports_pagination { indexer.page_size().try_into().unwrap_or(0) } else { 0u32 };
     let mut seen: HashSet<Option<String>> = HashSet::new();
@@ -597,7 +601,11 @@ async fn read_feed(
         let last_page = page_size == 0 || listed < page_size as usize || nothing_new;
         let enough = result.releases.len() >= FEED_RELEASES
             && oldest.is_some_and(|o| o < session.now - chrono::Duration::hours(24));
-        if complete || last_page || enough || result.error.is_some() {
+        // The next page takes as many requests as this one did; an indexer can need several.
+        let sent = result.queries.len();
+        let with_next = sent + (sent - asked_before);
+        let used_up = search.requests_left.is_some_and(|left| with_next as u64 > left);
+        if complete || last_page || enough || used_up || result.error.is_some() {
             break;
         }
     }
