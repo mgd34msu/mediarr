@@ -28,6 +28,7 @@ pub struct WatchlistSync {
 fn entry_view(row: watchlist::Model) -> UserWatchlistEntry {
     UserWatchlistEntry {
         id: row.id,
+        user_id: row.user_id,
         media_type: row.media_type,
         source: row.source,
         foreign_id: row.foreign_id,
@@ -100,7 +101,9 @@ impl Users {
         if deleted.rows_affected == 0 {
             return Err(Error::not_found(format!("watchlist entry {id}")));
         }
-        self.core().events().deleted("userWatchlist", id);
+        // The owner is named, as in the entry itself: the event is theirs alone to hear.
+        let gone = serde_json::json!({ "id": id, "userId": who.id() });
+        self.core().events().publish("userWatchlist", Action::Deleted, Some(id), &gone);
         Ok(())
     }
 

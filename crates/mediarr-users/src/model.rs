@@ -1324,6 +1324,8 @@ pub struct DiscoverRecent {
 #[serde(rename_all = "camelCase")]
 pub struct UserWatchlistEntry {
     pub id: i64,
+    /// Whose watchlist it is on.
+    pub user_id: i64,
     pub media_type: String,
     pub source: String,
     pub foreign_id: String,
