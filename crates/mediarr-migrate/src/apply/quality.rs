@@ -57,6 +57,16 @@ pub fn quality_id(record: &Value) -> Option<i32> {
     i32::try_from(id).ok()
 }
 
+/// The sizes of a quality as the report shows them.
+fn sizes(definition: &QualityDefinitionInput) -> String {
+    let limit = |size: Option<f64>| size.map_or_else(|| "no limit".to_string(), |size| size.to_string());
+    let mut out = format!("{} to {}", definition.min_size.unwrap_or(0.0), limit(definition.max_size));
+    if let Some(preferred) = definition.preferred_size {
+        out.push_str(&format!(", preferred {preferred}"));
+    }
+    out
+}
+
 pub async fn definitions(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     let Some(media_type) = media_type(src) else { return Ok(()) };
     let records = src.list("qualityDefinition");
@@ -108,7 +118,7 @@ pub async fn definitions(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 &src.key,
                 "quality definitions",
                 input.title.clone(),
-                Some(format!("{:?} to {:?}", input.min_size, input.max_size)),
+                Some(sizes(&input)),
                 "the quality sizes are kept once per media type; those of the install imported first were kept",
             );
             continue;
