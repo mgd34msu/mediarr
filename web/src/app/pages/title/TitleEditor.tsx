@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { TagPicker } from "@/app/TagPicker";
-import { apiDelete, apiPost, apiPut } from "@/lib/api";
+import { ApiError, apiDelete, apiPost, apiPut } from "@/lib/api";
 import type { MediaTypeDescriptor, SettingField, Title } from "@/lib/api-types";
 import { rootFoldersQuery } from "@/lib/queries";
 import { useAction } from "@/lib/useAction";
@@ -68,11 +68,20 @@ export function TitleEditor({ type, ids, onClose, onDone }: { type: MediaTypeDes
     onClose();
   };
   const queryClient = useQueryClient();
-  // A removal that fails part way has removed some of the titles: the lists are read again and
-  // nothing stays chosen, so that the next try does not ask for titles that are gone.
-  const removeFailed = () => {
+  // The server does what it can: when it could not do it for some of the titles, others are
+  // changed or gone, and the lists are read again.
+  const readAgain = () => {
     for (const key of ["title", "mediaFile"]) void queryClient.invalidateQueries({ queryKey: [key] });
+  };
+  // Nothing stays chosen, so that the next try does not ask for titles that are gone.
+  const removeFailed = () => {
+    readAgain();
     finish();
+  };
+  const saveFailed = (error: Error) => {
+    readAgain();
+    // One of the titles is gone, and as long as it is chosen none of them can be changed.
+    if (error instanceof ApiError && error.status === 404) finish();
   };
   const save = useAction(
     async () => {
@@ -94,14 +103,14 @@ export function TitleEditor({ type, ids, onClose, onDone }: { type: MediaTypeDes
     {
       refresh: ["title", "mediaFile", "command"],
       done: (list) => tn("{count} {titleLabel} was changed", "{length} {plural} were changed", list.length, { length: list.length, titleLabel: singular, plural }),
-      failed: one ? t("The {titleLabel} was not changed.", { titleLabel: singular }) : t("The {plural} were not changed.", { plural }),
+      failed: one ? t("The {titleLabel} was not changed.", { titleLabel: singular }) : t("Not all of the {plural} were changed.", { plural }),
       onDone: finish,
     },
   );
   const remove = useAction(() => apiDelete(`/${type.api}/editor`, { titleIds: ids, deleteFiles, addImportExclusion: exclude }), {
     refresh: ["title", "mediaFile"],
     done: () => tn("{count} {titleLabel} was removed", "{length} {plural} were removed", ids.length, { length: ids.length, titleLabel: singular, plural }),
-    failed: one ? t("The {titleLabel} was not removed.", { titleLabel: singular }) : t("The {plural} were not removed.", { plural }),
+    failed: one ? t("The {titleLabel} was not removed.", { titleLabel: singular }) : t("Not all of the {plural} were removed.", { plural }),
     onDone: finish,
   });
   if (removing) {
@@ -137,7 +146,7 @@ export function TitleEditor({ type, ids, onClose, onDone }: { type: MediaTypeDes
             {t("Remove")}
           </Button>
           <Button onClick={onClose}>{t("Cancel")}</Button>
-          <Button variant="primary" busy={save.isPending} onClick={() => save.mutate(undefined)}>
+          <Button variant="primary" busy={save.isPending} onClick={() => save.mutate(undefined, { onError: saveFailed })}>
             {t("Save")}
           </Button>
         </>
