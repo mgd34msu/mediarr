@@ -742,6 +742,15 @@ fn media_fields() -> Vec<SchemaField> {
     ]
 }
 
+/// Whether a setting a definition declares as plain text holds a secret, going by its name:
+/// definitions ask for keys, tokens, second-factor codes and even passwords as text.
+fn holds_secret(name: &str) -> bool {
+    const PARTS: &[&str] = &["2fa", "cookie", "csrf", "key", "otp", "pass", "secret", "token"];
+    let name = name.to_ascii_lowercase();
+    PARTS.iter().any(|part| name.contains(part))
+        || name.split(['_', '-']).any(|word| matches!(word, "pid" | "pin"))
+}
+
 /// The fields of a Cardigann definition.
 pub fn cardigann_fields(def: &Definition) -> Vec<SchemaField> {
     let mut out = Vec::new();
@@ -767,10 +776,7 @@ pub fn cardigann_fields(def: &Definition) -> Vec<SchemaField> {
                     "textbox",
                     json!(s.default.clone().unwrap_or_default()),
                 );
-                if matches!(
-                    s.name.as_str(),
-                    "cookie" | "apikey" | "passkey" | "pid" | "rsskey" | "authkey" | "token"
-                ) {
+                if holds_secret(&s.name) {
                     f = f.secret();
                 }
                 f
