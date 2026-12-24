@@ -275,16 +275,20 @@ impl Subtitles {
 
     pub async fn save_settings(&self, settings: SubtitleSettings) -> Result<SubtitleSettings> {
         self.inner.core.events().allow_change()?;
-        let before = self.settings();
         self.inner.core.settings().set(&settings).await?;
+        Ok(settings)
+    }
+
+    /// Follows a change of the settings, whoever saved them: the general settings endpoint does
+    /// not come by here.
+    pub(crate) async fn settings_changed(&self, before: &SubtitleSettings, now: &SubtitleSettings) {
         // Whoever waits for a place gets one at once when there are more now.
-        self.inner.jobs.resize(settings.concurrent_jobs);
-        self.inner.syncs.resize(settings.sync.concurrent_syncs);
-        self.inner.probes.resize(settings.concurrent_jobs);
-        if changes_missing(&before, &settings) {
+        self.inner.jobs.resize(now.concurrent_jobs);
+        self.inner.syncs.resize(now.sync.concurrent_syncs);
+        self.inner.probes.resize(now.concurrent_jobs);
+        if changes_missing(before, now) {
             self.queue_index().await;
         }
-        Ok(settings)
     }
 
     /// Has the whole library looked at again, as what is missing may have changed. One run that

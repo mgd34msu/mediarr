@@ -1,7 +1,7 @@
 //! The subtitles' commands and scheduled tasks, what they follow on the event bus (media files
 //! that come, change and go, and imports), and their health checks.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -12,11 +12,13 @@ use mediarr_core::events::{Action, Received};
 use mediarr_core::files::MEDIA_FILE_RESOURCE;
 use mediarr_core::health::{HealthCheck, HealthIssue, Level};
 use mediarr_core::scheduler::TaskDefinition;
+use mediarr_core::settings::Section;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
 use crate::media::{LibraryFiles, MediaKind};
 use crate::service::{PROVIDER_RESOURCE, Subtitles};
+use crate::settings::SubtitleSettings;
 
 pub const SEARCH_WANTED: &str = "SubtitleSearchWanted";
 pub const UPGRADE: &str = "SubtitleUpgrade";
@@ -439,6 +441,13 @@ async fn index_waiting(subtitles: Subtitles, waiting: Arc<Waiting>) {
     }
 }
 
+/// Whether the tags or the type of a title have a say in what it is missing.
+fn marks_decide(settings: &SubtitleSettings) -> bool {
+    settings.default_profiles.values().any(|default| default.enabled && default.by_tag)
+        || !settings.excluded_tags.is_empty()
+        || !settings.excluded_series_types.is_empty()
+}
+
 /// Follows media files, titles and imports: a media file that comes or changes is indexed, one
 /// that goes, also with its title or version, is forgotten, and one that is imported is searched
 /// for at once.
@@ -447,9 +456,20 @@ pub fn follow(core: &Core, subtitles: &Subtitles) {
     let me = subtitles.clone();
     let waiting = Arc::new(Waiting::default());
     tokio::spawn(index_waiting(subtitles.clone(), waiting.clone()));
+    let library = LibraryFiles::new(core.clone());
+    let kinds = library.clone();
     tokio::spawn(async move {
+        let saved = format!("settings/{}", SubtitleSettings::KEY);
+        let mut settings = me.settings();
+        // The tags and the type each title was last announced with. They can decide what it is
+        // missing, and a title is announced far more often than they change.
+        let mut marks: HashMap<i64, [Value; 2]> = HashMap::new();
         loop {
             match events.recv().await {
+                Received::Event(event) if event.resource == saved => {
+                    let before = std::mem::replace(&mut settings, me.settings());
+                    me.settings_changed(&before, &settings).await;
+                }
                 Received::Event(event) if event.resource == MEDIA_FILE_RESOURCE => {
                     let Some(id) = event.id else { continue };
                     match event.action {
@@ -473,10 +493,30 @@ pub fn follow(core: &Core, subtitles: &Subtitles) {
                         Action::Updated => false,
                         Action::Created | Action::Sync => continue,
                     };
+                    let mut look = false;
+                    if deleted {
+                        marks.remove(&id);
+                    } else {
+                        let now = [event.body["tags"].clone(), event.body["data"]["seriesType"].clone()];
+                        let other = marks.get(&id) != Some(&now);
+                        marks.insert(id, now);
+                        look = other
+                            && marks_decide(&settings)
+                            && event.body["mediaType"].as_str().is_some_and(|t| kinds.kind_of(t).is_some());
+                    }
                     let me = me.clone();
+                    let waiting = waiting.clone();
                     tokio::spawn(async move {
                         if let Err(error) = me.prune_title(id, deleted).await {
                             tracing::debug!(id, %error, "subtitles of removed files not forgotten");
+                        }
+                        if look {
+                            match me.core().files().of_title(id).await {
+                                Ok(files) => files.iter().for_each(|file| waiting.add(file.id)),
+                                Err(error) => {
+                                    tracing::warn!(id, %error, "subtitles of a changed title not indexed")
+                                }
+                            }
                         }
                     });
                 }
@@ -486,6 +526,7 @@ pub fn follow(core: &Core, subtitles: &Subtitles) {
                         count,
                         "the subtitles fell behind on events; the library is indexed again"
                     );
+                    settings = me.settings();
                     me.queue_index().await;
                 }
                 Received::Closed => break,
@@ -494,7 +535,6 @@ pub fn follow(core: &Core, subtitles: &Subtitles) {
     });
     let mut announcements = core.events().subscribe_announcements();
     let commands = core.commands().clone();
-    let library = LibraryFiles::new(core.clone());
     let me = subtitles.clone();
     tokio::spawn(async move {
         loop {
