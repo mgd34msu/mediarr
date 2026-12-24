@@ -190,7 +190,7 @@ pub struct CleanupConditions {
     /// Its files take more than this many GiB.
     #[schema(required = true)]
     pub size_above_gib: Option<f64>,
-    /// Its files take less than this many GiB.
+    /// Its files take less than this many GiB. A title without files does not match.
     #[schema(required = true)]
     pub size_below_gib: Option<f64>,
     /// One of its files has one of these qualities (by name).

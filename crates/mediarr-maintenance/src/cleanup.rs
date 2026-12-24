@@ -148,7 +148,9 @@ pub fn matches(
         checks.push((gib(size) > above).then(|| format!("{:.1} GiB of files, above {above} GiB", gib(size))));
     }
     if let Some(below) = conditions.size_below_gib {
-        checks.push((gib(size) < below).then(|| format!("{:.1} GiB of files, below {below} GiB", gib(size))));
+        // A title without files is not a small one: it is wanted or not out yet.
+        let small = !facts.files.is_empty() && gib(size) < below;
+        checks.push(small.then(|| format!("{:.1} GiB of files, below {below} GiB", gib(size))));
     }
     if !conditions.qualities.is_empty() {
         let found = facts.files.iter().find(|f| {
