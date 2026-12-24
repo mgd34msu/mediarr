@@ -14,6 +14,7 @@ use serde_json::Value;
 
 use crate::entity::{notification, status};
 use crate::error::{Error, Result};
+use crate::model::Renewal;
 use crate::types::{StatusView, Triggers, View};
 
 /// Seconds a notification is left alone at each level of failure.
@@ -243,15 +244,30 @@ impl Store {
             .await
     }
 
-    /// Stores settings a target changed itself, such as a token it renewed.
-    pub async fn set_settings(&self, id: i64, settings: Value) -> Result<()> {
-        let Some(row) = notification::Entity::find_by_id(id).one(self.db.conn()).await? else {
-            return Ok(());
-        };
-        let mut active: notification::ActiveModel = row.into();
-        active.settings = Set(settings);
-        active.update(self.db.conn()).await?;
-        Ok(())
+    /// Stores a sign-in a target renewed, into the settings as they are now.
+    pub async fn store_renewal(&self, id: i64, renewal: &Renewal) -> Result<()> {
+        self.db
+            .write(|txn| {
+                let renewal = renewal.clone();
+                async move {
+                    let Some(row) = notification::Entity::find_by_id(id).one(&*txn).await? else {
+                        return Ok(());
+                    };
+                    let (key, spent) = &renewal.spent;
+                    if row.settings.get(key) != Some(spent) {
+                        return Ok(());
+                    }
+                    let mut settings = row.settings.clone();
+                    for (key, value) in renewal.settings {
+                        settings[key.as_str()] = value;
+                    }
+                    let mut active: notification::ActiveModel = row.into();
+                    active.settings = Set(settings);
+                    active.update(&*txn).await?;
+                    Ok::<_, Error>(())
+                }
+            })
+            .await
     }
 
     pub async fn delete(&self, id: i64) -> Result<()> {

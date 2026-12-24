@@ -6,7 +6,7 @@ use std::sync::Arc;
 use mediarr_core::announce::{Announcement, AnnouncementKind};
 use mediarr_fs::Fs;
 use mediarr_http::HttpClient;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::error::{Error, Result};
 use crate::fields::Field;
@@ -87,6 +87,17 @@ const FALLBACK: NotificationUse = NotificationUse {
     items: None,
 };
 
+/// Settings a target changed while it worked, such as a token it renewed.
+#[derive(Debug, Clone)]
+pub struct Renewal {
+    /// The setting that was used up to get the new ones, and the value it had. The new ones
+    /// are stored only while this is what is stored: not over another sign-in, and not those
+    /// of a sign-in that was tried and not saved.
+    pub spent: (&'static str, Value),
+    /// The settings that changed, and no others.
+    pub settings: Map<String, Value>,
+}
+
 /// A target made from settings, ready to be told things.
 #[async_trait::async_trait]
 pub trait Target: Send + Sync {
@@ -107,8 +118,8 @@ pub trait Target: Send + Sync {
         false
     }
 
-    /// Settings the target changed while it worked (a token it renewed), to be stored.
-    fn changed_settings(&self) -> Option<Value> {
+    /// The sign-in the target renewed while it worked, to be stored.
+    fn renewal(&self) -> Option<Renewal> {
         None
     }
 

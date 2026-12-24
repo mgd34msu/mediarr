@@ -1,7 +1,7 @@
 //! The notifications: what is stored, what is sent to whom, and how each target is doing.
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -35,6 +35,8 @@ struct Inner {
     events: EventBus,
     ctx: Ctx,
     started: DateTime<Utc>,
+    /// One for each notification that renews its sign-in; see [`Notifications::held`].
+    turns: Mutex<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 #[derive(Clone)]
@@ -142,6 +144,7 @@ impl Notifications {
                 events: parts.events,
                 ctx: parts.ctx,
                 started: mediarr_db::now(),
+                turns: Mutex::default(),
             }),
         }
     }
@@ -211,6 +214,20 @@ impl Notifications {
         Ok(self.view_of(&self.inner.store.get(id).await?))
     }
 
+    /// The stored notification, held for as long as the guard lives where its kind renews its
+    /// own sign-in: two uses must not both spend the same token, and a change of the
+    /// settings must not put the spent one back.
+    async fn held(&self, id: i64) -> Result<(Stored, Option<tokio::sync::OwnedMutexGuard<()>>)> {
+        let stored = self.inner.store.get(id).await?;
+        if stored.row.implementation != targets::accounts::TRAKT.id {
+            return Ok((stored, None));
+        }
+        let turn = self.inner.turns.lock().unwrap_or_else(|e| e.into_inner()).entry(id).or_default().clone();
+        let turn = turn.lock_owned().await;
+        // Read again: whoever had the turn may have renewed it.
+        Ok((self.inner.store.get(id).await?, Some(turn)))
+    }
+
     /// Checks `input` against its kind and the stored notification it replaces.
     fn prepare(&self, input: &Input, stored: Option<&Stored>) -> Result<(Kind, Checked)> {
         let name = input.name.trim().to_string();
@@ -254,7 +271,7 @@ impl Notifications {
 
     pub async fn update(&self, id: i64, input: Input) -> Result<View> {
         self.inner.events.allow_change()?;
-        let stored = self.inner.store.get(id).await?;
+        let (stored, _turn) = self.held(id).await?;
         let (_, checked) = self.prepare(&input, Some(&stored))?;
         self.inner.store.update(id, &checked).await?;
         let view = self.get(id).await?;
@@ -265,6 +282,7 @@ impl Notifications {
     pub async fn delete(&self, id: i64) -> Result<()> {
         self.inner.events.allow_change()?;
         self.inner.store.delete(id).await?;
+        self.inner.turns.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
         self.inner.events.deleted(RESOURCE, id);
         Ok(())
     }
@@ -278,17 +296,18 @@ impl Notifications {
         input: Input,
         tester: Option<NoticeRecipient>,
     ) -> Result<TestResult> {
-        let stored = match id {
-            Some(id) => Some(self.inner.store.get(id).await?),
+        let held = match id {
+            Some(id) => Some(self.held(id).await?),
             None => None,
         };
-        let (kind, checked) = self.prepare(&input, stored.as_ref())?;
+        let stored = held.as_ref().map(|(stored, _)| stored);
+        let (kind, checked) = self.prepare(&input, stored)?;
         self.refuse_in_safe_mode(kind.id, &checked.settings)?;
         let target = (kind.build)(&checked.settings)?;
         let notice = kind.supports(AnnouncementKind::Request)
             && (kind.id == crate::webpush::WEBPUSH.id || checked.triggers.on_request);
         let tried = self.tried(kind.id, &checked.settings, target.as_ref(), notice, tester).await;
-        if let Some(stored) = &stored {
+        if let Some(stored) = stored {
             self.keep_changes(stored.row.id, target.as_ref()).await;
             // Only a test of what is saved says how the saved notification does.
             let saved =
@@ -301,7 +320,7 @@ impl Notifications {
     }
 
     pub async fn test_saved(&self, id: i64, tester: Option<NoticeRecipient>) -> Result<TestResult> {
-        let stored = self.inner.store.get(id).await?;
+        let (stored, _turn) = self.held(id).await?;
         let kind = self.kind_of(&stored.row.implementation)?;
         self.refuse_in_safe_mode(kind.id, &stored.row.settings)?;
         let target = (kind.build)(&stored.row.settings)?;
@@ -316,6 +335,12 @@ impl Notifications {
     pub async fn test_all(&self) -> Result<Vec<TestResult>> {
         let all = self.inner.store.all().await?;
         let tests = all.iter().map(|stored| async move {
+            let (stored, _turn) = match self.held(stored.row.id).await {
+                Ok(held) => held,
+                Err(error) => {
+                    return result_of(Some(stored.row.id), stored.row.name.clone(), Err(error));
+                }
+            };
             let outcome = match self
                 .kind_of(&stored.row.implementation)
                 .and_then(|kind| (kind.build)(&stored.row.settings))
@@ -466,10 +491,10 @@ impl Notifications {
     }
 
     async fn keep_changes(&self, id: i64, target: &dyn crate::model::Target) {
-        if let Some(settings) = target.changed_settings()
-            && let Err(error) = self.inner.store.set_settings(id, settings).await
+        if let Some(renewal) = target.renewal()
+            && let Err(error) = self.inner.store.store_renewal(id, &renewal).await
         {
-            tracing::warn!(%error, notification = id, "settings a notification changed could not be stored");
+            tracing::warn!(%error, notification = id, "the sign-in a notification renewed could not be stored");
         }
     }
 
@@ -520,6 +545,8 @@ impl Notifications {
 
     async fn deliver_to(&self, stored: &Stored, announcement: &Announcement) {
         let id = stored.row.id;
+        let Ok((stored, _turn)) = self.held(id).await else { return };
+        let stored = &stored;
         let outcome = match self
             .kind_of(&stored.row.implementation)
             .and_then(|kind| (kind.build)(&stored.row.settings))

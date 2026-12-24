@@ -15,6 +15,7 @@ use sha1::{Digest, Sha1};
 use crate::error::{Error, Result};
 use crate::fields::{Cfg, Field};
 use crate::message::describe;
+use crate::model::Renewal;
 use crate::model::{COMMON, Ctx, Kind, Target};
 use crate::net::{self, built};
 
@@ -332,13 +333,13 @@ pub const TRAKT: Kind = Kind {
         out
     },
     build: |settings| {
-        Ok(Box::new(Trakt { settings: Mutex::new(settings.clone()), changed: Mutex::new(false) }))
+        Ok(Box::new(Trakt { settings: Mutex::new(settings.clone()), renewal: Mutex::new(None) }))
     },
 };
 
 struct Trakt {
     settings: Mutex<Value>,
-    changed: Mutex<bool>,
+    renewal: Mutex<Option<Renewal>>,
 }
 
 impl Trakt {
@@ -384,13 +385,19 @@ impl Trakt {
         else {
             return Err(Error::service("Trakt", "the token could not be renewed"));
         };
-        let mut settings = self.settings.lock().unwrap_or_else(|e| e.into_inner());
-        settings["accessToken"] = access.into();
-        settings["expires"] = (mediarr_db::now() + chrono::Duration::seconds(expires_in)).to_rfc3339().into();
+        let expires = (mediarr_db::now() + chrono::Duration::seconds(expires_in)).to_rfc3339();
+        let mut renewed = Map::new();
+        renewed.insert("accessToken".into(), access.into());
+        renewed.insert("expires".into(), expires.into());
         if let Some(refresh) = answer["refresh_token"].as_str() {
-            settings["refreshToken"] = refresh.into();
+            renewed.insert("refreshToken".into(), refresh.into());
         }
-        *self.changed.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        let mut settings = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+        for (key, value) in &renewed {
+            settings[key.as_str()] = value.clone();
+        }
+        *self.renewal.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(Renewal { spent: ("refreshToken", c.str("refreshToken").into()), settings: renewed });
         Ok(())
     }
 
@@ -685,11 +692,7 @@ impl Target for Trakt {
         }
     }
 
-    fn changed_settings(&self) -> Option<Value> {
-        if *self.changed.lock().unwrap_or_else(|e| e.into_inner()) {
-            Some(self.settings.lock().unwrap_or_else(|e| e.into_inner()).clone())
-        } else {
-            None
-        }
+    fn renewal(&self) -> Option<Renewal> {
+        self.renewal.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 }
