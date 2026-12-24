@@ -112,6 +112,7 @@ export function FileDetails({
   const [quality, setQuality] = useState<string | null>(null);
   const [languages, setLanguages] = useState<string[] | null>(null);
   const chosenLanguages = languages ?? one?.languages ?? [];
+  const unknown = catalog.data?.languages.find((language) => language.id === 0)?.name;
   const [group, setGroup] = useState<string | null>(null);
 
   // Several files of a series take one episode each, in the order of their names.
@@ -252,7 +253,14 @@ export function FileDetails({
                           type="checkbox"
                           className={box}
                           checked={chosenLanguages.includes(language.name)}
-                          onChange={(event) => setLanguages(event.target.checked ? [...chosenLanguages, language.name] : chosenLanguages.filter((name) => name !== language.name))}
+                          // "Unknown" (number 0) stands for no language at all, so it goes when one is ticked.
+                          onChange={(event) =>
+                            setLanguages(
+                              event.target.checked
+                                ? [...chosenLanguages.filter((name) => language.id !== 0 && name !== unknown), language.name]
+                                : chosenLanguages.filter((name) => name !== language.name),
+                            )
+                          }
                         />
                         {language.name}
                       </label>
