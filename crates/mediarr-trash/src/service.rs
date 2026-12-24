@@ -646,6 +646,7 @@ impl Trash {
             let (selection, _) = self.selection_of(&media.media_type).await?;
             let links = link::Entity::find()
                 .filter(link::Column::MediaType.eq(media.media_type.clone()))
+                .order_by_asc(link::Column::Id)
                 .all(self.db().conn())
                 .await?;
             // With nothing picked any more there can still be formats of the sync to delete.
@@ -1139,8 +1140,9 @@ fn to_delete(settings: &TrashSettings, links: &[link::Model]) -> bool {
     settings.delete_removed_formats && links.iter().any(|l| l.kind == FORMAT_LINK)
 }
 
-/// What a preview has waiting, to tell one preview from the next.
-fn waiting(plan: &TrashSyncPlan) -> Vec<(String, Vec<TrashFieldChange>)> {
+/// What a preview has waiting, by key, to tell one preview from the next: the order of the
+/// items says nothing.
+fn waiting(plan: &TrashSyncPlan) -> BTreeMap<String, Vec<TrashFieldChange>> {
     plan.items
         .iter()
         .filter(|i| i.action != PlanAction::Unchanged)
