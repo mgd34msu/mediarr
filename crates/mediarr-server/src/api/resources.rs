@@ -4,6 +4,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use mediarr_core::Core;
+use mediarr_core::media_settings::MediaManagementSettings;
 use mediarr_core::proxy::ProxySettings;
 use mediarr_core::root_folders::{DiskSpace, NewRootFolder, RootFolder};
 use mediarr_core::settings::Section;
@@ -402,6 +403,9 @@ fn no_section(section: &str) -> ApiError {
 /// section refuses is an error and nothing is saved. A password sent as `********` keeps its
 /// stored value.
 ///
+/// The recycle bin is emptied by itself, so a folder that is or contains a root folder, or has
+/// to do with a title's folder, the data directory or the system, is refused as one.
+///
 /// Answered with `409` while a backup is being restored, and after a restore that requires a
 /// restart, until the restart.
 #[utoipa::path(
@@ -438,6 +442,14 @@ pub async fn put_settings(
             && *sent == MASK
         {
             *sent = core.settings().get_named(&section)?[field].take();
+        }
+    }
+    if section == MediaManagementSettings::KEY {
+        let bin = value.get("recycleBin").and_then(|bin| bin.as_str()).map_or("", str::trim);
+        // Only a new one is looked at: a page is saved as a whole, and one that has been wrong
+        // for long must not keep the other settings from being changed.
+        if !bin.is_empty() && bin != core.settings().get::<MediaManagementSettings>().recycle_bin.trim() {
+            core.root_folders().check_recycle_bin(bin).await?;
         }
     }
     let saved = core.settings().set_named(&section, value).await?;
