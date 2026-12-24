@@ -37,7 +37,7 @@ pub enum Rule {
 
 const SETTINGS: Rule = Rule::Any(&[p::MANAGE_SETTINGS]);
 const LIBRARY_READ: Rule = Rule::Any(&[p::MANAGE_SETTINGS, p::MANAGE_REQUESTS]);
-const CHOICES: Rule = Rule::Any(&[p::MANAGE_SETTINGS, p::MANAGE_REQUESTS, p::REQUEST_ADVANCED]);
+const CHOICES: Rule = Rule::Any(&[p::MANAGE_SETTINGS, p::MANAGE_REQUESTS, p::REQUEST_ADVANCED, p::MANAGE_USERS]);
 const USERS: Rule = Rule::Any(&[p::MANAGE_USERS]);
 
 /// Percent-decodes one path segment the way the router does before it matches a handler, so a
@@ -125,6 +125,10 @@ pub fn rule_for(method: &Method, path: &str) -> Rule {
             }
         }
         "library" | "title" | "version" | "item" if reads => LIBRARY_READ,
+        // The list of quality profiles is a choice-list like tags and root folders: people who
+        // make requests choose a profile by name, and those who manage users set a user's
+        // default profile. A single profile and every change stay with the settings.
+        "qualityprofile" if reads && second.is_empty() => CHOICES,
         "tag" | "rootfolder" if reads => CHOICES,
         _ => SETTINGS,
     }
