@@ -725,9 +725,15 @@ impl Subtitles {
 
     async fn keep_tagged_profile(&self, title_id: i64, profile_id: i64, tag: &str) -> Result<()> {
         self.inner.core.events().allow_change()?;
-        title_profile::ActiveModel { title_id: Set(title_id), profile_id: Set(Some(profile_id)) }
+        let kept = title_profile::ActiveModel { title_id: Set(title_id), profile_id: Set(Some(profile_id)) }
             .insert(self.db().conn())
-            .await?;
+            .await;
+        // Two files of one title can be looked at at the same moment: the other one was first.
+        if let Err(error) = kept
+            && title_profile::Entity::find_by_id(title_id).one(self.db().conn()).await?.is_none()
+        {
+            return Err(error.into());
+        }
         let core = &self.inner.core;
         if let Some(found) = core.tags().find_by_label(tag).await? {
             let detail = core.library().get_title(title_id).await?;
