@@ -684,8 +684,9 @@ is refused, with nothing changed, when one takes longer. The update of the [loca
 copies](#local-copies) is stopped, and goes on after the restart.
 
 A backup made in [safe mode](#safe-mode) of imported data holds the mark that keeps it there, so it
-is only restored in safe mode: start Mediarr with safe mode on, restore it, and lift safe mode again
-when you want to leave it.
+is only restored in safe mode: start Mediarr with safe mode on, restore it, and leave safe mode on
+for the restart. Lift it only after that restart, when you want to leave it: before, on SQLite, the
+mark is not yet in the database, so there is nothing to lift.
 
 A backup is restored on the kind of database it was made on. One made with SQLite can be
 uploaded to an installation on PostgreSQL, and the other way round, but restoring it there is

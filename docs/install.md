@@ -646,8 +646,15 @@ With SQLite, the start replaces the database, and the one it replaces stays besi
 `mediarr.db.before-restore`. With PostgreSQL, the data is in the database as soon as the command
 has ended. What changed after the backup was made is not in it.
 
-In place of a name, the command takes the path of a backup file. Data that an import put into
-[safe mode](configuration.md#safe-mode) needs `--safe-mode=true` before `restore`.
+In place of a name, the command takes the path of a backup file.
+
+A backup of imported data made before you lifted [safe mode](configuration.md#safe-mode) still holds
+the mark of safe mode. When safe mode is no longer on, turn it on for the command and for the start
+after it: set `MEDIARR_SAFE_MODE=true` where the application has its other settings, or give
+`--safe-mode=true` both times (before `restore`). Without it the command refuses such a backup, and
+once one is restored, Mediarr exits at every start. To leave safe mode again, start Mediarr this
+once, stop it, run `lift-safe-mode`, and take the setting out
+([Backups](configuration.md#backups)).
 
 **When the database is lost or damaged,** the backups cannot be listed: give the name or the path
 of one. The files are in the folders `manual`, `scheduled` and `update` of `backups/` in the
