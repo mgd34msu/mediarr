@@ -1,18 +1,22 @@
 //! The subtitles service: profiles, provider settings, and the lists (wanted, history,
 //! blacklist). Finding, writing and changing subtitles is in [`crate::engine`].
 
-use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
 
 use chrono::{Duration as ChronoDuration, Utc};
 use mediarr_core::Core;
+use mediarr_core::commands::{Priority, Status, Trigger};
+use mediarr_core::entity::item;
 use mediarr_core::events::Action;
 use mediarr_core::paging::{Page, Paging};
+use mediarr_db::sea_orm::sea_query::Expr;
 use mediarr_db::sea_orm::{
     ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set,
 };
 use serde_json::{Map, Value};
+use tokio::sync::{OwnedMutexGuard, OwnedSemaphorePermit, Semaphore};
 
 use crate::entity::{blacklist, file, history, profile, title_profile, wanted};
 use crate::error::{Error, Result};
@@ -48,9 +52,112 @@ pub(crate) struct Inner {
     pub files: Arc<dyn MediaFiles>,
     pub pool: Pool,
     pub kept: Mutex<HashMap<String, Kept>>,
-    pub jobs: tokio::sync::Semaphore,
-    pub syncs: tokio::sync::Semaphore,
+    /// "Media files searched at once".
+    pub jobs: Arc<Slots>,
+    /// The media files that are being searched for: each by one search at a time, so that a
+    /// second one sees what the first has downloaded.
+    pub searched: OneEach,
+    /// "Syncs at once".
+    pub syncs: Arc<Slots>,
+    /// The media files that came or changed and are being looked at: as many as are searched.
+    pub probes: Arc<Slots>,
     pub anidb: tokio::sync::Mutex<crate::anidb::Cache>,
+}
+
+/// Lets one at a time work on each media file.
+#[derive(Debug, Default)]
+pub(crate) struct OneEach(Mutex<HashMap<i64, Weak<tokio::sync::Mutex<()>>>>);
+
+impl OneEach {
+    /// Waits until nobody else works on this media file, and keeps others from it until the
+    /// answer is dropped.
+    pub(crate) async fn take(&self, id: i64) -> OwnedMutexGuard<()> {
+        let one = {
+            let mut all = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            all.retain(|_, one| one.strong_count() > 0);
+            let one = all.get(&id).and_then(Weak::upgrade).unwrap_or_default();
+            all.insert(id, Arc::downgrade(&one));
+            one
+        };
+        one.lock_owned().await
+    }
+}
+
+/// So many places for work that only so many may do at once. Their number is a setting, which
+/// can change while Mediarr runs.
+#[derive(Debug)]
+pub(crate) struct Slots {
+    free: Arc<Semaphore>,
+    size: Mutex<SlotCount>,
+}
+
+#[derive(Debug)]
+struct SlotCount {
+    places: usize,
+    /// Places in use that are no more: each goes when it is given back.
+    too_many: usize,
+}
+
+/// A place taken in [`Slots`], until it is dropped.
+#[derive(Debug)]
+pub(crate) struct Slot {
+    permit: Option<OwnedSemaphorePermit>,
+    slots: Arc<Slots>,
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let mut size = self.slots.size.lock().unwrap_or_else(|e| e.into_inner());
+        if size.too_many > 0
+            && let Some(permit) = self.permit.take()
+        {
+            size.too_many -= 1;
+            permit.forget();
+        }
+    }
+}
+
+impl Slots {
+    fn new(places: u32) -> Arc<Self> {
+        let places = places.max(1) as usize;
+        Arc::new(Self {
+            free: Arc::new(Semaphore::new(places)),
+            size: Mutex::new(SlotCount { places, too_many: 0 }),
+        })
+    }
+
+    pub(crate) fn resize(&self, places: u32) {
+        let places = places.max(1) as usize;
+        let mut size = self.size.lock().unwrap_or_else(|e| e.into_inner());
+        if places > size.places {
+            let more = places - size.places;
+            let stay = more.min(size.too_many);
+            size.too_many -= stay;
+            self.free.add_permits(more - stay);
+        } else {
+            let fewer = size.places - places;
+            size.too_many += fewer - self.free.forget_permits(fewer);
+        }
+        size.places = places;
+    }
+
+    /// Waits for a place, of as many as the setting says now.
+    pub(crate) async fn take(self: &Arc<Self>, places: u32) -> Slot {
+        self.resize(places);
+        // The semaphore is never closed, so there always is a permit in the end.
+        let permit = self.free.clone().acquire_owned().await.ok();
+        Slot { permit, slots: self.clone() }
+    }
+}
+
+/// What Plex names the film or episode it plays by.
+struct Played {
+    movie: bool,
+    imdb: Option<String>,
+    tmdb: Option<i64>,
+    tvdb: Option<i64>,
+    season: Option<i32>,
+    episode: Option<i32>,
 }
 
 /// The subtitles of the library.
@@ -72,6 +179,30 @@ fn json_strings(value: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Whether two settings can differ in which subtitles media files have or are missing.
+fn changes_missing(a: &SubtitleSettings, b: &SubtitleSettings) -> bool {
+    a.default_profiles != b.default_profiles
+        || a.remove_profile_tags != b.remove_profile_tags
+        || a.excluded_tags != b.excluded_tags
+        || a.excluded_series_types != b.excluded_series_types
+        || a.exclude_specials != b.exclude_specials
+        || a.language_equals != b.language_equals
+        || a.enable_strm_support != b.enable_strm_support
+        || a.single_language != b.single_language
+        || a.folder != b.folder
+        || a.folder_custom != b.folder_custom
+        || a.use_embedded_subs != b.use_embedded_subs
+        || a.embedded_subs_show_desired != b.embedded_subs_show_desired
+        || a.ignore_pgs_subs != b.ignore_pgs_subs
+        || a.ignore_vobsub_subs != b.ignore_vobsub_subs
+        || a.ignore_ass_subs != b.ignore_ass_subs
+        || a.embedded_parser != b.embedded_parser
+        || a.parse_embedded_audio_track != b.parse_embedded_audio_track
+        || a.default_und_audio_lang != b.default_und_audio_lang
+        || a.default_und_embedded_subtitles_lang != b.default_und_embedded_subtitles_lang
+        || a.tools != b.tools
+}
+
 pub(crate) fn language_name(key: &str) -> String {
     SubLang::parse_key(key).map(|l| l.label()).unwrap_or_else(|| key.to_string())
 }
@@ -86,8 +217,10 @@ impl Subtitles {
                 files: Arc::new(library),
                 pool: Pool::new(core.db().clone(), core.fs().clone(), core.http().clone()),
                 kept: Mutex::default(),
-                jobs: tokio::sync::Semaphore::new(settings.concurrent_jobs.max(1) as usize),
-                syncs: tokio::sync::Semaphore::new(settings.sync.concurrent_syncs.max(1) as usize),
+                jobs: Slots::new(settings.concurrent_jobs),
+                searched: OneEach::default(),
+                syncs: Slots::new(settings.sync.concurrent_syncs),
+                probes: Slots::new(settings.concurrent_jobs),
                 anidb: tokio::sync::Mutex::default(),
             }),
         }
@@ -142,8 +275,34 @@ impl Subtitles {
 
     pub async fn save_settings(&self, settings: SubtitleSettings) -> Result<SubtitleSettings> {
         self.inner.core.events().allow_change()?;
+        let before = self.settings();
         self.inner.core.settings().set(&settings).await?;
+        // Whoever waits for a place gets one at once when there are more now.
+        self.inner.jobs.resize(settings.concurrent_jobs);
+        self.inner.syncs.resize(settings.sync.concurrent_syncs);
+        self.inner.probes.resize(settings.concurrent_jobs);
+        if changes_missing(&before, &settings) {
+            self.queue_index().await;
+        }
         Ok(settings)
+    }
+
+    /// Has the whole library looked at again, as what is missing may have changed. One run that
+    /// is still waiting is enough; one that is running has read some files already.
+    pub(crate) async fn queue_index(&self) {
+        let commands = self.inner.core.commands();
+        let waiting = commands.list(0).await.is_ok_and(|list| {
+            list.iter().any(|c| c.name == crate::tasks::INDEX && c.status == Status::Queued)
+        });
+        if waiting {
+            return;
+        }
+        // A body of its own: a command equal to the running one would be taken for that one.
+        let body = serde_json::json!({ "changed": Utc::now().timestamp_micros() });
+        if let Err(error) = commands.push(crate::tasks::INDEX, body, Priority::Normal, Trigger::System).await
+        {
+            tracing::warn!(%error, "subtitle index not queued");
+        }
     }
 
     pub fn secrets_view(&self) -> crate::settings::SubtitleSecretsView {
@@ -201,7 +360,6 @@ impl Subtitles {
             crate::output::AutopulsePlex {
                 name: &plex.name,
                 url: &plex.url,
-                token: &plex.token,
                 movie_paths: &plex.movie_paths,
                 series_paths: &plex.series_paths,
             },
@@ -267,42 +425,24 @@ impl Subtitles {
             id_of("tmdb").and_then(|t| t.parse::<i64>().ok()),
             id_of("tvdb").and_then(|t| t.parse::<i64>().ok()),
         );
-        let season = metadata.get("parentIndex").and_then(Value::as_i64).map(|n| n as i32);
-        let episode = metadata.get("index").and_then(Value::as_i64).map(|n| n as i32);
-        let files = self.inner.files.all().await?;
-        let matched: Vec<i64> = files
-            .iter()
-            .filter(|m| {
-                if media_type == "movie" {
-                    m.kind == MediaKind::Movie
-                        && (imdb.is_some() && m.imdb_id == imdb || tmdb.is_some() && m.tmdb_id == tmdb)
-                } else {
-                    m.kind == MediaKind::Episode
-                        && (tvdb.is_some() && m.tvdb_id == tvdb
-                            || imdb.is_some() && m.imdb_id == imdb
-                            || tmdb.is_some() && m.tmdb_id == tmdb
-                            || imdb.is_some()
-                                && m.series_imdb_id == imdb
-                                && m.season == season
-                                && episode.is_some_and(|e| m.episode == Some(e) || m.episodes.contains(&e)))
-                }
-            })
-            .map(|m| m.file_id)
-            .collect();
+        let played = Played {
+            movie: media_type == "movie",
+            imdb,
+            tmdb,
+            tvdb,
+            season: metadata.get("parentIndex").and_then(Value::as_i64).map(|n| n as i32),
+            episode: metadata.get("index").and_then(Value::as_i64).map(|n| n as i32),
+        };
+        let matched = self.played_files(&played).await?;
         if matched.is_empty() {
-            return Err(Error::not_found("The played item is not in the library"));
+            return Err(Error::not_found("the played item in the library"));
         }
         for id in &matched {
             let body = serde_json::json!({ "mediaFileId": id, "onImport": false });
             self.inner
                 .core
                 .commands()
-                .push(
-                    crate::tasks::SEARCH_FILE,
-                    body,
-                    mediarr_core::commands::Priority::High,
-                    mediarr_core::commands::Trigger::System,
-                )
+                .push(crate::tasks::SEARCH_FILE, body, Priority::High, Trigger::System)
                 .await
                 .map_err(|e| Error::Internal(e.to_string()))?;
         }
@@ -311,6 +451,84 @@ impl Subtitles {
             message: format!("Searching subtitles for {} file(s)", matched.len()),
             queued: matched,
         })
+    }
+
+    /// The media files of what Plex is playing. They are found by its ids in the database:
+    /// reading the whole library for each play takes minutes with a large one.
+    async fn played_files(&self, played: &Played) -> Result<Vec<i64>> {
+        let core = &self.inner.core;
+        let library = core.library();
+        let kind = if played.movie { MediaKind::Movie } else { MediaKind::Episode };
+        let media_types: Vec<String> = LibraryFiles::new(core.clone())
+            .media_types()
+            .into_iter()
+            .filter(|(_, k)| *k == kind)
+            .map(|(media_type, _)| media_type)
+            .collect();
+        // The titles, with the episodes that were played. A film is the whole title.
+        let mut titles: BTreeMap<i64, BTreeSet<i64>> = BTreeMap::new();
+        if played.movie {
+            let links = [("imdb", played.imdb.clone()), ("tmdb", played.tmdb.map(|n| n.to_string()))];
+            for media_type in &media_types {
+                for (source, value) in &links {
+                    if let Some(value) = value
+                        && let Some(title) = library.find_by_link(media_type, source, value).await?
+                    {
+                        titles.entry(title).or_default();
+                    }
+                }
+            }
+        } else {
+            // By the episode's own ids.
+            let keys: Vec<String> = [("tvdb", played.tvdb), ("tmdb", played.tmdb)]
+                .into_iter()
+                .filter_map(|(source, id)| Some(mediarr_core::text::id_key(&format!("{source}:{}", id?))))
+                .collect();
+            if !keys.is_empty() {
+                for row in item::Entity::find()
+                    .filter(item::Column::Kind.eq("episode"))
+                    .filter(item::Column::ForeignKey.is_in(keys))
+                    .all(self.db().conn())
+                    .await?
+                {
+                    titles.entry(row.title_id).or_default().insert(row.id);
+                }
+            }
+            // By the series' IMDb id, with the season and the episode's number in it.
+            if let (Some(imdb), Some(season), Some(episode)) = (&played.imdb, played.season, played.episode) {
+                for media_type in &media_types {
+                    let Some(title) = library.find_by_link(media_type, "imdb", imdb).await? else { continue };
+                    let seasons: Vec<i64> = item::Entity::find()
+                        .filter(item::Column::TitleId.eq(title))
+                        .filter(item::Column::Kind.eq("season"))
+                        .filter(item::Column::Number.eq(season))
+                        .all(self.db().conn())
+                        .await?
+                        .into_iter()
+                        .map(|row| row.id)
+                        .collect();
+                    for row in item::Entity::find()
+                        .filter(item::Column::ParentId.is_in(seasons))
+                        .filter(item::Column::Number.eq(episode))
+                        .all(self.db().conn())
+                        .await?
+                    {
+                        titles.entry(title).or_default().insert(row.id);
+                    }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for (title_id, episodes) in titles {
+            for file in core.files().of_title(title_id).await? {
+                if (played.movie || file.item_ids.iter().any(|id| episodes.contains(id)))
+                    && self.inner.files.file(file.id).await?.is_some_and(|m| m.kind == kind)
+                {
+                    out.push(file.id);
+                }
+            }
+        }
+        Ok(out)
     }
 
     // ----- languages and profiles -------------------------------------------------------------
@@ -423,6 +641,10 @@ impl Subtitles {
         .await?;
         let view = Self::profile_view(row, 0);
         self.publish(PROFILE_RESOURCE, Action::Created, Some(view.id), &view);
+        // Titles can get it at once, by their tag.
+        if view.tag.is_some() && self.settings().default_profiles.values().any(|d| d.enabled && d.by_tag) {
+            self.queue_index().await;
+        }
         Ok(view)
     }
 
@@ -452,7 +674,8 @@ impl Subtitles {
         active.update(self.db().conn()).await?;
         let view = self.profile(id).await?;
         self.publish(PROFILE_RESOURCE, Action::Updated, Some(id), &view);
-        self.queue_reindex_profile(id).await;
+        // What is missing changed for its titles, and tags can give it to others.
+        self.queue_index().await;
         Ok(view)
     }
 
@@ -467,7 +690,10 @@ impl Subtitles {
         }
         self.db()
             .write(|txn| async move {
-                title_profile::Entity::delete_many()
+                // Its titles are left with no profile: going back to the default would have
+                // them searched for languages nobody chose for them.
+                title_profile::Entity::update_many()
+                    .col_expr(title_profile::Column::ProfileId, Expr::value(None::<i64>))
                     .filter(title_profile::Column::ProfileId.eq(id))
                     .exec(&*txn)
                     .await?;
@@ -476,32 +702,8 @@ impl Subtitles {
             })
             .await?;
         self.inner.core.events().deleted(PROFILE_RESOURCE, id);
+        self.queue_index().await;
         Ok(())
-    }
-
-    /// Has the titles with this profile looked at again, as their missing subtitles changed.
-    async fn queue_reindex_profile(&self, id: i64) {
-        let titles: Vec<i64> = match title_profile::Entity::find()
-            .filter(title_profile::Column::ProfileId.eq(id))
-            .all(self.db().conn())
-            .await
-        {
-            Ok(rows) => rows.into_iter().map(|r| r.title_id).collect(),
-            Err(_) => return,
-        };
-        let me = self.clone();
-        tokio::spawn(async move {
-            for title in titles {
-                if let Err(error) = me.index_title(title).await {
-                    tracing::warn!(title, %error, "subtitles of a title could not be indexed again");
-                }
-            }
-            if let Ok(all) = me.inner.files.all().await {
-                for media in all {
-                    let _ = me.index_media(&media).await;
-                }
-            }
-        });
     }
 
     /// The profile a title uses, and whether it comes from the default.
@@ -546,9 +748,15 @@ impl Subtitles {
 
     async fn keep_tagged_profile(&self, title_id: i64, profile_id: i64, tag: &str) -> Result<()> {
         self.inner.core.events().allow_change()?;
-        title_profile::ActiveModel { title_id: Set(title_id), profile_id: Set(Some(profile_id)) }
+        let kept = title_profile::ActiveModel { title_id: Set(title_id), profile_id: Set(Some(profile_id)) }
             .insert(self.db().conn())
-            .await?;
+            .await;
+        // Two files of one title can be looked at at the same moment: the other one was first.
+        if let Err(error) = kept
+            && title_profile::Entity::find_by_id(title_id).one(self.db().conn()).await?.is_none()
+        {
+            return Err(error.into());
+        }
         let core = &self.inner.core;
         if let Some(found) = core.tags().find_by_label(tag).await? {
             let detail = core.library().get_title(title_id).await?;
@@ -575,8 +783,21 @@ impl Subtitles {
                 .insert(self.db().conn())
                 .await?;
         }
-        self.index_title(title_id).await?;
+        self.index_title_soon(title_id).await;
         self.title_overview(title_id).await
+    }
+
+    /// Has a title's files looked at, and waits a moment for it. Each file not read yet takes a
+    /// run of ffprobe, minutes for a long series, so it is a command: when it takes longer the
+    /// request is answered with what is known, and the page hears of the rest as it is found.
+    async fn index_title_soon(&self, title_id: i64) {
+        let commands = self.inner.core.commands();
+        // A body of its own: one still running for the title has read some files already.
+        let body = serde_json::json!({ "titleId": title_id, "changed": Utc::now().timestamp_micros() });
+        match commands.push(crate::tasks::INDEX_TITLE, body, Priority::High, Trigger::Manual).await {
+            Ok(command) => drop(commands.wait(command.id, Duration::from_secs(5)).await),
+            Err(error) => tracing::warn!(title_id, %error, "subtitle index of a title not queued"),
+        }
     }
 
     // ----- providers --------------------------------------------------------------------------
@@ -628,7 +849,8 @@ impl Subtitles {
         out
     }
 
-    /// Merges what was given over what is saved: passwords left out or empty stay.
+    /// Merges what was given over what is saved: passwords left out or empty stay, and a
+    /// null one is removed.
     fn merged(&self, key: &str, input: &SubtitleProviderInput) -> Result<ProviderConfig> {
         let provider =
             providers::by_key(key).ok_or_else(|| Error::not_found(format!("subtitle provider {key}")))?;
@@ -639,6 +861,7 @@ impl Subtitles {
             let given = input.values.get(&field.key).cloned();
             let value = match (field.kind, given) {
                 (FieldKind::Password, Some(Value::String(s))) if !s.is_empty() => Value::String(s),
+                (FieldKind::Password, Some(Value::Null)) => field.default.clone(),
                 (FieldKind::Password, _) => {
                     saved.values.get(&field.key).cloned().unwrap_or_else(|| field.default.clone())
                 }
@@ -1122,7 +1345,7 @@ impl Subtitles {
         let fs = self.inner.core.fs();
         let scratch = fs.app_data().join("cache").join("subtitles");
         let mut dirs = vec![scratch];
-        let day = std::time::Duration::from_secs(86_400);
+        let day = Duration::from_secs(86_400);
         while let Some(dir) = dirs.pop() {
             let Ok(entries) = fs.read_dir(&dir).await else { continue };
             for entry in entries {
@@ -1152,13 +1375,15 @@ impl Subtitles {
             .filter(|id| !known.contains(id))
             .collect();
         removed += gone.len();
-        if !gone.is_empty() {
+        // In parts: a database takes only so many values in one statement, and a removed
+        // library leaves more behind than that.
+        for part in gone.chunks(1000) {
             self.db()
                 .write(|txn| {
-                    let gone = gone.clone();
+                    let part = part.to_vec();
                     async move {
                         crate::entity::probe::Entity::delete_many()
-                            .filter(crate::entity::probe::Column::MediaFileId.is_in(gone))
+                            .filter(crate::entity::probe::Column::MediaFileId.is_in(part))
                             .exec(&*txn)
                             .await?;
                         Ok::<_, Error>(())

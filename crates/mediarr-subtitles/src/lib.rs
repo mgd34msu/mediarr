@@ -62,7 +62,9 @@ impl Extension for SubtitlesExtension {
     }
 
     fn migrations(&self) -> Vec<Box<dyn MigrationTrait>> {
-        migrations::all()
+        let mut all = migrations::all();
+        all.push(Box::new(engine::written::Modified));
+        all
     }
 
     async fn attach(&self, core: &mediarr_core::Core) -> mediarr_core::Result<()> {

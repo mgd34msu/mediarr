@@ -150,6 +150,41 @@ impl SubtitleProviderField {
     }
 }
 
+/// Settings that are keys or sessions. Once saved they are not shown again, so they are
+/// password fields however a provider declares them.
+const SECRET_SETTINGS: &[&str] = &["api_key", "apikey", "token", "passkey", "cookies", "hashed_password"];
+
+/// The providers whose sites say which subtitles are forced (foreign parts only).
+const TELLS_FORCED: &[&str] = &[
+    "altyazidb",
+    "animetosho",
+    "animetosho_net",
+    "embeddedsubtitles",
+    "legendasnet",
+    "opensubtitlescom",
+    "subdl",
+    "subsource",
+    "supersubtitles",
+    "tsukihime",
+];
+/// The providers whose sites say which subtitles are for the hearing impaired.
+const TELLS_HEARING_IMPAIRED: &[&str] = &[
+    "addic7ed",
+    "altyazidb",
+    "embeddedsubtitles",
+    "opensubtitlescom",
+    "prijevodionline",
+    "subdl",
+    "subsarr",
+    "subscenter",
+    "subsdump",
+    "subsource",
+    "subvault",
+    "tsukihime",
+    "turkcealtyaziorg",
+    "yifysubtitles",
+];
+
 /// What a provider is.
 #[derive(Debug, Clone)]
 pub struct ProviderInfo {
@@ -229,7 +264,12 @@ impl ProviderInfo {
         self
     }
 
-    pub fn fields(mut self, fields: Vec<SubtitleProviderField>) -> Self {
+    pub fn fields(mut self, mut fields: Vec<SubtitleProviderField>) -> Self {
+        for field in &mut fields {
+            if SECRET_SETTINGS.contains(&field.key.as_str()) {
+                field.kind = FieldKind::Password;
+            }
+        }
         self.fields = fields;
         self
     }
@@ -262,6 +302,14 @@ impl ProviderInfo {
     /// Whether it has the language.
     pub fn has_language(&self, language: &Language) -> bool {
         self.languages.is_empty() || self.languages.contains(&language.code2)
+    }
+
+    /// Whether it can be asked for this kind of subtitle. Any provider has plain ones. A site
+    /// that does not say which are forced or for the hearing impaired is not asked for those:
+    /// its ordinary subtitle would be saved under the mark.
+    pub fn has_variant(&self, wanted: &SubLang) -> bool {
+        (!wanted.forced || TELLS_FORCED.contains(&self.key))
+            && (!wanted.hi || TELLS_HEARING_IMPAIRED.contains(&self.key))
     }
 }
 
@@ -394,7 +442,8 @@ pub struct Cx {
     pub key: &'static str,
     /// The application's client; each host gets a client of its own made from it.
     pub http: HttpClient,
-    pub clients: std::sync::Mutex<HashMap<String, HttpClient>>,
+    /// Each host's client, with whether safe mode was on when it was made.
+    pub clients: std::sync::Mutex<HashMap<String, (bool, HttpClient)>>,
     pub read_posts: &'static [&'static str],
     pub values: Map<String, Value>,
     pub fs: Fs,
@@ -534,8 +583,13 @@ impl Cx {
     /// allowlist (any GET, and the POSTs the provider lists as reads).
     fn client_for(&self, url: &mediarr_http::Url) -> PResult<HttpClient> {
         let origin = url.origin().ascii_serialization();
+        // A client made outside safe mode registers no guarded service: it would be refused
+        // once safe mode is on, as after an import.
+        let safe = self.http.policy().safe_mode() || self.fs.safe_mode();
         let mut clients = self.clients.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(client) = clients.get(&origin) {
+        if let Some((made_in_safe_mode, client)) = clients.get(&origin)
+            && *made_in_safe_mode == safe
+        {
             return Ok(client.clone());
         }
         let mut allow = ReadAllowlist::builder("subtitle provider").get("read", ".*");
@@ -554,7 +608,7 @@ impl Cx {
         } else {
             client
         };
-        clients.insert(origin, client.clone());
+        clients.insert(origin, (safe, client.clone()));
         Ok(client)
     }
 
@@ -576,8 +630,21 @@ impl Cx {
     }
 
     pub fn transport_error(&self, error: mediarr_http::Error) -> ProviderError {
-        let text = error.to_string();
-        if error.is_refused() {
+        let refused = error.is_refused();
+        // The request library puts the whole address into its message, with the key some
+        // sites take in it, and the message is stored and shown.
+        let text = match error {
+            mediarr_http::Error::Transport(failure) => {
+                let address = failure.url().map(mediarr_http::audit::redact);
+                let what = failure.without_url().to_string();
+                match address {
+                    Some(address) => format!("{what} for url ({address})"),
+                    None => what,
+                }
+            }
+            other => other.to_string(),
+        };
+        if refused {
             return self.err(ProviderErrorKind::Configuration, text);
         }
         let lower = text.to_lowercase();

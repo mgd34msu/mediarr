@@ -1,7 +1,8 @@
 //! The subtitles' commands and scheduled tasks, what they follow on the event bus (media files
 //! that come, change and go, and imports), and their health checks.
 
-use std::sync::Arc;
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use mediarr_core::Core;
@@ -12,6 +13,7 @@ use mediarr_core::files::MEDIA_FILE_RESOURCE;
 use mediarr_core::health::{HealthCheck, HealthIssue, Level};
 use mediarr_core::scheduler::TaskDefinition;
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 
 use crate::media::MediaKind;
 use crate::service::{PROVIDER_RESOURCE, Subtitles};
@@ -20,6 +22,8 @@ pub const SEARCH_WANTED: &str = "SubtitleSearchWanted";
 pub const UPGRADE: &str = "SubtitleUpgrade";
 pub const INDEX: &str = "SubtitleIndex";
 pub const SEARCH_FILE: &str = "SubtitleSearchFile";
+/// The search for a file that was just imported.
+pub const SEARCH_IMPORTED: &str = "SubtitleSearchImported";
 pub const SEARCH_TITLE: &str = "SubtitleSearchTitle";
 pub const INDEX_TITLE: &str = "SubtitleIndexTitle";
 pub const CLEANUP: &str = "SubtitleCacheCleanup";
@@ -63,8 +67,14 @@ impl CommandHandler for SearchWanted {
 
     async fn run(&self, ctx: &CommandContext, body: Value) -> Result<Option<String>, String> {
         ctx.progress("Searching for missing subtitles").await;
-        let (searched, downloaded) = self.0.search_wanted(kind_of(&body)).await.map_err(|e| e.to_string())?;
-        Ok(Some(format!("{searched} media file(s) searched, {downloaded} subtitle(s) downloaded")))
+        let (searched, downloaded, why) =
+            self.0.search_wanted(ctx, kind_of(&body)).await.map_err(|e| e.to_string())?;
+        let mut done = format!("{searched} media file(s) searched, {downloaded} subtitle(s) downloaded");
+        if let Some(why) = why {
+            done.push_str(". ");
+            done.push_str(why);
+        }
+        Ok(Some(done))
     }
 }
 
@@ -93,7 +103,7 @@ impl CommandHandler for Upgrade {
 
     async fn run(&self, ctx: &CommandContext, _body: Value) -> Result<Option<String>, String> {
         ctx.progress("Looking for better subtitles").await;
-        let (tried, upgraded) = self.0.upgrade().await.map_err(|e| e.to_string())?;
+        let (tried, upgraded) = self.0.upgrade(ctx).await.map_err(|e| e.to_string())?;
         Ok(Some(format!("{tried} subtitle(s) looked at, {upgraded} upgraded")))
     }
 }
@@ -113,8 +123,10 @@ impl CommandHandler for Index {
         "Index Subtitles from Disk".into()
     }
 
+    // Not of the subtitle group: what is missing changes with a profile or a setting, and a
+    // search of the whole library, which takes hours, must not hold that back.
     fn exclusivity(&self) -> Exclusivity {
-        GROUP
+        Exclusivity::Type
     }
 
     fn long_running(&self) -> bool {
@@ -123,26 +135,34 @@ impl CommandHandler for Index {
 
     async fn run(&self, ctx: &CommandContext, _body: Value) -> Result<Option<String>, String> {
         ctx.progress("Indexing subtitles").await;
-        let count = self.0.index_all().await.map_err(|e| e.to_string())?;
+        let count = self.0.index_all(ctx).await.map_err(|e| e.to_string())?;
         Ok(Some(format!("Subtitles of {count} media file(s) indexed")))
     }
 }
 
+/// Searches for one media file: because somebody asked or started to watch it, or, as a command
+/// of its own, because it was imported.
 #[derive(Debug)]
-struct SearchFile(Subtitles);
+struct SearchFile {
+    subtitles: Subtitles,
+    imported: bool,
+}
 
 #[async_trait::async_trait]
 impl CommandHandler for SearchFile {
     fn name(&self) -> &'static str {
-        SEARCH_FILE
+        if self.imported { SEARCH_IMPORTED } else { SEARCH_FILE }
     }
 
     fn label(&self) -> String {
-        "Search for Subtitles".into()
+        if self.imported { "Search for Subtitles after Import" } else { "Search for Subtitles" }.into()
     }
 
+    /// Nobody waits for the searches after an import: an imported season queues one for every
+    /// episode, and together they would take every worker from the checks of the downloads and
+    /// from the searches somebody does wait for.
     fn exclusivity(&self) -> Exclusivity {
-        Exclusivity::None
+        if self.imported { Exclusivity::Type } else { Exclusivity::None }
     }
 
     fn validate(&self, body: &Value) -> Result<(), String> {
@@ -151,8 +171,8 @@ impl CommandHandler for SearchFile {
 
     async fn run(&self, _ctx: &CommandContext, body: Value) -> Result<Option<String>, String> {
         let id = id_of(&body, "mediaFileId")?;
-        let on_import = body.get("onImport").and_then(Value::as_bool).unwrap_or(false);
-        let found = self.0.search_file(id, on_import).await.map_err(|e| e.to_string())?;
+        let on_import = self.imported || body.get("onImport").and_then(Value::as_bool).unwrap_or(false);
+        let found = self.subtitles.search_file(id, on_import).await.map_err(|e| e.to_string())?;
         Ok(message(&found))
     }
 }
@@ -178,9 +198,9 @@ impl CommandHandler for SearchTitle {
         id_of(body, "titleId").map(drop)
     }
 
-    async fn run(&self, _ctx: &CommandContext, body: Value) -> Result<Option<String>, String> {
+    async fn run(&self, ctx: &CommandContext, body: Value) -> Result<Option<String>, String> {
         let id = id_of(&body, "titleId")?;
-        let found = self.0.search_title(id).await.map_err(|e| e.to_string())?;
+        let found = self.0.search_title(ctx, id).await.map_err(|e| e.to_string())?;
         Ok(message(&found))
     }
 }
@@ -199,16 +219,16 @@ impl CommandHandler for IndexTitle {
     }
 
     fn exclusivity(&self) -> Exclusivity {
-        Exclusivity::None
+        Exclusivity::Type
     }
 
     fn validate(&self, body: &Value) -> Result<(), String> {
         id_of(body, "titleId").map(drop)
     }
 
-    async fn run(&self, _ctx: &CommandContext, body: Value) -> Result<Option<String>, String> {
+    async fn run(&self, ctx: &CommandContext, body: Value) -> Result<Option<String>, String> {
         let id = id_of(&body, "titleId")?;
-        self.0.index_title(id).await.map_err(|e| e.to_string())?;
+        self.0.index_title(ctx, id).await.map_err(|e| e.to_string())?;
         Ok(Some("Subtitles indexed".into()))
     }
 }
@@ -277,7 +297,7 @@ impl HealthCheck for ToolsCheck {
     }
 
     fn triggers(&self) -> Vec<&'static str> {
-        vec!["settings"]
+        vec!["settings/subtitles"]
     }
 
     async fn check(&self) -> Vec<HealthIssue> {
@@ -309,7 +329,8 @@ pub fn register(core: &Core, subtitles: &Subtitles) -> mediarr_core::Result<()> 
     commands.register(Arc::new(SearchWanted(subtitles.clone())))?;
     commands.register(Arc::new(Upgrade(subtitles.clone())))?;
     commands.register(Arc::new(Index(subtitles.clone())))?;
-    commands.register(Arc::new(SearchFile(subtitles.clone())))?;
+    commands.register(Arc::new(SearchFile { subtitles: subtitles.clone(), imported: false }))?;
+    commands.register(Arc::new(SearchFile { subtitles: subtitles.clone(), imported: true }))?;
     commands.register(Arc::new(SearchTitle(subtitles.clone())))?;
     commands.register(Arc::new(IndexTitle(subtitles.clone())))?;
     commands.register(Arc::new(Cleanup(subtitles.clone())))?;
@@ -324,36 +345,148 @@ pub fn register(core: &Core, subtitles: &Subtitles) -> mediarr_core::Result<()> 
     Ok(())
 }
 
-/// Follows media files and imports: a media file that comes or changes is indexed, one that
-/// goes is forgotten, and one that is imported is searched for at once.
+/// Media files waiting for their subtitles to be looked at. A migration or a scan can announce
+/// thousands at once, and looking at one runs ffprobe on it: each waits here once, and only as
+/// many are looked at together as media files are searched at once.
+#[derive(Default)]
+struct Waiting {
+    files: Mutex<Queued>,
+    more: Notify,
+}
+
+#[derive(Default)]
+struct Queued {
+    waiting: BTreeSet<i64>,
+    /// Those a worker is looking at.
+    busy: BTreeSet<i64>,
+    /// Those of `busy` that were removed meanwhile.
+    gone: BTreeSet<i64>,
+}
+
+impl Waiting {
+    fn lock(&self) -> MutexGuard<'_, Queued> {
+        self.files.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn add(&self, id: i64) {
+        self.lock().waiting.insert(id);
+        self.more.notify_one();
+    }
+
+    fn removed(&self, id: i64) {
+        let mut queued = self.lock();
+        queued.waiting.remove(&id);
+        if queued.busy.contains(&id) {
+            queued.gone.insert(id);
+        }
+    }
+
+    /// The next file, leaving one that changed while a worker was at it until that is done.
+    fn take(&self) -> Option<i64> {
+        let mut queued = self.lock();
+        let id = queued.waiting.iter().copied().find(|id| !queued.busy.contains(id))?;
+        queued.waiting.remove(&id);
+        queued.busy.insert(id);
+        Some(id)
+    }
+
+    /// Whether the file was removed while it was looked at.
+    fn done(&self, id: i64) -> bool {
+        let mut queued = self.lock();
+        queued.busy.remove(&id);
+        queued.gone.remove(&id)
+    }
+}
+
+/// Looks at what waits in [`Waiting`], as many files at once as media files are searched at
+/// once.
+async fn index_waiting(subtitles: Subtitles, waiting: Arc<Waiting>) {
+    loop {
+        let slot = subtitles.inner.probes.take(subtitles.settings().concurrent_jobs).await;
+        let Some(id) = waiting.take() else {
+            drop(slot);
+            waiting.more.notified().await;
+            continue;
+        };
+        let subtitles = subtitles.clone();
+        let waiting = waiting.clone();
+        tokio::spawn(async move {
+            let me = subtitles.clone();
+            // A task of its own, so that a crash over one file leaves it done all the same.
+            let looked = tokio::spawn(async move {
+                match me.require_files().file(id).await? {
+                    Some(media) => me.index_media(&media).await.map(drop),
+                    None => Ok(()),
+                }
+            });
+            match looked.await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => tracing::warn!(id, %error, "subtitles of a media file not indexed"),
+                Err(error) => {
+                    tracing::error!(id, %error, "indexing the subtitles of a media file stopped");
+                }
+            }
+            // What was written of a file that is gone is taken away again.
+            if waiting.done(id)
+                && let Err(error) = subtitles.forget_media(id).await
+            {
+                tracing::warn!(id, %error, "subtitles of a removed media file not forgotten");
+            }
+            // It may have changed while it was looked at, and waits again.
+            waiting.more.notify_one();
+            drop(slot);
+        });
+    }
+}
+
+/// Follows media files, titles and imports: a media file that comes or changes is indexed, one
+/// that goes, also with its title or version, is forgotten, and one that is imported is searched
+/// for at once.
 pub fn follow(core: &Core, subtitles: &Subtitles) {
     let mut events = core.events().subscribe();
     let me = subtitles.clone();
+    let waiting = Arc::new(Waiting::default());
+    tokio::spawn(index_waiting(subtitles.clone(), waiting.clone()));
     tokio::spawn(async move {
         loop {
             match events.recv().await {
                 Received::Event(event) if event.resource == MEDIA_FILE_RESOURCE => {
                     let Some(id) = event.id else { continue };
+                    match event.action {
+                        Action::Created | Action::Updated => waiting.add(id),
+                        Action::Deleted => {
+                            waiting.removed(id);
+                            let me = me.clone();
+                            tokio::spawn(async move {
+                                if let Err(error) = me.forget_media(id).await {
+                                    tracing::warn!(id, %error, "subtitles of a removed media file not forgotten");
+                                }
+                            });
+                        }
+                        Action::Sync => {}
+                    }
+                }
+                Received::Event(event) if event.resource == "title" => {
+                    let Some(id) = event.id else { continue };
+                    let deleted = match event.action {
+                        Action::Deleted => true,
+                        Action::Updated => false,
+                        Action::Created | Action::Sync => continue,
+                    };
                     let me = me.clone();
-                    let action = event.action;
                     tokio::spawn(async move {
-                        let outcome = match action {
-                            Action::Deleted => me.forget_media(id).await,
-                            Action::Created | Action::Updated => match me.require_files().file(id).await {
-                                Ok(Some(media)) => me.index_media(&media).await.map(drop),
-                                Ok(None) => Ok(()),
-                                Err(error) => Err(error),
-                            },
-                            Action::Sync => Ok(()),
-                        };
-                        if let Err(error) = outcome {
-                            tracing::debug!(id, %error, "subtitles of a media file not indexed");
+                        if let Err(error) = me.prune_title(id, deleted).await {
+                            tracing::debug!(id, %error, "subtitles of removed files not forgotten");
                         }
                     });
                 }
                 Received::Event(_) => {}
                 Received::Skipped(count) => {
-                    tracing::debug!(count, "the subtitles fell behind on media file events");
+                    tracing::warn!(
+                        count,
+                        "the subtitles fell behind on events; the library is indexed again"
+                    );
+                    me.queue_index().await;
                 }
                 Received::Closed => break,
             }
@@ -370,9 +503,9 @@ pub fn follow(core: &Core, subtitles: &Subtitles) {
                     if !me.settings().search_on_import {
                         continue;
                     }
-                    let body = json!({ "mediaFileId": file.id, "onImport": true });
+                    let body = json!({ "mediaFileId": file.id });
                     if let Err(error) =
-                        commands.push(SEARCH_FILE, body, Priority::Normal, Trigger::System).await
+                        commands.push(SEARCH_IMPORTED, body, Priority::Normal, Trigger::System).await
                     {
                         tracing::debug!(%error, "subtitle search on import not queued");
                     }

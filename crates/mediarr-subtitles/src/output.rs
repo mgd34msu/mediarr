@@ -9,7 +9,7 @@ use mediarr_fs::{Fs, Program};
 use mediarr_http::{HttpClient, Request};
 
 use crate::format::SubFormat;
-use crate::language::{Language, SubLang};
+use crate::language::{Language, SubLang, parse_file_name};
 use crate::settings::{SubtitleFolder, SubtitleSecrets, SubtitleSettings};
 
 /// The folder subtitles of a video are written to.
@@ -32,11 +32,40 @@ pub fn subtitle_path(
     format: SubFormat,
     settings: &SubtitleSettings,
 ) -> PathBuf {
+    let code = lang.language.file_code(settings.use_m49_language_tag);
+    path_with_code(video, (!settings.single_language).then_some(code), lang, format, settings)
+}
+
+/// The other name of a subtitle, for when its usual one is taken by a subtitle of another
+/// language: with the three-letter code, `Movie.hin.srt` for Hindi where `Movie.hi.srt` is an
+/// English one for the hearing impaired. `None` when no such name says the same.
+pub fn other_subtitle_path(
+    video: &Path,
+    lang: &SubLang,
+    format: SubFormat,
+    settings: &SubtitleSettings,
+) -> Option<PathBuf> {
+    if settings.single_language {
+        return None;
+    }
+    let path = path_with_code(video, Some(lang.language.code3), lang, format, settings);
+    let stem = video.file_stem()?.to_string_lossy();
+    let name = path.file_name()?.to_string_lossy();
+    parse_file_name(&stem, &name).is_some_and(|read| read.same_as(lang)).then_some(path)
+}
+
+fn path_with_code(
+    video: &Path,
+    code: Option<&str>,
+    lang: &SubLang,
+    format: SubFormat,
+    settings: &SubtitleSettings,
+) -> PathBuf {
     let stem = video.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let mut name = stem;
-    if !settings.single_language {
+    if let Some(code) = code {
         name.push('.');
-        name.push_str(lang.language.file_code(settings.use_m49_language_tag));
+        name.push_str(code);
     }
     if lang.forced {
         name.push_str(".forced");
@@ -373,26 +402,37 @@ fn mount_difference(ours: &str, theirs: &str, kind: &str) -> Option<Rewrite> {
 }
 
 /// The rewriting needed between Mediarr's root folders and Plex's library folders: from
-/// comparing them, else from the usual mount points in Mediarr's folders.
+/// comparing them, else from the usual mount points in Mediarr's folders. None is needed where
+/// Plex has a folder of Mediarr's under the same path.
 fn detect_rewrite(
     movie_roots: &[String],
     series_roots: &[String],
     plex_movies: &[String],
     plex_series: &[String],
 ) -> Option<Rewrite> {
-    let trim = |p: &str| p.trim_end_matches('/').to_string();
+    let trim = |p: &str| p.trim_end_matches(['/', '\\']).to_string();
+    // A root folder that is one of Plex's folders, or lies in one, has the same path in both.
+    let shared = |root: &String| {
+        let ours = trim(root);
+        plex_movies.iter().chain(plex_series).any(|theirs| {
+            ours.strip_prefix(&trim(theirs))
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '\\']))
+        })
+    };
     for (roots, plex, kind) in [(movie_roots, plex_movies, "film"), (series_roots, plex_series, "series")] {
-        for root in roots {
+        for root in roots.iter().filter(|r| !shared(r)) {
             for theirs in plex {
                 let (ours, theirs) = (trim(root), trim(theirs));
-                if ours == theirs {
-                    continue;
-                }
                 if let Some(found) = mount_difference(&ours, &theirs, kind) {
                     return Some(found);
                 }
             }
         }
+    }
+    // A guess from the path alone, only while nothing shows that the two see the same paths: a
+    // rewrite applies to every path.
+    if movie_roots.iter().chain(series_roots).any(shared) {
+        return None;
     }
     for pattern in ["/mnt", "/data", "/media"] {
         if movie_roots.iter().chain(series_roots).any(|root| root.contains(pattern)) {
@@ -438,18 +478,23 @@ fn inject_rewrite(config: &str, rewrite: &Rewrite) -> String {
     out.join("\n")
 }
 
+/// What stands in an autopulse configuration where the saved secrets belong: they are never
+/// shown again.
+const PLEX_TOKEN_PLACEHOLDER: &str = "PASTE_YOUR_PLEX_TOKEN_HERE";
+const PASSWORD_PLACEHOLDER: &str = "PASTE_YOUR_AUTOPULSE_PASSWORD_HERE";
+
 /// A Plex server for an autopulse configuration.
 #[derive(Debug)]
 pub struct AutopulsePlex<'a> {
     pub name: &'a str,
     pub url: &'a str,
-    pub token: &'a str,
     pub movie_paths: &'a [String],
     pub series_paths: &'a [String],
 }
 
 /// Writes an autopulse configuration from the template autopulse serves at the address of the
-/// external webhook, filled in with the Plex server and the webhook's credentials.
+/// external webhook, filled in with the Plex server and the webhook's user name. The token
+/// and the password are left for the user to paste in.
 pub async fn autopulse_config(
     http: &HttpClient,
     settings: &SubtitleSettings,
@@ -494,14 +539,14 @@ pub async fn autopulse_config(
         return Err("autopulse's template has no configuration in it".into());
     }
     let version = template.get("version").and_then(|v| v.as_str()).unwrap_or("unknown").to_string();
-    let (username, password) = if auth.is_some() {
-        (hook.username.trim(), secrets.external_webhook_password.trim())
-    } else {
-        ("", "")
+    let (username, password) = match (&auth, secrets.external_webhook_password.trim()) {
+        (None, _) => ("", ""),
+        (Some(_), "") => (hook.username.trim(), ""),
+        (Some(_), _) => (hook.username.trim(), PASSWORD_PLACEHOLDER),
     };
     let mut config = base_config
         .replace("{url}", plex.url)
-        .replace("{token}", plex.token)
+        .replace("{token}", PLEX_TOKEN_PLACEHOLDER)
         .replace("{username}", username)
         .replace("{password}", password)
         .replace("refresh = false", "refresh = true")
@@ -510,10 +555,25 @@ pub async fn autopulse_config(
     if let Some(rewrite) = &rewrite {
         config = inject_rewrite(&config, rewrite);
     }
+    let mut to_paste = Vec::new();
+    if config.contains(PLEX_TOKEN_PLACEHOLDER) {
+        to_paste.push(format!("your Plex token in place of {PLEX_TOKEN_PLACEHOLDER}"));
+    }
+    if config.contains(PASSWORD_PLACEHOLDER) {
+        to_paste.push(format!("autopulse's password in place of {PASSWORD_PLACEHOLDER}"));
+    }
+    let to_paste = if to_paste.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "# Before using it, put {}.\n# Mediarr does not show saved passwords and tokens.\n",
+            to_paste.join(" and ")
+        )
+    };
     let status = if rewrite.is_some() { "Path rewriting: on" } else { "Path rewriting: not needed" };
     Ok(AutopulseConfig {
         config: format!(
-            "# Autopulse configuration, written by Mediarr from autopulse's template\n# Server: {}\n# Template version: {version}\n# Trigger: bazarr\n# {status}\n\n{config}\n\n# Mediarr calls GET <autopulse>/triggers/bazarr?path=/parent/directory\n",
+            "# Autopulse configuration, written by Mediarr from autopulse's template\n# Server: {}\n# Template version: {version}\n# Trigger: bazarr\n# {status}\n{to_paste}\n{config}\n\n# Mediarr calls GET <autopulse>/triggers/bazarr?path=/parent/directory\n",
             plex.name
         ),
         server_name: plex.name.to_string(),

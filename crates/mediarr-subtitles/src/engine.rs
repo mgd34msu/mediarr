@@ -2,20 +2,29 @@
 //! changing and removing subtitle files.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::{Duration as ChronoDuration, Utc};
+use futures_util::FutureExt;
+use mediarr_core::commands::CommandContext;
 use mediarr_core::events::Action;
-use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, Set};
+use mediarr_db::sea_orm::sea_query::Expr;
+use mediarr_db::sea_orm::{
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, NotSet, QueryFilter, QueryOrder,
+    QuerySelect, Set,
+};
+use mediarr_fs::Mutation;
+use mediarr_import::local::is_media;
+use mediarr_releases::ReleaseKind;
 use serde_json::{Value, json};
 
 use crate::embedded::{self, Probe};
-use crate::entity::{file, history, probe, wanted};
+use crate::entity::{file, history, probe, title_profile, wanted};
 use crate::error::{Error, ProviderError, Result};
 use crate::format::{SubDoc, SubFormat, encoding};
-use crate::language::{Language, SubLang, parse_file_name};
+use crate::language::{Language, SubLang, is_named_for, parse_file_name};
 use crate::media::{MediaKind, SubtitleMedia};
 use crate::model::*;
 use crate::mods::{self, Mod};
@@ -23,7 +32,7 @@ use crate::output::{self, PostVars, WebhookAction};
 use crate::pool::FORCED_OFF;
 use crate::profiles::{self, Entry, HiMode, Requirements, SubtitleProfile};
 use crate::providers::{self, Cx, Found, Provider};
-use crate::score::{self, Scored};
+use crate::score::{self, Matches, Scored};
 use crate::service::{HISTORY_RESOURCE, SUBTITLE_RESOURCE, Subtitles, WANTED_RESOURCE, language_name};
 use crate::settings::SubtitleSettings;
 use crate::video::Video;
@@ -73,6 +82,33 @@ impl HistoryAction {
     }
 }
 
+/// The actions that change the text of a subtitle, but not whose it is.
+const SAME_SUBTITLE: [&str; 2] = ["synced", "modified"];
+
+/// How far a search for a media file's subtitles got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reached {
+    /// The file is missing nothing.
+    NothingMissing,
+    /// A provider was asked.
+    Asked,
+    /// No enabled provider has subtitles of these languages for this kind of video.
+    Nobody,
+    /// Every provider that could be asked is paused after errors.
+    AllPaused,
+}
+
+/// What the providers answered.
+#[derive(Debug)]
+pub(crate) struct Answers {
+    pub found: Vec<Found>,
+    /// The providers that failed, with why.
+    pub failures: Vec<String>,
+    /// The providers left out as paused, with until when.
+    pub paused: Vec<String>,
+    pub reached: Reached,
+}
+
 /// A record for the history.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Record {
@@ -96,7 +132,11 @@ pub(crate) struct Origin {
     pub score: Option<i32>,
     pub matched: Vec<String>,
     pub not_matched: Vec<String>,
-    pub upgraded_from: Option<i64>,
+    /// The history record of the subtitle it takes the place of, for an upgrade.
+    pub replaces: Option<history::Model>,
+    /// Whether nobody asked for just this subtitle. It then takes no other subtitle's place, but
+    /// for one Mediarr downloaded.
+    pub automatic: bool,
 }
 
 /// A subtitle that was written.
@@ -104,6 +144,81 @@ pub(crate) struct Origin {
 pub struct Saved {
     pub path: PathBuf,
     pub message: String,
+}
+
+/// The rows of [`file`] with when each file was last changed as Mediarr knows it.
+pub(crate) mod written {
+    use mediarr_db::sea_orm;
+    use mediarr_db::sea_orm::entity::prelude::*;
+    use mediarr_db::sea_orm_migration::prelude::*;
+    use mediarr_db::sea_orm_migration::schema::big_integer_null;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "subtitle_file")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i64,
+        pub media_file_id: i64,
+        pub language: String,
+        pub forced: bool,
+        pub hi: bool,
+        #[sea_orm(column_type = "Text", nullable)]
+        pub path: Option<String>,
+        pub size: i64,
+        pub provider: Option<String>,
+        pub score: Option<i32>,
+        /// Milliseconds since the epoch; none when nobody has looked yet.
+        pub modified: Option<i64>,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+
+    #[derive(Debug)]
+    pub struct Modified;
+
+    impl MigrationName for Modified {
+        fn name(&self) -> &str {
+            "subtitles_0002_file_modified"
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl MigrationTrait for Modified {
+        async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+            m.alter_table(
+                Table::alter().table("subtitle_file").add_column(big_integer_null("modified")).to_owned(),
+            )
+            .await
+        }
+    }
+}
+
+/// How far the time of a file may be from the one noted. Some disks keep it in steps of two
+/// seconds, which shows only once the file is read from the disk again.
+const SAME_TIME_MS: i64 = 2000;
+
+/// What tells whether a subtitle file is still as Mediarr left it: its size, and when it was
+/// changed, in milliseconds since the epoch. The size alone does not: a subtitle whose times
+/// were moved has the same.
+#[derive(Debug, Clone, Copy, Default)]
+struct Stamp {
+    size: i64,
+    modified: i64,
+}
+
+impl Stamp {
+    fn of(meta: &std::fs::Metadata) -> Self {
+        let modified = meta.modified().ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok());
+        Self { size: meta.len() as i64, modified: modified.map(|d| d.as_millis() as i64).unwrap_or(0) }
+    }
+
+    /// Whether the file is the one a row was written for.
+    fn is_of(&self, row: &written::Model) -> bool {
+        self.size == row.size && row.modified.is_none_or(|m| (m - self.modified).abs() <= SAME_TIME_MS)
+    }
 }
 
 /// The stopwords the language of a subtitle without a language in its name is told by.
@@ -140,6 +255,7 @@ pub fn detect_language(text: &str) -> Option<Language> {
             0x0370..=0x03FF => "el",
             0x0590..=0x05FF => "he",
             0x0600..=0x06FF => "ar",
+            0x0900..=0x097F => "hi",
             0x0E00..=0x0E7F => "th",
             0x3040..=0x30FF => "ja",
             0xAC00..=0xD7AF => "ko",
@@ -151,7 +267,12 @@ pub fn detect_language(text: &str) -> Option<Language> {
     if let Some((code, count)) = scripts.iter().max_by_key(|(_, n)| **n)
         && *count > 50
     {
-        let code = if *code == "zh" && scripts.get("ja").copied().unwrap_or(0) > 20 { "ja" } else { code };
+        let code = match *code {
+            "zh" if scripts.get("ja").copied().unwrap_or(0) > 20 => "ja",
+            "ru" => cyrillic_language(text),
+            "ar" => arabic_language(text),
+            other => other,
+        };
         return Language::from_code2(code);
     }
     let words: Vec<String> = text
@@ -170,10 +291,194 @@ pub fn detect_language(text: &str) -> Option<Language> {
     (hits * 100 / words.len() >= 8).then(|| Language::from_code2(best)).flatten()
 }
 
+/// What has to be done to the stored rows of a media file so that they are what was found. The
+/// rows that are right are left alone, and keep their ids: a page left open still names them.
+struct Changes<M> {
+    added: Vec<M>,
+    changed: Vec<M>,
+    removed: Vec<M>,
+}
+
+impl<M: Clone + PartialEq> Changes<M> {
+    /// `merge` gives the new form of a stored row when a found one is about the same subtitle.
+    fn between(mut stored: Vec<M>, found: &[M], merge: impl Fn(&M, &M) -> Option<M>) -> Self {
+        let (mut added, mut changed) = (Vec::new(), Vec::new());
+        for new in found {
+            match stored.iter().enumerate().find_map(|(at, old)| Some((at, merge(old, new)?))) {
+                Some((at, merged)) => {
+                    if stored.remove(at) != merged {
+                        changed.push(merged);
+                    }
+                }
+                None => added.push(new.clone()),
+            }
+        }
+        Self { added, changed, removed: stored }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.added.is_empty() && self.changed.is_empty() && self.removed.is_empty()
+    }
+}
+
+/// `foreign` are the rows whose file was changed outside Mediarr: it is not the provider's any
+/// more.
+fn merged_track(old: &file::Model, new: &file::Model, foreign: &HashSet<i64>) -> Option<file::Model> {
+    if old.path != new.path || old.embedded_track != new.embedded_track {
+        return None;
+    }
+    let same = new.path.is_some() && !foreign.contains(&old.id);
+    Some(file::Model {
+        id: old.id,
+        added_at: old.added_at,
+        provider: old.provider.clone().filter(|_| same),
+        score: old.score.filter(|_| same),
+        ..new.clone()
+    })
+}
+
+fn merged_wanted(old: &wanted::Model, new: &wanted::Model) -> Option<wanted::Model> {
+    if old.language != new.language || old.forced != new.forced || old.hi != new.hi {
+        return None;
+    }
+    Some(wanted::Model {
+        id: old.id,
+        added_at: old.added_at,
+        first_search_at: old.first_search_at,
+        last_search_at: old.last_search_at,
+        searches: old.searches,
+        ..new.clone()
+    })
+}
+
+async fn stored_rows<C: ConnectionTrait>(
+    conn: &C,
+    media_file_id: i64,
+) -> Result<(Vec<file::Model>, Vec<wanted::Model>)> {
+    let tracks = file::Entity::find().filter(file::Column::MediaFileId.eq(media_file_id)).all(conn).await?;
+    let open = wanted::Entity::find().filter(wanted::Column::MediaFileId.eq(media_file_id)).all(conn).await?;
+    Ok((tracks, open))
+}
+
+/// Of the stored rows that name a provider or a score, those whose file is not as it was
+/// written. The time of a file that has none noted yet is noted.
+async fn foreign_rows<C: ConnectionTrait>(
+    conn: &C,
+    tracks: &[file::Model],
+    on_disk: &HashMap<String, Stamp>,
+) -> Result<HashSet<i64>> {
+    let marked: Vec<i64> =
+        tracks.iter().filter(|t| t.provider.is_some() || t.score.is_some()).map(|t| t.id).collect();
+    let mut foreign = HashSet::new();
+    if marked.is_empty() {
+        return Ok(foreign);
+    }
+    for row in written::Entity::find().filter(written::Column::Id.is_in(marked)).all(conn).await? {
+        match row.path.as_ref().and_then(|path| on_disk.get(path)) {
+            Some(stamp) if stamp.is_of(&row) => {
+                if row.modified.is_none() {
+                    written::Entity::update_many()
+                        .col_expr(written::Column::Modified, Expr::value(stamp.modified))
+                        .filter(written::Column::Id.eq(row.id))
+                        .exec(conn)
+                        .await?;
+                }
+            }
+            _ => {
+                foreign.insert(row.id);
+            }
+        }
+    }
+    Ok(foreign)
+}
+
+/// How often each letter of a script occurs in a text, to tell apart the languages that write
+/// it by the letters only some of them have.
+struct Letters {
+    counts: HashMap<char, usize>,
+    all: usize,
+}
+
+impl Letters {
+    fn of(text: &str, script: std::ops::RangeInclusive<char>) -> Self {
+        let mut counts: HashMap<char, usize> = HashMap::new();
+        let mut all = 0;
+        for c in text.chars().take(20_000).filter(|c| script.contains(c)) {
+            *counts.entry(c.to_lowercase().next().unwrap_or(c)).or_default() += 1;
+            all += 1;
+        }
+        Self { counts, all }
+    }
+
+    fn count(&self, letters: &str) -> usize {
+        letters.chars().filter_map(|c| self.counts.get(&c)).sum()
+    }
+
+    /// Whether these letters are at least one in `one_in`: a name or a quoted word of a
+    /// neighbouring language does not make the whole text that language.
+    fn has(&self, letters: &str, one_in: usize) -> bool {
+        let count = self.count(letters);
+        count > 0 && count * one_in >= self.all
+    }
+}
+
+/// The language of Cyrillic text; Russian when no letter says otherwise.
+fn cyrillic_language(text: &str) -> &'static str {
+    let found = Letters::of(text, '\u{400}'..='\u{4ff}');
+    let has = |letters| found.has(letters, 400);
+    if has("ў") {
+        if has("қҳ") { "uz" } else { "be" }
+    } else if has("єїґ") {
+        "uk"
+    } else if has("ј") {
+        if found.count("ѓќѕ") > found.count("ћђ") { "mk" } else { "sr" }
+    } else if has("ұ") {
+        "kk"
+    } else if has("өү") && !has("әҗ") {
+        if has("ң") { "ky" } else { "mn" }
+    } else if !has("ыэ") && found.has("ъ", 100) {
+        // Russian has the hard sign too, a few times in a whole film.
+        "bg"
+    } else {
+        "ru"
+    }
+}
+
+/// The language of text in Arabic script; Arabic when no letter says otherwise.
+fn arabic_language(text: &str) -> &'static str {
+    let found = Letters::of(text, '\u{600}'..='\u{6ff}');
+    // Urdu, Pashto and Sorani Kurdish have letters of their own. Persian adds four to the
+    // Arabic alphabet, which Urdu and Pashto write as well.
+    if found.has("ٹڑںے", 400) {
+        "ur"
+    } else if found.has("ټډړښڼۍ", 400) {
+        "ps"
+    } else if found.has("ڕڵێ", 400) {
+        "ku"
+    } else if found.has("پچژگ", 100) {
+        "fa"
+    } else {
+        "ar"
+    }
+}
+
+/// Runs a step, `None` when it crashed: an odd answer of a provider or an odd subtitle must not
+/// end a search through the whole library.
+async fn guarded<T>(step: impl Future<Output = T>) -> Option<T> {
+    std::panic::AssertUnwindSafe(step).catch_unwind().await.ok()
+}
+
 fn is_subtitle_file(name: &str) -> bool {
     let lower = name.to_lowercase();
     let ext = lower.rsplit('.').next().unwrap_or_default();
     SubFormat::from_extension(ext).is_some() || ext == "sub" || ext == "idx" || ext == "sup"
+}
+
+/// `.txt` and `.mpl` hold MPL2 and TMPlayer subtitles, which keep those names, and notes of any
+/// kind: only their text tells which.
+fn may_be_subtitle_file(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    lower.ends_with(".txt") || lower.ends_with(".mpl")
 }
 
 impl Subtitles {
@@ -185,6 +490,14 @@ impl Subtitles {
         self.inner.files.file(media_file_id).await?.ok_or_else(|| {
             Error::not_found(format!("media file {media_file_id} (or its media type has no subtitles)"))
         })
+    }
+
+    /// Refuses while safe mode is on what would end in writing a subtitle for this media file,
+    /// before a provider or a translator is asked: what they give counts against the account's
+    /// allowance, which another program may still be using.
+    fn writable(&self, media: &SubtitleMedia) -> Result<()> {
+        self.core().fs().check(Mutation::Write, &media.path)?;
+        Ok(())
     }
 
     // ----- what media files have ------------------------------------------------------------
@@ -204,27 +517,36 @@ impl Subtitles {
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
         let size = meta.len() as i64;
-        if let Ok(Some(row)) = probe::Entity::find_by_id(media.file_id).one(self.db().conn()).await
-            && row.size == size
-            && row.modified == modified
-            && row.path == media.path.display().to_string()
-            && let Ok(found) = serde_json::from_value::<Probe>(row.data.clone())
-        {
-            return Some(found);
+        let kept = match probe::Entity::find_by_id(media.file_id).one(self.db().conn()).await {
+            Ok(Some(row))
+                if row.size == size
+                    && row.modified == modified
+                    && row.path == media.path.display().to_string() =>
+            {
+                serde_json::from_value::<Probe>(row.data).ok()
+            }
+            _ => None,
+        };
+        let wants_mediainfo = self.settings().embedded_parser == crate::settings::EmbeddedParser::Mediainfo;
+        if kept.as_ref().is_some_and(|k| k.mediainfo == wants_mediainfo) {
+            return kept;
         }
         let tools = self.tools().await;
-        let ffprobe = tools.ffprobe?;
+        // Without mediainfo there is nothing more to learn than what is kept.
+        if kept.is_some() && wants_mediainfo && tools.mediainfo.is_none() {
+            return kept;
+        }
+        let Some(ffprobe) = tools.ffprobe else { return kept };
         let mut found = match embedded::probe(fs, &ffprobe, &media.path).await {
             Ok(found) => found,
             Err(error) => {
-                tracing::debug!(path = %media.path.display(), %error, "media file not probed");
-                return None;
+                tracing::warn!(path = %media.path.display(), %error, "media file not probed");
+                return kept;
             }
         };
-        if self.settings().embedded_parser == crate::settings::EmbeddedParser::Mediainfo
-            && let Some(mediainfo) = &tools.mediainfo
-        {
+        if wants_mediainfo && let Some(mediainfo) = &tools.mediainfo {
             embedded::refine_with_mediainfo(fs, mediainfo, &media.path, &mut found).await;
+            found.mediainfo = true;
         }
         let row = probe::ActiveModel {
             media_file_id: Set(media.file_id),
@@ -248,49 +570,119 @@ impl Subtitles {
     }
 
     /// The external subtitle files of a media file: beside it, and in the subtitle folder.
+    /// `None` when the media file is not there.
     async fn external_files(
         &self,
         media: &SubtitleMedia,
         settings: &SubtitleSettings,
-    ) -> Vec<(PathBuf, SubLang, u64)> {
+    ) -> Option<Vec<(PathBuf, SubLang, Stamp)>> {
         let fs = self.core().fs();
         let stem = media.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let mut dirs = vec![media.path.parent().map(Path::to_path_buf).unwrap_or_default()];
+        if !fs.exists(&media.path).await {
+            return None;
+        }
+        let beside = media.path.parent().map(Path::to_path_buf).unwrap_or_default();
+        let mut listed = fs.read_dir(&beside).await.ok()?;
+        // Videos beside this one whose longer names start with its name: theirs are not ours.
+        let longer: Vec<String> = listed
+            .iter()
+            .filter(|e| e.is_file && is_media(ReleaseKind::Movie, &e.path))
+            .filter_map(|e| e.path.file_stem().map(|s| s.to_string_lossy().into_owned()))
+            .filter(|other| other.len() > stem.len() && other.starts_with(&stem))
+            .collect();
         let folder = output::folder_for(&media.path, settings);
-        if !dirs.contains(&folder) {
-            dirs.push(folder);
+        // Videos of other folders have their subtitles in such a folder too, and are not seen here.
+        let shared = !folder.starts_with(&beside) || folder.components().any(|c| c == Component::ParentDir);
+        if folder != beside {
+            listed.extend(fs.read_dir(&folder).await.unwrap_or_default());
         }
         let mut out = Vec::new();
-        for dir in dirs {
-            let Ok(entries) = fs.read_dir(&dir).await else { continue };
-            for entry in entries.into_iter().filter(|e| e.is_file) {
-                let name = entry.file_name.to_string_lossy().into_owned();
-                if !is_subtitle_file(&name) || !name.starts_with(&stem) {
+        for entry in listed.into_iter().filter(|e| e.is_file) {
+            let name = entry.file_name.to_string_lossy().into_owned();
+            let by_text = may_be_subtitle_file(&name);
+            let shared = shared && entry.path.parent() != Some(beside.as_path());
+            if !(by_text || is_subtitle_file(&name))
+                || !is_named_for(&stem, &name, shared)
+                || longer.iter().any(|other| is_named_for(other, &name, shared))
+            {
+                continue;
+            }
+            let stamp = self.stamp(&entry.path).await.unwrap_or_default();
+            let mut text = None;
+            if by_text {
+                text = self.text_of(&entry.path, stamp.size).await;
+                if text.as_deref().and_then(SubFormat::detect).is_none() {
                     continue;
                 }
-                let size = fs.metadata(&entry.path).await.map(|m| m.len()).unwrap_or(0);
-                let lang = match parse_file_name(&stem, &name) {
-                    Some(lang) => Some(lang),
-                    None => {
-                        // No language in the name: told by the text.
-                        let rest =
-                            name.get(stem.len()..).unwrap_or_default().trim_start_matches('.').to_lowercase();
-                        let marks: Vec<&str> = rest.split('.').collect();
-                        let forced = marks.iter().any(|m| crate::language::FORCED_MARKS.contains(m));
-                        let hi = marks.iter().any(|m| crate::language::HI_MARKS.contains(m));
-                        let bytes =
-                            if size < 5 * 1024 * 1024 { fs.read(&entry.path).await.ok() } else { None };
-                        bytes
-                            .and_then(|b| detect_language(&encoding::decode(&b, None).0))
-                            .map(|l| SubLang::new(l, forced, hi && !forced))
+            }
+            let rest = name.get(stem.len()..).unwrap_or_default().trim_start_matches('.').to_lowercase();
+            let marks: Vec<&str> = rest.split('.').collect();
+            let lang = match parse_file_name(&stem, &name) {
+                // `Movie.sc.srt` is how Mediarr names a Sardinian subtitle. Releases use `sc`
+                // for Simplified Chinese too, which its text shows.
+                Some(lang) if lang.code() == "zh" && marks.first() == Some(&"sc") => {
+                    if !by_text {
+                        text = self.text_of(&entry.path, stamp.size).await;
                     }
-                };
-                if let Some(lang) = lang {
-                    out.push((entry.path.clone(), lang, size));
+                    let chinese = text.as_deref().and_then(detect_language).is_some_and(|l| l.code2 == "zh");
+                    let sardinian = !settings.single_language
+                        && (!chinese || self.was_saved_as(media, &entry.path, "sc").await);
+                    match Language::from_code2("sc") {
+                        Some(language) if sardinian => Some(SubLang { language, ..lang }),
+                        _ => Some(lang),
+                    }
                 }
+                Some(lang) => Some(lang),
+                None => {
+                    // No language in the name: told by the text.
+                    let forced = marks.iter().any(|m| crate::language::FORCED_MARKS.contains(m));
+                    let hi = marks.iter().any(|m| crate::language::HI_MARKS.contains(m));
+                    if !by_text {
+                        text = self.text_of(&entry.path, stamp.size).await;
+                    }
+                    let told = text.as_deref().and_then(detect_language);
+                    // `Movie.hi.srt` is how Mediarr names a Hindi subtitle, unless its names leave
+                    // the language out. With text in another language it is one for the hearing
+                    // impaired. Of several, Sonarr puts a number before the language.
+                    let named = match marks.as_slice() {
+                        [copy, rest @ ..] if copy.parse::<u8>().is_ok() => rest,
+                        all => all,
+                    };
+                    let named_hindi = !settings.single_language && matches!(named, ["hi", _]);
+                    if named_hindi
+                        && (told.is_none_or(|l| l.code2 == "hi")
+                            || self.was_saved_as(media, &entry.path, "hi").await)
+                    {
+                        Language::from_code2("hi").map(SubLang::plain)
+                    } else {
+                        told.map(|l| SubLang::new(l, forced, hi && !forced))
+                    }
+                }
+            };
+            if let Some(lang) = lang {
+                out.push((entry.path.clone(), lang, stamp));
             }
         }
-        out
+        Some(out)
+    }
+
+    /// The text of a subtitle file, unless it is too large to be one.
+    async fn text_of(&self, path: &Path, size: i64) -> Option<String> {
+        if size >= 5 * 1024 * 1024 {
+            return None;
+        }
+        self.core().fs().read(path).await.ok().map(|b| encoding::decode(&b, None).0)
+    }
+
+    /// Whether Mediarr saved a subtitle file as one in this language.
+    async fn was_saved_as(&self, media: &SubtitleMedia, path: &Path, language: &str) -> bool {
+        let saved = history::Entity::find()
+            .filter(history::Column::MediaFileId.eq(media.file_id))
+            .filter(history::Column::SubtitlesPath.eq(path.display().to_string()))
+            .filter(history::Column::Language.eq(language))
+            .one(self.db().conn())
+            .await;
+        matches!(saved, Ok(Some(_)))
     }
 
     /// Records what subtitles a media file has, and works out which it is missing.
@@ -310,7 +702,8 @@ impl Subtitles {
     pub async fn index_media(&self, media: &SubtitleMedia) -> Result<Vec<Entry>> {
         let settings = self.settings();
         let (profile, _) = self.profile_of(media).await?;
-        let external = self.external_files(media, &settings).await;
+        // A disk that is not mounted: what is known of the file stays until it is back.
+        let Some(external) = self.external_files(media, &settings).await else { return Ok(Vec::new()) };
         let probed = if settings.use_embedded_subs || settings.parse_embedded_audio_track {
             self.probe(media).await
         } else {
@@ -341,47 +734,36 @@ impl Subtitles {
                 }
             }
         }
-        let old = file::Entity::find()
-            .filter(file::Column::MediaFileId.eq(media.file_id))
-            .all(self.db().conn())
-            .await?;
         let now = mediarr_db::now();
-        let mut rows: Vec<file::ActiveModel> = Vec::new();
-        for (path, lang, size) in &external {
-            let path_text = path.display().to_string();
-            let before = old.iter().find(|o| o.path.as_deref() == Some(path_text.as_str()));
-            rows.push(file::ActiveModel {
-                media_file_id: Set(media.file_id),
-                title_id: Set(media.title_id),
-                language: Set(lang.language.code2.to_string()),
-                forced: Set(lang.forced),
-                hi: Set(lang.hi),
-                path: Set(Some(path_text.clone())),
-                size: Set(*size as i64),
-                embedded_track: Set(None),
-                codec: Set(path.extension().map(|e| e.to_string_lossy().to_lowercase())),
-                provider: Set(before.and_then(|b| b.provider.clone())),
-                score: Set(before.and_then(|b| b.score)),
-                added_at: Set(before.map(|b| b.added_at).unwrap_or(now)),
-                ..Default::default()
+        let track = |lang: &SubLang| file::Model {
+            id: 0,
+            media_file_id: media.file_id,
+            title_id: media.title_id,
+            language: lang.language.code2.to_string(),
+            forced: lang.forced,
+            hi: lang.hi,
+            path: None,
+            size: 0,
+            embedded_track: None,
+            codec: None,
+            provider: None,
+            score: None,
+            added_at: now,
+        };
+        let mut rows: Vec<file::Model> = Vec::new();
+        for (path, lang, stamp) in &external {
+            rows.push(file::Model {
+                path: Some(path.display().to_string()),
+                size: stamp.size,
+                codec: path.extension().map(|e| e.to_string_lossy().to_lowercase()),
+                ..track(lang)
             });
         }
         for (stream, lang) in &embedded_tracks {
-            let before = old.iter().find(|o| o.embedded_track == Some(stream.index));
-            rows.push(file::ActiveModel {
-                media_file_id: Set(media.file_id),
-                title_id: Set(media.title_id),
-                language: Set(lang.language.code2.to_string()),
-                forced: Set(lang.forced),
-                hi: Set(lang.hi),
-                path: Set(None),
-                size: Set(0),
-                embedded_track: Set(Some(stream.index)),
-                codec: Set(Some(stream.codec.clone())),
-                provider: Set(None),
-                score: Set(None),
-                added_at: Set(before.map(|b| b.added_at).unwrap_or(now)),
-                ..Default::default()
+            rows.push(file::Model {
+                embedded_track: Some(stream.index),
+                codec: Some(stream.codec.clone()),
+                ..track(lang)
             });
         }
         // What the media file has, for the profile.
@@ -416,56 +798,73 @@ impl Subtitles {
             }
             None => Vec::new(),
         };
-        let old_wanted = wanted::Entity::find()
-            .filter(wanted::Column::MediaFileId.eq(media.file_id))
-            .all(self.db().conn())
-            .await?;
         let label = media.label();
-        let wanted_rows: Vec<wanted::ActiveModel> = missing
+        let wanted_rows: Vec<wanted::Model> = missing
             .iter()
-            .map(|entry| {
-                let hi = entry.hi == HiMode::Required;
-                let before = old_wanted
-                    .iter()
-                    .find(|w| w.language == entry.language && w.forced == entry.forced && w.hi == hi);
-                wanted::ActiveModel {
-                    media_file_id: Set(media.file_id),
-                    title_id: Set(media.title_id),
-                    media_type: Set(media.media_type.clone()),
-                    kind: Set(media.kind.as_str().to_string()),
-                    language: Set(entry.language.to_string()),
-                    forced: Set(entry.forced),
-                    hi: Set(hi),
-                    label: Set(label.clone()),
-                    added_at: Set(before.map(|b| b.added_at).unwrap_or(now)),
-                    first_search_at: Set(before.and_then(|b| b.first_search_at)),
-                    last_search_at: Set(before.and_then(|b| b.last_search_at)),
-                    searches: Set(before.map(|b| b.searches).unwrap_or(0)),
-                    ..Default::default()
-                }
+            .map(|entry| wanted::Model {
+                id: 0,
+                media_file_id: media.file_id,
+                title_id: media.title_id,
+                media_type: media.media_type.clone(),
+                kind: media.kind.as_str().to_string(),
+                language: entry.language.to_string(),
+                forced: entry.forced,
+                hi: entry.hi == HiMode::Required,
+                label: label.clone(),
+                added_at: now,
+                first_search_at: None,
+                last_search_at: None,
+                searches: 0,
             })
             .collect();
+        // Nothing is written or announced when the rows are right: an index of a whole library
+        // would make hundreds of thousands of writes, and every open page read its lists again.
+        let on_disk: HashMap<String, Stamp> =
+            external.iter().map(|(path, _, stamp)| (path.display().to_string(), *stamp)).collect();
+        let (tracks, open) = stored_rows(self.db().conn(), media.file_id).await?;
+        let foreign = foreign_rows(self.db().conn(), &tracks, &on_disk).await?;
+        if Changes::between(tracks, &rows, |old, new| merged_track(old, new, &foreign)).is_empty()
+            && Changes::between(open, &wanted_rows, merged_wanted).is_empty()
+        {
+            return Ok(missing);
+        }
         let media_file_id = media.file_id;
-        self.db()
+        let wanted_changed = self
+            .db()
             .write(|txn| {
                 let rows = rows.clone();
                 let wanted_rows = wanted_rows.clone();
+                let on_disk = on_disk.clone();
                 async move {
-                    file::Entity::delete_many()
-                        .filter(file::Column::MediaFileId.eq(media_file_id))
-                        .exec(&*txn)
-                        .await?;
-                    wanted::Entity::delete_many()
-                        .filter(wanted::Column::MediaFileId.eq(media_file_id))
-                        .exec(&*txn)
-                        .await?;
-                    for row in rows {
+                    // Read again: another run may have written since.
+                    let (tracks, open) = stored_rows(&*txn, media_file_id).await?;
+                    let foreign = foreign_rows(&*txn, &tracks, &on_disk).await?;
+                    let tracks = Changes::between(tracks, &rows, |old, new| merged_track(old, new, &foreign));
+                    for row in tracks.removed {
+                        file::Entity::delete_by_id(row.id).exec(&*txn).await?;
+                    }
+                    for row in tracks.changed {
+                        file::ActiveModel::from(row).reset_all().update(&*txn).await?;
+                    }
+                    for row in tracks.added {
+                        let mut row = file::ActiveModel::from(row).reset_all();
+                        row.id = NotSet;
                         row.insert(&*txn).await?;
                     }
-                    for row in wanted_rows {
+                    let open = Changes::between(open, &wanted_rows, merged_wanted);
+                    let changed = !open.is_empty();
+                    for row in open.removed {
+                        wanted::Entity::delete_by_id(row.id).exec(&*txn).await?;
+                    }
+                    for row in open.changed {
+                        wanted::ActiveModel::from(row).reset_all().update(&*txn).await?;
+                    }
+                    for row in open.added {
+                        let mut row = wanted::ActiveModel::from(row).reset_all();
+                        row.id = NotSet;
                         row.insert(&*txn).await?;
                     }
-                    Ok::<_, Error>(())
+                    Ok::<_, Error>(changed)
                 }
             })
             .await?;
@@ -475,7 +874,9 @@ impl Subtitles {
             Some(media.file_id),
             &json!({"titleId": media.title_id}),
         );
-        self.publish(WANTED_RESOURCE, Action::Sync, None, &Value::Null);
+        if wanted_changed {
+            self.publish(WANTED_RESOURCE, Action::Sync, None, &Value::Null);
+        }
         Ok(missing)
     }
 
@@ -484,36 +885,104 @@ impl Subtitles {
         self.index_media(&media).await.map(|_| ())
     }
 
-    pub async fn index_title(&self, title_id: i64) -> Result<()> {
+    pub async fn index_title(&self, ctx: &CommandContext, title_id: i64) -> Result<()> {
         for media in self.inner.files.of_title(title_id).await? {
+            if ctx.is_cancelled() {
+                break;
+            }
             self.index_media(&media).await?;
         }
         Ok(())
     }
 
-    /// Looks at every media file of the library again. Returns how many there were.
-    pub async fn index_all(&self) -> Result<usize> {
+    /// Looks at every media file of the library again, until `ctx` asks it to stop. Returns how
+    /// many it looked at.
+    pub async fn index_all(&self, ctx: &CommandContext) -> Result<usize> {
         let all = self.inner.files.all().await?;
-        let known: HashSet<i64> = all.iter().map(|m| m.file_id).collect();
-        for media in &all {
+        for (done, media) in all.iter().enumerate() {
+            if ctx.is_cancelled() {
+                return Ok(done);
+            }
+            if done % 50 == 0 {
+                ctx.progress(format!("Indexing subtitles: {done} of {} media file(s)", all.len())).await;
+            }
             if let Err(error) = self.index_media(media).await {
                 tracing::warn!(path = %media.path.display(), %error, "subtitles of a media file not indexed");
             }
         }
-        // Rows of media files that are gone.
-        let stale: Vec<i64> = file::Entity::find()
+        let known: HashSet<i64> = all.iter().map(|m| m.file_id).collect();
+        self.forget_gone(&known).await?;
+        Ok(all.len())
+    }
+
+    /// Forgets what is kept of media files and titles that are not in the library any more:
+    /// removing a title or a version takes its files along without an event for each.
+    async fn forget_gone(&self, known: &HashSet<i64>) -> Result<()> {
+        let mut kept: BTreeSet<i64> = file::Entity::find()
+            .select_only()
+            .column(file::Column::MediaFileId)
+            .distinct()
+            .into_tuple()
+            .all(self.db().conn())
+            .await?
+            .into_iter()
+            .collect();
+        kept.extend(
+            wanted::Entity::find()
+                .select_only()
+                .column(wanted::Column::MediaFileId)
+                .distinct()
+                .into_tuple::<i64>()
+                .all(self.db().conn())
+                .await?,
+        );
+        for id in kept.into_iter().filter(|id| !known.contains(id)) {
+            // It may have arrived since the files were listed.
+            if self.inner.files.file(id).await?.is_none() {
+                self.forget_media(id).await?;
+            }
+        }
+        // The profiles are read first: a title added meanwhile is then in the list of titles.
+        let chosen = title_profile::Entity::find().all(self.db().conn()).await?;
+        let mut titles = HashSet::new();
+        for media_type in self.core().media_types().descriptors() {
+            titles.extend(self.core().library().title_ids(&media_type.id).await?);
+        }
+        for row in chosen.into_iter().filter(|r| !titles.contains(&r.title_id)) {
+            title_profile::Entity::delete_by_id(row.title_id).exec(self.db().conn()).await?;
+        }
+        Ok(())
+    }
+
+    /// Forgets the subtitles of the files a title no longer has, and the profile of a title that
+    /// was deleted: its number can be given to the next title.
+    pub(crate) async fn prune_title(&self, title_id: i64, deleted: bool) -> Result<()> {
+        if deleted {
+            title_profile::Entity::delete_by_id(title_id).exec(self.db().conn()).await?;
+        }
+        let mut kept: BTreeSet<i64> = file::Entity::find()
+            .filter(file::Column::TitleId.eq(title_id))
             .all(self.db().conn())
             .await?
             .into_iter()
             .map(|r| r.media_file_id)
-            .filter(|id| !known.contains(id))
-            .collect::<BTreeSet<_>>()
-            .into_iter()
             .collect();
-        for id in stale {
+        kept.extend(
+            wanted::Entity::find()
+                .filter(wanted::Column::TitleId.eq(title_id))
+                .all(self.db().conn())
+                .await?
+                .into_iter()
+                .map(|r| r.media_file_id),
+        );
+        if kept.is_empty() {
+            return Ok(());
+        }
+        let files = self.core().files().of_title(title_id).await?;
+        for id in kept.into_iter().filter(|id| !files.iter().any(|f| f.id == *id)) {
             self.forget_media(id).await?;
         }
-        Ok(all.len())
+        Ok(())
     }
 
     /// Forgets the subtitles of a media file that is gone.
@@ -565,7 +1034,9 @@ impl Subtitles {
                 skipped.push(format!("{} (until {})", info.name, until.format("%Y-%m-%d %H:%M")));
                 continue;
             }
-            if info.integration == Some("anidb") && !settings.anidb.enabled {
+            // AnimeTosho needs the AniDB number of the episode, which only AniDB itself gives. The
+            // other anime providers go by what public lists say.
+            if info.key.starts_with("animetosho") && !settings.anidb.enabled {
                 continue;
             }
             let cx = self.inner.pool.context(provider.as_ref(), &config, &settings, &secrets, &tools);
@@ -575,22 +1046,33 @@ impl Subtitles {
     }
 
     /// Asks the providers for a video in some languages. Failures are recorded (and throttle
-    /// the provider) and named in the second list.
-    pub(crate) async fn search_providers(
-        &self,
-        video: &Video,
-        languages: &[SubLang],
-    ) -> Result<(Vec<Found>, Vec<String>, Vec<String>)> {
+    /// the provider) and named in the answers.
+    pub(crate) async fn search_providers(&self, video: &Video, languages: &[SubLang]) -> Result<Answers> {
         let settings = self.settings();
-        let (usable, throttled) = self.usable(video.kind).await?;
+        let (usable, paused) = self.usable(video.kind).await?;
+        let asks = |info: &providers::ProviderInfo, l: &SubLang| {
+            info.has_language(&l.language) && info.has_variant(l)
+        };
+        let reached = if usable.is_empty() && !paused.is_empty() {
+            Reached::AllPaused
+        } else if usable.iter().any(|(p, _)| languages.iter().any(|l| asks(&p.info(), l))) {
+            Reached::Asked
+        } else {
+            Reached::Nobody
+        };
         let mut video = video.clone();
         let strm = video.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("strm"));
-        if settings.anidb.enabled
-            && usable.iter().any(|(p, _)| p.info().integration == Some("anidb"))
-            && let Err(error) =
-                crate::anidb::refine(self.core().http(), &self.inner.anidb, &settings.anidb, &mut video).await
-        {
-            tracing::warn!(%error, "the AniDB ids of the episode were not found");
+        if usable.iter().any(|(p, _)| p.info().integration == Some("anidb")) {
+            // AniDB itself is only asked when the user turned it on.
+            let mut anidb = settings.anidb.clone();
+            if !anidb.enabled {
+                anidb.client.clear();
+            }
+            if let Err(error) =
+                crate::anidb::refine(self.core().http(), &self.inner.anidb, &anidb, &mut video).await
+            {
+                tracing::warn!(%error, "the anime ids were not found");
+            }
         }
         if !settings.skip_hashing && !strm {
             let mut families: Vec<&'static str> =
@@ -603,18 +1085,23 @@ impl Subtitles {
         let tasks = usable.into_iter().map(|(provider, cx)| {
             let video = video.clone();
             let info = provider.info();
-            let wanted: Vec<SubLang> =
-                languages.iter().copied().filter(|l| info.has_language(&l.language)).collect();
+            let wanted: Vec<SubLang> = languages.iter().copied().filter(|l| asks(&info, l)).collect();
             async move {
                 if wanted.is_empty() {
                     return (info, Ok((Vec::new(), wanted)));
                 }
-                let result =
-                    tokio::time::timeout(Duration::from_secs(180), provider.search(&cx, &video, &wanted))
-                        .await
-                        .unwrap_or_else(|_| {
-                            Err(cx.err(crate::error::ProviderErrorKind::Timeout, "the search took too long"))
-                        });
+                let search =
+                    tokio::time::timeout(Duration::from_secs(180), provider.search(&cx, &video, &wanted));
+                let result = match guarded(search).await {
+                    Some(Ok(result)) => result,
+                    Some(Err(_)) => {
+                        Err(cx.err(crate::error::ProviderErrorKind::Timeout, "the search took too long"))
+                    }
+                    None => Err(cx.err(
+                        crate::error::ProviderErrorKind::Other,
+                        "the search stopped unexpectedly (internal error)",
+                    )),
+                };
                 (info, result.map(|found| (found, wanted)))
             }
         });
@@ -641,7 +1128,10 @@ impl Subtitles {
                         f.hash_verifiable |= info.hash_verifiable;
                         f.hi_verifiable |= info.hi_verifiable;
                     }
-                    let _ = self.inner.pool.succeeded(info.key, false).await;
+                    // One with none of the languages was not asked.
+                    if !wanted.is_empty() {
+                        let _ = self.inner.pool.succeeded(info.key, false).await;
+                    }
                     found.extend(list);
                 }
                 Err(error) => {
@@ -650,7 +1140,7 @@ impl Subtitles {
                 }
             }
         }
-        Ok((found, failures, throttled))
+        Ok(Answers { found, failures, paused, reached })
     }
 
     /// Downloads a find through its provider.
@@ -665,16 +1155,19 @@ impl Subtitles {
             &self.secrets(),
             &self.tools().await,
         );
-        match provider.download(&cx, found).await {
+        let result = guarded(provider.download(&cx, found)).await.unwrap_or_else(|| {
+            Err(cx.err(
+                crate::error::ProviderErrorKind::Other,
+                "the download stopped unexpectedly (internal error)",
+            ))
+        });
+        match result {
             Ok(bytes) if !bytes.is_empty() => {
                 let _ = self.inner.pool.succeeded(&found.provider, true).await;
                 Ok(bytes)
             }
-            Ok(_) => Err(Error::Provider(ProviderError::new(
-                &found.provider,
-                crate::error::ProviderErrorKind::Other,
-                "the download was empty",
-            ))),
+            // One empty file, and no refusal of the provider.
+            Ok(_) => Err(Error::Unavailable(format!("{}: the download was empty", found.provider))),
             Err(error) => {
                 let _ = self.inner.pool.failed(&error).await;
                 Err(Error::Provider(error))
@@ -690,13 +1183,7 @@ impl Subtitles {
         found: &Found,
         hi_wanted: bool,
     ) -> (i32, i32, Vec<String>, Vec<String>) {
-        let mut matches = found.matches.clone();
-        if !found.own_matches {
-            matches.extend(crate::providers::util::release_matches(video, &found.releases));
-        }
-        if video.is_episode() && found.matches.contains("series") {
-            matches.insert("series".into());
-        }
+        let mut matches = Self::claimed_matches(video, found);
         let (score, without_hash) = score::compute_score(
             &settings.scores,
             &mut matches,
@@ -712,6 +1199,15 @@ impl Subtitles {
         (score, without_hash, matched, not_matched)
     }
 
+    /// What a find says it matches: the provider's claims and what its release names tell.
+    fn claimed_matches(video: &Video, found: &Found) -> Matches {
+        let mut matches = found.matches.clone();
+        if !found.own_matches {
+            matches.extend(crate::providers::util::release_matches(video, &found.releases));
+        }
+        matches
+    }
+
     /// Whether a find is acceptable for a wanted entry (Bazarr's `download_best_subtitles`
     /// checks).
     fn fits(found: &Found, entry: &Entry) -> bool {
@@ -722,24 +1218,32 @@ impl Subtitles {
             return false;
         }
         match entry.hi {
-            HiMode::Required if found.hi_verifiable && !found.hearing_impaired => return false,
+            // Without the mark it would be saved as the regular one, and the entry stay missing.
+            HiMode::Required if !found.hearing_impaired => return false,
             HiMode::Excluded if found.hi_verifiable && found.hearing_impaired => return false,
             _ => {}
         }
         true
     }
 
-    fn episode_verified(video: &Video, found: &Found, matches: &BTreeSet<String>) -> bool {
+    /// Whether a find for an episode is known to be for that episode; `matched` is what the
+    /// score counted. It is judged by what the find claims, not by what the score adds to that:
+    /// the score takes an IMDb id for the season and episode too, and it is often the series'.
+    /// A hash proves the episode where the score accepted it; one that cannot be checked is
+    /// taken as it is.
+    fn episode_verified(video: &Video, found: &Found, matched: &[String]) -> bool {
         if !video.is_episode() {
             return true;
         }
-        let can_verify = !(!found.hash_verifiable && matches.contains("hash"));
-        let matches_series = matches.contains("season")
-            && matches.contains("episode")
-            && (matches.contains("series")
-                || matches.contains("imdb_id")
-                || matches.contains("series_imdb_id"));
-        !can_verify || matches_series || matches.contains("hash")
+        let claimed = Self::claimed_matches(video, found);
+        if !found.hash_verifiable && claimed.contains("hash") {
+            return true;
+        }
+        let numbered = claimed.contains("season")
+            && claimed.contains("episode")
+            && ["series", "imdb_id", "series_imdb_id"].iter().any(|k| claimed.contains(*k));
+        // The episode's own TheTVDB id names it without numbers.
+        numbered || claimed.contains("tvdb_id") || matched.iter().any(|m| m == "hash")
     }
 
     // ----- automatic search -------------------------------------------------------------------
@@ -747,16 +1251,28 @@ impl Subtitles {
     /// Searches for the subtitles a media file is missing and downloads the best of each.
     /// Returns what was downloaded.
     pub async fn search_media(&self, media: &SubtitleMedia, on_import: bool) -> Result<Vec<String>> {
-        let _permit = self.inner.jobs.acquire().await.map_err(|e| Error::internal(e.to_string()))?;
+        Ok(self.search_missing(media, on_import).await?.0)
+    }
+
+    /// [`Self::search_media`], saying how far the search got. It only counts as a search of the
+    /// wanted entries when a provider was asked.
+    async fn search_missing(&self, media: &SubtitleMedia, on_import: bool) -> Result<(Vec<String>, Reached)> {
+        let _alone = self.inner.searched.take(media.file_id).await;
+        let _slot = self.inner.jobs.take(self.settings().concurrent_jobs).await;
         let missing = self.index_media(media).await?;
         if missing.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Reached::NothingMissing));
         }
         let (profile, _) = self.profile_of(media).await?;
-        let Some(profile) = profile else { return Ok(Vec::new()) };
+        let Some(profile) = profile else { return Ok((Vec::new(), Reached::NothingMissing)) };
+        self.writable(media)?;
         let settings = self.settings();
         let video = Video::from_media(media, settings.use_scene_name);
-        let downloaded = self.search_entries(media, &video, &profile, &missing, None, on_import).await?;
+        let (downloaded, reached) =
+            self.search_entries(media, &video, &profile, &missing, None, on_import).await?;
+        if reached != Reached::Asked {
+            return Ok((downloaded, reached));
+        }
         let now = mediarr_db::now();
         for row in wanted::Entity::find()
             .filter(wanted::Column::MediaFileId.eq(media.file_id))
@@ -769,26 +1285,31 @@ impl Subtitles {
             active.searches = Set(row.searches + 1);
             active.update(self.db().conn()).await?;
         }
-        Ok(downloaded)
+        Ok((downloaded, reached))
     }
 
     /// Searches for some entries and downloads the best find of each that scores at least
-    /// the minimum (or more than `better_than`, for upgrades).
+    /// the minimum (or, for an upgrade, more than the score given, in place of the subtitle of
+    /// the history record).
     async fn search_entries(
         &self,
         media: &SubtitleMedia,
         video: &Video,
         profile: &SubtitleProfile,
         entries: &[Entry],
-        upgrade: Option<(i32, i64)>,
+        upgrade: Option<(i32, &history::Model)>,
         on_import: bool,
-    ) -> Result<Vec<String>> {
+    ) -> Result<(Vec<String>, Reached)> {
         let settings = self.settings();
         let languages: Vec<SubLang> = entries.iter().filter_map(Entry::search_lang).collect();
         if languages.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Reached::NothingMissing));
         }
-        let (found, failures, _) = self.search_providers(video, &languages).await?;
+        let Answers { found, failures, reached, .. } = self.search_providers(video, &languages).await?;
+        // Nobody looked, so there is nothing to translate in a provider's place either.
+        if reached == Reached::AllPaused {
+            return Ok((Vec::new(), reached));
+        }
         for failure in &failures {
             tracing::info!(file = %media.label(), "subtitle search: {failure}");
         }
@@ -796,10 +1317,36 @@ impl Subtitles {
         let minimum_percent =
             if movie { settings.minimum_score_movie } else { settings.minimum_score_episode };
         let minimum = score::minimum_points(&settings.scores, movie, minimum_percent);
+        let providers = self.provider_settings().providers;
         let priorities: HashMap<String, i32> =
-            self.provider_settings().providers.iter().map(|(k, c)| (k.clone(), c.priority)).collect();
+            providers.iter().map(|(k, c)| (k.clone(), c.priority)).collect();
+        // The provider whose finds go before all others, when the user wants tracks of the media
+        // file preferred.
+        let preferred = providers
+            .get("embeddedsubtitles")
+            .and_then(|c| c.values.get("prefer_embedded"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            .then_some("embeddedsubtitles");
+        let tracks = match upgrade {
+            Some(_) => {
+                file::Entity::find()
+                    .filter(file::Column::MediaFileId.eq(media.file_id))
+                    .all(self.db().conn())
+                    .await?
+            }
+            None => Vec::new(),
+        };
         let mut downloaded = Vec::new();
+        // Providers that refused a download in this search.
+        let mut refused: HashSet<String> = HashSet::new();
         for entry in entries {
+            // A subtitle written for an earlier entry may leave nothing to get for this one: the
+            // cutoff is met, or one of a group that any one will do.
+            if upgrade.is_none() && !downloaded.is_empty() && !self.still_wanted(media.file_id, entry).await?
+            {
+                continue;
+            }
             let hi_wanted = entry.hi == HiMode::Required;
             let mut candidates: Vec<Candidate> = Vec::new();
             for f in &found {
@@ -808,9 +1355,7 @@ impl Subtitles {
                 if !Self::fits(f, entry) {
                     continue;
                 }
-                let set: BTreeSet<String> =
-                    matched.iter().cloned().chain(f.matches.iter().cloned()).collect();
-                if !Self::episode_verified(video, f, &set) {
+                if !Self::episode_verified(video, f, &matched) {
                     continue;
                 }
                 if !profiles::release_allowed(
@@ -825,8 +1370,14 @@ impl Subtitles {
                 }
                 candidates.push((score, without_hash, f.clone(), matched, not_matched));
             }
+            let floor = match upgrade {
+                Some((current, _)) => current.max(minimum) + 1,
+                None => minimum,
+            };
+            candidates.retain(|c| c.0 >= floor);
+            let first = |provider: &str| preferred == Some(provider);
             candidates.sort_by(|a, b| {
-                b.0.cmp(&a.0).then(b.1.cmp(&a.1)).then(
+                first(&b.2.provider).cmp(&first(&a.2.provider)).then(b.0.cmp(&a.0)).then(b.1.cmp(&a.1)).then(
                     priorities
                         .get(&a.2.provider)
                         .copied()
@@ -834,16 +1385,40 @@ impl Subtitles {
                         .cmp(&priorities.get(&b.2.provider).copied().unwrap_or(0)),
                 )
             });
-            let floor = match upgrade {
-                Some((current, _)) => current.max(minimum) + 1,
-                None => minimum,
-            };
             let mut done = false;
+            // Whether subtitles of these marks can be written, for the finds that share them.
+            let mut places: HashMap<SubLang, bool> = HashMap::new();
             for (score, _, f, matched, not_matched) in candidates {
-                if score < floor {
-                    break;
+                // The subtitle that is there already, which would count as better only because
+                // the rules it is scored by have changed since.
+                if upgrade.is_some_and(|(_, old)| {
+                    old.provider.as_deref() == Some(f.provider.as_str())
+                        && old.subtitle_id.as_deref() == Some(f.id.as_str())
+                }) {
+                    continue;
                 }
-                if self.is_blacklisted(&f.provider, &f.id).await? {
+                // Asking a provider that has refused for its other finds counts against the
+                // account and can prolong a ban.
+                if self.left_alone(&f.provider, &refused).await?
+                    || self.is_blacklisted(&f.provider, &f.id).await?
+                {
+                    continue;
+                }
+                let lang = entry_lang(entry, &f);
+                if upgrade.is_some_and(|(_, old)| !can_replace(&settings, media, profile, &tracks, old, lang))
+                {
+                    continue;
+                }
+                let placed = match places.get(&lang) {
+                    Some(placed) => *placed,
+                    None => {
+                        let old = upgrade.map(|(_, old)| old);
+                        let placed = self.has_place(media, profile, lang, old).await?;
+                        places.insert(lang, placed);
+                        placed
+                    }
+                };
+                if !placed {
                     continue;
                 }
                 let origin = Origin {
@@ -856,12 +1431,16 @@ impl Subtitles {
                     score: Some(score),
                     matched,
                     not_matched,
-                    upgraded_from: upgrade.map(|(_, id)| id),
+                    replaces: upgrade.map(|(_, old)| old.clone()),
+                    automatic: true,
                 };
-                match self
-                    .fetch_and_save(media, video, &f, entry_lang(entry, &f), profile.original_format, origin)
-                    .await
-                {
+                let saved = match self.download_noting(&f, &mut refused).await {
+                    Ok(bytes) => {
+                        self.save_found(media, video, bytes, lang, profile.original_format, origin).await
+                    }
+                    Err(error) => Err(error),
+                };
+                match saved {
                     Ok(saved) => {
                         downloaded.push(saved.message);
                         done = true;
@@ -872,6 +1451,10 @@ impl Subtitles {
                         if error.is_safe_mode() {
                             return Err(error);
                         }
+                        // Another find could not take the place of the old subtitle either.
+                        if matches!(error, Error::Conflict(_)) {
+                            break;
+                        }
                     }
                 }
             }
@@ -879,33 +1462,39 @@ impl Subtitles {
                 let fallback_on =
                     if movie { settings.whisper_fallback.movies } else { settings.whisper_fallback.episodes };
                 if fallback_on && (!on_import || settings.whisper_fallback.on_import) {
-                    let whisper: Vec<&Found> = found
-                        .iter()
-                        .filter(|f| f.provider == "whisperai" && f.language == entry.language)
-                        .collect();
-                    if let Some(f) = whisper.first() {
+                    // A transcript holds all the speech: it is no forced subtitle, and not one for
+                    // the hearing impaired.
+                    let whisper = found.iter().find(|f| f.provider == "whisperai" && Self::fits(f, entry));
+                    if let Some(f) = whisper
+                        && !self.left_alone(&f.provider, &refused).await?
+                        && self.has_place(media, profile, entry_lang(entry, f), None).await?
+                    {
                         let (score, _, matched, not_matched) = self.score_of(&settings, video, f, hi_wanted);
                         let origin = Origin {
                             action: HistoryAction::Downloaded,
-                            found: Some((*f).clone()),
+                            found: Some(f.clone()),
                             score: Some(score),
                             matched,
                             not_matched,
-                            upgraded_from: None,
+                            replaces: None,
+                            automatic: true,
                         };
-                        if let Ok(saved) = self
-                            .fetch_and_save(
-                                media,
-                                video,
-                                f,
-                                entry_lang(entry, f),
-                                profile.original_format,
-                                origin,
-                            )
-                            .await
-                        {
-                            downloaded.push(saved.message);
-                            done = true;
+                        let lang = entry_lang(entry, f);
+                        let saved = match self.download_noting(f, &mut refused).await {
+                            Ok(bytes) => {
+                                let original = profile.original_format;
+                                self.save_found(media, video, bytes, lang, original, origin).await
+                            }
+                            Err(error) => Err(error),
+                        };
+                        match saved {
+                            Ok(saved) => {
+                                downloaded.push(saved.message);
+                                done = true;
+                            }
+                            Err(error) => {
+                                tracing::warn!(file = %media.label(), %error, "no subtitle from speech");
+                            }
                         }
                     }
                 }
@@ -918,7 +1507,103 @@ impl Subtitles {
                 downloaded.push(message);
             }
         }
-        Ok(downloaded)
+        Ok((downloaded, reached))
+    }
+
+    /// Whether a find in this language could be written, asked before it is downloaded: that
+    /// counts against the account's allowance. In its own format the find's name is only known
+    /// once it is there.
+    async fn has_place(
+        &self,
+        media: &SubtitleMedia,
+        profile: &SubtitleProfile,
+        lang: SubLang,
+        replaces: Option<&history::Model>,
+    ) -> Result<bool> {
+        if profile.original_format {
+            return Ok(true);
+        }
+        let old = replaces.and_then(|old| old.subtitles_path.as_deref());
+        match self.place_for(media, &lang, SubFormat::Srt, old, true).await {
+            Ok(_) => Ok(true),
+            Err(Error::Conflict(why)) => {
+                tracing::warn!(file = %media.label(), "no {} subtitle downloaded: {why}", lang.label());
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The file a subtitle is to be written as. One name can mean two languages (`Movie.hi.srt`
+    /// is Hindi, and an English subtitle for the hearing impaired), or none when the settings
+    /// leave the language out: the subtitle of another language that lies there keeps its place,
+    /// and this one gets its other name. Without one, or when a file lies there that was not there
+    /// when it was looked for, an `automatic` download is refused. What a person asked for is
+    /// written all the same, and a subtitle Mediarr downloaded can be downloaded again.
+    /// `old` is the file that is to be replaced.
+    async fn place_for(
+        &self,
+        media: &SubtitleMedia,
+        lang: &SubLang,
+        format: SubFormat,
+        old: Option<&str>,
+        automatic: bool,
+    ) -> Result<PathBuf> {
+        let settings = self.settings();
+        let usual = output::subtitle_path(&media.path, lang, format, &settings);
+        let other = output::other_subtitle_path(&media.path, lang, format, &settings);
+        for path in std::iter::once(usual.clone()).chain(other) {
+            let text = path.display().to_string();
+            let Some(stamp) = self.stamp(&path).await else { return Ok(path) };
+            let row = written::Entity::find()
+                .filter(written::Column::MediaFileId.eq(media.file_id))
+                .filter(written::Column::Path.eq(text.as_str()))
+                .one(self.db().conn())
+                .await?;
+            let downloaded = row.as_ref().is_some_and(|r| r.provider.is_some() && stamp.is_of(r));
+            if downloaded || old == Some(text.as_str()) {
+                return Ok(path);
+            }
+            let foreign =
+                row.is_some_and(|r| r.language != lang.code() || r.forced != lang.forced || r.hi != lang.hi);
+            if !foreign {
+                if automatic {
+                    break;
+                }
+                return Ok(path);
+            }
+        }
+        if automatic {
+            return Err(Error::Conflict(format!("{} is another subtitle and stays", usual.display())));
+        }
+        Ok(usual)
+    }
+
+    /// [`Self::download_found`] for a search, remembering a provider that refuses.
+    async fn download_noting(&self, found: &Found, refused: &mut HashSet<String>) -> Result<Vec<u8>> {
+        let bytes = self.download_found(found).await;
+        if matches!(bytes, Err(Error::Provider(_))) {
+            refused.insert(found.provider.clone());
+        }
+        bytes
+    }
+
+    /// Whether the search passes a provider over: it refused a download already, or has been
+    /// paused since it answered.
+    async fn left_alone(&self, provider: &str, refused: &HashSet<String>) -> Result<bool> {
+        Ok(refused.contains(provider) || self.inner.pool.throttled().await?.contains_key(provider))
+    }
+
+    /// Whether a media file is still missing an entry, as of when it was last indexed.
+    async fn still_wanted(&self, media_file_id: i64, entry: &Entry) -> Result<bool> {
+        Ok(wanted::Entity::find()
+            .filter(wanted::Column::MediaFileId.eq(media_file_id))
+            .filter(wanted::Column::Language.eq(entry.language))
+            .filter(wanted::Column::Forced.eq(entry.forced))
+            .filter(wanted::Column::Hi.eq(entry.hi == HiMode::Required))
+            .one(self.db().conn())
+            .await?
+            .is_some())
     }
 
     /// Translates a subtitle the media file has in the fallback language into a language no
@@ -934,16 +1619,26 @@ impl Subtitles {
             .filter(file::Column::Language.eq(source))
             .all(self.db().conn())
             .await?;
-        let Some(track) = tracks.into_iter().find(|t| t.path.is_some() && !t.forced) else { return Ok(None) };
+        // A translation has the lines of what it was made from: all of them give no forced
+        // subtitle, and none for the hearing impaired comes out of regular ones.
+        let Some(track) = tracks
+            .into_iter()
+            .find(|t| t.path.is_some() && t.forced == entry.forced && (entry.hi != HiMode::Required || t.hi))
+        else {
+            return Ok(None);
+        };
         let Some(target) = entry.search_lang() else { return Ok(None) };
-        let result = self.translate_track(track.id, &target.key()).await?;
+        let result = self.translate(track.id, &target.key(), true).await?;
         Ok(Some(result.message))
     }
 
-    /// Searches every media file of a title for what it is missing.
-    pub async fn search_title(&self, title_id: i64) -> Result<Vec<String>> {
+    /// Searches every media file of a title for what it is missing, until `ctx` asks it to stop.
+    pub async fn search_title(&self, ctx: &CommandContext, title_id: i64) -> Result<Vec<String>> {
         let mut out = Vec::new();
         for media in self.inner.files.of_title(title_id).await? {
+            if ctx.is_cancelled() {
+                break;
+            }
             out.extend(self.search_media(&media, false).await?);
         }
         Ok(out)
@@ -960,7 +1655,18 @@ impl Subtitles {
     /// Searches for every missing subtitle of media files (of monitored ones only, unless the
     /// settings say otherwise: Bazarr's wanted search),
     /// leaving those not found for long to be searched less often (adaptive searching).
-    pub async fn search_wanted(&self, kind: Option<MediaKind>) -> Result<(usize, usize)> {
+    ///
+    /// Returns how many files the providers were asked about, how many subtitles were
+    /// downloaded, and why files were left out, when the providers were the reason.
+    pub async fn search_wanted(
+        &self,
+        ctx: &CommandContext,
+        kind: Option<MediaKind>,
+    ) -> Result<(usize, usize, Option<&'static str>)> {
+        if self.safe_mode() {
+            let why = "Safe mode is on, so no subtitle can be written and no provider was asked";
+            return Ok((0, 0, Some(why)));
+        }
         let settings = self.settings();
         let mut select = wanted::Entity::find().order_by_asc(wanted::Column::MediaFileId);
         if let Some(kind) = kind {
@@ -972,7 +1678,9 @@ impl Subtitles {
         let now = Utc::now();
         let mut files: Vec<i64> = Vec::new();
         for row in rows {
-            if files.contains(&row.media_file_id) {
+            // The rows are in the order of their files, and a large library has hundreds of
+            // thousands of them.
+            if files.last() == Some(&row.media_file_id) {
                 continue;
             }
             if settings.adaptive_searching
@@ -986,25 +1694,60 @@ impl Subtitles {
         }
         let mut searched = 0;
         let mut downloaded = 0;
-        for id in files {
+        let mut paused: Vec<MediaKind> = Vec::new();
+        let mut unasked = false;
+        let total = files.len();
+        for (done, id) in files.into_iter().enumerate() {
+            if ctx.is_cancelled() {
+                break;
+            }
+            if done % 5 == 0 {
+                ctx.progress(format!("Searching for missing subtitles: {done} of {total} media file(s)"))
+                    .await;
+            }
             let Ok(media) = self.media(id).await else { continue };
-            if (settings.only_monitored && !media.monitored) || Self::excluded(&settings, &media) {
+            if (settings.only_monitored && !media.monitored)
+                || Self::excluded(&settings, &media)
+                || paused.contains(&media.kind)
+            {
                 continue;
             }
-            searched += 1;
-            match self.search_media(&media, false).await {
-                Ok(found) => downloaded += found.len(),
-                Err(error) if error.is_safe_mode() => return Err(error),
-                Err(error) => tracing::warn!(file = %media.label(), %error, "wanted subtitle search failed"),
+            match guarded(self.search_missing(&media, false)).await {
+                Some(Ok((found, reached))) => {
+                    downloaded += found.len();
+                    match reached {
+                        Reached::Asked => searched += 1,
+                        // The other files of this kind would find the same providers paused.
+                        Reached::AllPaused => paused.push(media.kind),
+                        Reached::Nobody => unasked = true,
+                        Reached::NothingMissing => {}
+                    }
+                }
+                Some(Err(error)) if error.is_safe_mode() => return Err(error),
+                Some(Err(error)) => {
+                    searched += 1;
+                    tracing::warn!(file = %media.label(), %error, "wanted subtitle search failed");
+                }
+                None => {
+                    searched += 1;
+                    tracing::error!(file = %media.label(), "wanted subtitle search stopped unexpectedly");
+                }
             }
         }
-        Ok((searched, downloaded))
+        let why = if !paused.is_empty() {
+            Some("Subtitle providers are paused after errors, so not every file was searched")
+        } else if unasked && searched == 0 {
+            Some("No available subtitle provider has the missing languages")
+        } else {
+            None
+        };
+        Ok((searched, downloaded, why))
     }
 
     /// Looks for better subtitles than those downloaded lately (Bazarr's upgrade task).
-    pub async fn upgrade(&self) -> Result<(usize, usize)> {
+    pub async fn upgrade(&self, ctx: &CommandContext) -> Result<(usize, usize)> {
         let settings = self.settings();
-        if !settings.upgrade_subs {
+        if !settings.upgrade_subs || self.safe_mode() {
             return Ok((0, 0));
         }
         let since = Utc::now() - ChronoDuration::days(i64::from(settings.days_to_upgrade_subs));
@@ -1015,18 +1758,35 @@ impl Subtitles {
         };
         let rows = history::Entity::find()
             .filter(history::Column::CreatedAt.gte(since))
-            .filter(history::Column::Action.is_in(actions.iter().copied()))
+            .filter(history::Column::Action.is_not_in(SAME_SUBTITLE))
             .order_by_desc(history::Column::CreatedAt)
+            .order_by_desc(history::Column::Id)
             .all(self.db().conn())
             .await?;
-        let mut latest: HashMap<(i64, String), history::Model> = HashMap::new();
+        // The newest record of a file says whose subtitle it is now. One that was replaced under
+        // another name is done with, even when the old file could not be removed.
+        let replaced: HashSet<i64> = rows.iter().filter_map(|r| r.upgraded_from).collect();
+        let mut seen: HashSet<(i64, String)> = HashSet::new();
+        let mut latest: Vec<history::Model> = Vec::new();
         for row in rows {
-            let (Some(media), Some(language)) = (row.media_file_id, row.language.clone()) else { continue };
-            latest.entry((media, language)).or_insert(row);
+            let (Some(media), Some(path)) = (row.media_file_id, row.subtitles_path.clone()) else { continue };
+            if seen.insert((media, path))
+                && actions.contains(&row.action.as_str())
+                && !replaced.contains(&row.id)
+            {
+                latest.push(row);
+            }
         }
         let mut tried = 0;
         let mut upgraded = 0;
-        for ((media_file_id, language), row) in latest {
+        let total = latest.len();
+        for (done, row) in latest.into_iter().enumerate() {
+            if ctx.is_cancelled() {
+                break;
+            }
+            if done % 5 == 0 {
+                ctx.progress(format!("Looking for better subtitles: {done} of {total} looked at")).await;
+            }
             let (Some(score), Some(out_of)) = (row.score, row.score_out_of) else { continue };
             if score >= out_of - 3 {
                 continue;
@@ -1035,26 +1795,43 @@ impl Subtitles {
             if !self.core().fs().exists(Path::new(path)).await {
                 continue;
             }
+            let Some(media_file_id) = row.media_file_id else { continue };
             let Ok(media) = self.media(media_file_id).await else { continue };
-            let Some(lang) = SubLang::parse_key(&language) else { continue };
+            let Some(lang) = row.language.as_deref().and_then(SubLang::parse_key) else { continue };
+            // What the wanted search leaves alone, an upgrade leaves alone too.
+            if (settings.only_monitored && !media.monitored)
+                || Self::excluded(&settings, &media)
+                || (is_strm(&media) && !settings.enable_strm_support)
+            {
+                continue;
+            }
+            // The file may have been changed on the disk since it was last looked at.
+            if let Err(error) = self.index_media(&media).await {
+                tracing::warn!(file = %media.label(), %error, "subtitles of a media file not indexed");
+                continue;
+            }
+            if !self.is_still(&row).await? {
+                continue;
+            }
             let (profile, _) = self.profile_of(&media).await?;
             let Some(profile) = profile else { continue };
+            // Nothing better is wanted of a language the profile no longer asks for.
+            let Some(hi) = upgrade_hi(&profile, lang) else { continue };
             let movie = media.kind == MediaKind::Movie;
             let minimum_percent =
                 if movie { settings.minimum_score_movie } else { settings.minimum_score_episode };
             let floor = score.max(score::minimum_points(&settings.scores, movie, minimum_percent));
-            let entry = Entry {
-                language: lang.language.code2,
-                forced: lang.forced,
-                hi: if lang.hi { HiMode::Required } else { HiMode::Normal },
-            };
+            let entries = [Entry { language: lang.language.code2, forced: lang.forced, hi }];
             tried += 1;
             let video = Video::from_media(&media, settings.use_scene_name);
-            match self.search_entries(&media, &video, &profile, &[entry], Some((floor, row.id)), false).await
-            {
-                Ok(done) => upgraded += done.len(),
-                Err(error) if error.is_safe_mode() => return Err(error),
-                Err(error) => tracing::warn!(file = %media.label(), %error, "subtitle upgrade failed"),
+            let search = self.search_entries(&media, &video, &profile, &entries, Some((floor, &row)), false);
+            match guarded(search).await {
+                Some(Ok((done, _))) => upgraded += done.len(),
+                Some(Err(error)) if error.is_safe_mode() => return Err(error),
+                Some(Err(error)) => {
+                    tracing::warn!(file = %media.label(), %error, "subtitle upgrade failed");
+                }
+                None => tracing::error!(file = %media.label(), "subtitle upgrade stopped unexpectedly"),
             }
         }
         Ok((tried, upgraded))
@@ -1094,7 +1871,8 @@ impl Subtitles {
             }
         }
         let video = Video::from_media(&media, settings.use_scene_name);
-        let (found, failures, throttled) = self.search_providers(&video, &asked).await?;
+        let Answers { found, failures, paused: throttled, .. } =
+            self.search_providers(&video, &asked).await?;
         let movie = video.is_movie();
         let without_hash_max = settings.scores.max_score(movie);
         let names: HashMap<&'static str, &'static str> =
@@ -1103,6 +1881,9 @@ impl Subtitles {
         for f in found {
             let wanted_hi = asked.iter().any(|l| l.language.code2 == f.language && l.hi);
             let (score, without_hash, matched, not_matched) = self.score_of(&settings, &video, &f, wanted_hi);
+            if !Self::episode_verified(&video, &f, &matched) {
+                continue;
+            }
             let filtered = profile.as_ref().is_some_and(|p| {
                 !profiles::release_allowed(&f.release_info(), &p.must_contain, &p.must_not_contain)
             });
@@ -1171,6 +1952,7 @@ impl Subtitles {
             return Err(Error::invalid("that search result is for another media file"));
         }
         let media = self.media(media_file_id).await?;
+        self.writable(&media)?;
         let settings = self.settings();
         let video = Video::from_media(&media, settings.use_scene_name);
         let (profile, _) = self.profile_of(&media).await?;
@@ -1185,7 +1967,8 @@ impl Subtitles {
             score: Some(kept.score),
             matched,
             not_matched,
-            upgraded_from: None,
+            replaces: None,
+            automatic: false,
         };
         let saved = self.fetch_and_save(&media, &video, &kept.found, lang, original, origin).await?;
         let track = self.track_at(media_file_id, &saved.path).await?;
@@ -1213,14 +1996,33 @@ impl Subtitles {
         origin: Origin,
     ) -> Result<Saved> {
         let bytes = self.download_found(found).await?;
-        let content = crate::archive::subtitle_from(bytes, video, lang.forced).map_err(|e| {
-            Error::Provider(ProviderError::new(
-                &found.provider,
-                crate::error::ProviderErrorKind::ParseResponseError,
-                e,
-            ))
-        })?;
-        self.save(media, video, &content, lang, original, None, origin).await
+        self.save_found(media, video, bytes, lang, original, origin).await
+    }
+
+    /// Writes what was downloaded for a find, taking the subtitle out of its archive.
+    async fn save_found(
+        &self,
+        media: &SubtitleMedia,
+        video: &Video,
+        bytes: Vec<u8>,
+        lang: SubLang,
+        original: bool,
+        origin: Origin,
+    ) -> Result<Saved> {
+        let provider = origin.found.as_ref().map(|f| f.provider.clone()).unwrap_or_default();
+        let write = async {
+            let content = crate::archive::subtitle_from(bytes, video, lang.forced).map_err(|e| {
+                Error::Provider(ProviderError::new(
+                    &provider,
+                    crate::error::ProviderErrorKind::ParseResponseError,
+                    e,
+                ))
+            })?;
+            self.save(media, video, &content, lang, original, None, origin).await
+        };
+        guarded(write).await.unwrap_or_else(|| {
+            Err(Error::internal("the subtitle could not be read or written (internal error)"))
+        })
     }
 
     /// Writes a subtitle beside its media file: decoded, checked, turned into SubRip unless
@@ -1256,6 +2058,9 @@ impl Subtitles {
         let mod_list = mods::parse_all(&settings.mods);
         if !mod_list.is_empty() {
             mods::apply(&mut doc, &mod_list, Some(&lang.language));
+            if shows_nothing(&doc) {
+                return Err(Error::invalid("the modifications leave no line of the subtitle"));
+            }
         }
         let rendered = doc.to_string_as(format);
         let bytes = if settings.utf8_encode {
@@ -1263,8 +2068,20 @@ impl Subtitles {
         } else {
             encoding::encode(&rendered, label)
         };
-        let path = output::subtitle_path(&media.path, &lang, format, &settings);
+        let old = origin.replaces.as_ref().and_then(|old| old.subtitles_path.as_deref());
+        let path = self.place_for(media, &lang, format, old, origin.automatic).await?;
         let fs = self.core().fs();
+        // The better subtitle can get another name than the old one, which then goes.
+        let mut leftover = None;
+        if let Some(old) = &origin.replaces {
+            if !self.is_still(old).await? {
+                return Err(Error::Conflict("the subtitle to upgrade was replaced in the meantime".into()));
+            }
+            leftover = old.subtitles_path.as_deref().map(PathBuf::from).filter(|old| *old != path);
+            if leftover.is_some() && fs.exists(&path).await {
+                return Err(Error::Conflict(format!("{} is another subtitle", path.display())));
+            }
+        }
         if let Some(dir) = path.parent() {
             fs.create_dir_all(dir).await?;
         }
@@ -1274,6 +2091,7 @@ impl Subtitles {
         {
             fs.set_mode(&path, mode).await?;
         }
+        let mut written = self.stamp(&path).await;
         let movie = media.kind == MediaKind::Movie;
         let out_of = settings.scores.max_score(movie);
         let percent = origin.score.map(|s| f64::from(s) * 100.0 / f64::from(out_of.max(1)));
@@ -1313,9 +2131,24 @@ impl Subtitles {
                 under(sync.use_threshold_episode, sync.threshold_episode)
             }
         {
-            match self.sync_path(media, &path, &doc, None, false).await {
-                Ok(outcome) => message.push_str(&format!(" {}", capitalize(&outcome))),
+            match self.sync_path(media, &path, Some(&lang.language), &doc, None, None).await {
+                Ok(outcome) => {
+                    message.push_str(&format!(" {}", capitalize(&outcome)));
+                    written = self.stamp(&path).await;
+                }
                 Err(error) => tracing::warn!(path = %path.display(), %error, "subtitle not synced"),
+            }
+        }
+        // Syncing takes a while: the user may have put another subtitle there by now.
+        if let (Some(replaced), Some(old)) = (&origin.replaces, leftover)
+            && matches!(self.is_still(replaced).await, Ok(true))
+        {
+            match fs.remove_file(&old).await {
+                Ok(()) => message.push_str(&format!(
+                    " {} was removed.",
+                    old.file_name().unwrap_or_default().to_string_lossy()
+                )),
+                Err(error) => tracing::warn!(path = %old.display(), %error, "replaced subtitle not removed"),
             }
         }
         let record = Record {
@@ -1328,12 +2161,12 @@ impl Subtitles {
             subtitles_path: Some(path.display().to_string()),
             matched: origin.matched.clone(),
             not_matched: origin.not_matched.clone(),
-            upgraded_from: origin.upgraded_from,
+            upgraded_from: origin.replaces.as_ref().map(|old| old.id),
         };
         self.record(media, origin.action, record).await?;
         self.index_media(media).await?;
-        if let Some(found) = &origin.found {
-            self.mark_provider_score(media, &path, found, origin.score).await;
+        if let Some(written) = written {
+            self.mark_provider_score(media, &path, provider.clone(), origin.score, written).await;
         }
         // Post-processing.
         let pp = &settings.post_processing;
@@ -1358,6 +2191,7 @@ impl Subtitles {
                 title_id: media.title_id,
                 media_file_id: media.file_id,
             };
+            let before = self.stamp(&path).await;
             match output::post_process(fs, &settings, &vars).await {
                 Ok(out) if !out.is_empty() => {
                     tracing::info!(path = %path.display(), "post-processing: {out}")
@@ -1365,30 +2199,140 @@ impl Subtitles {
                 Ok(_) => {}
                 Err(error) => tracing::warn!(path = %path.display(), %error, "post-processing failed"),
             }
+            self.rewritten(&path, before).await;
         }
         self.after_change(media, Some(&path), &lang.key(), origin.action, &message).await;
         Ok(Saved { path, message })
     }
 
-    /// Records the provider and score of a written subtitle on its row.
+    /// Records the provider and score of a written subtitle on its row, with the file as it was
+    /// written; none for one the user brought, which may lie where a provider's was.
     async fn mark_provider_score(
         &self,
         media: &SubtitleMedia,
         path: &Path,
-        found: &Found,
+        provider: Option<String>,
         score: Option<i32>,
+        written: Stamp,
     ) {
-        if let Ok(Some(row)) = file::Entity::find()
-            .filter(file::Column::MediaFileId.eq(media.file_id))
-            .filter(file::Column::Path.eq(path.display().to_string()))
-            .one(self.db().conn())
-            .await
-        {
-            let mut active: file::ActiveModel = row.into();
-            active.provider = Set(Some(found.provider.clone()));
-            active.score = Set(score);
-            let _ = active.update(self.db().conn()).await;
+        let marked = written::Entity::update_many()
+            .col_expr(written::Column::Provider, Expr::value(provider))
+            .col_expr(written::Column::Score, Expr::value(score))
+            .col_expr(written::Column::Modified, Expr::value(written.modified))
+            .filter(written::Column::MediaFileId.eq(media.file_id))
+            .filter(written::Column::Path.eq(path.display().to_string()))
+            // Else it was changed since.
+            .filter(written::Column::Size.eq(written.size))
+            .exec(self.db().conn())
+            .await;
+        if let Err(error) = marked {
+            tracing::warn!(path = %path.display(), %error, "the provider of a subtitle was not noted");
         }
+    }
+
+    async fn stamp(&self, path: &Path) -> Option<Stamp> {
+        self.core().fs().metadata(path).await.ok().map(|m| Stamp::of(&m))
+    }
+
+    /// Notes how a subtitle file is after Mediarr changed it, so that it still counts as the
+    /// provider's. A file that was not as its row says was not: its row stays.
+    async fn rewritten(&self, path: &Path, before: Option<Stamp>) {
+        let (Some(before), Some(now)) = (before, self.stamp(path).await) else { return };
+        let noted = async {
+            let rows = written::Entity::find()
+                .filter(written::Column::Path.eq(path.display().to_string()))
+                .all(self.db().conn())
+                .await?;
+            let ids: Vec<i64> = rows.iter().filter(|row| before.is_of(row)).map(|row| row.id).collect();
+            written::Entity::update_many()
+                .col_expr(written::Column::Size, Expr::value(now.size))
+                .col_expr(written::Column::Modified, Expr::value(now.modified))
+                .filter(written::Column::Id.is_in(ids))
+                .exec(self.db().conn())
+                .await?;
+            Ok::<_, Error>(())
+        };
+        if let Err(error) = noted.await {
+            tracing::warn!(path = %path.display(), %error, "a change of a subtitle was not noted");
+        }
+    }
+
+    /// The newest history record that says whose subtitle lies at a path.
+    async fn newest_record(&self, media_file_id: i64, path: &str) -> Result<Option<history::Model>> {
+        Ok(history::Entity::find()
+            .filter(history::Column::MediaFileId.eq(media_file_id))
+            .filter(history::Column::SubtitlesPath.eq(path))
+            .filter(history::Column::Action.is_not_in(SAME_SUBTITLE))
+            .order_by_desc(history::Column::CreatedAt)
+            .order_by_desc(history::Column::Id)
+            .one(self.db().conn())
+            .await?)
+    }
+
+    /// Takes the subtitle files that history records brought from another program name for the
+    /// subtitles of those records, as that program did. To be called once, with the records
+    /// just written: later a file may have been changed.
+    pub async fn adopt_history(&self, records: &[i64]) -> Result<()> {
+        let mut indexed = HashSet::new();
+        for ids in records.chunks(500) {
+            let rows = history::Entity::find()
+                .filter(history::Column::Id.is_in(ids.iter().copied()))
+                .filter(history::Column::Provider.is_not_null())
+                .all(self.db().conn())
+                .await?;
+            for row in rows {
+                let (Some(id), Some(path)) = (row.media_file_id, row.subtitles_path.as_deref()) else {
+                    continue;
+                };
+                if self.newest_record(id, path).await?.is_none_or(|newest| newest.id != row.id) {
+                    continue;
+                }
+                if indexed.insert(id) {
+                    let Ok(media) = self.media(id).await else { continue };
+                    self.index_media(&media).await?;
+                }
+                let modified = self.stamp(Path::new(path)).await.map(|stamp| stamp.modified);
+                written::Entity::update_many()
+                    .col_expr(written::Column::Provider, Expr::value(row.provider.clone()))
+                    .col_expr(written::Column::Score, Expr::value(row.score))
+                    .col_expr(written::Column::Modified, Expr::value(modified))
+                    .filter(written::Column::MediaFileId.eq(id))
+                    .filter(written::Column::Path.eq(path))
+                    .filter(written::Column::Provider.is_null())
+                    .exec(self.db().conn())
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the file a history record names is the subtitle of that record: nothing else was
+    /// put there since, by Mediarr or outside it. The files must have been indexed just now.
+    async fn is_still(&self, record: &history::Model) -> Result<bool> {
+        let (Some(media_file_id), Some(path)) = (record.media_file_id, record.subtitles_path.as_deref())
+        else {
+            return Ok(false);
+        };
+        let newest = self.newest_record(media_file_id, path).await?;
+        let Some(newest) = newest else { return Ok(false) };
+        let same = newest.id == record.id
+            || (newest.provider.is_some()
+                && newest.provider == record.provider
+                && newest.subtitle_id == record.subtitle_id);
+        if !same {
+            return Ok(false);
+        }
+        let row = written::Entity::find()
+            .filter(written::Column::MediaFileId.eq(media_file_id))
+            .filter(written::Column::Path.eq(path))
+            .one(self.db().conn())
+            .await?;
+        let stamp = self.stamp(Path::new(path)).await;
+        Ok(row.is_some_and(|r| {
+            r.provider == newest.provider
+                && r.score == newest.score
+                && stamp.is_some_and(|stamp| stamp.is_of(&r))
+        }))
     }
 
     /// Writes a history record.
@@ -1572,7 +2516,8 @@ impl Subtitles {
             score: None,
             matched: Vec::new(),
             not_matched: Vec::new(),
-            upgraded_from: None,
+            replaces: None,
+            automatic: false,
         };
         let saved =
             self.save(&media, &video, &content, lang, original, Some(&input.file_name), origin).await?;
@@ -1640,7 +2585,9 @@ impl Subtitles {
         .unwrap_or(doc.format);
         let text = doc.to_string_as(format);
         let bytes = if settings.utf8_encode { text.into_bytes() } else { encoding::encode(&text, label) };
+        let before = self.stamp(path).await;
         self.core().fs().write_atomic(path, &bytes).await?;
+        self.rewritten(path, before).await;
         Ok(())
     }
 
@@ -1672,11 +2619,24 @@ impl Subtitles {
         let (row, media, path) = self.external(id).await?;
         let lang = Language::from_code2(&row.language);
         let (mut doc, label) = self.read_doc(&path, lang.as_ref(), media.fps).await?;
+        let before = doc.clone();
         let used = mods::apply(&mut doc, &parsed, lang.as_ref());
-        self.write_doc(&path, &doc, label).await?;
+        if shows_nothing(&doc) {
+            return Err(Error::invalid(
+                "the modifications would leave no line, so the subtitle was left as it is",
+            ));
+        }
         let key = SubLang::parse_key(&row.language)
             .map(|l| SubLang { forced: row.forced, hi: row.hi, ..l }.key())
             .unwrap_or(row.language.clone());
+        if doc == before {
+            let message = format!("Nothing in the {} subtitles was to be changed.", language_name(&key));
+            return Ok(SubtitleActionResult {
+                message,
+                subtitle: self.track_at(media.file_id, &path).await?,
+            });
+        }
+        self.write_doc(&path, &doc, label).await?;
         let message = format!("{} subtitles modified: {}.", language_name(&key), used.join(", "));
         self.record(
             &media,
@@ -1695,16 +2655,18 @@ impl Subtitles {
     }
 
     /// Syncs a subtitle file; the aligned subtitle replaces it when the sync is good enough.
-    /// Returns what happened.
+    /// `language` is the subtitle's, which its character set is told by. With `record`, the
+    /// subtitle's language and marks, the history gets a record of it. Returns what happened.
     async fn sync_path(
         &self,
         media: &SubtitleMedia,
         path: &Path,
+        language: Option<&Language>,
         doc: &SubDoc,
         input: Option<&SubtitleSyncInput>,
-        record: bool,
+        record: Option<SubLang>,
     ) -> Result<String> {
-        let _permit = self.inner.syncs.acquire().await.map_err(|e| Error::internal(e.to_string()))?;
+        let _slot = self.inner.syncs.take(self.settings().sync.concurrent_syncs).await;
         let mut settings = self.settings();
         if let Some(input) = input {
             if let Some(v) = input.max_offset_seconds {
@@ -1757,39 +2719,24 @@ impl Subtitles {
         .await
         .map_err(Error::Unavailable)?;
         if let Some(synced) = &outcome.doc {
-            let label = encoding::decode(&self.core().fs().read(path).await?, None).1;
+            let label = encoding::decode(&self.core().fs().read(path).await?, language).1;
             self.write_doc(path, synced, label).await?;
         }
-        if record && outcome.accepted {
-            let lang = parse_file_name(
-                &media.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
-                &path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-            );
-            let key = lang.map(|l| l.key());
-            let message = format!(
-                "{} subtitles {}.",
-                key.as_deref().map(language_name).unwrap_or_default(),
-                outcome.message
-            );
+        if let Some(lang) = record.filter(|_| outcome.accepted) {
+            let key = lang.key();
+            let message = format!("{} subtitles {}.", language_name(&key), outcome.message);
             self.record(
                 media,
                 HistoryAction::Synced,
                 Record {
-                    language: key.clone(),
+                    language: Some(key.clone()),
                     description: message.clone(),
                     subtitles_path: Some(path.display().to_string()),
                     ..Record::default()
                 },
             )
             .await?;
-            self.after_change(
-                media,
-                Some(path),
-                key.as_deref().unwrap_or_default(),
-                HistoryAction::Synced,
-                &message,
-            )
-            .await;
+            self.after_change(media, Some(path), &key, HistoryAction::Synced, &message).await;
         }
         if outcome.accepted { Ok(outcome.message) } else { Err(Error::Unavailable(outcome.message)) }
     }
@@ -1799,7 +2746,8 @@ impl Subtitles {
         let (row, media, path) = self.external(id).await?;
         let lang = Language::from_code2(&row.language);
         let (doc, _) = self.read_doc(&path, lang.as_ref(), media.fps).await?;
-        let message = self.sync_path(&media, &path, &doc, Some(&input), true).await?;
+        let marked = lang.map(|language| SubLang::new(language, row.forced, row.hi));
+        let message = self.sync_path(&media, &path, lang.as_ref(), &doc, Some(&input), marked).await?;
         Ok(SubtitleActionResult {
             message: capitalize(&message),
             subtitle: self.track_at(media.file_id, &path).await?,
@@ -1807,6 +2755,10 @@ impl Subtitles {
     }
 
     pub async fn translate_track(&self, id: i64, to: &str) -> Result<SubtitleActionResult> {
+        self.translate(id, to, false).await
+    }
+
+    async fn translate(&self, id: i64, to: &str, automatic: bool) -> Result<SubtitleActionResult> {
         self.core().events().allow_change()?;
         let (row, media, path) = self.external(id).await?;
         let target =
@@ -1816,9 +2768,10 @@ impl Subtitles {
         if from.code2 == target.language.code2 {
             return Err(Error::invalid("the subtitle is already in that language"));
         }
+        self.writable(&media)?;
         let (mut doc, _) = self.read_doc(&path, Some(&from), media.fps).await?;
         let settings = self.settings();
-        let target_path = output::subtitle_path(&media.path, &target, SubFormat::Srt, &settings);
+        let target_path = self.place_for(&media, &target, SubFormat::Srt, None, automatic).await?;
         let context = crate::translate::Context {
             title: media.label(),
             movie: media.kind == MediaKind::Movie,
@@ -1848,7 +2801,8 @@ impl Subtitles {
             score: Some(score),
             matched: Vec::new(),
             not_matched: Vec::new(),
-            upgraded_from: None,
+            replaces: None,
+            automatic,
         };
         let mut saved = self
             .save(&media, &video, content.as_bytes(), target, false, Some("translated.srt"), origin)
@@ -1891,7 +2845,8 @@ impl Subtitles {
             score: None,
             matched: Vec::new(),
             not_matched: Vec::new(),
-            upgraded_from: None,
+            replaces: None,
+            automatic: false,
         };
         let saved = self.save(&media, &video, &bytes, lang, original, None, origin).await?;
         Ok(SubtitleActionResult {
@@ -1901,7 +2856,7 @@ impl Subtitles {
     }
 
     /// Puts a downloaded subtitle on the blacklist; with `delete_and_search`, deletes its file
-    /// and searches for another.
+    /// and searches for another. A file that is another subtitle by now stays.
     pub async fn blacklist_history(&self, input: SubtitleBlacklistInput) -> Result<SubtitleActionResult> {
         self.core().events().allow_change()?;
         let row = history::Entity::find_by_id(input.history_id)
@@ -1919,10 +2874,18 @@ impl Subtitles {
         let mut message =
             format!("{} subtitles from {provider} are on the blacklist.", language_name(&language));
         if input.delete_and_search {
-            if let Some(path) = row.subtitles_path.as_deref().map(PathBuf::from)
-                && self.core().fs().exists(&path).await
+            // The file may have been changed on the disk since it was last looked at.
+            self.index_media(&media).await?;
+            let mut kept = false;
+            if let Some(path) = row.subtitles_path.as_deref().map(Path::new)
+                && self.core().fs().exists(path).await
             {
-                self.core().fs().remove_file(&path).await?;
+                kept = !self.is_still(&row).await?;
+                if kept {
+                    message.push_str(" The file there now is not known to be that subtitle and was kept.");
+                } else {
+                    self.core().fs().remove_file(path).await?;
+                }
             }
             self.record(
                 &media,
@@ -1932,14 +2895,20 @@ impl Subtitles {
                     provider: Some(provider.clone()),
                     subtitle_id: Some(subtitle_id.clone()),
                     description: message.clone(),
-                    subtitles_path: row.subtitles_path.clone(),
+                    // With its path the record would count as the newest of a file that stays.
+                    subtitles_path: row.subtitles_path.clone().filter(|_| !kept),
                     ..Record::default()
                 },
             )
             .await?;
-            let found = self.search_media(&media, false).await?;
+            if kept {
+                return Ok(SubtitleActionResult { message, subtitle: None });
+            }
+            let (found, reached) = self.search_missing(&media, false).await?;
             message.push(' ');
-            message.push_str(&if found.is_empty() {
+            message.push_str(&if reached == Reached::AllPaused {
+                "The providers are paused after errors; a later search looks for another one.".to_string()
+            } else if found.is_empty() {
                 "No other subtitle was found.".to_string()
             } else {
                 found.join(" ")
@@ -1957,6 +2926,56 @@ fn entry_lang(entry: &Entry, found: &Found) -> SubLang {
     let language = Language::from_code2(entry.language)
         .unwrap_or_else(|| found.lang().map(|l| l.language).unwrap_or(Language::all()[0]));
     SubLang::new(language, entry.forced, found.hearing_impaired && !entry.forced)
+}
+
+/// The hearing-impaired rule an upgrade of a subtitle is searched with: that of the profile's
+/// item it serves, whatever the subtitle itself is. `None` when the profile does not ask for its
+/// language.
+fn upgrade_hi(profile: &SubtitleProfile, lang: SubLang) -> Option<HiMode> {
+    let modes: Vec<HiMode> = profile
+        .items
+        .iter()
+        .filter(|i| i.language == lang.code() && i.forced == lang.forced)
+        .map(|i| i.hi)
+        .collect();
+    // A profile can ask for both kinds: each subtitle then serves the item of its own.
+    let own = if lang.hi { HiMode::Required } else { HiMode::Excluded };
+    [own, HiMode::Normal].into_iter().find(|m| modes.contains(m)).or_else(|| modes.first().copied())
+}
+
+/// Whether an upgrade may put a find of this language in the place of an old subtitle. Under
+/// another name it must not stand beside, or be written over, a second subtitle of its kind, and
+/// the profile must be as content with it.
+fn can_replace(
+    settings: &SubtitleSettings,
+    media: &SubtitleMedia,
+    profile: &SubtitleProfile,
+    tracks: &[file::Model],
+    old: &history::Model,
+    lang: SubLang,
+) -> bool {
+    let mut others = tracks.iter().filter(|t| {
+        t.path != old.subtitles_path
+            && t.language == lang.code()
+            && t.forced == lang.forced
+            && t.hi == lang.hi
+    });
+    if old.language.as_deref() != Some(lang.key().as_str()) {
+        let content = profile
+            .items
+            .iter()
+            .filter(|i| i.language == lang.code() && i.forced == lang.forced)
+            .all(|i| i.hi == HiMode::Normal || lang.hi == (i.hi == HiMode::Required));
+        return content && others.next().is_none();
+    }
+    // In its own format the find's name is only known once it is there.
+    let path = output::subtitle_path(&media.path, &lang, SubFormat::Srt, settings).display().to_string();
+    !others.any(|t| t.path.is_some() && (profile.original_format || t.path.as_ref() == Some(&path)))
+}
+
+/// Whether a document has no line a player would show.
+fn shows_nothing(doc: &SubDoc) -> bool {
+    doc.events.iter().all(|e| e.comment || e.is_empty())
 }
 
 fn capitalize(text: &str) -> String {
