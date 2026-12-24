@@ -8,7 +8,7 @@ use chrono::{DateTime, Utc};
 use encoding_rs::Encoding;
 use serde_json::json;
 
-use super::common::{self, CookieJar, Credentials, Meta, Page, Params, cat};
+use super::common::{self, Credentials, Meta, Page, Params, cat};
 use crate::cardigann::is_torrent;
 use crate::categories::CategoryMap;
 use crate::dates;
@@ -17,7 +17,7 @@ use crate::indexer::{
     Indexer, IndexerError, IndexerInfo, IndexerRequest, RequestTiers, Session, SessionUpdate,
 };
 use crate::model::{Release, SearchParam as P};
-use crate::native::{NativeDefinition, NativeSettings, required};
+use crate::native::{NativeDefinition, NativeSettings, required, session_in_client};
 use crate::parse_util;
 use crate::search::{SearchQuery, SearchType};
 use crate::service::SchemaField;
@@ -306,13 +306,12 @@ impl Indexer for PreToMe {
     }
 
     async fn login(&self, session: &Session) -> Result<SessionUpdate, IndexerError> {
-        let mut jar = CookieJar::default();
         let landing = common::auth_request(
             HttpRequest::get(format!("{}login.php", self.base_url)),
             self.rate_limit(),
             session,
         );
-        common::send_auth(session, &landing, &mut jar).await?;
+        session.http.send(&landing).await?;
         let pairs = vec![
             ("username".to_string(), self.credentials.username.clone()),
             ("password".to_string(), self.credentials.password.clone()),
@@ -322,7 +321,7 @@ impl Indexer for PreToMe {
         ];
         let post = HttpRequest::post(format!("{}takelogin.php", self.base_url)).form(&pairs, ENCODING);
         let post = common::auth_request(post, self.rate_limit(), session);
-        let response = common::send_auth(session, &post, &mut jar).await?;
+        let response = session.http.send(&post).await?;
         let text = response.text(ENCODING);
         if response.body.is_empty() {
             return Err(IndexerError::Auth("Authentication failed. Reason: empty response.".into()));
@@ -333,6 +332,6 @@ impl Indexer for PreToMe {
                 "table.body_table font[color~=\"red\"]",
             )));
         }
-        Ok(jar.session())
+        Ok(session_in_client())
     }
 }

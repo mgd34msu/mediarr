@@ -15,7 +15,7 @@ use crate::indexer::{
     Indexer, IndexerError, IndexerInfo, IndexerRequest, RequestTiers, Session, SessionUpdate,
 };
 use crate::model::{Privacy, Release, SearchParam as P};
-use crate::native::{NativeDefinition, NativeSettings};
+use crate::native::{NativeDefinition, NativeSettings, session_in_client};
 use crate::parse_util;
 use crate::search::{SearchQuery, SearchType};
 use crate::service::SchemaField;
@@ -244,10 +244,9 @@ impl Indexer for NorBits {
     }
 
     async fn login(&self, session: &Session) -> Result<SessionUpdate, IndexerError> {
-        let mut jar = Vec::new();
-        let index = self.get(session, &self.base_url).await?;
-        common::merge_cookies(&mut jar, index.set_cookies());
-        // The login page is not used, but the site's security checks expect it to be fetched.
+        // Neither page is used, but the first one sets cookies, and the site's security checks
+        // expect the login page to be fetched.
+        self.get(session, &self.base_url).await?;
         let login_url = format!("{}login.php", self.base_url);
         self.get(session, &login_url).await?;
         let form = [
@@ -263,18 +262,13 @@ impl Indexer for NorBits {
         req.follow_redirects = true;
         req.timeout = Some(session.timeout);
         let response = session.http.send(&req).await?;
-        let set = response.set_cookies();
         // The uid cookie is set by takelogin.php itself; when a redirect hides it, the page it
         // leads to shows the member's logout link instead.
-        let logged_in = set.iter().any(|(name, _)| name == "uid") || response.text(UTF_8).contains(LOGGED_IN);
+        let logged_in = response.set_cookies().iter().any(|(name, _)| name == "uid")
+            || response.text(UTF_8).contains(LOGGED_IN);
         if !logged_in {
             return Err(IndexerError::Auth("Login failed".into()));
         }
-        common::merge_cookies(&mut jar, set);
-        if jar.iter().any(|(name, _)| name == "uid") {
-            Ok(SessionUpdate { cookies: Some(common::cookie_header(&jar)) })
-        } else {
-            Ok(SessionUpdate { cookies: Some(None) })
-        }
+        Ok(session_in_client())
     }
 }

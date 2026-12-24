@@ -10,7 +10,7 @@ use crate::cardigann::dom::{Dom, Kind, NodeId};
 use crate::cardigann::selector;
 use crate::categories::{self, Category, CategoryMap};
 use crate::http::{HttpRequest, HttpResponse};
-use crate::indexer::{IndexerError, IndexerInfo, Session, SessionUpdate};
+use crate::indexer::{IndexerError, IndexerInfo, Session};
 use crate::model::{Capabilities, Privacy, Protocol, SearchParam};
 use crate::native::{NativeSettings, required};
 use crate::service::SchemaField;
@@ -341,9 +341,6 @@ pub(super) fn check_status(response: &HttpResponse) -> Result<(), IndexerError> 
 #[derive(Debug, Clone, Default)]
 pub(super) struct CookieJar {
     cookies: Vec<(String, String)>,
-    /// Whether an answer came after a redirect. Only the cookies of the last page are seen then,
-    /// not the ones the redirect itself set.
-    partial: bool,
 }
 
 impl CookieJar {
@@ -372,24 +369,12 @@ impl CookieJar {
         }
     }
 
-    /// The cookies a response sets, added to the jar.
-    pub fn take_from(&mut self, response: &HttpResponse) {
-        self.partial |= response.redirected();
-        self.merge(response.set_cookies());
-    }
-
     /// The jar as a `Cookie` header; none when it is empty, so the client sends what it keeps.
     pub fn header(&self) -> Option<String> {
         if self.cookies.is_empty() {
             return None;
         }
         Some(self.cookies.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("; "))
-    }
-
-    /// The session a login leaves: these cookies, or the ones the client keeps when there are
-    /// none or not all of them are here. A partial set would be sent in place of the client's.
-    pub fn session(&self) -> SessionUpdate {
-        SessionUpdate { cookies: Some(if self.partial { None } else { self.header() }) }
     }
 }
 
@@ -401,17 +386,6 @@ pub(super) fn auth_request(mut req: HttpRequest, rate_limit: Duration, session: 
     req.timeout = Some(session.timeout);
     req.follow_redirects = true;
     req
-}
-
-/// Sends a login request and adds the cookies the answer sets to the jar.
-pub(super) async fn send_auth(
-    session: &Session,
-    req: &HttpRequest,
-    jar: &mut CookieJar,
-) -> Result<HttpResponse, IndexerError> {
-    let response = session.http.send(req).await?;
-    jar.take_from(&response);
-    Ok(response)
 }
 
 /// A search request for an HTML page.

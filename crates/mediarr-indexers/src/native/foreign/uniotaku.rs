@@ -17,7 +17,7 @@ use crate::indexer::{
     Indexer, IndexerError, IndexerInfo, IndexerRequest, RequestTiers, Session, SessionUpdate,
 };
 use crate::model::{Privacy, Release, SearchParam as P};
-use crate::native::{NativeDefinition, NativeSettings};
+use crate::native::{NativeDefinition, NativeSettings, session_in_client};
 use crate::parse_util;
 use crate::search::SearchQuery;
 use crate::service::SchemaField;
@@ -308,7 +308,7 @@ impl Indexer for Uniotaku {
             ));
         }
         self.logged_in.store(true, Ordering::Relaxed);
-        Ok(SessionUpdate { cookies: common::login_cookies(&response) })
+        Ok(session_in_client())
     }
 
     /// The download link is the details page; the torrent file is linked from it.
@@ -316,7 +316,8 @@ impl Indexer for Uniotaku {
         let mut cookies = session.cookies.clone();
         let mut href = self.download_link(session, link, cookies.clone()).await?;
         if href.is_none() {
-            cookies = self.login(session).await?.cookies.flatten();
+            self.login(session).await?;
+            cookies = None;
             href = self.download_link(session, link, cookies.clone()).await?;
         }
         let href =

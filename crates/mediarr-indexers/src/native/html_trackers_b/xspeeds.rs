@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use regex::Regex;
 
-use super::common::{self, CookieJar, Credentials, Meta, Page, Params, cat};
+use super::common::{self, Credentials, Meta, Page, Params, cat};
 use crate::cardigann::is_torrent;
 use crate::categories::CategoryMap;
 use crate::dates;
@@ -15,7 +15,7 @@ use crate::indexer::{
     Indexer, IndexerError, IndexerInfo, IndexerRequest, RequestTiers, Session, SessionUpdate,
 };
 use crate::model::{Release, SearchParam as P};
-use crate::native::{NativeDefinition, NativeSettings};
+use crate::native::{NativeDefinition, NativeSettings, session_in_client};
 use crate::parse_util;
 use crate::search::{SearchQuery, SearchType};
 use crate::service::SchemaField;
@@ -282,11 +282,10 @@ impl Indexer for XSpeeds {
     }
 
     async fn login(&self, session: &Session) -> Result<SessionUpdate, IndexerError> {
-        let mut jar = CookieJar::default();
         let landing_url = format!("{}login.php", self.base_url);
         let landing =
             common::auth_request(HttpRequest::get(landing_url.as_str()), self.rate_limit(), session);
-        common::send_auth(session, &landing, &mut jar).await?;
+        session.http.send(&landing).await?;
         let pairs = vec![
             ("username".to_string(), self.credentials.username.clone()),
             ("password".to_string(), self.credentials.password.clone()),
@@ -295,7 +294,7 @@ impl Indexer for XSpeeds {
             .form(&pairs, encoding_rs::UTF_8)
             .header("Referer", &landing_url);
         let post = common::auth_request(post, self.rate_limit(), session);
-        let response = common::send_auth(session, &post, &mut jar).await?;
+        let response = session.http.send(&post).await?;
         let text = response.text(encoding_rs::UTF_8);
         if !logged_in(&text) {
             let clean = |m: String| m.replace("\n\t", " ");
@@ -304,6 +303,6 @@ impl Indexer for XSpeeds {
                 .or_else(|| common::page_message(&text, "div.notification-body").map(clean));
             return Err(common::auth_failed(message));
         }
-        Ok(jar.session())
+        Ok(session_in_client())
     }
 }

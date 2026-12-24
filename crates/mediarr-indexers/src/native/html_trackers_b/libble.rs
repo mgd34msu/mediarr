@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 use regex::Regex;
 use serde_json::json;
 
-use super::common::{self, CookieJar, Credentials, Meta, Page, Params, cat};
+use super::common::{self, Credentials, Meta, Page, Params, cat};
 use crate::cardigann::is_torrent;
 use crate::categories::{Category, CategoryMap};
 use crate::dates;
@@ -16,7 +16,7 @@ use crate::indexer::{
     Indexer, IndexerError, IndexerInfo, IndexerRequest, RequestTiers, Session, SessionUpdate,
 };
 use crate::model::{Release, SearchParam as P};
-use crate::native::{NativeDefinition, NativeSettings};
+use crate::native::{NativeDefinition, NativeSettings, session_in_client};
 use crate::parse_util;
 use crate::search::{SearchQuery, SearchType};
 use crate::service::SchemaField;
@@ -316,7 +316,6 @@ impl Indexer for Libble {
     }
 
     async fn login(&self, session: &Session) -> Result<SessionUpdate, IndexerError> {
-        let mut jar = CookieJar::default();
         let login_url = format!("{}login.php", self.base_url);
         let pairs = vec![
             ("username".to_string(), self.credentials.username.clone()),
@@ -329,11 +328,11 @@ impl Indexer for Libble {
             .form(&pairs, encoding_rs::UTF_8)
             .header("Referer", &login_url);
         let post = common::auth_request(post, self.rate_limit(), session);
-        let response = common::send_auth(session, &post, &mut jar).await?;
+        let response = session.http.send(&post).await?;
         let text = response.text(encoding_rs::UTF_8);
         if !logged_in(&text) {
             return Err(common::auth_failed(common::page_message(&text, "#loginform > .warning")));
         }
-        Ok(jar.session())
+        Ok(session_in_client())
     }
 }

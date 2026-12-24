@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use regex::Regex;
 
-use super::common::{self, CookieJar, Credentials, Meta, Page, Params, cat};
+use super::common::{self, Credentials, Meta, Page, Params, cat};
 use crate::cardigann::encoding;
 use crate::cardigann::is_torrent;
 use crate::categories::CategoryMap;
@@ -16,7 +16,7 @@ use crate::indexer::{
     Indexer, IndexerError, IndexerInfo, IndexerRequest, RequestTiers, Session, SessionUpdate,
 };
 use crate::model::{Release, SearchParam as P};
-use crate::native::{NativeDefinition, NativeSettings};
+use crate::native::{NativeDefinition, NativeSettings, session_in_client};
 use crate::parse_util;
 use crate::search::{SearchQuery, SearchType};
 use crate::service::SchemaField;
@@ -270,11 +270,10 @@ impl Indexer for SpeedCd {
 
     async fn login(&self, session: &Session) -> Result<SessionUpdate, IndexerError> {
         let base = self.base_url.trim_end_matches('/');
-        let mut jar = CookieJar::default();
         let first = HttpRequest::post(format!("{base}/checkpoint/API"))
             .form(&[("username".to_string(), self.credentials.username.clone())], encoding_rs::UTF_8);
         let first = common::auth_request(first, self.rate_limit(), session);
-        let answer = common::send_auth(session, &first, &mut jar).await?;
+        let answer = session.http.send(&first).await?;
         let text = answer.text(encoding_rs::UTF_8);
         let token = TOKEN
             .captures(&text)
@@ -284,7 +283,7 @@ impl Indexer for SpeedCd {
         let pairs = vec![("pwd".to_string(), self.credentials.password.clone()), ("a".to_string(), token)];
         let post = HttpRequest::post(format!("{base}/checkpoint/")).form(&pairs, encoding_rs::UTF_8);
         let post = common::auth_request(post, self.rate_limit(), session);
-        let response = common::send_auth(session, &post, &mut jar).await?;
+        let response = session.http.send(&post).await?;
         let text = response.text(encoding_rs::UTF_8);
         if !logged_in(&text) {
             let message = if text.contains("Wrong Captcha!") {
@@ -294,6 +293,6 @@ impl Indexer for SpeedCd {
             };
             return Err(common::auth_failed(message));
         }
-        Ok(jar.session())
+        Ok(session_in_client())
     }
 }

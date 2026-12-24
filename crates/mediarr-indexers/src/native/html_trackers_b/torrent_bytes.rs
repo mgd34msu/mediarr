@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use encoding_rs::Encoding;
 
-use super::common::{self, CookieJar, Credentials, Meta, Page, Params, cat};
+use super::common::{self, Credentials, Meta, Page, Params, cat};
 use crate::cardigann::is_torrent;
 use crate::categories::CategoryMap;
 use crate::dates;
@@ -15,7 +15,7 @@ use crate::indexer::{
     Indexer, IndexerError, IndexerInfo, IndexerRequest, RequestTiers, Session, SessionUpdate,
 };
 use crate::model::{Release, SearchParam as P};
-use crate::native::{NativeDefinition, NativeSettings};
+use crate::native::{NativeDefinition, NativeSettings, session_in_client};
 use crate::parse_util;
 use crate::search::{SearchQuery, SearchType};
 
@@ -231,7 +231,6 @@ impl Indexer for TorrentBytes {
     }
 
     async fn login(&self, session: &Session) -> Result<SessionUpdate, IndexerError> {
-        let mut jar = CookieJar::default();
         let login_url = format!("{}takelogin.php", self.base_url);
         let pairs = vec![
             ("username".to_string(), self.credentials.username.clone()),
@@ -241,11 +240,11 @@ impl Indexer for TorrentBytes {
         ];
         let post = HttpRequest::post(login_url.as_str()).form(&pairs, ENCODING).header("Referer", &login_url);
         let post = common::auth_request(post, self.rate_limit(), session);
-        let response = common::send_auth(session, &post, &mut jar).await?;
+        let response = session.http.send(&post).await?;
         let text = response.text(ENCODING);
         if !logged_in(&text) {
             return Err(common::auth_failed(common::page_message(&text, "td.embedded")));
         }
-        Ok(jar.session())
+        Ok(session_in_client())
     }
 }
