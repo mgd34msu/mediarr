@@ -2888,6 +2888,7 @@ dependencies = [
  "regex",
  "reqwest",
  "rustls",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -2896,7 +2897,6 @@ dependencies = [
  "tracing",
  "url",
  "utoipa",
- "webpki-roots",
 ]
 
 [[package]]

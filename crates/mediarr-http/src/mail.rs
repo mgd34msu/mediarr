@@ -5,6 +5,9 @@
 //! belong to the Servarr projects, and written to the audit log before anything is sent. The
 //! connection then goes to the addresses the policy resolved, never to a second lookup.
 //!
+//! Certificates are checked as for HTTPS: against the system's authorities, and not at all
+//! where the application's certificate validation setting says so.
+//!
 //! The protocol is spoken here: `EHLO`, `STARTTLS` (or TLS from the first byte on port 465),
 //! `AUTH PLAIN` or `AUTH LOGIN`, `MAIL FROM`, one `RCPT TO` for every recipient (to, cc and
 //! bcc), `DATA` with dot-stuffing, `QUIT`. A message is `multipart/alternative` with a plain
@@ -18,11 +21,16 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use rustls::pki_types::ServerName;
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::crypto::CryptoProvider;
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::{DigitallySignedStruct, SignatureScheme};
+use rustls_platform_verifier::BuilderVerifierExt as _;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
+use crate::cert::{CertificateValidation, certificate_validation, is_local};
 use crate::{Error, HttpClient, Request};
 
 /// How long connecting, or waiting for one answer of the server, may take.
@@ -122,9 +130,19 @@ impl HttpClient {
         })?;
         let addresses = self.mail_addresses(host, server.port).await?;
         let stream = connect(&addresses, host, server.port).await?;
+        // Where the connection went decides, not what the name of the server says.
+        let waived = self.transport.accept_invalid_certs
+            || match certificate_validation() {
+                CertificateValidation::Enabled => false,
+                CertificateValidation::Disabled => true,
+                CertificateValidation::DisabledForLocalAddresses => {
+                    stream.peer_addr().is_ok_and(|peer| is_local(peer.ip()))
+                }
+            };
         let implicit_tls = server.encryption != Encryption::Never && server.port == 465;
-        let io: Box<dyn Io> = if implicit_tls { upgrade(stream, host).await? } else { Box::new(stream) };
-        let mut session = Session { io: BufReader::new(io), tls: implicit_tls };
+        let io: Box<dyn Io> =
+            if implicit_tls { upgrade(stream, host, waived).await? } else { Box::new(stream) };
+        let mut session = Session { io: BufReader::new(io), tls: implicit_tls, waived };
         let outcome = session.run(server, &message).await;
         if outcome.is_err() {
             // The server may already be gone; there is nobody to be polite to.
@@ -158,21 +176,64 @@ async fn connect(addresses: &[SocketAddr], host: &str, port: u16) -> Result<TcpS
 trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
 
-fn tls_config() -> Result<Arc<rustls::ClientConfig>> {
-    let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let config =
-        rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
-            .with_safe_default_protocol_versions()
-            .map_err(|error| MailError::Tls(error.to_string()))?
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-    Ok(Arc::new(config))
+/// Takes whatever certificate the server shows: the connection is encrypted, but who is at
+/// the other end is not checked.
+#[derive(Debug)]
+struct AnyCertificate(Arc<CryptoProvider>);
+
+impl ServerCertVerifier for AnyCertificate {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> std::result::Result<ServerCertVerified, rustls::Error> {
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _message: &[u8],
+        _cert: &CertificateDer<'_>,
+        _dss: &DigitallySignedStruct,
+    ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+        Ok(HandshakeSignatureValid::assertion())
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        _message: &[u8],
+        _cert: &CertificateDer<'_>,
+        _dss: &DigitallySignedStruct,
+    ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+        Ok(HandshakeSignatureValid::assertion())
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
+    }
 }
 
-async fn upgrade<S: Io + 'static>(stream: S, host: &str) -> Result<Box<dyn Io>> {
+fn tls_config(waived: bool) -> Result<Arc<rustls::ClientConfig>> {
+    let failed = |error: rustls::Error| MailError::Tls(error.to_string());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let builder = rustls::ClientConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()
+        .map_err(failed)?;
+    let builder = if waived {
+        builder.dangerous().with_custom_certificate_verifier(Arc::new(AnyCertificate(provider)))
+    } else {
+        builder.with_platform_verifier().map_err(failed)?
+    };
+    Ok(Arc::new(builder.with_no_client_auth()))
+}
+
+async fn upgrade<S: Io + 'static>(stream: S, host: &str, waived: bool) -> Result<Box<dyn Io>> {
     let bare = host.trim_start_matches('[').trim_end_matches(']').to_string();
     let name = ServerName::try_from(bare).map_err(|error| MailError::Tls(error.to_string()))?;
-    let connector = TlsConnector::from(tls_config()?);
+    let connector = TlsConnector::from(tls_config(waived)?);
     match tokio::time::timeout(STEP_TIMEOUT, connector.connect(name, stream)).await {
         Ok(Ok(secured)) => Ok(Box::new(secured)),
         Ok(Err(error)) => Err(MailError::Tls(error.to_string())),
@@ -222,6 +283,8 @@ impl Reply {
 struct Session {
     io: BufReader<Box<dyn Io>>,
     tls: bool,
+    /// The server's certificate is not checked.
+    waived: bool,
 }
 
 impl Session {
@@ -298,7 +361,7 @@ impl Session {
                 self.command("STARTTLS").await?.expect(&[220])?;
                 let placeholder: Box<dyn Io> = Box::new(tokio::io::duplex(1).0);
                 let plain = std::mem::replace(&mut self.io, BufReader::new(placeholder)).into_inner();
-                self.io = BufReader::new(upgrade(plain, &server.host).await?);
+                self.io = BufReader::new(upgrade(plain, &server.host, self.waived).await?);
                 self.tls = true;
                 capabilities = self.ehlo().await?;
             } else if server.encryption == Encryption::Always {
