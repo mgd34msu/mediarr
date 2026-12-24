@@ -341,12 +341,7 @@ impl Subtitles {
             self.inner
                 .core
                 .commands()
-                .push(
-                    crate::tasks::SEARCH_FILE,
-                    body,
-                    Priority::High,
-                    Trigger::System,
-                )
+                .push(crate::tasks::SEARCH_FILE, body, Priority::High, Trigger::System)
                 .await
                 .map_err(|e| Error::Internal(e.to_string()))?;
         }

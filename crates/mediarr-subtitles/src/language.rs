@@ -581,19 +581,8 @@ fn custom_suffix(token: &str) -> Option<Language> {
         "繁",
         "雙語",
     ];
-    const SIMPLIFIED: &[&str] = &[
-        "chs",
-        "sc",
-        "zhs",
-        "zh-hans",
-        "hans",
-        "zhhans",
-        "gb",
-        "simplified",
-        "简体中文",
-        "简",
-        "双语",
-    ];
+    const SIMPLIFIED: &[&str] =
+        &["chs", "sc", "zhs", "zh-hans", "hans", "zhhans", "gb", "simplified", "简体中文", "简", "双语"];
     const BRAZIL: &[&str] = &["pt-br", "pob", "pb", "brazilian", "brasil", "brazil"];
     // In a file name `lat` is Latin American far more often than Latin, which is written `la`.
     const LATINO: &[&str] = &["es-mx", "es-419", "es-la", "spl", "ea", "lat", "latino", "latam"];

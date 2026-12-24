@@ -459,7 +459,10 @@ pub fn follow(core: &Core, subtitles: &Subtitles) {
                 }
                 Received::Event(_) => {}
                 Received::Skipped(count) => {
-                    tracing::warn!(count, "the subtitles fell behind on events; the library is indexed again");
+                    tracing::warn!(
+                        count,
+                        "the subtitles fell behind on events; the library is indexed again"
+                    );
                     me.queue_index().await;
                 }
                 Received::Closed => break,

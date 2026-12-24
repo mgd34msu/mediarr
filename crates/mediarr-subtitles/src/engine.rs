@@ -1218,9 +1218,10 @@ impl Subtitles {
             .await?;
         // A translation has the lines of what it was made from: all of them give no forced
         // subtitle, and none for the hearing impaired comes out of regular ones.
-        let Some(track) = tracks.into_iter().find(|t| {
-            t.path.is_some() && t.forced == entry.forced && (entry.hi != HiMode::Required || t.hi)
-        }) else {
+        let Some(track) = tracks
+            .into_iter()
+            .find(|t| t.path.is_some() && t.forced == entry.forced && (entry.hi != HiMode::Required || t.hi))
+        else {
             return Ok(None);
         };
         let Some(target) = entry.search_lang() else { return Ok(None) };
