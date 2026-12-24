@@ -4,7 +4,18 @@ use std::collections::{BTreeSet, HashSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use crate::{Entry, Fs, Mutation, Result};
+use crate::{Entry, Fs, Mutation, Result, io};
+
+/// What is in a folder, as far as one look says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FolderState {
+    /// It is not there, or it is a link that leads nowhere.
+    Missing,
+    /// It is there with nothing in it, not even a hidden file.
+    Empty,
+    /// There is something in it.
+    Filled,
+}
 
 /// What [`Fs::files_below`] found.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -19,6 +30,29 @@ pub struct FilesBelow {
 }
 
 impl Fs {
+    /// Whether a folder is missing, empty or filled. Reads one entry at most, so it costs the
+    /// same for a folder of any size.
+    ///
+    /// Fails when that cannot be said: the folder may not be read, it is not a folder, or the
+    /// disk or share gives an error. A share that is away can look missing, empty or
+    /// unreadable, and can also keep the caller waiting: this call has no time limit of its
+    /// own.
+    pub async fn folder_state(&self, path: &Path) -> Result<FolderState> {
+        let folder = path.to_path_buf();
+        tokio::task::spawn_blocking(move || match std::fs::read_dir(folder) {
+            Ok(mut entries) => match entries.next() {
+                None => Ok(FolderState::Empty),
+                Some(Ok(_)) => Ok(FolderState::Filled),
+                Some(Err(e)) => Err(e),
+            },
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(FolderState::Missing),
+            Err(e) => Err(e),
+        })
+        .await
+        .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())))
+        .map_err(io("read_dir", path))
+    }
+
     /// Lists a folder like [`Fs::read_dir`], but looks through links: an entry that is a link
     /// says `is_file` or `is_dir` according to what it leads to, and still says `is_symlink`.
     /// Links that lead to nothing that can be reached are left out.
