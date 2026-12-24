@@ -10,6 +10,7 @@ import { PageHeader } from "@/ui/PageHeader";
 import { Pagination } from "@/ui/Pagination";
 import { cn } from "@/ui/cn";
 import { RequestCard } from "./RequestCard";
+import { useLastPage } from "../useLastPage";
 import { t } from "@/lib/i18n";
 
 export interface RequestsSearch {
@@ -32,6 +33,7 @@ export function RequestsPage() {
   const requests = useQuery(requestsQuery(view, me.user.id));
   const counts = useQuery({ ...requestCountsQuery(), enabled: seeAll });
   const go = (change: Partial<RequestsSearch>) => void navigate({ search: (previous) => ({ ...previous, page: 1, ...change }) });
+  useLastPage(requests, PAGE, (page) => void navigate({ search: (previous) => ({ ...previous, page }), replace: true }));
 
   return (
     <>

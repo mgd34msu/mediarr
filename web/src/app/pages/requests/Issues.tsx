@@ -18,6 +18,7 @@ import { Icon } from "@/ui/Icon";
 import { PageHeader } from "@/ui/PageHeader";
 import { Pagination } from "@/ui/Pagination";
 import { t, tn } from "@/lib/i18n";
+import { useLastPage } from "../useLastPage";
 
 const KINDS: IssueKind[] = ["video", "audio", "subtitles", "other"];
 
@@ -176,6 +177,7 @@ export function IssuesPage() {
   const issues = useQuery(issuesQuery(search));
   const counts = useQuery(issueCountsQuery());
   const go = (change: Partial<IssuesSearch>) => void navigate({ search: (previous) => ({ ...previous, page: 1, ...change }) });
+  useLastPage(issues, PAGE, (page) => void navigate({ search: (previous) => ({ ...previous, page }), replace: true }));
   return (
     <>
       <PageHeader title={t("Issues")} icon="flag" />
