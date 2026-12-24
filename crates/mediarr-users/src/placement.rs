@@ -9,7 +9,9 @@ use mediarr_core::entity::{item, media_file, title_version, version_item};
 use mediarr_core::media::library::{Item, ItemChange, NewVersion};
 use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::sea_query::Expr;
-use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
+use mediarr_db::sea_orm::{
+    ActiveModelTrait, ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, QuerySelect,
+};
 use mediarr_mediaservers::entity::item as server_item;
 use mediarr_mediaservers::model::{MediaServerLibraryKind, MediaServerPresence};
 use mediarr_mediaservers::service::TitleIds;
@@ -72,6 +74,12 @@ pub(crate) struct Form {
 }
 
 impl Form {
+    /// What a fulfilled request of this form stays fulfilled by. For a normal one that is any
+    /// copy: it may have been fulfilled by one in 4K, while 4K could not be asked for on its
+    /// own.
+    fn kept_by(self) -> Self {
+        Self { four_k_counts: true, ..self }
+    }
     /// Whether a server has the title in this form. Of a series a server tells no more than
     /// that something of it is in 4K, so what it has counts for the normal form all the same.
     pub(crate) fn on(self, kind: Kind, server: &MediaServerPresence) -> bool {
@@ -127,11 +135,37 @@ pub(crate) struct Holding {
     servers_read: bool,
     presence: Vec<MediaServerPresence>,
     versions: Vec<Held>,
+    /// The versions of the library that are not of this form, but are copies of the title.
+    others: Vec<Held>,
+    /// A media server that is turned off listed the title when it was last read, and nobody
+    /// can say whether it is still there.
+    on_silent_server: bool,
 }
 
 impl Holding {
     fn in_library(&self) -> bool {
         self.versions.iter().any(|version| version.newest_file.is_some())
+    }
+
+    /// Whether a copy of the film is left that lets a fulfilled request stay fulfilled.
+    fn film_left(&self) -> bool {
+        self.on_silent_server
+            || self.in_library()
+            || self.others.iter().any(|version| version.newest_file.is_some())
+            || self.presence.iter().any(|server| self.form.kept_by().on(self.kind, server))
+    }
+
+    /// The same for a season or album that is asked for.
+    fn part_left(&self, number: Option<i32>, foreign_id: Option<&str>) -> bool {
+        self.on_silent_server
+            || self
+                .versions
+                .iter()
+                .chain(&self.others)
+                .flat_map(|version| version.parts.iter())
+                .any(|part| part.have > 0 && part.is(number, foreign_id))
+            || part_status(self.kind, self.form.kept_by(), number, foreign_id, 1, &self.presence)
+                != MediaRequestStatus::Approved
     }
 
     /// Whether the film is there.
@@ -200,19 +234,20 @@ impl Holding {
 }
 
 /// Where something asked for stands, from where it stood and what is found now. What was
-/// fulfilled stays so while a copy is left anywhere: a server that has yet to read a new
-/// file, or an episode announced later, takes nothing back. With no copy left (`kept` is
-/// false, and the servers can be believed) it was removed.
+/// fulfilled stays so while a copy is left anywhere, in whatever form: a server that has yet
+/// to read a new file, one that is turned off, 4K requests that are turned on or an episode
+/// announced later take nothing back. With no copy `left`, and servers that can be believed,
+/// it was removed.
 fn settle(
     stored: MediaRequestStatus,
     found: MediaRequestStatus,
-    kept: bool,
+    left: bool,
     servers_read: bool,
 ) -> MediaRequestStatus {
     use MediaRequestStatus as Status;
     match stored {
         Status::Available | Status::PartiallyAvailable if found == Status::Approved => {
-            if kept || !servers_read { stored } else { Status::Deleted }
+            if left || !servers_read { stored } else { Status::Deleted }
         }
         Status::Available => Status::Available,
         Status::Deleted if found == Status::Approved => Status::Deleted,
@@ -314,16 +349,52 @@ impl Users {
         let servers_read = enabled.iter().all(|row| row.last_sync_at.is_some());
         let form = self.form(media_type, four_k);
         let four_k_name = self.request_settings().of(media_type).four_k_version_name;
-        let mut versions = match library_title_by_ids(self, media_type, kind, ids).await? {
+        let versions = match library_title_by_ids(self, media_type, kind, ids).await? {
             Some(id) => held(self, kind, &[id]).await?.remove(&id).unwrap_or_default(),
             None => Vec::new(),
         };
-        versions.retain(|held| {
+        let (versions, mut others): (Vec<Held>, Vec<Held>) = versions.into_iter().partition(|held| {
             in_form(&held.version, &four_k_name, form) || held.version.eq_ignore_ascii_case(version)
         });
+        others.retain(|held| in_form(&held.version, &four_k_name, form.kept_by()));
         let presence = self.presence_of(kind, ids).await?;
         let presence = self.believed(&presence, &self.hand_set(media_type, ids).await?, four_k).await?;
-        Ok(Holding { kind, form, by_servers, servers_read, presence, versions })
+        let silent: Vec<i64> = servers.iter().filter(|row| !row.enabled).map(|row| row.id).collect();
+        let on_silent_server = self.listed_on(&silent, kind, ids, four_k).await?;
+        Ok(Holding { kind, form, by_servers, servers_read, presence, versions, others, on_silent_server })
+    }
+
+    /// Whether some media servers listed a title when they were last read, in 4K when that is
+    /// asked for.
+    async fn listed_on(
+        &self,
+        servers: &[i64],
+        kind: Kind,
+        ids: &BTreeMap<String, String>,
+        four_k: bool,
+    ) -> Result<bool> {
+        let mut any = Condition::any();
+        for (column, scheme) in [
+            (server_item::Column::TmdbId, "tmdb"),
+            (server_item::Column::TvdbId, "tvdb"),
+            (server_item::Column::ImdbId, "imdb"),
+            (server_item::Column::MusicbrainzId, "musicbrainz"),
+        ] {
+            if let Some(id) = ids.get(scheme) {
+                any = any.add(column.eq(id.clone()));
+            }
+        }
+        if servers.is_empty() || any.is_empty() {
+            return Ok(false);
+        }
+        let mut found = server_item::Entity::find()
+            .filter(server_item::Column::ServerId.is_in(servers.iter().copied()))
+            .filter(server_item::Column::Kind.eq(library_kind(kind).as_str()))
+            .filter(any);
+        if four_k {
+            found = found.filter(server_item::Column::Is4k.eq(true));
+        }
+        Ok(found.one(self.conn()).await?.is_some())
     }
 
     /// The seasons or albums a request for a whole series or artist leaves out: those the
@@ -770,7 +841,7 @@ impl Users {
         let next = if kind == Kind::Movie {
             let found =
                 if holding.film() { MediaRequestStatus::Available } else { MediaRequestStatus::Approved };
-            settle(status, found, holding.in_library(), holding.servers_read)
+            settle(status, found, holding.film_left(), holding.servers_read)
         } else {
             let mut statuses = Vec::new();
             for item in &items {
@@ -779,8 +850,8 @@ impl Users {
                 returned |= stored == MediaRequestStatus::Deleted;
                 let library = holding.library_part(item.number, foreign_id);
                 let found = holding.part(item.number, foreign_id, item.expected);
-                let kept = library.is_some_and(|(status, _)| status != MediaRequestStatus::Approved);
-                let part = settle(stored, found, kept, holding.servers_read);
+                let left = holding.part_left(item.number, foreign_id);
+                let part = settle(stored, found, left, holding.servers_read);
                 if part == MediaRequestStatus::Deleted
                     || holding.by_servers
                     || !row.whole
