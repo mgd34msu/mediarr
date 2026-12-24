@@ -46,11 +46,29 @@ fn rest_after<'a>(stem: &str, name: &'a str) -> Option<&'a str> {
     (head.to_lowercase() == stem.to_lowercase()).then(|| &without_ext[stem.len()..])
 }
 
-/// What follows `stem` in the name of a file that is named for it: nothing, or a dot and more.
-/// A name that only starts the same (`Movie 2.en.srt`, `S01E12.srt` for `S01E1`) is another
-/// video's.
+/// What follows `stem` in the name of a file that is named for it: nothing, a dot and more, or
+/// only words for a language and its kind (`-en`, ` forced`). A name that only starts the same
+/// (`Movie 2.en.srt`, `S01E12.srt` for `S01E1`) is another video's.
 fn suffix_after(stem: &str, name: &str) -> Option<String> {
-    rest_after(stem, name).filter(|rest| rest.is_empty() || rest.starts_with('.')).map(str::to_string)
+    rest_after(stem, name)
+        .filter(|rest| {
+            rest.is_empty()
+                || rest.starts_with('.')
+                || rest.starts_with(['-', '_', ' ']) && parts_of(rest).all(says_which_subtitle)
+        })
+        .map(str::to_string)
+}
+
+fn parts_of(name: &str) -> impl Iterator<Item = &str> {
+    name.split(['.', '_', '-', ' ', '[', ']', '(', ')']).filter(|part| !part.is_empty())
+}
+
+/// Whether a part of a name is a word for a language or for the kind of a subtitle.
+fn says_which_subtitle(part: &str) -> bool {
+    let lower = part.to_ascii_lowercase();
+    SUBTITLE_TAGS.contains(&lower.as_str())
+        || language_of_code(&lower).is_some()
+        || mediarr_releases::language::Language::by_name(part).is_some()
 }
 
 /// The folders releases keep their subtitles in.
@@ -94,13 +112,7 @@ async fn files_beside(fs: &Fs, folder: &Path, look_into_subs: bool) -> Vec<Besid
 
 /// Whether a name says nothing but which subtitle it is, such as `2_English`.
 fn names_a_subtitle_only(name: &str) -> bool {
-    name.split(['.', '_', '-', ' ', '[', ']', '(', ')']).filter(|part| !part.is_empty()).all(|part| {
-        let lower = part.to_ascii_lowercase();
-        part.bytes().all(|b| b.is_ascii_digit())
-            || SUBTITLE_TAGS.contains(&lower.as_str())
-            || language_of_code(&lower).is_some()
-            || mediarr_releases::language::Language::by_name(part).is_some()
-    })
+    parts_of(name).all(|part| part.bytes().all(|b| b.is_ascii_digit()) || says_which_subtitle(part))
 }
 
 /// Whether a name is of the episode the media file is: `None` when the name or the file do not
