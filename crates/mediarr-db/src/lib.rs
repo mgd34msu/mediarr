@@ -387,7 +387,10 @@ impl Db {
         };
         let mut options = options;
         options
-            .sqlx_logging(false)
+            // Statements are reported as debug records, without their values; the log settings
+            // decide whether any of them is kept.
+            .sqlx_logging(true)
+            .sqlx_logging_level(log::LevelFilter::Debug)
             .connect_timeout(Duration::from_secs(15))
             .acquire_timeout(Duration::from_secs(30));
         let conn = Database::connect(options).await?;

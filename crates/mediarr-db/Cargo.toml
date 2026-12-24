@@ -11,6 +11,8 @@ publish.workspace = true
 async-trait.workspace = true
 chrono.workspace = true
 flate2.workspace = true
+# Names the level statements are reported at, for sea-orm.
+log = "0.4"
 mediarr-fs.workspace = true
 sea-orm.workspace = true
 sea-orm-migration.workspace = true
