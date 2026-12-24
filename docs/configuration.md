@@ -81,7 +81,7 @@ command typed by hand has neither. `systemd-run` gives it both; define this once
 
 ```sh
 mediarr_cli() {
-  sudo systemd-run --quiet --pipe --wait --collect \
+  sudo systemd-run --quiet --pipe --wait --collect --description='Mediarr command' \
     -p User=mediarr -p EnvironmentFile=-/etc/mediarr/mediarr.env \
     /usr/local/bin/mediarr --data-dir /var/lib/mediarr "$@"
 }
@@ -96,6 +96,9 @@ Then `mediarr_cli lift-safe-mode --real-data-may-change`, for example.
   folder the `mediarr` user may not look into, such as your home folder.
 - A file a command is given, such as a database copy, needs its full path and must be readable
   by `mediarr`.
+- `sudo` writes the whole command to the system log, API keys included. How to leave them out is
+  under [The command line](migration.md#the-command-line) of an import. (Without
+  `--description`, systemd would write it down as well.)
 - With [the self-update drop-in](install.md#updating-in-place) the program is
   `/opt/mediarr/mediarr`. Variables you set in a drop-in of the unit are added as
   `-p Environment=NAME=value`.

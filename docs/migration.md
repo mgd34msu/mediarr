@@ -203,7 +203,7 @@ function gives the command ([more about it](configuration.md#with-the-systemd-se
 
 ```sh
 mediarr_cli() {
-  sudo systemd-run --quiet --pipe --wait --collect \
+  sudo systemd-run --quiet --pipe --wait --collect --description='Mediarr command' \
     -p User=mediarr -p EnvironmentFile=-/etc/mediarr/mediarr.env \
     /usr/local/bin/mediarr --data-dir /var/lib/mediarr "$@"
 }
@@ -229,6 +229,14 @@ mediarr_cli migrate --dry-run \
 | `--map-folder THEIRS=HERE` | A [folder mapping](#folder-mappings): where a folder the installs name is on this machine, such as `/smbshares/movies=/mnt/movies`. |
 | `--dry-run` | Read everything and report, import nothing. |
 | `--markdown` | Print the whole report as Markdown instead of a summary. |
+
+**Keys on the command line are recorded**: `sudo` writes the commands it runs to the system log,
+and your shell keeps them in its history. To leave the keys out, use the wizard, or put the
+installs into a [read-only services file](configuration.md#read-only-services) and name its
+entries: `--from RADARR --from SONARR`. For the systemd service, make it
+`/var/lib/mediarr/.env.live`, readable by `mediarr` alone (`sudo chown mediarr:mediarr` and
+`sudo chmod 600`), and add `MEDIARR_LIVE_ENV=/var/lib/mediarr/.env.live` to
+`/etc/mediarr/mediarr.env`.
 
 Each flag can be repeated. The summary lists, per install and kind of record, how many were
 found, imported, merged, skipped and failed, and how many settings had no place in Mediarr and
