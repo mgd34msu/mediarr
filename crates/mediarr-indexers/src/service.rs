@@ -588,7 +588,7 @@ fn common_fields(protocol: Protocol) -> Vec<SchemaField> {
             SchemaField::new("seedRatio", "Seed ratio", "number", Json::Null).help("The ratio a torrent should reach before it is stopped; empty uses the download client's").advanced(),
             SchemaField::new("seedTime", "Seed time", "number", Json::Null).help("Minutes a torrent should be seeded before it is stopped; empty uses the download client's").advanced(),
             SchemaField::new("packSeedTime", "Season pack seed time", "number", Json::Null).help("Minutes a season pack should be seeded; empty uses the seed time").advanced(),
-            SchemaField::new("preferMagnetUrl", "Prefer magnet links", "checkbox", json!(false)).help("The indexer's feed links to the magnet link where a release has both; Mediarr's own grabs take the magnet unless the download client prefers torrent files").advanced(),
+            SchemaField::new("preferMagnetUrl", "Prefer magnet links", "checkbox", json!(false)).help("Take the magnet link where a release has both: in the indexer's feed, and in Mediarr's own grabs even when the download client prefers torrent files").advanced(),
             SchemaField::new("rejectBlocklistedTorrentHashesWhileGrabbing", "Reject blocklisted torrent hashes while grabbing", "checkbox", json!(true))
                 .help("A torrent whose info hash is on the blocklist is refused when it is grabbed, even when the indexer gave it another name")
                 .advanced(),
