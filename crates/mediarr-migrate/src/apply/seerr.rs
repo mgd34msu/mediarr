@@ -726,7 +726,10 @@ pub async fn users(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             email_key: Set(email_key.clone()),
             email: Set(email.clone()),
             display_name: Set(v::s(record, "displayName").filter(|d| !d.is_empty())),
-            avatar: Set(v::s(record, "avatar").map(|a| a.chars().take(1000).collect())),
+            // Seerr serves the pictures of Jellyfin's users itself, at a path only it has.
+            avatar: Set(v::s(record, "avatar")
+                .filter(|a| a.starts_with("https://") || a.starts_with("http://"))
+                .map(|a| a.chars().take(1000).collect())),
             user_type: Set(user_type.into()),
             password_hash: Set(None),
             plex_id: Set(plex_id.clone()),
