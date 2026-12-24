@@ -467,9 +467,10 @@ impl HealthCheck for MountCheck {
     }
 }
 
-/// A recycle bin that is a folder of the library or contains one. While it is, the bin is not
-/// used, and nothing can be deleted or replaced. The settings refuse such a folder; this finds
-/// one that was stored before they did, that came with an import, or that a title moved into.
+/// A recycle bin that is a folder of the library, contains one or lies in the folder of a
+/// title, such as that of a season. In a bin the clean-up deletes what is old, whatever it is.
+/// The settings refuse such a folder; this finds one that was stored before they did, that came
+/// with an import, or that a title moved to.
 #[derive(Debug)]
 pub struct RecycleBinPlaceCheck {
     pub root_folders: RootFolders,
@@ -482,11 +483,11 @@ impl RecycleBinPlaceCheck {
         if let Some(refusal) = self.root_folders.recycle_bin_refusal(&bin).await? {
             return Ok(Some(format!("No file can be deleted, or replaced by a better one: {refusal}")));
         }
-        let inside = self.library.versions_inside(&bin, None).await?;
-        Ok(inside.first().map(|other| {
+        let related = self.library.folders_related(&bin, |_, _| false).await?;
+        Ok(related.first().map(|other| {
             format!(
-                "The recycle bin {} cannot be emptied or cleaned up: it {} {}, the folder of {}; choose \
-                 another folder for it",
+                "The recycle bin {} {} {}, the folder of {}. What is emptied or cleaned out of the bin is \
+                 deleted for good, and there it could be files of the library; choose another folder for it",
                 bin.display(),
                 other.relation,
                 other.path,
