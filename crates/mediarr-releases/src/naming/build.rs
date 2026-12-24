@@ -1,6 +1,8 @@
 //! File and folder names of every kind (upstream's `BuildFileName`, `GetMovieFolder`,
 //! `GetSeriesFolder`, `GetSeasonFolder`, `BuildTrackFileName` and `GetArtistFolder`).
 
+use std::borrow::Cow;
+
 use super::config::{MultiEpisodeStyle, NamingConfig};
 use super::engine::{self, Handlers, TokenMatch, patterns};
 use super::error::NamingError;
@@ -14,6 +16,10 @@ use crate::kind::ReleaseKind;
 pub const MAX_FILE_NAME_LENGTH: usize = 255;
 /// The longest path (upstream's `LongPathSupport.MaxFilePathLength` on Linux).
 pub const MAX_PATH_LENGTH: usize = 4096;
+
+/// The fewest bytes a film's titles are shortened to; what still does not fit is cut off at
+/// the end of the name.
+const SHORTEST_TITLE: usize = 30;
 
 /// What `{Release Group}` gives when the file has none and the token has no prefix or suffix.
 const DEFAULT_RELEASE_GROUP: &str = "Mediarr";
@@ -62,11 +68,20 @@ pub fn build_folder_name(
     match kind {
         ReleaseKind::Movie => {
             let pattern = format_of(&config.movie_folder_format, "movie folder format")?;
-            let mut handlers = Handlers::new();
-            add_movie_tokens(&mut handlers, title);
-            add_movie_id_tokens(&mut handlers, title);
-            add_ellipsis(&mut handlers);
-            Ok(folder_components(kind, pattern, &handlers, config))
+            Ok(split_pattern(pattern)
+                .into_iter()
+                .map(|part| {
+                    fit_titles(title, MAX_FILE_NAME_LENGTH, |room| {
+                        let mut handlers = Handlers::new();
+                        add_movie_tokens(&mut handlers, title, room);
+                        add_movie_id_tokens(&mut handlers, title);
+                        add_ellipsis(&mut handlers);
+                        finish_folder_component(&engine::replace_tokens(kind, part, &handlers, config, false))
+                    })
+                })
+                .filter(|c| !c.trim().is_empty())
+                .collect::<Vec<_>>()
+                .join("/"))
         }
         ReleaseKind::Episode => {
             let pattern = format_of(&config.series_folder_format, "series folder format")?;
@@ -158,6 +173,43 @@ fn finish_folder_component(component: &str) -> String {
     text::replace_reserved_device_names(&component)
 }
 
+/// A file or folder name cut to `max` bytes: file systems refuse a longer one, whatever it
+/// holds.
+fn within(name: String, max: usize) -> String {
+    if name.len() <= max {
+        return name;
+    }
+    text::truncate_bytes(&name, max).trim_end_matches([' ', '.', '-']).to_string()
+}
+
+/// A film's title shortened to `room` bytes.
+fn shortened(title: &str, room: usize) -> Cow<'_, str> {
+    if title.len() <= room {
+        return Cow::Borrowed(title);
+    }
+    let head = text::truncate_bytes(title, room.saturating_sub(3)).trim_end_matches([' ', '.']);
+    Cow::Owned(format!("{head}{{ellipsis}}"))
+}
+
+/// A part of a film's name in at most `max` bytes. `render` builds it with the titles
+/// shortened to a number of bytes, so that what follows them, the year and the quality,
+/// stays.
+fn fit_titles(movie: &NamingTitle, max: usize, render: impl Fn(usize) -> String) -> String {
+    let mut name = render(usize::MAX);
+    let mut room = [Some(&movie.title), movie.original_title.as_ref(), movie.collection.as_ref()]
+        .into_iter()
+        .flatten()
+        .chain(movie.translations.iter().map(|t| &t.title))
+        .map(String::len)
+        .max()
+        .unwrap_or(0);
+    while name.len() > max && room > SHORTEST_TITLE {
+        room = room.saturating_sub(name.len() - max).max(SHORTEST_TITLE);
+        name = render(room);
+    }
+    within(name, max)
+}
+
 fn folder_components(
     kind: ReleaseKind,
     pattern: &str,
@@ -167,13 +219,15 @@ fn folder_components(
     split_pattern(pattern)
         .into_iter()
         .map(|part| finish_folder_component(&engine::replace_tokens(kind, part, handlers, config, false)))
+        .map(|c| within(c, MAX_FILE_NAME_LENGTH))
         .filter(|c| !c.trim().is_empty())
         .collect::<Vec<_>>()
         .join("/")
 }
 
 fn single_folder(kind: ReleaseKind, pattern: &str, handlers: &Handlers<'_>, config: &NamingConfig) -> String {
-    finish_folder_component(&engine::replace_tokens(kind, pattern, handlers, config, false))
+    let name = finish_folder_component(&engine::replace_tokens(kind, pattern, handlers, config, false));
+    within(name, MAX_FILE_NAME_LENGTH)
 }
 
 /// `{ellipsis}` written in a format stays until the end, where it becomes `...`.
@@ -331,7 +385,7 @@ fn unrenamed(name: String, extension: &str) -> Result<String, NamingError> {
             "the file has neither a release name nor a file name to keep".into(),
         ));
     }
-    Ok(name + extension)
+    Ok(within(name, MAX_FILE_NAME_LENGTH.saturating_sub(extension.len())) + extension)
 }
 
 /// The title's budget left for the episode or track title, and the title cut to fit
@@ -423,30 +477,41 @@ fn language_title<'t>(title: &'t NamingTitle, codes: Option<&str>) -> &'t str {
     &title.title
 }
 
-fn add_movie_tokens<'a>(handlers: &mut Handlers<'a>, movie: &'a NamingTitle) {
+/// The tokens of a film, with its titles in at most `room` bytes each.
+fn add_movie_tokens<'a>(handlers: &mut Handlers<'a>, movie: &'a NamingTitle, room: usize) {
     let kind = ReleaseKind::Movie;
-    handlers.value("{Movie Title}", move |m| text::truncate(language_title(movie, m.format()), m.format()));
-    handlers.value("{Movie CleanTitle}", move |m| {
-        text::truncate(&text::clean_title(kind, language_title(movie, m.format())), m.format())
+    handlers.value("{Movie Title}", move |m| {
+        text::truncate(&shortened(language_title(movie, m.format()), room), m.format())
     });
-    handlers.value("{Movie TitleThe}", move |m| text::truncate(&text::title_the(&movie.title), m.format()));
+    handlers.value("{Movie CleanTitle}", move |m| {
+        let title = text::clean_title(kind, language_title(movie, m.format()));
+        text::truncate(&shortened(&title, room), m.format())
+    });
+    handlers.value("{Movie TitleThe}", move |m| {
+        text::truncate(&shortened(&text::title_the(&movie.title), room), m.format())
+    });
     handlers.value("{Movie CleanTitleThe}", move |m| {
-        text::truncate(&text::clean_title_the(kind, &movie.title), m.format())
+        text::truncate(&shortened(&text::clean_title_the(kind, &movie.title), room), m.format())
     });
     handlers.value("{Movie TitleFirstCharacter}", move |m| {
         text::title_first_character(&text::title_the(language_title(movie, m.format())))
     });
-    handlers.value("{Movie OriginalTitle}", move |m| text::truncate(opt(&movie.original_title), m.format()));
+    handlers.value("{Movie OriginalTitle}", move |m| {
+        text::truncate(&shortened(opt(&movie.original_title), room), m.format())
+    });
     handlers.value("{Movie CleanOriginalTitle}", move |m| {
-        text::truncate(&text::clean_title(kind, opt(&movie.original_title)), m.format())
+        let title = text::clean_title(kind, opt(&movie.original_title));
+        text::truncate(&shortened(&title, room), m.format())
     });
     handlers.text("{Movie Certification}", opt(&movie.certification).to_string());
-    handlers.value("{Movie Collection}", move |m| text::truncate(opt(&movie.collection), m.format()));
+    handlers.value("{Movie Collection}", move |m| {
+        text::truncate(&shortened(opt(&movie.collection), room), m.format())
+    });
     handlers.value("{Movie CollectionThe}", move |m| {
-        text::truncate(&text::title_the(opt(&movie.collection)), m.format())
+        text::truncate(&shortened(&text::title_the(opt(&movie.collection)), room), m.format())
     });
     handlers.value("{Movie CleanCollectionThe}", move |m| {
-        text::truncate(&text::clean_title_the(kind, opt(&movie.collection)), m.format())
+        text::truncate(&shortened(&text::clean_title_the(kind, opt(&movie.collection)), room), m.format())
     });
     handlers.text("{Release Year}", if movie.year == 0 { String::new() } else { movie.year.to_string() });
 }
@@ -468,25 +533,32 @@ fn movie_file_name(
     let kind = ReleaseKind::Movie;
     let pattern = format_of(&config.standard_movie_format, "standard movie format")?;
     let multiple_tokens = engine::find_tokens(kind, pattern).len() > 1;
-    let mut handlers = Handlers::new();
-    add_movie_tokens(&mut handlers, &subject.title);
-    add_movie_id_tokens(&mut handlers, &subject.title);
-    add_quality_tokens(&mut handlers, kind, file, false);
-    add_media_info_tokens(&mut handlers, kind, file);
-    handlers.text("{Original Title}", original_title(file, !multiple_tokens));
-    handlers.text("{Original Filename}", original_file_name(file, !multiple_tokens));
-    release_group_handler(&mut handlers, file);
-    if let Some(edition) = file.edition.as_deref().filter(|e| !e.trim().is_empty()) {
-        let edition = text::edition_token(edition);
-        handlers.value("{Edition Tags}", move |m| text::truncate(&edition, m.format()));
+    let edition = file.edition.as_deref().filter(|e| !e.trim().is_empty()).map(text::edition_token);
+    let parts = split_pattern(pattern);
+    let mut components = Vec::with_capacity(parts.len());
+    for (i, part) in parts.iter().enumerate() {
+        let budget = segment_budget(MAX_PATH_LENGTH, i == parts.len() - 1, extension);
+        let max = usize::try_from(budget).unwrap_or(0);
+        let component = fit_titles(&subject.title, max, |room| {
+            let mut handlers = Handlers::new();
+            add_movie_tokens(&mut handlers, &subject.title, room);
+            add_movie_id_tokens(&mut handlers, &subject.title);
+            add_quality_tokens(&mut handlers, kind, file, false);
+            add_media_info_tokens(&mut handlers, kind, file);
+            handlers.text("{Original Title}", original_title(file, !multiple_tokens));
+            handlers.text("{Original Filename}", original_file_name(file, !multiple_tokens));
+            release_group_handler(&mut handlers, file);
+            if let Some(edition) = &edition {
+                handlers.value("{Edition Tags}", move |m| text::truncate(edition, m.format()));
+            }
+            add_custom_format_tokens(&mut handlers, kind, file);
+            add_ellipsis(&mut handlers);
+            finish_file_component(&engine::replace_tokens(kind, part, &handlers, config, false))
+        });
+        if !component.trim().is_empty() {
+            components.push(component);
+        }
     }
-    add_custom_format_tokens(&mut handlers, kind, file);
-    add_ellipsis(&mut handlers);
-    let components: Vec<String> = split_pattern(pattern)
-        .into_iter()
-        .map(|part| finish_file_component(&engine::replace_tokens(kind, part, &handlers, config, false)))
-        .filter(|c| !c.trim().is_empty())
-        .collect();
     Ok(components.join("/") + extension)
 }
 
@@ -793,7 +865,8 @@ fn episode_file_name(
         handlers.value("{Episode Title}", move |m| title_within(&titles, "+", max_title, m.format()));
         handlers.value("{Episode CleanTitle}", move |m| title_within(&clean, "and", max_title, m.format()));
         let component = engine::replace_tokens(kind, &component, &handlers, config, false);
-        let component = finish_file_component(&component);
+        // A long title of the series or the artist leaves no room however short the rest is.
+        let component = within(finish_file_component(&component), usize::try_from(budget).unwrap_or(0));
         if !component.trim().is_empty() {
             components.push(component);
         }
@@ -931,7 +1004,8 @@ fn track_file_name(
         handlers.value("{Track Title}", move |m| title_within(&titles, "+", max_title, m.format()));
         handlers.value("{Track CleanTitle}", move |m| title_within(&clean, "and", max_title, m.format()));
         let component = engine::replace_tokens(kind, &component, &handlers, config, false);
-        let component = finish_file_component(&component);
+        // A long title of the series or the artist leaves no room however short the rest is.
+        let component = within(finish_file_component(&component), usize::try_from(budget).unwrap_or(0));
         if !component.trim().is_empty() {
             components.push(component);
         }
