@@ -380,6 +380,14 @@ wizard, or give the command `--overwrite`. What you changed is then written over
 comes back. Users, requests and issues you changed stay as they are even then, and requests, issues,
 history and blocked releases you removed stay removed.
 
+Settings without a place in Mediarr and credentials to enter are listed again only when they changed
+at the install.
+
+What counts as changed is what the import reads. With another folder mapping the paths differ, so the
+titles, files and folders it touches are written again. An install that was read from a database copy
+before and is read over its API now, or the other way round, can count as changed in many places:
+read it the same way each time.
+
 Run the import again just before the cutover to pick up recent changes, and look through the failed
 titles of that last run: what is listed there has not been brought up to date. An import that stops
 part way can simply be started again.

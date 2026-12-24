@@ -164,7 +164,7 @@ cargo build --release -p mediarr-server --bin mediarr
 ./target/release/mediarr --data-dir ./data
 ```
 
-**Docker Compose**, with [`docker-compose.yml`](docker-compose.yml):
+**Docker Compose**, with [`docker-compose.yml`](https://github.com/mgd34msu/mediarr/blob/main/docker-compose.yml):
 
 ```sh
 # First edit the volumes, PUID/PGID and MEDIARR_ALLOWED_HOSTS in it.
