@@ -2,8 +2,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { QueryView } from "@/app/QueryView";
-import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
-import { useMe } from "@/lib/auth";
+import { apiDelete, apiGet, apiPost, apiPut, urlBase } from "@/lib/api";
+import { authStatusQuery, useMe } from "@/lib/auth";
 import { formatDateTime, formatRelative } from "@/lib/format";
 import { apiKeysQuery, myWatchlistQuery, sessionsQuery, USER_TYPE_LABEL } from "@/lib/requests";
 import type { UserApiKeyCreated, UserDetail, UserPreferences } from "@/lib/shapes";
@@ -272,12 +272,16 @@ export function ProfilePage() {
   usePageTitle(t("Your account"));
   const me = useMe();
   const queryClient = useQueryClient();
+  const status = useQuery(authStatusQuery());
   const profile = useQuery({ queryKey: ["myProfile"], queryFn: ({ signal }) => apiGet<UserDetail>("/me/profile", signal) });
   const signOut = useAction(() => apiPost("/auth/logout"), {
     refresh: [],
     failed: t("You were not signed out."),
     onDone: () => {
       queryClient.clear();
+      // With single sign-on as the method, the sign-in page goes on to the provider by itself,
+      // which still knows the person and would sign them in again. `local` keeps it from that.
+      if (status.data?.oidcLogin && status.data.method === "oidc") window.history.replaceState(null, "", `${urlBase()}/?local`);
       window.location.reload();
     },
   });
