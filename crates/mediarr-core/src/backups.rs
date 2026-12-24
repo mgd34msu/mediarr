@@ -1146,6 +1146,11 @@ impl Backups {
             let mut archive = self.read_archive(&partial).await?;
             let manifest = validate(&mut archive, &partial, true).await?;
             drop(archive);
+            // Said now rather than at the restore, the only thing the file could be for.
+            let engine = self.inner.db.backend().name();
+            if manifest.engine != engine {
+                return Err(other_engine(&manifest.engine, engine));
+            }
 
             // Naming and renaming under the lock that backups hold, so that no two files
             // are given the same name.
@@ -1231,10 +1236,7 @@ impl Backups {
 
         let engine = self.inner.db.backend().name();
         if manifest.engine != engine {
-            return Err(Error::invalid(format!(
-                "this backup was made on a {} database and this installation uses {engine}; a backup can only be restored on the engine it was made on",
-                manifest.engine
-            )));
+            return Err(other_engine(&manifest.engine, engine));
         }
         check_migrations(&manifest.migrations, &(self.inner.migrations)().names())?;
         // The mark is part of the data and comes back with it: put in place here, it would
@@ -1681,6 +1683,12 @@ async fn bring_beside(fs: &Fs, staged: &Path, incoming: &Path) -> Result<()> {
     fs.rename(&partial, incoming).await?;
     fs.remove_file(staged).await?;
     Ok(())
+}
+
+fn other_engine(made_on: &str, running_on: &str) -> Error {
+    Error::invalid(format!(
+        "this backup was made on a {made_on} database and this installation uses {running_on}; a backup can only be restored on the engine it was made on"
+    ))
 }
 
 /// Leaves a file that holds the database, with every password in it, to the account the
