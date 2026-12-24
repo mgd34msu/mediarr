@@ -69,7 +69,7 @@ The container image also reads `PUID`, `PGID`, `UMASK` and `EXTRA_GIDS`; see
 | Command | Meaning |
 |---|---|
 | `mediarr` | Run the application. |
-| `mediarr migrate --from SOURCE … [--sqlite [NAME=]PATH …] [--map-folder THEIRS=HERE …] [--dry-run] [--markdown]` | Import existing installs while Mediarr is stopped. See [migration.md](migration.md). |
+| `mediarr migrate --from SOURCE … [--sqlite [NAME=]PATH …] [--map-folder THEIRS=HERE …] [--dry-run] [--overwrite] [--markdown]` | Import existing installs while Mediarr is stopped. See [migration.md](migration.md). |
 | `mediarr restore [BACKUP]` | Restore a backup while Mediarr is stopped, by its name in the backup folder or by the path of a backup file. Without one, list the backups. Works on a database that a newer version has upgraded. See [Going back to an older version](install.md#going-back-to-an-older-version). |
 | `mediarr lift-safe-mode --real-data-may-change` | Take the safe-mode mark off the data while Mediarr is stopped. See [Safe mode](#safe-mode). |
 
