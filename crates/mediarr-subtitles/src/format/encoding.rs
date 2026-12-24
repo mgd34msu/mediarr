@@ -7,8 +7,19 @@ use encoding_rs::Encoding;
 use crate::language::Language;
 
 /// The encodings tried for a language, after UTF-8 (by WHATWG label).
-fn language_encodings(language: Option<&Language>) -> &'static [&'static str] {
-    let code = language.map(|l| l.official_code3()).unwrap_or("");
+fn language_encodings(bytes: &[u8], language: Option<&Language>) -> &'static [&'static str] {
+    let code = match language.map(|l| l.official_code3()).unwrap_or("") {
+        // Written in both alphabets, whose encodings accept each other's bytes: the letters
+        // decide, and the lists are those of Russian and Croatian.
+        "srp" | "hbs" => {
+            if is_cyrillic(bytes) {
+                "rus"
+            } else {
+                "hrv"
+            }
+        }
+        code => code,
+    };
     match code {
         "zho" => &["gbk", "gb18030", "big5", "utf-16le"],
         "jpn" => &["shift_jis", "euc-jp", "iso-2022-jp"],
@@ -20,27 +31,46 @@ fn language_encodings(language: Option<&Language>) -> &'static [&'static str] {
         "ell" | "gre" | "grc" => &["windows-1253", "iso-8859-7"],
         "slv" => &["windows-1250", "iso-8859-2", "iso-8859-4"],
         "sqi" | "alb" => &["windows-1250", "iso-8859-2", "windows-1252", "iso-8859-15"],
-        "pol" | "cze" | "ces" | "slk" | "slo" | "hun" | "bos" | "hbs" | "hrv" | "rsb" | "ron" | "rum" => {
+        "pol" | "cze" | "ces" | "slk" | "slo" | "hun" | "bos" | "hrv" | "rsb" | "ron" | "rum" => {
             &["windows-1250", "iso-8859-2"]
         }
         "bul" | "mkd" | "mac" | "rus" | "ukr" | "bel" => &["windows-1251", "iso-8859-5"],
-        "srp" => &["windows-1250", "windows-1251"],
         "vie" => &["windows-1258"],
         "lit" | "lav" | "est" => &["windows-1257", "iso-8859-13", "iso-8859-4"],
         _ => &["windows-1252", "iso-8859-15"],
     }
 }
 
-/// Whether `bytes` decode cleanly as `encoding`. Single-byte encodings that map every byte
-/// are judged by how many control characters come out.
-fn decodes(encoding: &'static Encoding, bytes: &[u8]) -> bool {
-    let (text, _, malformed) = encoding.decode(bytes);
-    if malformed {
-        return false;
+/// Whether text in an 8-bit encoding is Cyrillic: its letters are beyond ASCII and stand side
+/// by side, while the few such letters of a Latin alphabet stand between ASCII ones.
+fn is_cyrillic(bytes: &[u8]) -> bool {
+    let (mut together, mut alone) = (0, 0);
+    for run in bytes.split(u8::is_ascii) {
+        match run.len() {
+            0 => {}
+            1 => alone += 1,
+            n => together += n,
+        }
     }
-    let controls =
-        text.chars().filter(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t' | '\u{feff}')).count();
-    controls * 200 <= text.chars().count().max(1)
+    let ascii_letters = bytes.iter().filter(|b| b.is_ascii_alphabetic()).count();
+    together > alone && together * 8 > ascii_letters
+}
+
+/// How many characters `bytes` give as `encoding` that no subtitle has: control characters,
+/// the private-use ones an encoding gives for bytes without a character of their own, and the
+/// replacements for bytes that cannot be read. `None` when there are too many of them for the
+/// text to be in this encoding, a few damaged bytes included.
+fn doubtful(encoding: &'static Encoding, bytes: &[u8]) -> Option<usize> {
+    let (text, _, _) = encoding.decode(bytes);
+    let strange = text
+        .chars()
+        .filter(|c| match *c {
+            '\n' | '\r' | '\t' => false,
+            '\u{e000}'..='\u{f8ff}' | char::REPLACEMENT_CHARACTER => true,
+            c => c.is_control(),
+        })
+        .count();
+    (strange * 200 <= text.chars().count().max(1)).then_some(strange)
 }
 
 /// The encoding of a subtitle's bytes. `language` steers the guess.
@@ -62,12 +92,16 @@ pub fn guess(bytes: &[u8], language: Option<&Language>) -> &'static Encoding {
             return encoding_rs::UTF_16BE;
         }
     }
-    for label in language_encodings(language) {
-        if let Some(encoding) = Encoding::for_label(label.as_bytes())
-            && decodes(encoding, bytes)
-        {
-            return encoding;
-        }
+    // Several encodings may accept the same bytes: Traditional Chinese in Big5 also decodes as
+    // GBK, only with private-use characters in between. The one with the fewest doubtful
+    // characters fits; the order of the list decides between equals.
+    let fitting = language_encodings(bytes, language)
+        .iter()
+        .filter_map(|label| Encoding::for_label(label.as_bytes()))
+        .filter_map(|encoding| Some((doubtful(encoding, bytes)?, encoding)))
+        .min_by_key(|(strange, _)| *strange);
+    if let Some((_, encoding)) = fitting {
+        return encoding;
     }
     let mut detector = chardetng::EncodingDetector::new(chardetng::Iso2022JpDetection::Allow);
     detector.feed(bytes, true);
