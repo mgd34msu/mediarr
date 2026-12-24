@@ -8,6 +8,7 @@ import { Button } from "@/ui/Button";
 import { ConfirmDialog } from "@/ui/Dialog";
 import { MediaTypeScope, catalogQuery, qualityDefinitionsQuery, withMediaType } from "./profiles/common";
 import { t } from "@/lib/i18n";
+import { useUnsaved } from "./unsaved";
 
 const REFRESH = ["qualityDefinition"];
 
@@ -139,6 +140,7 @@ function Definitions({ media, catalog, definitions }: { media: ReleaseMediaType;
     event.preventDefault();
     if (problems.length === 0) save.mutate(undefined);
   };
+  const leaving = useUnsaved(changed);
   return (
     <form onSubmit={submit} className="flex flex-col gap-4">
       <p className="max-w-3xl text-sm text-ink-muted">
@@ -236,6 +238,7 @@ function Definitions({ media, catalog, definitions }: { media: ReleaseMediaType;
       >
         {t("Every title and size of {label} goes back to its default.", { label: media.label.toLowerCase() })}
       </ConfirmDialog>
+      {leaving}
     </form>
   );
 }

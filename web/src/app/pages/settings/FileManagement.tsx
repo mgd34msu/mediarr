@@ -9,6 +9,7 @@ import { Button } from "@/ui/Button";
 import { ConfirmDialog } from "@/ui/Dialog";
 import { SelectField, Switch, TextField } from "@/ui/form";
 import { t } from "@/lib/i18n";
+import { useUnsaved } from "./unsaved";
 
 const SECTION = "mediaManagement";
 
@@ -71,6 +72,7 @@ function Form({ stored }: { stored: MediaManagementSettings }) {
     if (valid) save.mutate(undefined);
   };
   const binSet = draft.recycleBin.trim() !== "";
+  const leaving = useUnsaved(edited !== null);
 
   return (
     <form onSubmit={submit} className="flex max-w-3xl flex-col gap-6" noValidate>
@@ -173,6 +175,7 @@ function Form({ stored }: { stored: MediaManagementSettings }) {
       <ConfirmDialog open={emptying} title={t("Empty the recycle bin?")} confirmLabel={t("Empty recycle bin")} destructive busy={empty.isPending} onConfirm={() => empty.mutate(undefined)} onClose={() => setEmptying(false)}>
         {t("Everything in the recycle bin is removed for good.")}
       </ConfirmDialog>
+      {leaving}
     </form>
   );
 }

@@ -28,6 +28,7 @@ import { Badge, Banner, EmptyState, type Tone } from "@/ui/feedback";
 import { SelectField, Switch, TextField } from "@/ui/form";
 import { MetadataCopies } from "./MetadataCopies";
 import { MetadataWriters } from "./MetadataWriters";
+import { useUnsaved } from "./unsaved";
 import { locale, t, tn } from "@/lib/i18n";
 
 const card = "rounded-xl border border-line bg-surface p-4";
@@ -96,6 +97,7 @@ function ProviderCard({ provider }: { provider: ProviderStatus }) {
   );
 
   const changed = Object.values(typed).some((value) => value.trim() !== "");
+  const leaving = useUnsaved(changed);
   const submit = (event: FormEvent) => {
     event.preventDefault();
     const credentials: Record<string, string> = {};
@@ -213,6 +215,7 @@ function ProviderCard({ provider }: { provider: ProviderStatus }) {
               {t("Save")}
             </Button>
           </div>
+          {leaving}
         </form>
       ) : (
         <p className="mt-4 border-t border-line pt-4 text-sm text-ink-muted">
@@ -415,6 +418,7 @@ function SourceOrders({
       onDone: () => setEdited(null),
     },
   );
+  const leaving = useUnsaved(edited !== null);
 
   if (mediaTypes.length === 0) {
     return (
@@ -480,6 +484,7 @@ function SourceOrders({
           {t("Save order")}
         </Button>
       </div>
+      {leaving}
     </div>
   );
 }
@@ -611,6 +616,7 @@ function GeneralForm({ view }: { view: SettingsView }) {
     event.preventDefault();
     if (valid) save.mutate(undefined);
   };
+  const leaving = useUnsaved(edited !== null);
   return (
     <form
       onSubmit={submit}
@@ -680,6 +686,7 @@ function GeneralForm({ view }: { view: SettingsView }) {
           {t("Save")}
         </Button>
       </div>
+      {leaving}
     </form>
   );
 }

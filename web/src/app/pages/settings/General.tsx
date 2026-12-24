@@ -14,6 +14,7 @@ import { Button } from "@/ui/Button";
 import { SelectField, Switch, TextField } from "@/ui/form";
 import { languageOptions, t } from "@/lib/i18n";
 import { selectMask } from "./inputs";
+import { useUnsaved } from "./unsaved";
 
 export type Document = Record<string, unknown>;
 
@@ -690,6 +691,7 @@ function Section({
     event.preventDefault();
     if (valid) save.mutate(undefined);
   };
+  const leaving = useUnsaved(touched);
 
   return (
     <section
@@ -735,6 +737,7 @@ function Section({
           </Button>
         </div>
       </form>
+      {leaving}
     </section>
   );
 }
@@ -771,6 +774,7 @@ function KeyPassword() {
     event.preventDefault();
     save.mutate(password);
   };
+  const leaving = useUnsaved(password !== "");
   return (
     <form
       onSubmit={submit}
@@ -812,6 +816,7 @@ function KeyPassword() {
           {t("Save password")}
         </Button>
       </div>
+      {leaving}
     </form>
   );
 }

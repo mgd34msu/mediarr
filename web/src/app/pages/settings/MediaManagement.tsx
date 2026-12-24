@@ -7,6 +7,7 @@ import type { DecisionSettings, MediaReleaseKind, NamingColonReplacement, Naming
 import { settingsQuery } from "@/lib/queries";
 import { FileManagement } from "./FileManagement";
 import { keepEnter } from "./inputs";
+import { useUnsaved, useUnsavedChoice } from "./unsaved";
 import { useAction } from "@/lib/useAction";
 import { Button } from "@/ui/Button";
 import { cn } from "@/ui/cn";
@@ -293,6 +294,7 @@ function NamingForm({ type, stored, tokens }: { type: ReleaseMediaType; stored: 
     event.preventDefault();
     save.mutate(undefined, { onError: (failure) => setError(failure.message) });
   };
+  const leaving = useUnsaved(touched);
 
   return (
     <form onSubmit={submit} className={cn(card, "flex max-w-3xl flex-col gap-4")} noValidate>
@@ -373,6 +375,7 @@ function NamingForm({ type, stored, tokens }: { type: ReleaseMediaType; stored: 
           {t("Save")}
         </Button>
       </div>
+      {leaving}
     </form>
   );
 }
@@ -478,6 +481,7 @@ function ReleasesForm({ stored }: { stored: Required<DecisionSettings> }) {
     event.preventDefault();
     if (valid) save.mutate(undefined);
   };
+  const leaving = useUnsaved(touched);
   return (
     <form onSubmit={submit} className={cn(card, "flex max-w-3xl flex-col gap-4")} noValidate>
       <SelectField
@@ -521,6 +525,7 @@ function ReleasesForm({ stored }: { stored: Required<DecisionSettings> }) {
           {t("Save")}
         </Button>
       </div>
+      {leaving}
     </form>
   );
 }
@@ -544,6 +549,7 @@ function ReleaseSettings() {
 export function MediaManagementPage() {
   const types = useQuery(releaseMediaTypesQuery());
   const [chosen, setChosen] = useState<string | undefined>(undefined);
+  const naming = useUnsavedChoice();
   return (
     <div className="flex flex-col gap-10">
       <QueryView query={types} loading={t("Loading the media types")} failure={t("The media types could not be loaded.")}>
@@ -553,15 +559,16 @@ export function MediaManagementPage() {
           return (
             <div className="flex flex-col gap-6">
               <div className="max-w-xs">
-                <ReleaseMediaTypeSelect types={list} value={type.mediaType} onChange={setChosen} />
+                <ReleaseMediaTypeSelect types={list} value={type.mediaType} onChange={(next) => naming.choose(() => setChosen(next))} />
               </div>
-              <Naming key={type.mediaType} type={type} />
+              {naming.under(<Naming key={type.mediaType} type={type} />)}
             </div>
           );
         }}
       </QueryView>
       <FileManagement />
       <ReleaseSettings />
+      {naming.question}
     </div>
   );
 }

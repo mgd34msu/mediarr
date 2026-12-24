@@ -36,6 +36,7 @@ import { Badge, Banner, EmptyState } from "@/ui/feedback";
 import { SelectField, Switch, TextField } from "@/ui/form";
 import { Pagination } from "@/ui/Pagination";
 import { t, tn } from "@/lib/i18n";
+import { useUnsaved } from "./unsaved";
 
 type Tab = "source" | "picks" | "preview" | "history";
 
@@ -106,6 +107,7 @@ function SourceForm({ view }: { view: TrashSettingsView }) {
     event.preventDefault();
     if (valid) save.mutate(undefined);
   };
+  const leaving = useUnsaved(JSON.stringify(input) !== JSON.stringify({ settings: view.settings, intervalMinutes: view.intervalMinutes }));
   return (
     <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
       <form onSubmit={submit} className="flex flex-col gap-4" aria-labelledby="trash-source-heading">
@@ -163,6 +165,7 @@ function SourceForm({ view }: { view: TrashSettingsView }) {
             {t("Save")}
           </Button>
         </div>
+        {leaving}
       </form>
       <section aria-labelledby="trash-guide-heading" className="flex flex-col gap-4">
         <div className="flex items-center justify-between gap-3">
@@ -401,6 +404,7 @@ function SelectionEditor({ catalog, saved: stored }: { catalog: TrashCatalog; sa
       return { ...current, profiles: pick ? [...rest, pick] : rest };
     });
   const dirty = JSON.stringify(draft) !== JSON.stringify(saved);
+  const leaving = useUnsaved(dirty);
   const gone = goneFrom(catalog, draft);
 
   return (
@@ -504,6 +508,7 @@ function SelectionEditor({ catalog, saved: stored }: { catalog: TrashCatalog; sa
           {t("Undo changes")}
         </Button>
       </div>
+      {leaving}
     </div>
   );
 }

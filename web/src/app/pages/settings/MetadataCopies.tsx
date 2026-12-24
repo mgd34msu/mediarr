@@ -16,6 +16,7 @@ import { Button } from "@/ui/Button";
 import { ConfirmDialog } from "@/ui/Dialog";
 import { Badge, type Tone } from "@/ui/feedback";
 import { SelectField, Switch, TextField } from "@/ui/form";
+import { useUnsaved } from "./unsaved";
 
 const card = "rounded-xl border border-line bg-surface p-4";
 const SECTION = "metadataCopies";
@@ -313,6 +314,7 @@ function CopiesForm({
     event.preventDefault();
     save.mutate(whole());
   };
+  const leaving = useUnsaved(changed);
   return (
     <form onSubmit={submit} className="flex flex-col gap-4" noValidate>
       <div className={`${card} max-w-xl`}>
@@ -358,6 +360,7 @@ function CopiesForm({
           {t("Save")}
         </Button>
       </div>
+      {leaving}
     </form>
   );
 }

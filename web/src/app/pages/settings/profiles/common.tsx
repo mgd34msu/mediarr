@@ -9,6 +9,7 @@ import type { DelayProfile, QualityDefinition, QualityProfile, ReleaseCatalog, R
 import { EmptyState } from "@/ui/feedback";
 import { SelectField } from "@/ui/form";
 import { t } from "@/lib/i18n";
+import { useUnsavedChoice } from "../unsaved";
 
 const at = (path: string, mediaType: string) => `${path}?mediaType=${encodeURIComponent(mediaType)}`;
 
@@ -70,6 +71,8 @@ function remember(mediaType: string) {
 export function MediaTypeScope({ children }: { children: (mediaType: ReleaseMediaType) => ReactNode }) {
   const mediaTypes = useQuery(releaseMediaTypesQuery());
   const [chosen, setChosen] = useState<string | null>(remembered);
+  // Another media type draws the page anew, and with it what was not saved.
+  const page = useUnsavedChoice();
   return (
     <QueryView query={mediaTypes} loading={t("Loading the media types")} failure={t("The media types could not be loaded.")}>
       {(list) => {
@@ -89,8 +92,11 @@ export function MediaTypeScope({ children }: { children: (mediaType: ReleaseMedi
                   label={t("Media type")}
                   value={current.mediaType}
                   onChange={(event) => {
-                    setChosen(event.target.value);
-                    remember(event.target.value);
+                    const next = event.target.value;
+                    page.choose(() => {
+                      setChosen(next);
+                      remember(next);
+                    });
                   }}
                 >
                   {list.map((media) => (
@@ -101,7 +107,8 @@ export function MediaTypeScope({ children }: { children: (mediaType: ReleaseMedi
                 </SelectField>
               </div>
             ) : null}
-            <div key={current.mediaType}>{children(current)}</div>
+            {page.under(<div key={current.mediaType}>{children(current)}</div>)}
+            {page.question}
           </div>
         );
       }}

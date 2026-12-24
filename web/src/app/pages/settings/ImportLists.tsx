@@ -28,6 +28,7 @@ import { SelectField, Switch, TextField } from "@/ui/form";
 import { Pagination } from "@/ui/Pagination";
 import { SearchBox } from "@/ui/SearchBox";
 import { LoadedSection } from "./General";
+import { useUnsaved } from "./unsaved";
 import { qualityProfilesQuery } from "./profiles/common";
 import { locale, t, tn } from "@/lib/i18n";
 
@@ -577,6 +578,7 @@ function SyncOptions() {
     onDone: () => setHours(null),
   });
   const sync = useAction(() => apiPost<Command>("/importlist/sync", {}), { refresh: ["command", "importList"], done: () => t("Reading the lists"), failed: t("The lists could not be read.") });
+  const leaving = useUnsaved(hours !== null);
   return (
     <section aria-labelledby="sync-heading" className={`${card} flex flex-col gap-3 p-4`}>
       <h2 id="sync-heading" className="text-lg font-semibold">
@@ -599,6 +601,7 @@ function SyncOptions() {
           {t("Read lists now")}
         </Button>
       </div>
+      {leaving}
     </section>
   );
 }

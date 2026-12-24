@@ -29,6 +29,7 @@ import { PermissionEditor } from "../users/Permissions";
 import { t, tn } from "@/lib/i18n";
 import { ChoiceList, type Option } from "./ChoiceList";
 import { selectMask } from "./inputs";
+import { useUnsaved } from "./unsaved";
 import { qualityProfilesQuery } from "./profiles/common";
 
 const card = "rounded-xl border border-line bg-surface p-4";
@@ -88,7 +89,9 @@ function AuthForm({ stored }: { stored: AuthSettings }) {
   const [networks, setNetworks] = useState(stored.trustedNetworks.join(", "));
   const [allowed, setAllowed] = useState(stored.oidcAllowed.join(", "));
   const set = (change: Partial<AuthSettings>) => setDraft({ ...draft, ...change });
-  const save = useAction(() => apiPut<AuthSettings>("/settings/auth", { ...draft, trustedProxies: list(proxies), trustedNetworks: list(networks), oidcAllowed: list(allowed) }), {
+  const input = { ...draft, trustedProxies: list(proxies), trustedNetworks: list(networks), oidcAllowed: list(allowed) };
+  const leaving = useUnsaved(JSON.stringify(input) !== JSON.stringify(stored));
+  const save = useAction(() => apiPut<AuthSettings>("/settings/auth", input), {
     refresh: ["settings/auth", "authStatus"],
     done: () => t("The sign-in settings were saved"),
     failed: t("The sign-in settings were not saved."),
@@ -247,6 +250,7 @@ function AuthForm({ stored }: { stored: AuthSettings }) {
           {t("Save")}
         </Button>
       </div>
+      {leaving}
     </form>
   );
 }
@@ -267,6 +271,7 @@ function OidcSecret() {
     failed: t("The client secret was not saved."),
     onDone: () => setSecret(""),
   });
+  const leaving = useUnsaved(secret !== "");
   return (
     <form
       className={`${card} mt-4 flex flex-col gap-4`}
@@ -294,6 +299,7 @@ function OidcSecret() {
           {t("Save secret")}
         </Button>
       </div>
+      {leaving}
     </form>
   );
 }
@@ -318,6 +324,7 @@ function RequestForm({ stored }: { stored: MediaRequestSettings }) {
   const mediaTypes = useQuery(mediaTypesQuery());
   const folders = useQuery(rootFoldersQuery());
   const set = (change: Partial<MediaRequestSettings>) => setDraft({ ...draft, ...change });
+  const leaving = useUnsaved(JSON.stringify(draft) !== JSON.stringify(stored));
   const save = useAction(() => apiPut<MediaRequestSettings>("/settings/requests", draft), {
     refresh: ["settings/requests", "discover"],
     done: () => t("The request settings were saved"),
@@ -443,6 +450,7 @@ function RequestForm({ stored }: { stored: MediaRequestSettings }) {
           {t("Save")}
         </Button>
       </div>
+      {leaving}
     </form>
   );
 }
@@ -803,6 +811,7 @@ function TautulliForm() {
 function TautulliFields({ stored }: { stored: TautulliSettings }) {
   const [draft, setDraft] = useState<TautulliSettings>(stored);
   const set = (change: Partial<TautulliSettings>) => setDraft({ ...draft, ...change });
+  const leaving = useUnsaved(JSON.stringify(draft) !== JSON.stringify(stored));
   const save = useAction(() => apiPut<TautulliSettings>("/settings/tautulli", draft), {
     refresh: ["settings/tautulli"],
     done: () => t("The Tautulli settings were saved"),
@@ -836,6 +845,7 @@ function TautulliFields({ stored }: { stored: TautulliSettings }) {
           {t("Save")}
         </Button>
       </div>
+      {leaving}
     </form>
   );
 }
