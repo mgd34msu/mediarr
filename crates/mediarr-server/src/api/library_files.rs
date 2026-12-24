@@ -6,6 +6,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use chrono::{Days, NaiveDate};
 use mediarr_core::Core;
 use mediarr_core::announce::DeleteReason;
 use mediarr_core::files::{MediaFile, TitleStats};
@@ -557,13 +558,45 @@ pub async fn calendar(
 #[schema(value_type = String)]
 pub struct CalendarFeed(pub String);
 
+/// How far around today the feed reaches. A calendar application asks with the same address
+/// for good, so what it is given moves with the day.
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[serde(default, rename_all = "camelCase")]
+#[into_params(parameter_in = Query)]
+pub struct FeedSpan {
+    /// Days before today.
+    #[serde(deserialize_with = "mediarr_core::paging::count")]
+    pub past_days: u64,
+    /// Days after today.
+    #[serde(deserialize_with = "mediarr_core::paging::count")]
+    pub future_days: u64,
+}
+
+impl Default for FeedSpan {
+    fn default() -> Self {
+        Self { past_days: 7, future_days: 28 }
+    }
+}
+
+/// The first and last day of a feed asked for on `today`.
+fn feed_days(span: &FeedSpan, today: NaiveDate) -> (String, String) {
+    // A calendar covers at most a year, so neither side is ever longer.
+    let days = |count: u64| Days::new(count.min(366));
+    let first = today.checked_sub_days(days(span.past_days)).unwrap_or(today);
+    let last = today.checked_add_days(days(span.future_days)).unwrap_or(today);
+    (first.to_string(), last.to_string())
+}
+
 /// The calendar as an iCalendar feed, for calendar applications.
+///
+/// Without `start` and `end` it holds the last 7 and the next 28 days, or what `pastDays`
+/// and `futureDays` say.
 #[utoipa::path(
     get,
     path = "/calendar/feed.ics",
     operation_id = "calendarFeed",
     tag = "Library files",
-    params(CalendarQuery),
+    params(CalendarQuery, FeedSpan),
     responses(
         (status = 200, description = "The feed", body = CalendarFeed, content_type = "text/calendar"),
         answers::Invalid,
@@ -572,8 +605,13 @@ pub struct CalendarFeed(pub String);
 )]
 pub async fn calendar_feed(
     State(core): State<Core>,
-    Query(query): Query<CalendarQuery>,
+    Query(mut query): Query<CalendarQuery>,
+    Query(span): Query<FeedSpan>,
 ) -> Result<Response, ApiError> {
+    if query.start.is_none() && query.end.is_none() {
+        let (first, last) = feed_days(&span, chrono::Utc::now().date_naive());
+        (query.start, query.end) = (Some(first), Some(last));
+    }
     let feed = pipeline(&core)?.calendar_feed(&query).await?;
     Ok(([(header::CONTENT_TYPE, "text/calendar; charset=utf-8")], feed).into_response())
 }
