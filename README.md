@@ -193,6 +193,11 @@ General Public License as published by the Free Software Foundation, either vers
 License, or (at your option) any later version (GPL-3.0-or-later). It is distributed in the hope
 that it will be useful, but without any warranty; see [LICENSE](LICENSE) for the full text.
 
+Some material comes from projects that state GPL version 3 without "or later", and stays under
+version 3: the translations in `web/src/i18n` that are taken from Radarr, Lidarr or Prowlarr and
+not from Sonarr too, and the OCR correction lists in `crates/mediarr-subtitles/data/ocr.json`,
+which come from Bazarr.
+
 ## Credits
 
 Mediarr exists because of the projects it learns from. Their source, documentation and data were
