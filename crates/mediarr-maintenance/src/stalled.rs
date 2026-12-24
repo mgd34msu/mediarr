@@ -10,7 +10,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::{Combine, MAX_WINDOW_MINUTES, StalledConditions};
 
-/// What one look at a download saw.
+/// How many looks at one download are kept: one a minute for the longest window.
+const MAX_LOOKS: usize = (MAX_WINDOW_MINUTES + 30) as usize;
+
+/// What one look at a download saw. What went on unwatched is left out of `at` and `left`
+/// ([`next_samples`]), so only how far they are from those of the last look says something.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Sample {
     pub at: DateTime<Utc>,
@@ -38,30 +42,44 @@ pub fn active(item: &QueueItem) -> bool {
 }
 
 /// The samples after one more look: a download that is not active starts over, since a
-/// paused or queued download is not stalled; samples older than the longest window go. When
-/// two looks are further apart than `max_gap`, nobody saw what happened in between (Mediarr,
-/// its machine or the download client was off), so what was seen before counts no more.
+/// paused or queued download is not stalled; samples older than the longest window go.
+///
+/// When the client did not answer all the time between the last look and this one (`watched`),
+/// nobody saw what happened, so that counts neither as time nor as progress: the earlier looks
+/// are moved up until the last of them meets this one. When two looks are further apart than
+/// `max_gap`, what was seen before counts no more at all.
 pub fn next_samples(
     previous: Vec<Sample>,
     item: &QueueItem,
     now: DateTime<Utc>,
     max_gap: Duration,
+    watched: bool,
 ) -> Vec<Sample> {
     if !active(item) {
         return Vec::new();
     }
-    let horizon = now - Duration::minutes(MAX_WINDOW_MINUTES + 30);
-    let mut samples: Vec<Sample> = previous.into_iter().filter(|s| s.at >= horizon && s.at < now).collect();
-    samples.push(Sample {
+    let look = Sample {
         at: now,
         left: item.size_left.max(0),
         seeds: item.seeds,
         peers: item.peers,
         metadata: item.fetching_metadata,
-    });
-    if let Some(after_gap) = samples.windows(2).rposition(|pair| pair[1].at - pair[0].at > max_gap) {
-        samples.drain(..=after_gap);
+    };
+    let mut samples: Vec<Sample> = previous.into_iter().filter(|s| s.at < now).collect();
+    let times: Vec<DateTime<Utc>> = samples.iter().map(|s| s.at).chain([now]).collect();
+    if let Some(gap) = times.windows(2).rposition(|pair| pair[1] - pair[0] > max_gap) {
+        samples.drain(..=gap);
     }
+    if !watched && let Some((time, bytes)) = samples.last().map(|s| (look.at - s.at, look.left - s.left)) {
+        for sample in &mut samples {
+            sample.at += time;
+            sample.left += bytes;
+        }
+    }
+    let horizon = now - Duration::minutes(MAX_WINDOW_MINUTES + 30);
+    samples.retain(|s| s.at >= horizon);
+    samples.push(look);
+    samples.drain(..samples.len().saturating_sub(MAX_LOOKS));
     samples
 }
 

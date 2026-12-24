@@ -1877,11 +1877,6 @@ impl Downloads {
         ))
     }
 
-    /// When each client was asked for its downloads the last time it answered.
-    pub async fn last_answers(&self) -> HashMap<i64, DateTime<Utc>> {
-        self.client_answers().await.into_iter().map(|(id, answers)| (id, answers.last)).collect()
-    }
-
     /// How each client has answered when it was asked for its downloads. One that has not
     /// answered since the start is not among them.
     pub async fn client_answers(&self) -> HashMap<i64, Answers> {

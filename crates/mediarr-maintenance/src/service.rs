@@ -1099,11 +1099,12 @@ impl Maintenance {
 
     /// Takes one more look at each download in the queue and keeps what it saw. A look is as
     /// old as the client's answer: while a client cannot be reached the queue goes on showing
-    /// what it last said, and seeing that again is no look at the download.
+    /// what it last said, and seeing that again is no look at the download. However short it
+    /// was, a time without answers between two looks is not held against the download.
     async fn sample(&self) -> Result<()> {
         let _one_at_a_time = self.inner.sampling.lock().await;
         // Asked first, so that what the queue shows is not older than this.
-        let answers = self.downloads()?.last_answers().await;
+        let answers = self.downloads()?.client_answers().await;
         let items = self.queue().await?;
         let max_gap = self.max_sample_gap().await;
         let (items, answers) = (&items, &answers);
@@ -1122,12 +1123,14 @@ impl Maintenance {
                     }
                 }
                 for (key, item) in stalled::by_key(items) {
-                    let Some(at) = answers.get(&item.download_client_id).copied() else { continue };
+                    let Some(answered) = answers.get(&item.download_client_id) else { continue };
+                    let at = answered.last;
                     match by_key.remove(&key) {
                         Some(row) if row.sampled_at == at => {}
                         Some(row) => {
                             let previous = stalled::parse_samples(&row.samples);
-                            let samples = stalled::next_samples(previous, item, at, max_gap);
+                            let watched = answered.since <= row.sampled_at;
+                            let samples = stalled::next_samples(previous, item, at, max_gap, watched);
                             let restarted = samples.len() <= 1;
                             let mut active: download_watch::ActiveModel = row.into();
                             active.samples = Set(serde_json::to_value(&samples).unwrap_or(Value::Null));
@@ -1138,7 +1141,7 @@ impl Maintenance {
                             active.update(&*txn).await?;
                         }
                         None => {
-                            let samples = stalled::next_samples(Vec::new(), item, at, max_gap);
+                            let samples = stalled::next_samples(Vec::new(), item, at, max_gap, true);
                             download_watch::ActiveModel {
                                 client_id: Set(item.download_client_id),
                                 download_id: Set(item.download_id.chars().take(300).collect()),
