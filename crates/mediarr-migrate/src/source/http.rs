@@ -30,6 +30,9 @@ const SOON: Duration = Duration::from_secs(60);
 /// even say what it is is not asked for its other titles: the import would wait for each.
 const GIVE_UP_AFTER: usize = 5;
 
+/// The largest answer that is read: the films of a very large library come in one.
+const LARGEST_ANSWER: usize = 1 << 30;
+
 /// How long one request for data may take.
 const READ_LIMIT: Duration = Duration::from_secs(300);
 /// How long an install has to say what it is while somebody waits for the answer: a machine
@@ -127,7 +130,8 @@ impl Api {
             .and_then(|r| r.header("Accept", "application/json"))
             .map_err(|e| Failure::lasting(e.to_string()))?
             .query(query)
-            .timeout(limit);
+            .timeout(limit)
+            .largest_answer(LARGEST_ANSWER);
         let response = self
             .client
             .execute(request)
@@ -388,6 +392,12 @@ async fn read_servarr(api: &Api, app: SourceApp, data: &mut SourceData, tell: Te
                 })
                 .collect();
             data.put("mediaFile", files);
+            match api.list("/collection", &[]).await {
+                Ok(items) => data.put("collection", items),
+                // Older versions have none.
+                Err(e) if e.contains("does not exist") => {}
+                Err(e) => data.problem("collection", e),
+            }
         }
         SourceApp::Sonarr => {
             take_list(api, data, "importListExclusion", "/importlistexclusion", &[]).await;
@@ -443,6 +453,13 @@ async fn read_bazarr(api: &Api, data: &mut SourceData, tell: Tell<'_>) {
         Ok(Value::Array(items)) => data.put("language", items),
         Ok(_) => {}
         Err(e) => data.problem("language", e),
+    }
+    tell(&key, "subtitleTitle", 0, 0);
+    for (path, of) in [("/series", "series"), ("/movies", "movie")] {
+        match api.bazarr_pages(path).await {
+            Ok(items) => data.put("subtitleTitle", items.into_iter().map(|t| tag_kind(t, of)).collect()),
+            Err(e) => data.problem("subtitleTitle", e),
+        }
     }
     tell(&key, "subtitleHistory", 0, 0);
     match api.bazarr_pages("/episodes/history").await {
@@ -505,6 +522,21 @@ pub fn tag_kind(mut record: Value, kind: &str) -> Value {
     record
 }
 
+/// The ways Seerr sends notifications.
+const SEERR_AGENTS: &[&str] = &[
+    "email",
+    "discord",
+    "slack",
+    "telegram",
+    "pushover",
+    "pushbullet",
+    "gotify",
+    "ntfy",
+    "lunasea",
+    "webhook",
+    "webpush",
+];
+
 async fn read_seerr(api: &Api, data: &mut SourceData, tell: Tell<'_>) {
     let key = data.key.clone();
     tell(&key, "requestSettings", 0, 0);
@@ -523,6 +555,17 @@ async fn read_seerr(api: &Api, data: &mut SourceData, tell: Tell<'_>) {
     match api.list("/settings/sonarr", &[]).await {
         Ok(items) => data.put("seerrSonarr", items),
         Err(e) => data.problem("seerrSonarr", e),
+    }
+    for agent in SEERR_AGENTS {
+        match api.get(&format!("/settings/notifications/{agent}"), &[]).await {
+            Ok(settings) if v::flag(&settings, "enabled") => {
+                data.put("seerrAgent", vec![json!({ "name": agent })]);
+            }
+            Ok(_) => {}
+            // Not every version has every kind.
+            Err(e) if e.contains("does not exist") => {}
+            Err(e) => data.problem("seerrAgent", e),
+        }
     }
     tell(&key, "user", 0, 0);
     match api.seerr_pages("/user", &[]).await {
@@ -544,7 +587,25 @@ async fn read_seerr(api: &Api, data: &mut SourceData, tell: Tell<'_>) {
     }
     tell(&key, "request", 0, 0);
     match api.seerr_pages("/request", &[("filter", "all".into())]).await {
-        Ok(items) => data.put("request", items),
+        Ok(mut items) => {
+            // The seasons of a series that is all there, which only the request itself comes with.
+            for request in &mut items {
+                let status = if v::flag(request, "is4k") { "status4k" } else { "status" };
+                if v::arr(request, "seasons").is_empty()
+                    || v::at(request, &["media", status]).and_then(v::as_i64) != Some(5)
+                {
+                    continue;
+                }
+                if let Some(id) = v::i(request, "id")
+                    && let Ok(whole) = api.get(&format!("/request/{id}"), &[]).await
+                    && let Some(seasons) = v::at(&whole, &["media", "seasons"])
+                    && let Some(Value::Object(media)) = request.get_mut("media")
+                {
+                    media.insert("seasons".into(), seasons.clone());
+                }
+            }
+            data.put("request", items);
+        }
         Err(e) => data.problem("request", e),
     }
     tell(&key, "issue", 0, 0);

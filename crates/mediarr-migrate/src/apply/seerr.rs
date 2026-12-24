@@ -3,14 +3,17 @@
 
 use std::collections::{HashMap, HashSet};
 
-use mediarr_core::{Error, Result};
+use mediarr_core::commands::{Priority, Trigger};
+use mediarr_core::{Core, Error, Result};
 use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter};
 use mediarr_mediaservers::entity::server as server_row;
 use mediarr_releases::profiles::QualityProfile;
 use mediarr_users::entity::{comment, issue, request, request_item, user};
+use mediarr_users::names::by_number;
 use mediarr_users::permissions;
 use mediarr_users::settings::UserQuotaLimit;
+use mediarr_users::tasks::AVAILABILITY_SYNC;
 use serde_json::{Map, Value, json};
 
 use super::basics::{root_at, root_folders_here};
@@ -335,6 +338,16 @@ fn install_of<'a>(
 }
 
 pub async fn request_settings(ctx: &mut Ctx, src: &SourceData, installs: &[&SourceData]) -> Result<()> {
+    for agent in src.list("seerrAgent") {
+        ctx.tally.unmapped(
+            &src.key,
+            "notifications",
+            v::name_of(agent),
+            Some("enabled".into()),
+            "Seerr's notifications are not imported; add a connection of this kind for requests and issues \
+             under Settings, Connect",
+        );
+    }
     let Some(main) = src.object("settingsMain") else { return Ok(()) };
     ctx.tally.found(&src.key, "requestSettings", 1);
     let Ok(mut requests) = ctx.core.settings().get_named("requests") else {
@@ -364,7 +377,16 @@ pub async fn request_settings(ctx: &mut Ctx, src: &SourceData, installs: &[&Sour
                 (defaults.get("versionName").cloned(), defaults.get("fourKVersionName").cloned());
             for server in src.list(kind) {
                 let four_k = v::flag(server, "is4k");
-                if !four_k && !v::flag(server, "isDefault") {
+                if !v::flag(server, "isDefault") {
+                    if four_k {
+                        ctx.tally.unmapped(
+                            &src.key,
+                            format!("request server: {}", v::name_of(server)),
+                            "is4k",
+                            Some("true".into()),
+                            "it is not the default 4K server, so Seerr sends it only what is chosen by hand",
+                        );
+                    }
                     continue;
                 }
                 let prefix = if four_k { "fourK" } else { "" };
@@ -544,6 +566,43 @@ impl From<user::Model> for Account {
     }
 }
 
+/// Why nobody could sign in as the owner of a Mediarr nobody has set up yet once the users of
+/// Seerr are in it, if so. The first user of Seerr becomes the owner, and with any user there
+/// the page that creates the owner is no longer offered.
+pub async fn nobody_can_sign_in(core: &Core, sources: &[SourceData]) -> Result<Option<String>> {
+    let mut installs = super::ordered(sources);
+    installs.retain(|s| super::is(s, super::SEERR) && !s.list("user").is_empty());
+    let Some(first) = installs.first() else { return Ok(None) };
+    let owner = user::Entity::find().filter(user::Column::IsOwner.eq(true)).one(core.db().conn()).await?;
+    if owner.is_some() {
+        return Ok(None);
+    }
+    let found =
+        installs.iter().find_map(|s| Some((s, s.list("user").iter().find(|u| v::i(u, "id") == Some(1))?)));
+    let why = match found {
+        None => format!("{} did not say who its owner is", first.key),
+        Some((src, owner)) => match user_type_of(owner).0 {
+            "plex" if v::get(owner, "plexId").is_some_and(|id| !id.is_null()) => return Ok(None),
+            // They sign in at the media server, which is known from the settings of Seerr alone.
+            "jellyfin" | "emby"
+                if v::s(owner, "jellyfinUserId").is_some()
+                    && src.object("settingsJellyfin").is_some_and(|server| {
+                        (v::s(server, "ip").is_some() || v::s(server, "hostname").is_some())
+                            && v::s(server, "apiKey").is_some_and(|key| !v::is_masked(&json!(key)))
+                    }) =>
+            {
+                return Ok(None);
+            }
+            "local" => format!("the owner of {} has a password there, which cannot be read", src.key),
+            _ => format!("nothing here lets the owner of {} sign in", src.key),
+        },
+    };
+    Ok(Some(format!(
+        "Mediarr has no owner account yet, and {why}, so nobody could sign in as the owner afterwards; start \
+         Mediarr once, create the owner account, and import again"
+    )))
+}
+
 /// Whether both say something, and not the same.
 fn differs(a: &Option<String>, b: &Option<String>) -> bool {
     a.is_some() && b.is_some() && a != b
@@ -689,7 +748,10 @@ pub async fn users(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             email_key: Set(email_key.clone()),
             email: Set(email.clone()),
             display_name: Set(v::s(record, "displayName").filter(|d| !d.is_empty())),
-            avatar: Set(v::s(record, "avatar").map(|a| a.chars().take(1000).collect())),
+            // Seerr serves the pictures of Jellyfin's users itself, at a path only it has.
+            avatar: Set(v::s(record, "avatar")
+                .filter(|a| a.starts_with("https://") || a.starts_with("http://"))
+                .map(|a| a.chars().take(1000).collect())),
             user_type: Set(user_type.into()),
             password_hash: Set(None),
             plex_id: Set(plex_id.clone()),
@@ -978,6 +1040,22 @@ fn request_status(record: &Value) -> &'static str {
     }
 }
 
+/// Whether a request names every season there is of a series all of which is there: then
+/// nothing of the series is missing, whichever seasons it was asked for by. Only of a series
+/// that is all there does Seerr know every season.
+fn names_every_season(record: &Value, seasons: &[(i32, &str)]) -> bool {
+    let media = v::get(record, "media").unwrap_or(&Value::Null);
+    let status = if v::flag(record, "is4k") { "status4k" } else { "status" };
+    let known = v::arr(media, "seasons");
+    v::i(media, status) == Some(5)
+        && !known.is_empty()
+        && known
+            .iter()
+            .filter_map(|s| v::i32_of(s, "seasonNumber"))
+            .filter(|number| *number > 0)
+            .all(|number| seasons.iter().any(|(asked, _)| *asked == number))
+}
+
 fn user_of(ctx: &Ctx, src: &SourceData, record: &Value, key: &str) -> Option<i64> {
     let id = v::at(record, &[key, "id"]).and_then(v::as_i64).or_else(|| v::i(record, &format!("{key}Id")))?;
     ctx.mapped(src, "user", &id.to_string())
@@ -1028,7 +1106,7 @@ pub async fn requests(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             continue;
         };
         let library = find(&titles, media_type, &media);
-        let label = library.map(|t| t.1.clone()).unwrap_or_else(|| format!("TMDB {tmdb}"));
+        let label = library.map_or_else(|| by_number(tmdb), |t| t.1.clone());
         if let Some(target) = ctx.mapped(src, "request", &id) {
             update_request(ctx, src, &id, target, record, (media_type, tmdb, &label)).await?;
             continue;
@@ -1065,7 +1143,7 @@ pub async fn requests(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 .cloned()
                 .unwrap_or_else(|| if four_k { "4K".into() } else { "Standard".into() })),
             is_4k: Set(four_k),
-            whole: Set(media_type == "movie" || seasons.is_empty()),
+            whole: Set(media_type == "movie" || seasons.is_empty() || names_every_season(record, &seasons)),
             requested_by: Set(requested_by),
             modified_by: Set(user_of(ctx, src, record, "modifiedBy").filter(|u| *u > 0)),
             decline_reason: Set(None),
@@ -1108,6 +1186,16 @@ pub async fn requests(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
 
 // ----- issues -----------------------------------------------------------------------------------
 
+/// Has the names and pictures of the titles looked up, which Seerr does not hand out.
+pub async fn name_soon(ctx: &Ctx, src: &SourceData) -> Result<()> {
+    if ctx.dry_run || (src.list("request").is_empty() && src.list("issue").is_empty()) {
+        return Ok(());
+    }
+    let commands = ctx.core.commands();
+    commands.push(AVAILABILITY_SYNC, Value::Null, Priority::Normal, Trigger::System).await?;
+    Ok(())
+}
+
 pub async fn issues(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     let records = src.list("issue");
     ctx.tally.found(&src.key, "issue", records.len());
@@ -1129,7 +1217,7 @@ pub async fn issues(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             continue;
         };
         let library = find(&titles, media_type, &media);
-        let label = library.map(|t| t.1.clone()).unwrap_or_else(|| format!("TMDB {tmdb}"));
+        let label = library.map_or_else(|| by_number(tmdb), |t| t.1.clone());
         if let Some(target) = ctx.mapped(src, "issue", &id) {
             update_issue(ctx, src, &id, target, record, (media_type, tmdb, &label)).await?;
             continue;

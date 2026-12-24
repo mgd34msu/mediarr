@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use crate::model::FolderMapping;
 use crate::source::SourceData;
+use crate::value as v;
 
 /// The fields of the records read that hold a path on the install's machine.
 const PATH_FIELDS: &[&str] = &[
@@ -25,6 +26,14 @@ const PATH_FIELDS: &[&str] = &[
 /// The settings in single documents that hold one, without regard to case, as the database of
 /// an install writes their names in lower case.
 const PATH_SETTINGS: &[&str] = &["recycleBin", "scriptImportPath", "subfolder_custom"];
+
+/// The settings of download clients that hold one: the folders a client that watches a folder
+/// shares with the install. The others are on the machine of the client, for which there are
+/// the remote path mappings.
+pub const CLIENT_FOLDERS: &[&str] = &["torrentFolder", "nzbFolder", "watchFolder", "strmFolder"];
+
+/// The kind of notification that runs a script, whose `path` is on the install's machine.
+pub const SCRIPT_KIND: &str = "CustomScript";
 
 /// At most this many mappings in a plan.
 pub const MAPPINGS_MAX: usize = 100;
@@ -67,9 +76,19 @@ pub fn apply(data: &mut SourceData, mappings: &[FolderMapping]) {
     if mappings.is_empty() {
         return;
     }
-    for records in data.lists.values_mut() {
+    for (kind, records) in data.lists.iter_mut() {
         for record in records.iter_mut() {
             map_record(record, mappings);
+            match *kind {
+                "downloadClient" => map_fields(record, CLIENT_FOLDERS, mappings),
+                "notification" => {
+                    let script = v::text(record, "implementation").eq_ignore_ascii_case(SCRIPT_KIND);
+                    // `mapFrom` is a folder as the install sees it, for which the media server
+                    // has the one in `mapTo`.
+                    map_fields(record, if script { &["path"] } else { &["mapFrom"] }, mappings);
+                }
+                _ => {}
+            }
         }
     }
     for document in data.objects.values_mut() {
@@ -88,6 +107,36 @@ fn map_settings(document: &mut Value, mappings: &[FolderMapping]) {
             }
             Value::Object(_) => map_settings(value, mappings),
             _ => {}
+        }
+    }
+}
+
+/// Maps the settings `keys` of a provider: in the `fields` list of the API or the `settings`
+/// object of the database.
+fn map_fields(record: &mut Value, keys: &[&str], mappings: &[FolderMapping]) {
+    let known = |name: &str| keys.iter().any(|k| k.eq_ignore_ascii_case(name));
+    let put = |value: &mut Value| {
+        if let Value::String(path) = value
+            && let Some(mapped) = map(path, mappings)
+        {
+            *path = mapped;
+        }
+    };
+    let Some(object) = record.as_object_mut() else { return };
+    if let Some(Value::Array(fields)) = object.get_mut("fields") {
+        for field in fields {
+            if v::s(field, "name").is_some_and(|name| known(&name))
+                && let Some(value) = field.get_mut("value")
+            {
+                put(value);
+            }
+        }
+    }
+    if let Some(Value::Object(settings)) = object.get_mut("settings") {
+        for (name, value) in settings {
+            if known(name) {
+                put(value);
+            }
         }
     }
 }

@@ -268,6 +268,12 @@ async fn read_radarr(db: &SourceDb, data: &mut SourceData) -> Result<(), String>
     }
     data.put("title", movies);
     data.put("mediaFile", table(db, "MovieFiles").await?);
+    let mut collections = table(db, "Collections").await?;
+    for collection in &mut collections {
+        let tags = tags_of(collection);
+        set(collection, "tags", tags);
+    }
+    data.put("collection", collections);
     let mut exclusions = table(db, "ImportExclusions").await?;
     if exclusions.is_empty() {
         exclusions = table(db, "ImportListExclusions").await?;
@@ -398,7 +404,11 @@ async fn read_bazarr(db: &SourceDb, data: &mut SourceData) -> Result<(), String>
     let languages = table(db, "table_settings_languages").await?;
     data.put("language", languages);
     let episodes = by_id(&renamed_ids(table(db, "table_episodes").await?, "sonarrEpisodeId"));
-    let movies = by_id(&renamed_ids(table(db, "table_movies").await?, "radarrId"));
+    let movies = renamed_ids(table(db, "table_movies").await?, "radarrId");
+    let shows = table(db, "table_shows").await?;
+    data.put("subtitleTitle", shows.into_iter().map(|s| super::http::tag_kind(s, "series")).collect());
+    data.put("subtitleTitle", movies.iter().map(|m| super::http::tag_kind(m.clone(), "movie")).collect());
+    let movies = by_id(&movies);
     for record in table(db, "table_history").await? {
         let mut record = record;
         if let Some(episode) = v::i(&record, "sonarrEpisodeId").and_then(|id| episodes.get(&id))
@@ -450,7 +460,18 @@ async fn read_seerr(db: &SourceDb, data: &mut SourceData) -> Result<(), String> 
         }
     }
     data.put("user", users);
-    let media = by_id(&table(db, "media").await?);
+    let mut media = by_id(&table(db, "media").await?);
+    let mut known: HashMap<i64, Vec<Value>> = HashMap::new();
+    for season in table(db, "season").await? {
+        if let Some(of) = v::i(&season, "mediaId") {
+            known.entry(of).or_default().push(season);
+        }
+    }
+    for (id, seasons) in known {
+        if let Some(media) = media.get_mut(&id) {
+            set(media, "seasons", Value::Array(seasons));
+        }
+    }
     let seasons = table(db, "season_request").await?;
     let mut seasons_of: HashMap<i64, Vec<Value>> = HashMap::new();
     for season in seasons {

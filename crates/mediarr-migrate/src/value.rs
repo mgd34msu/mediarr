@@ -3,7 +3,7 @@
 //! same names (see [`crate::source::sqlite`]), where nested values were JSON text and some
 //! references are bare ids.
 
-use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, SubsecRound, Utc};
 use serde_json::{Map, Value};
 
 /// The value under `key`, looked up without regard to the case of its first letter.
@@ -132,6 +132,14 @@ pub fn parse_date(raw: &str) -> Option<DateTime<Utc>> {
         }
     }
     NaiveDate::parse_from_str(raw.get(..10)?, "%Y-%m-%d").ok()?.and_hms_opt(0, 0, 0).map(|d| d.and_utc())
+}
+
+/// When a record was added at its source. Nothing when it does not say: some rows have the year
+/// 1 for that, and a day still to come is no time something was added either.
+pub fn added(v: &Value, key: &str) -> Option<DateTime<Utc>> {
+    date(v, key)
+        .map(|moment| moment.trunc_subsecs(0))
+        .filter(|moment| moment.year() >= 1990 && *moment <= Utc::now())
 }
 
 /// A day, written `YYYY-MM-DD`.

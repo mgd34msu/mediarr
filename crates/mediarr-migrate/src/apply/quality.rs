@@ -15,9 +15,8 @@ use std::sync::Arc;
 use mediarr_core::{Error, Result};
 use mediarr_indexers::model::Protocol;
 use mediarr_releases::ReleaseKind;
-use mediarr_releases::custom_formats::import::import_json;
+use mediarr_releases::custom_formats::import::import_json_for;
 use mediarr_releases::custom_formats::{CustomFormat, validate};
-use mediarr_releases::decision::terms::check_term;
 use mediarr_releases::language::Language;
 use mediarr_releases::profiles::{
     DelayProfile, FormatScore, PreferredTerm, ProfileItem, QualityProfile, ReleaseProfile,
@@ -25,7 +24,7 @@ use mediarr_releases::profiles::{
 use mediarr_releases::quality;
 use mediarr_releases::service::{
     CustomFormatInput, DelayProfileInput, FormatScoreInput, QualityDefinitionInput, QualityProfileInput,
-    ReleaseProfileInput, Releases,
+    ReleaseProfileInput, Releases, check_release_profile,
 };
 use serde_json::Value;
 
@@ -55,6 +54,16 @@ pub fn quality_id(record: &Value) -> Option<i32> {
         other => v::as_i64(other),
     }?;
     i32::try_from(id).ok()
+}
+
+/// The sizes of a quality as the report shows them.
+fn sizes(definition: &QualityDefinitionInput) -> String {
+    let limit = |size: Option<f64>| size.map_or_else(|| "no limit".to_string(), |size| size.to_string());
+    let mut out = format!("{} to {}", definition.min_size.unwrap_or(0.0), limit(definition.max_size));
+    if let Some(preferred) = definition.preferred_size {
+        out.push_str(&format!(", preferred {preferred}"));
+    }
+    out
 }
 
 pub async fn definitions(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
@@ -108,7 +117,7 @@ pub async fn definitions(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 &src.key,
                 "quality definitions",
                 input.title.clone(),
-                Some(format!("{:?} to {:?}", input.min_size, input.max_size)),
+                Some(sizes(&input)),
                 "the quality sizes are kept once per media type; those of the install imported first were kept",
             );
             continue;
@@ -152,7 +161,7 @@ pub async fn custom_formats(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     for record in records {
         let Some(id) = v::source_id(record) else { continue };
         let name = v::name_of(record);
-        let draft = match import_json(record) {
+        let draft = match import_json_for(record, kind) {
             Ok(mut drafts) if !drafts.is_empty() => drafts.remove(0),
             Ok(_) => {
                 ctx.tally.skipped(&src.key, "customFormat", &name, "it has no conditions");
@@ -761,7 +770,12 @@ pub async fn release_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         };
         if input.required.is_empty() && input.ignored.is_empty() && input.preferred.is_empty() {
             ctx.tally.take_back(mark);
-            ctx.tally.skipped(&src.key, "releaseProfile", &name, "it has no terms");
+            let why = if unsupported_rules(ctx, src, record, &name) {
+                "it has no terms, and Mediarr's release profiles do not have the rules it is there for"
+            } else {
+                "it has no terms"
+            };
+            ctx.tally.skipped(&src.key, "releaseProfile", &name, why);
             continue;
         }
         let current = counterpart(
@@ -804,11 +818,9 @@ pub async fn release_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             tags: input.tags.clone(),
         };
         if ctx.dry_run {
-            let preferred = planned.preferred.iter().map(|p| &p.term);
-            let mut terms = planned.required.iter().chain(&planned.ignored).chain(preferred);
-            if let Some(why) = terms.find_map(|term| check_term(term).err()) {
+            if let Err(why) = check_release_profile(&input) {
                 ctx.tally.take_back(mark);
-                ctx.tally.failed(&src.key, "releaseProfile", &name, why);
+                ctx.tally.failed(&src.key, "releaseProfile", &name, why.to_string());
                 continue;
             }
             let stand_in = match target {
@@ -875,13 +887,22 @@ fn unsupported_restrictions(ctx: &mut Ctx, src: &SourceData, record: &Value, nam
             .collect();
         ctx.tally.unmapped(
             &src.key,
-            area.clone(),
+            area,
             "excludedTags",
             Some(labels.join(", ")),
             "a release profile cannot leave tagged titles out here, so it applies to these as well",
         );
     }
-    if v::flag(record, "airDateRestriction") {
+    unsupported_rules(ctx, src, record, name);
+}
+
+/// Reports the rules of a release profile of Sonarr that are not about its terms, of which
+/// Mediarr has none. Says whether it had any.
+fn unsupported_rules(ctx: &mut Ctx, src: &SourceData, record: &Value, name: &str) -> bool {
+    let area = format!("release profile: {name}");
+    let held = v::flag(record, "airDateRestriction");
+    let unaired = v::flag(record, "allowSeasonPackWithoutAllEpisodesAired");
+    if held {
         ctx.tally.unmapped(
             &src.key,
             area.clone(),
@@ -890,7 +911,7 @@ fn unsupported_restrictions(ctx: &mut Ctx, src: &SourceData, record: &Value, nam
             "Mediarr does not hold releases to the air date of an episode",
         );
     }
-    if v::flag(record, "allowSeasonPackWithoutAllEpisodesAired") {
+    if unaired {
         ctx.tally.unmapped(
             &src.key,
             area,
@@ -899,6 +920,7 @@ fn unsupported_restrictions(ctx: &mut Ctx, src: &SourceData, record: &Value, nam
             "Mediarr has no such setting in a release profile",
         );
     }
+    held || unaired
 }
 
 /// Whether a release profile here and one to be written do the same.

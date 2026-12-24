@@ -1192,6 +1192,13 @@ impl Indexers {
         out
     }
 
+    /// The native kinds that are no longer offered. Those that are set up keep working, and one
+    /// can still be brought over from another program.
+    pub fn retired_schema(&self) -> Vec<IndexerSchema> {
+        let retired = native::all().iter().filter(|n| native::is_obsolete(n.implementation));
+        retired.map(Self::native_schema).collect()
+    }
+
     fn native_schema(n: &native::NativeDefinition) -> IndexerSchema {
         let info = (n.info)();
         IndexerSchema {
@@ -1624,6 +1631,16 @@ impl Indexers {
         let status = indexer_status::Entity::find_by_id(id).one(self.db.conn()).await?;
         let tags = self.tags.of(RESOURCE, id).await?;
         Ok(self.resource(&row, status, tags).await)
+    }
+
+    /// Whether this input would be stored: as the indexer `id`, or without one as a new indexer.
+    /// Stores nothing.
+    pub async fn check(&self, input: &IndexerInput, id: Option<i64>) -> Result<()> {
+        let existing = match id {
+            Some(id) => Some(self.row(id).await?),
+            None => None,
+        };
+        self.checked(input, existing.as_ref()).await.map(drop)
     }
 
     /// Checks an input and turns it into the values to store.

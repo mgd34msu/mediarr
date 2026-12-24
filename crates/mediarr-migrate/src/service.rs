@@ -276,7 +276,9 @@ impl Migrator {
             .iter()
             .find(|p| p.plan.id == id)
             .cloned()
-            .ok_or_else(|| Error::not_found(format!("plan {id}; plans are forgotten when Mediarr restarts")))
+            .ok_or_else(|| {
+                Error::not_found(format!("import plan {id} (plans are forgotten when Mediarr restarts)"))
+            })
     }
 
     pub fn plan(&self, id: &str) -> Result<Plan> {
@@ -393,6 +395,12 @@ impl Migrator {
             return self.finish(run_id, report, Tally::default()).await;
         }
 
+        // What will keep the import itself from being made, for a dry run to say.
+        let mut hindrances: Vec<String> = Vec::new();
+        if dry_run && let Err(e) = self.core.check_safe_mode_can_be_marked() {
+            hindrances.push(e.to_string());
+        }
+
         // Reading.
         let tell = |source: &str, kind: &str, done: u64, total: u64| {
             let progress = Progress {
@@ -495,6 +503,20 @@ impl Migrator {
             report.message = format!("no install could be read, so nothing was imported: {unread}");
             return self.finish(run_id, report, tally).await;
         }
+        match apply::seerr::nobody_can_sign_in(&self.core, &data).await {
+            Ok(None) => {}
+            Ok(Some(why)) if dry_run => hindrances.push(why),
+            Ok(Some(why)) => {
+                report.status = "refused".into();
+                report.message = format!("the import was refused, and nothing was changed: {why}");
+                return self.finish(run_id, report, tally).await;
+            }
+            Err(e) => {
+                report.status = "failed".into();
+                report.message = e.to_string();
+                return self.finish(run_id, report, tally).await;
+            }
+        }
         if !dry_run && let Err(e) = self.hold_in_safe_mode().await {
             refused(&mut report, &e, live);
             return self.finish(run_id, report, tally).await;
@@ -535,6 +557,10 @@ impl Migrator {
                 report.status = "failed".into();
                 report.message = format!("the import stopped: {e}");
             }
+        }
+        if !hindrances.is_empty() {
+            let why = hindrances.join("; ");
+            report.message.push_str(&format!("; the import itself will be refused: {why}"));
         }
         ctx.progress("done", "", "", 1, 1);
         self.finish(run_id, report, tally).await

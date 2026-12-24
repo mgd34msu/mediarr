@@ -85,6 +85,11 @@ pub fn numbered(app: SourceApp, kind: &str, key: &str, number: i64) -> Numbered 
         },
         ("TMDbPopularImport", "tmdbListType") => from(1, "theaters popular top upcoming"),
         ("TMDbUserImport", "listType") => from(1, "watchlist recommendations rated favorite"),
+        ("TMDbPopularImport", "languageCode") => from(
+            0,
+            "da nl en fi fr de el hu it ja ko no pl pt ru es sv tr vi zh ta te hi bn ro mk sl ml kn sq \
+             af mr tl ur rm mn ka ga nb nn mo",
+        ),
         // The lists of a year, given up upstream, still have their numbers; Mediarr has none.
         ("TraktPopularImport", "traktListType") => match app {
             SourceApp::Sonarr => from(
@@ -245,9 +250,28 @@ fn convert(asked: Asked<'_>, kind: &Value, value: &Value, lost: &mut Vec<Value>)
     }
 }
 
+/// The settings with those of Radarr's filters among the others, as Mediarr has them: they are
+/// an object of their own in the database, and have its name before theirs in the API.
+fn with_filters(source: &Map<String, Value>) -> Map<String, Value> {
+    const FILTERS: &str = "filterCriteria";
+    let mut out = Map::new();
+    for (key, value) in source {
+        let own = key.get(..FILTERS.len()).is_some_and(|start| start.eq_ignore_ascii_case(FILTERS));
+        match value {
+            Value::Object(filters) if own && key.len() == FILTERS.len() => out.extend(filters.clone()),
+            _ => {
+                let name = key.get(FILTERS.len()..).filter(|_| own).and_then(|rest| rest.strip_prefix('.'));
+                out.insert(name.unwrap_or(key).to_string(), value.clone());
+            }
+        }
+    }
+    out
+}
+
 /// Fills the fields (each as its JSON form) of the kind `id` from the settings an install of
 /// `app` has.
 pub fn fill(app: SourceApp, id: &str, fields: &[Value], source: &Map<String, Value>) -> Filled {
+    let source = &with_filters(source);
     let mut out = Filled::default();
     let mut used: Vec<&str> = Vec::new();
     for field in fields {

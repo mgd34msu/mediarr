@@ -5,7 +5,7 @@
 //! are Prowlarr's, imported from Prowlarr), and an indexer of theirs that Prowlarr also has
 //! is matched with Prowlarr's. Indexers the applications have of their own are imported.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use mediarr_core::events::Action;
@@ -20,6 +20,7 @@ use mediarr_indexers::service::{
 use mediarr_indexers::store::indexer;
 use mediarr_releases::ReleaseKind;
 use mediarr_releases::custom_formats::indexer_flags;
+use mediarr_releases::language::Language;
 use serde_json::{Map, Value};
 
 use super::basics::{real, tags_of};
@@ -92,15 +93,33 @@ fn categories_of(app: SourceApp) -> Option<&'static str> {
     }
 }
 
-/// Radarr and Sonarr number the flags an indexer is required to give, each its own way;
-/// Mediarr's indexer serves every media type and names them.
-fn flag_names(app: SourceApp, flags: &[Value]) -> Vec<Value> {
-    let kind = match app {
+fn release_kind(app: SourceApp) -> ReleaseKind {
+    match app {
         SourceApp::Radarr => ReleaseKind::Movie,
         SourceApp::Sonarr => ReleaseKind::Episode,
         _ => ReleaseKind::Music,
-    };
-    let known = indexer_flags(kind);
+    }
+}
+
+/// The languages a release marked as in several has, which the applications number, each its
+/// own way, and Mediarr's indexer names. A number that stands for no language is left out.
+fn language_names(app: SourceApp, languages: &[Value]) -> Vec<Value> {
+    languages
+        .iter()
+        .filter_map(|language| {
+            if let Value::String(name) = language {
+                return Some(Value::from(name.as_str()));
+            }
+            let id = i32::try_from(v::as_i64(language)?).ok()?;
+            Language::from_upstream_id(release_kind(app), id).map(|l| Value::from(l.name()))
+        })
+        .collect()
+}
+
+/// Radarr and Sonarr number the flags an indexer is required to give, each its own way;
+/// Mediarr's indexer serves every media type and names them.
+fn flag_names(app: SourceApp, flags: &[Value]) -> Vec<Value> {
+    let known = indexer_flags(release_kind(app));
     flags
         .iter()
         .map(|flag| {
@@ -146,6 +165,11 @@ fn translated(app: SourceApp, mut settings: Map<String, Value>) -> Map<String, V
             && let Value::Array(flags) = &value
         {
             value = Value::Array(flag_names(app, flags));
+        }
+        if name == "multiLanguages"
+            && let Value::Array(languages) = &value
+        {
+            value = Value::Array(language_names(app, languages));
         }
         out.insert(name, value);
     }
@@ -634,6 +658,67 @@ async fn save_unfinished(
     Ok(resource)
 }
 
+/// What the indexers of an install are called here. A blocked release is told by the name of its
+/// indexer, among other things, so records that name one have to name it as it is called here.
+#[derive(Debug)]
+pub struct NamesHere(HashMap<String, String>);
+
+impl NamesHere {
+    pub async fn of(ctx: &Ctx, src: &SourceData) -> Result<Self> {
+        let here = indexers(ctx)?.list().await?;
+        let mut names: HashMap<String, String> =
+            here.iter().map(|i| (v::fold(&i.name), i.name.clone())).collect();
+        for record in src.list("indexer") {
+            let own = v::source_id(record).and_then(|id| ctx.mapped(src, "indexer", &id));
+            if let Some(indexer) = here.iter().find(|i| Some(i.id) == own) {
+                names.insert(v::fold(&v::name_of(record)), indexer.name.clone());
+            }
+        }
+        Ok(Self(names))
+    }
+
+    /// The name here of the indexer called `there` at the install. One that Prowlarr synced into
+    /// it is here under Prowlarr's name for it, or will be once Prowlarr is imported.
+    pub fn name(&self, there: &str) -> String {
+        let plain = there.strip_suffix("(Prowlarr)").unwrap_or(there).trim();
+        let known = |name: &str| self.0.get(&v::fold(name));
+        known(there).or_else(|| known(plain)).cloned().unwrap_or_else(|| plain.to_string())
+    }
+}
+
+/// Why the import would not store an indexer. `current` is the one it would change, with an id
+/// below zero when only this dry run would have stored it.
+async fn refusal(
+    service: &Indexers,
+    schema: &IndexerSchema,
+    mut input: IndexerInput,
+    current: Option<&Present>,
+    missing: &[String],
+) -> Option<String> {
+    let stored = current.map(|p| p.id).filter(|id| *id > 0);
+    if let Some(planned) = current.filter(|p| p.id < 0) {
+        // Not those nobody has set, which are not sent either.
+        let usual = |(name, value): &(String, Value)| {
+            schema.fields.iter().any(|f| f.name == *name && f.value == *value)
+        };
+        let mut all: Map<String, Value> =
+            planned.fields.clone().into_iter().filter(|field| !usual(field)).collect();
+        all.extend(input.fields.into_iter().map(|f| (f.name, f.value)));
+        input.fields = all.into_iter().map(|(name, value)| FieldValue { name, value }).collect();
+    }
+    let why = service.check(&input, stored).await.err()?;
+    // What the source kept back is stored empty, and what a dry run has of a secret is its mask:
+    // neither is a reason, so both are tried with something in their place.
+    let mut unknown = missing.to_vec();
+    unknown.extend(input.fields.iter().filter(|f| v::is_masked(&f.value)).map(|f| f.name.clone()));
+    if unknown.is_empty() {
+        return Some(why.to_string());
+    }
+    input.fields.retain(|f| !unknown.contains(&f.name));
+    input.fields.extend(unknown.into_iter().map(|name| FieldValue { name, value: Value::from(v::STAND_IN) }));
+    service.check(&input, stored).await.err().map(|e| e.to_string())
+}
+
 pub async fn indexers_of(ctx: &mut Ctx, src: &SourceData, prowlarr: &ProwlarrSeen) -> Result<()> {
     let records = src.list("indexer");
     ctx.tally.found(&src.key, "indexer", records.len());
@@ -642,7 +727,8 @@ pub async fn indexers_of(ctx: &mut Ctx, src: &SourceData, prowlarr: &ProwlarrSee
     }
     let is_prowlarr = src.app == Some(SourceApp::Prowlarr);
     let service = indexers(ctx)?;
-    let schemas = service.schema();
+    let mut schemas = service.schema();
+    schemas.extend(service.retired_schema());
     let profiles = service.profiles().await?;
     let mut existing: Vec<Present> = match ctx.planned("indexer") {
         Some(present) => present,
@@ -885,7 +971,16 @@ pub async fn indexers_of(ctx: &mut Ctx, src: &SourceData, prowlarr: &ProwlarrSee
             }
             None => input.name = free_name(|wanted| taken(wanted, None), &name, &src.key),
         }
+        let current = target.and_then(|t| existing.iter().find(|p| p.id == t)).cloned();
+        let mut settings = current.as_ref().map(|p| p.fields.clone()).unwrap_or_default();
+        settings.extend(input.fields.iter().map(|f| (f.name.clone(), f.value.clone())));
+        let missing = v::unfilled(schema.fields.iter().map(|f| f.name.as_str()), &fields_masked, &settings);
         if ctx.dry_run {
+            if let Some(why) = refusal(&service, schema, input.clone(), current.as_ref(), &missing).await {
+                ctx.tally.take_back(mark);
+                ctx.tally.failed(&src.key, "indexer", &name, why);
+                continue;
+            }
             let stand_in = match target {
                 Some(t) => {
                     ctx.tally.merged(&src.key, "indexer");
@@ -898,16 +993,11 @@ pub async fn indexers_of(ctx: &mut Ctx, src: &SourceData, prowlarr: &ProwlarrSee
             };
             given.insert(stand_in);
             ctx.remember(src, "indexer", &id, stand_in).await?;
-            let current = existing.iter().find(|p| p.id == stand_in);
-            let present = Present::would_be(schema, current, stand_in, input, joined_uses);
+            let present = Present::would_be(schema, current.as_ref(), stand_in, input, joined_uses);
             existing.retain(|p| p.id != stand_in);
             existing.push(present);
             continue;
         }
-        let current = target.and_then(|t| existing.iter().find(|p| p.id == t)).cloned();
-        let mut settings = current.as_ref().map(|p| p.fields.clone()).unwrap_or_default();
-        settings.extend(input.fields.iter().map(|f| (f.name.clone(), f.value.clone())));
-        let missing = v::unfilled(schema.fields.iter().map(|f| f.name.as_str()), &fields_masked, &settings);
         let mut unfinished = false;
         let mut outcome = match target {
             Some(t) => service.update(t, input.clone()).await,

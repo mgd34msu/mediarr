@@ -1,6 +1,7 @@
 //! Notifications, import lists and import list exclusions.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::path::Path;
 use std::sync::Arc;
 
 use mediarr_core::events::Action;
@@ -25,6 +26,7 @@ use super::library::int_choice;
 use super::{counterpart, free_name, name_for, refusal};
 use crate::ctx::Ctx;
 use crate::model::SourceApp;
+use crate::paths::SCRIPT_KIND;
 use crate::source::SourceData;
 use crate::value as v;
 
@@ -263,6 +265,44 @@ async fn save_unfinished_notification(
     Ok(view)
 }
 
+/// Says that a notification, which heard of the titles of its own install alone, now hears of
+/// those of every other one too: Mediarr has no choice of media for them.
+pub fn report_wider_notifications(ctx: &mut Ctx, all: &[&SourceData]) {
+    let media: BTreeSet<&str> = all.iter().filter_map(|s| s.app?.media_type()).collect();
+    if media.len() < 2 {
+        return;
+    }
+    for src in all {
+        let own = match src.app {
+            Some(SourceApp::Radarr) => "movies",
+            Some(SourceApp::Sonarr) => "series",
+            Some(SourceApp::Lidarr) => "music",
+            _ => continue,
+        };
+        // One that is limited to tags still hears of the titles with these alone.
+        let wider: Vec<String> = src
+            .list("notification")
+            .iter()
+            .filter(|n| v::ids(n, "tags").is_empty())
+            .filter(|n| {
+                v::source_id(n)
+                    .is_some_and(|id| ctx.dry_run || ctx.mapped(src, "notification", &id).is_some())
+            })
+            .map(v::name_of)
+            .collect();
+        if !wider.is_empty() {
+            ctx.tally.unmapped(
+                &src.key,
+                format!("notifications: {}", wider.join(", ")),
+                "media",
+                Some(format!("only {own}")),
+                "Mediarr's notifications hear of movies, series and music alike, so what goes to several \
+                 channels or scripts now goes to each of them; keep one of them, or give them tags",
+            );
+        }
+    }
+}
+
 pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     let Some(app) = src.app else { return Ok(()) };
     let records = src.list("notification");
@@ -292,7 +332,7 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             continue;
         };
         let source = v::settings_of(record);
-        let filled = fill(app, &kind.id, &described(&kind.fields), &source);
+        let mut filled = fill(app, &kind.id, &described(&kind.fields), &source);
         for field in &filled.masked {
             ctx.tally.masked(&src.key, format!("notification: {name}"), field.clone());
         }
@@ -374,13 +414,19 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     tags: all_tags,
                 }
             }
-            None => Input {
-                name: new_name,
-                implementation: kind.id.clone(),
-                settings: Value::Object(filled.settings),
-                triggers,
-                tags,
-            },
+            None => {
+                // Which of Notifiarr's integrations hears of what is about no title.
+                if kind.id == "Notifiarr" && app.media_type().is_some() {
+                    filled.settings.insert("application".into(), json!(app.as_str()));
+                }
+                Input {
+                    name: new_name,
+                    implementation: kind.id.clone(),
+                    settings: Value::Object(filled.settings),
+                    triggers,
+                    tags,
+                }
+            }
         };
         let target = current.as_ref().map(|n| n.id);
         let missing = match input.settings.as_object() {
@@ -389,6 +435,19 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             }
             None => Vec::new(),
         };
+        if kind.id == SCRIPT_KIND
+            && let Some(script) = v::s(&input.settings, "path").filter(|script| !script.is_empty())
+            && !ctx.core.fs().exists(Path::new(&script)).await
+        {
+            ctx.tally.unmapped(
+                &src.key,
+                format!("notification: {name}"),
+                "path",
+                Some(script),
+                "this script is not on this machine, so it is not run; give a folder mapping or change it in \
+                 the settings of the notification",
+            );
+        }
         if ctx.dry_run {
             let stored = current.as_ref().map(|n| &n.settings);
             let check = |settings: &Value| {
@@ -739,14 +798,10 @@ pub async fn import_lists(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         if app == SourceApp::Lidarr {
             report_list_options(ctx, src, record, &name).await?;
         }
-        if let Some(series_type) = v::s(record, "seriesType").filter(|t| t != "standard") {
-            ctx.tally.unmapped(
-                &src.key,
-                format!("import list: {name}"),
-                "seriesType",
-                Some(series_type),
-                "series a list adds take their type from their metadata in Mediarr",
-            );
+        if app == SourceApp::Sonarr
+            && let Some(kind) = int_choice(v::get(record, "seriesType"), &["standard", "daily", "anime"])
+        {
+            version_data.insert("seriesType".into(), json!(kind));
         }
         let mut input = ListInput {
             name: name.clone(),

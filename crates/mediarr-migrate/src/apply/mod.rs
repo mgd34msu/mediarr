@@ -6,6 +6,7 @@
 //! and counts it.
 
 pub mod basics;
+pub mod collections;
 pub mod connect;
 pub mod downloads;
 pub mod fields;
@@ -190,6 +191,9 @@ pub async fn apply(
     for src in all.iter().filter(|s| is(s, ARR) || is(s, &[SourceApp::Prowlarr])) {
         step!(ctx, src, "downloadClient", downloads::clients(ctx, src, &all));
     }
+    for src in all.iter().filter(|s| is(s, ARR)) {
+        step!(ctx, src, "downloadClient", downloads::report_wider_clients(ctx, src, &all));
+    }
     for src in all.iter().filter(|s| is(s, ARR) || is(s, &[SourceApp::Prowlarr])) {
         step!(ctx, src, "indexer", indexers::download_clients(ctx, src));
     }
@@ -201,6 +205,7 @@ pub async fn apply(
     for src in all.iter().filter(|s| is(s, ARR) || is(s, &[SourceApp::Prowlarr])) {
         step!(ctx, src, "notification", connect::notifications_of(ctx, src));
     }
+    connect::report_wider_notifications(ctx, &all);
     for src in all.iter().filter(|s| is(s, ARR)) {
         step!(ctx, src, "importList", connect::import_lists(ctx, src));
         step!(ctx, src, "importListExclusion", connect::exclusions(ctx, src));
@@ -211,6 +216,9 @@ pub async fn apply(
         step!(ctx, src, "title", library::library(ctx, src, &all));
     }
     ctx.flush().await?;
+    for src in all.iter().filter(|s| is(s, &[SourceApp::Radarr])) {
+        step!(ctx, src, "collection", collections::collections(ctx, src));
+    }
     for src in all.iter().filter(|s| is(s, ARR)) {
         step!(ctx, src, "history", history::history(ctx, src));
         step!(ctx, src, "blocklist", history::blocklist(ctx, src));
@@ -220,6 +228,7 @@ pub async fn apply(
         step!(ctx, src, "subtitleProfile", subtitles::profiles(ctx, src));
         step!(ctx, src, "subtitleSettings", subtitles::settings(ctx, src));
         step!(ctx, src, "subtitleProvider", subtitles::providers(ctx, src));
+        step!(ctx, src, "subtitleTitle", subtitles::title_profiles(ctx, src, &all));
         step!(ctx, src, "subtitleHistory", subtitles::history(ctx, src));
     }
 
@@ -228,6 +237,7 @@ pub async fn apply(
         step!(ctx, src, "user", seerr::users(ctx, src));
         step!(ctx, src, "request", seerr::requests(ctx, src));
         step!(ctx, src, "issue", seerr::issues(ctx, src));
+        step!(ctx, src, "request", seerr::name_soon(ctx, src));
     }
     // Seerr's come first: it knows which kind of server it signs in to.
     for src in all.iter().filter(|s| is(s, SEERR)).chain(all.iter().filter(|s| is(s, ARR))) {

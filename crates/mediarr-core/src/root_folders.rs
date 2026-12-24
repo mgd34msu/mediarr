@@ -457,26 +457,26 @@ impl RootFolders {
     /// Why the folder cannot be a root folder because of where it is, if it cannot: it is,
     /// contains or lies inside a system folder, the data directory, the folder the program
     /// runs from, or another root folder of any media type, or it is the recycle bin or lies
-    /// inside it. `path` is a resolved path. This holds in safe mode like everywhere else.
-    async fn check_place(&self, path: &Path) -> Result<()> {
+    /// inside it. `path` is a resolved path, and `besides` are folders that count as root folders
+    /// too. This holds in safe mode like everywhere else.
+    async fn check_place(&self, path: &Path, besides: &[String]) -> Result<()> {
         let shown = path.display();
         self.check_apart_from_system(path, "a root folder", "a library must live elsewhere").await?;
-        for other in root_folder::Entity::find().all(self.db.conn()).await? {
-            match self.folders.relation(path, Path::new(&other.path)).await {
+        let stored = root_folder::Entity::find().all(self.db.conn()).await?;
+        for other in stored.iter().map(|root| &root.path).chain(besides) {
+            match self.folders.relation(path, Path::new(other)).await {
                 None => {}
-                Some(Relation::Is) if path == Path::new(&other.path) => {
+                Some(Relation::Is) if path == Path::new(other) => {
                     return Err(Error::conflict(format!("{shown} is already a root folder")));
                 }
                 Some(Relation::Is) => {
                     return Err(Error::conflict(format!(
-                        "{shown} is the same folder as {}, which is already a root folder",
-                        other.path
+                        "{shown} is the same folder as {other}, which is already a root folder"
                     )));
                 }
                 Some(how) => {
                     return Err(Error::conflict(format!(
-                        "{shown} {how} the root folder {}; root folders cannot lie inside each other",
-                        other.path
+                        "{shown} {how} the root folder {other}; root folders cannot lie inside each other"
                     )));
                 }
             }
@@ -682,9 +682,17 @@ impl RootFolders {
         Ok(paths.iter().any(|path| Path::new(path).starts_with(&root.path)))
     }
 
-    pub async fn add(&self, new: NewRootFolder) -> Result<RootFolder> {
-        self.events.allow_change()?;
-        let descriptor = self.registry.require(&new.media_type)?.clone();
+    /// Says why [`add`](Self::add) would refuse a folder, and stores nothing. `besides` are
+    /// folders that would be root folders by then. Whether it can be written to is left out: it
+    /// is not asked in safe mode, which an import runs in.
+    pub async fn check_new(&self, new: &NewRootFolder, besides: &[String]) -> Result<()> {
+        self.checked(new, besides).await.map(drop)
+    }
+
+    /// The folder and the name a new root folder is stored with, once its media type, its place
+    /// and that it can be read were checked.
+    async fn checked(&self, new: &NewRootFolder, besides: &[String]) -> Result<(PathBuf, String)> {
+        self.registry.require(&new.media_type)?;
         let given = normalize(&new.path)?;
         validate_path(&given)?;
         let name =
@@ -699,12 +707,10 @@ impl RootFolders {
             Ok(_) => return Err(Error::invalid(format!("{shown} is not a directory"))),
             Err(e) => return Err(Error::invalid(format!("{shown} cannot be used: {e}"))),
         }
-        self.check_place(&path).await?;
+        self.check_place(&path, besides).await?;
         if let Err(e) = self.fs.read_dir(&path).await {
             return Err(Error::invalid(format!("{shown} cannot be read: {e}")));
         }
-        self.check_writable(&path).await?;
-
         let name = match name {
             Some(name) => name,
             None => {
@@ -715,8 +721,16 @@ impl RootFolders {
                 validate_name(&own)?
             }
         };
+        Ok((path, name))
+    }
+
+    pub async fn add(&self, new: NewRootFolder) -> Result<RootFolder> {
+        self.events.allow_change()?;
+        let (path, name) = self.checked(&new, &[]).await?;
+        self.check_writable(&path).await?;
+        let shown = validate_path(&path)?;
         let row = root_folder::ActiveModel {
-            media_type: Set(descriptor.id.clone()),
+            media_type: Set(self.registry.require(&new.media_type)?.id.clone()),
             path: Set(shown.clone()),
             name: Set(name),
             created_at: Set(mediarr_db::now()),

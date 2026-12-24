@@ -9,12 +9,13 @@
 //! first install keeps it.
 
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::Arc;
 
 use mediarr_core::events::Action;
 use mediarr_core::{Error, Result};
 use mediarr_downloads::Downloads;
-use mediarr_downloads::fields::{Field, FieldKind, complete};
+use mediarr_downloads::fields::{Field, FieldKind};
 use mediarr_downloads::mappings::RemotePathMappingInput;
 use mediarr_downloads::paths::{self, RemotePathMapping};
 use mediarr_downloads::store::{
@@ -24,9 +25,10 @@ use serde_json::{Map, Value, json};
 
 use super::basics::tags_of;
 use super::fields::{Numbered, numbered};
-use super::{free_name, rank, refusal};
+use super::{free_name, rank};
 use crate::ctx::Ctx;
 use crate::model::SourceApp;
+use crate::paths::CLIENT_FOLDERS;
 use crate::source::SourceData;
 use crate::value as v;
 
@@ -101,6 +103,55 @@ fn converted(app: SourceApp, kind: &str, field: &Field, value: &Value) -> Option
         _ => return None,
     };
     fits(field, &out).then_some(out)
+}
+
+/// Gives settings that are called or written otherwise at the installs the name and form they
+/// have here.
+fn renamed(app: SourceApp, kind: &str, settings: &mut Map<String, Value>) {
+    let mut take = |name: &str| {
+        let key = settings.keys().find(|k| k.eq_ignore_ascii_case(name)).cloned()?;
+        settings.remove(&key)
+    };
+    match kind {
+        // That is how they spell it.
+        "utorrent" => {
+            if let Some(state) = take("intialState") {
+                settings.insert("initialState".into(), state);
+            }
+        }
+        // What a torrent is tagged with is a list of numbers there and a switch each here.
+        "flood" => {
+            let Some(Value::Array(tags)) = take("additionalTags") else { return };
+            let names: &[&str] = match app {
+                SourceApp::Lidarr => &["artist", "quality", "releaseGroup", "year", "indexer"],
+                SourceApp::Sonarr => {
+                    &["titleSlug", "quality", "languages", "releaseGroup", "year", "indexer", "network"]
+                }
+                _ => &["collection", "quality", "languages", "releaseGroup", "year", "indexer", "studio"],
+            };
+            let mut left = Vec::new();
+            for tag in tags {
+                let name = v::as_i64(&tag).and_then(|n| names.get(usize::try_from(n).ok()?));
+                match name {
+                    Some(&"quality") => settings.insert("tagQuality".into(), json!(true)),
+                    Some(&"languages") => settings.insert("tagLanguages".into(), json!(true)),
+                    Some(&"indexer") => settings.insert("tagIndexer".into(), json!(true)),
+                    Some(name) => {
+                        left.push(json!(name));
+                        None
+                    }
+                    None => {
+                        left.push(tag);
+                        None
+                    }
+                };
+            }
+            if !left.is_empty() {
+                settings.insert("additionalTags".into(), Value::Array(left));
+            }
+        }
+        _ => {}
+    }
 }
 
 /// The words upstream puts into a setting's name for a media type.
@@ -359,6 +410,88 @@ fn would_be(kind: &DownloadClientKind, id: i64, input: DownloadClientInput) -> D
     }
 }
 
+/// Why the import would not store these settings: those of the client `target`, which has an id
+/// below zero when only this dry run would have stored it, or those of a new one.
+async fn refusal(
+    service: &Downloads,
+    mut input: DownloadClientInput,
+    target: Option<i64>,
+    missing: &[String],
+) -> Option<String> {
+    let stored = target.filter(|t| *t > 0);
+    let why = service.check_client(&input, stored).await.err()?;
+    // What the source kept back is stored empty, and what a dry run has of a secret is its mask:
+    // neither is a reason, so both are tried with something in their place.
+    let mut unknown = missing.to_vec();
+    if let Some(settings) = input.settings.as_object() {
+        unknown.extend(settings.iter().filter(|(_, value)| v::is_masked(value)).map(|(key, _)| key.clone()));
+    }
+    if unknown.is_empty() {
+        return Some(why.to_string());
+    }
+    v::put(&mut input.settings, &unknown, v::STAND_IN);
+    service.check_client(&input, stored).await.err().map(|e| e.to_string())
+}
+
+/// Reports the clients of other installs of the run that Mediarr uses for the media type of
+/// `src` as well, although no install of that media type has them.
+pub async fn report_wider_clients(ctx: &mut Ctx, src: &SourceData, all: &[&SourceData]) -> Result<()> {
+    let Some(app) = src.app else { return Ok(()) };
+    // Said once for each media type.
+    let same_media = |s: &&&SourceData| s.app.is_some_and(|a| scope_of(a) == scope_of(app));
+    if all.iter().find(same_media).is_none_or(|first| first.key != src.key) {
+        return Ok(());
+    }
+    // Whether it is on there: here it can be off only because its key was not given out.
+    let became = |s: &SourceData| -> Vec<i64> {
+        let used = s.list("downloadClient").iter().filter(|c| v::flag(c, "enable"));
+        used.filter_map(|c| ctx.mapped(s, "downloadClient", &v::source_id(c)?)).collect()
+    };
+    let used: HashSet<i64> = all.iter().filter(same_media).flat_map(|s| became(s)).collect();
+    let others: HashSet<i64> = all.iter().filter(|s| !same_media(s)).flat_map(|s| became(s)).collect();
+    let service = downloads(ctx)?;
+    let kinds = service.kinds();
+    let mut clients: Vec<DownloadClientView> = match ctx.planned("downloadClient") {
+        Some(clients) => clients,
+        None => service.clients().await?,
+    };
+    clients.sort_by_key(|c| c.name.to_lowercase());
+    for client in clients.iter().filter(|c| others.contains(&c.id) && !used.contains(&c.id)) {
+        // One with tags takes the downloads of titles with these tags alone.
+        if !client.tags.is_empty() {
+            continue;
+        }
+        // What a dry run would have stored lacks what is usual for the kind.
+        let field = kinds
+            .iter()
+            .find(|k| k.id == client.implementation)
+            .and_then(|k| k.fields.iter().find(|f| f.key == "category"));
+        let category = client
+            .settings
+            .get("category")
+            .and_then(|c| c.get(scope_of(app)))
+            .or_else(|| field?.default.get(scope_of(app)));
+        let category = category.and_then(Value::as_str).filter(|c| !c.is_empty()).map(str::to_string);
+        // SABnzbd files a download under its usual category when it does not know the given one.
+        let missing = if client.implementation == "sabnzbd" && category.is_some() {
+            "; make this category in SABnzbd, or these downloads are not found once they are finished"
+        } else {
+            ""
+        };
+        ctx.tally.unmapped(
+            &src.key,
+            format!("download client: {}", client.name),
+            "category",
+            category,
+            format!(
+                "{} did not use this client, and Mediarr uses it for every sort of media{missing}",
+                app.label()
+            ),
+        );
+    }
+    Ok(())
+}
+
 /// Brings over the download clients of an install. `all` are the installs of the run.
 pub async fn clients(ctx: &mut Ctx, src: &SourceData, all: &[&SourceData]) -> Result<()> {
     let mut records: Vec<&Value> = src.list("downloadClient").iter().collect();
@@ -394,7 +527,8 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData, all: &[&SourceData]) -> Re
             );
             continue;
         };
-        let source = v::settings_of(record);
+        let mut source = v::settings_of(record);
+        renamed(app, &kind.id, &mut source);
         let mut settings = Map::new();
         let mut used: Vec<String> = Vec::new();
         let mut hidden: Vec<String> = Vec::new();
@@ -668,13 +802,23 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData, all: &[&SourceData]) -> Re
             Some(settings) => v::unfilled(kind.fields.iter().map(|f| f.key.as_str()), &hidden, settings),
             None => Vec::new(),
         };
-        if ctx.dry_run {
-            let stored = current.map(|c| &c.settings);
-            let check = |settings: &Value| match complete(&kind.fields, settings, stored) {
-                Ok(_) => Ok(()),
-                Err(problems) => Err(format!("the settings were not accepted: {problems}")),
+        for key in CLIENT_FOLDERS {
+            let Some(folder) = v::s(&input.settings, key).filter(|folder| !folder.is_empty()) else {
+                continue;
             };
-            if let Some(why) = refusal(&input.settings, &missing, check) {
+            if !ctx.core.fs().exists(Path::new(&folder)).await {
+                ctx.tally.unmapped(
+                    &src.key,
+                    area.clone(),
+                    *key,
+                    Some(folder),
+                    "this folder is not on this machine, so nothing reaches the client through it; give a \
+                     folder mapping or change it in the settings of the client",
+                );
+            }
+        }
+        if ctx.dry_run {
+            if let Some(why) = refusal(&service, input.clone(), target, &missing).await {
                 ctx.tally.take_back(mark);
                 ctx.tally.failed(&src.key, "downloadClient", &name, why);
                 continue;

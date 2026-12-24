@@ -286,13 +286,33 @@ impl Downloads {
         self.inner.store.all().await
     }
 
+    /// Whether these settings would be stored: as those of the client `id`, or without one as
+    /// those of a new client. Stores nothing, and asks nothing of the client.
+    pub async fn check_client(&self, input: &DownloadClientInput, id: Option<i64>) -> Result<()> {
+        let stored = match id {
+            Some(id) => Some(self.inner.store.get(id).await?),
+            None => None,
+        };
+        self.checked(input, stored.as_ref()).await.map(drop)
+    }
+
+    /// The kind and the settings to store. A client that cannot be made from its settings is
+    /// refused.
+    async fn checked(
+        &self,
+        input: &DownloadClientInput,
+        stored: Option<&Stored>,
+    ) -> Result<(ClientKind, store::Checked)> {
+        let kind = self.kind(stored.map_or(&input.implementation, |s| &s.row.implementation))?;
+        let checked = store::check(input, &kind, &self.inner.scopes, stored.map(|s| &s.row.settings))?;
+        let definition = self.definition_of(stored.map_or(0, |s| s.row.id), &checked.name, &kind, input);
+        self.build(&definition, &kind, &checked.settings, None).await?;
+        Ok((kind, checked))
+    }
+
     pub async fn create_client(&self, input: DownloadClientInput) -> Result<DownloadClientView> {
         self.inner.events.allow_change()?;
-        let kind = self.kind(&input.implementation)?;
-        let checked = store::check(&input, &kind, &self.inner.scopes, None)?;
-        // A client that cannot be made from its settings is refused before it is stored.
-        self.build(&self.definition_of(0, &checked.name, &kind, &input), &kind, &checked.settings, None)
-            .await?;
+        let (kind, checked) = self.checked(&input, None).await?;
         let id = self.inner.store.create(&input, &kind, checked).await?;
         let view = self.client(id).await?;
         self.forget_probe();
@@ -303,10 +323,7 @@ impl Downloads {
     pub async fn update_client(&self, id: i64, input: DownloadClientInput) -> Result<DownloadClientView> {
         self.inner.events.allow_change()?;
         let stored = self.inner.store.get(id).await?;
-        let kind = self.kind(&stored.row.implementation)?;
-        let checked = store::check(&input, &kind, &self.inner.scopes, Some(&stored.row.settings))?;
-        self.build(&self.definition_of(id, &checked.name, &kind, &input), &kind, &checked.settings, None)
-            .await?;
+        let (_, checked) = self.checked(&input, Some(&stored)).await?;
         self.inner.store.update(id, &input, checked).await?;
         if let Ok(mut clients) = self.inner.clients.lock() {
             clients.remove(&id);
