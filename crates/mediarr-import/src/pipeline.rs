@@ -23,7 +23,7 @@ use mediarr_releases::ReleaseKind;
 use mediarr_releases::custom_formats::{CustomFormat, FileFormats, original_language_of};
 use mediarr_releases::decision::{DecisionSettings, terms};
 use mediarr_releases::language::Language;
-use mediarr_releases::naming::build::MAX_FILE_NAME_LENGTH;
+use mediarr_releases::naming::build::{MAX_FILE_NAME_LENGTH, ROOM_FOR_LONGER_ENDINGS};
 use mediarr_releases::naming::text::file_stem;
 use mediarr_releases::naming::{NamingCustomFormat, NamingFile, NamingMediaInfo, build_file_name};
 use mediarr_releases::profiles::{QualityProfile, ReleaseProfile};
@@ -430,10 +430,6 @@ fn record_of(
         indexer_flags: local.grab.as_ref().map(|g| g.indexer_flags.clone()).unwrap_or_default(),
     }
 }
-
-/// Bytes a name taken from a release leaves free for what the subtitles beside the file add to
-/// it, such as `.zh-Hant.forced`.
-const ROOM_FOR_SUBTITLES: usize = 24;
 
 fn extension_of(path: &Path) -> String {
     path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default()
@@ -1044,7 +1040,7 @@ impl Pipeline {
         // Trackers give releases whole sentences for titles, which can be longer than a file
         // name may be. The file's own name fits, since the file had it. Where the release alone
         // makes the name, subtitles beside the file need room for what they add to it.
-        let room = if config.rename { 0 } else { ROOM_FOR_SUBTITLES };
+        let room = if config.rename { 0 } else { ROOM_FOR_LONGER_ENDINGS };
         let fits = name.split('/').all(|part| part.len() + room <= MAX_FILE_NAME_LENGTH);
         let release = file.scene_name.as_deref().unwrap_or_default();
         if !fits

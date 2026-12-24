@@ -12,6 +12,10 @@ use crate::kind::ReleaseKind;
 
 /// The longest file or folder name (upstream's `LongPathSupport.MaxFileNameLength`).
 pub const MAX_FILE_NAME_LENGTH: usize = 255;
+/// The bytes the name of a file leaves free for the files that are named after it and have a
+/// longer ending, such as the subtitle `<name>.zh-Hant.forced.srt`: they could not be written
+/// beside it otherwise.
+pub const ROOM_FOR_LONGER_ENDINGS: usize = 24;
 /// The longest path (upstream's `LongPathSupport.MaxFilePathLength` on Linux).
 pub const MAX_PATH_LENGTH: usize = 4096;
 
@@ -414,7 +418,8 @@ fn unrenamed(name: String, extension: &str) -> Result<String, NamingError> {
             "the file has neither a release name nor a file name to keep".into(),
         ));
     }
-    Ok(within(name, MAX_FILE_NAME_LENGTH.saturating_sub(extension.len())) + extension)
+    let max = usize::try_from(segment_budget(MAX_PATH_LENGTH, true, extension)).unwrap_or(0);
+    Ok(within(name, max) + extension)
 }
 
 /// The titles of the episodes or tracks of a file, cut to the bytes left for them (upstream's
@@ -500,9 +505,14 @@ fn title_budget(left: i64, room: usize) -> i64 {
     if room == WHOLE { left } else { left.max(SHORTEST_TITLE as i64) }
 }
 
+/// The bytes a part of a name may have; for the last one, the name of the file, without the
+/// extension.
 fn segment_budget(max_path: usize, last: bool, extension: &str) -> i64 {
     let budget = MAX_FILE_NAME_LENGTH.min(max_path) as i64;
-    if last { budget - extension.len() as i64 } else { budget }
+    if !last {
+        return budget;
+    }
+    (budget - extension.len() as i64).min((MAX_FILE_NAME_LENGTH - ROOM_FOR_LONGER_ENDINGS) as i64)
 }
 
 // ---------------------------------------------------------------------------------------------
