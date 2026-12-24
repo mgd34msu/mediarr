@@ -77,8 +77,8 @@
 //! other connection, and the target's name is resolved by the proxy (`socks4a`, `socks5h`). It
 //! is looked up on this machine as well only while destinations are restricted: in safe mode,
 //! while real services are protected, or with a guarded host. The general proxy
-//! ([`set_general_proxy`]) carries requests in safe mode too; a client is given no proxy of its
-//! own there.
+//! ([`set_general_proxy`]) carries requests in safe mode too; a client is given no other proxy
+//! there.
 //!
 //! A refused request cannot be sent: the one place where a request is handed to the transport
 //! ([`HttpClient::hand_over`]) takes a value that only exists for a hop the policy let pass.
@@ -770,12 +770,13 @@ impl HttpClient {
     }
 
     /// The same client (policy, audit, settings) sending its requests through a proxy. Every
-    /// hop is judged by the policy as before. Refused in safe mode, where the only proxy is the
-    /// general one. Cookies and connections are its own; give it those of
-    /// this client with [`HttpClient::with_cookies`] to go on with its sessions.
+    /// hop is judged by the policy as before. In safe mode the only proxy used is the general
+    /// one ([`set_general_proxy`]): another one is refused. Cookies and connections are its
+    /// own; give it those of this client with [`HttpClient::with_cookies`] to go on with its
+    /// sessions.
     pub fn via_proxy(&self, proxy: &OutboundProxy) -> Result<HttpClient> {
-        if self.policy.safe_mode() {
-            return Err(Error::ProxyRefused("no proxy is used in safe mode".into()));
+        if self.policy.safe_mode() && general_proxy().as_ref() != Some(proxy) {
+            return Err(Error::ProxyRefused("in safe mode only the general proxy is used".into()));
         }
         if proxy.host.trim().is_empty() || proxy.port == 0 {
             return Err(Error::ProxyRefused("a proxy needs a host and a port".into()));
