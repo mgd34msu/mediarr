@@ -23,6 +23,9 @@ const ToastContext = createContext<Toasts | null>(null);
 
 const LIFETIME_MS = 5000;
 
+// How many messages are shown before the older ones that are not failures give way.
+const SHOWN = 4;
+
 const tones: Record<ToastTone, { box: string; icon: string; iconColor: string }> = {
   ok: { box: "border-ok/50", icon: "check", iconColor: "text-ok" },
   danger: { box: "border-danger/50", icon: "warning", iconColor: "text-danger" },
@@ -40,7 +43,12 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const show = useCallback(
     (tone: ToastTone, message: string) => {
       const id = nextId.current++;
-      setToasts((current) => [...current.slice(-3), { id, tone, message }]);
+      setToasts((current) => {
+        // The same words again take the place of the earlier ones.
+        const others = current.filter((toast) => toast.tone !== tone || toast.message !== message);
+        let over = others.length + 1 - SHOWN;
+        return [...others.filter((toast) => toast.tone === "danger" || over-- <= 0), { id, tone, message }];
+      });
       // A failure is not taken away before it was read.
       if (tone !== "danger") window.setTimeout(() => dismiss(id), LIFETIME_MS);
     },
@@ -57,12 +65,14 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     <div
       aria-live="polite"
       className={cn(
-        "pointer-events-none fixed inset-x-0 z-50 flex flex-col items-center gap-2 px-4 lg:items-end lg:px-6",
+        // More failures than the screen holds are scrolled through, the newest in view.
+        "pointer-events-none fixed inset-x-0 z-50 flex max-h-[calc(100dvh-7rem)] items-center gap-2 overflow-y-auto px-4 lg:items-end lg:px-6",
         // Else above the phone's bottom navigation, clear of the home indicator.
-        dialog ? "top-[max(0.5rem,env(safe-area-inset-top))] lg:top-6" : "bottom-[calc(5rem+env(safe-area-inset-bottom))] lg:bottom-6",
+        dialog ? "top-[max(0.5rem,env(safe-area-inset-top))] flex-col lg:top-6" : "bottom-[calc(5rem+env(safe-area-inset-bottom))] flex-col-reverse lg:bottom-6",
       )}
     >
-      {toasts.map((toast) => {
+      {/* Newest first: at the bottom of the screen the column runs upwards from it. */}
+      {toasts.toReversed().map((toast) => {
         const look = tones[toast.tone];
         return (
           <div
