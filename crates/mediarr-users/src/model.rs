@@ -667,7 +667,11 @@ pub struct MediaRequestChange {
     pub seasons: Option<Vec<i32>>,
     pub albums: Option<Vec<String>>,
     pub user_id: Option<i64>,
+    /// Null asks for the default: what the request would get with nothing chosen.
+    #[serde(default, with = "mediarr_core::media::library::present")]
     pub profile_id: Option<Option<i64>>,
+    /// Null asks for the default, as for the profile.
+    #[serde(default, with = "mediarr_core::media::library::present")]
     pub root_folder_id: Option<Option<i64>>,
     pub tags: Option<Vec<i64>>,
 }
@@ -683,8 +687,12 @@ pub struct MediaRequestDecline {
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 pub struct MediaRequestApproval {
-    pub profile_id: Option<i64>,
-    pub root_folder_id: Option<i64>,
+    /// Left out, the request keeps its own; null asks for the default.
+    #[serde(default, with = "mediarr_core::media::library::present")]
+    pub profile_id: Option<Option<i64>>,
+    /// Left out, the request keeps its own; null asks for the default.
+    #[serde(default, with = "mediarr_core::media::library::present")]
+    pub root_folder_id: Option<Option<i64>>,
     pub tags: Option<Vec<i64>>,
 }
 

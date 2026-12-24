@@ -850,11 +850,17 @@ impl Users {
     ) -> Result<MediaRequestView> {
         let row = self.request_row(id).await?;
         let mut active: request::ActiveModel = row.clone().into();
-        if let Some(profile) = approval.profile_id {
-            active.profile_id = Set(Some(profile));
+        let default = if approval.profile_id == Some(None) || approval.root_folder_id == Some(None) {
+            let owner = self.user_row(row.requested_by).await?;
+            self.placement(&row.media_type, row.is_4k, &owner, summary, &row.version_name).await?
+        } else {
+            Placement::default()
+        };
+        if let Some(chosen) = approval.profile_id {
+            active.profile_id = Set(chosen.or(default.profile_id));
         }
-        if let Some(root) = approval.root_folder_id {
-            active.root_folder_id = Set(Some(root));
+        if let Some(chosen) = approval.root_folder_id {
+            active.root_folder_id = Set(chosen.or(default.root_folder_id));
         }
         if let Some(tags) = &approval.tags {
             active.tags = Set(serde_json::to_value(tags).unwrap_or_default());
@@ -1017,8 +1023,15 @@ impl Users {
                 self.not_requested_yet(&row.media_type, &summary, &version, wanted, Some(id), false).await?,
             );
         }
-        let mut profile_id = change.profile_id.unwrap_or(row.profile_id);
-        let mut root_folder_id = change.root_folder_id.unwrap_or(row.root_folder_id);
+        let default = if change.profile_id == Some(None) || change.root_folder_id == Some(None) {
+            self.placement(&row.media_type, four_k, &requester, &summary, &version).await?
+        } else {
+            Placement::default()
+        };
+        let mut profile_id =
+            change.profile_id.map_or(row.profile_id, |chosen| chosen.or(default.profile_id));
+        let mut root_folder_id =
+            change.root_folder_id.map_or(row.root_folder_id, |chosen| chosen.or(default.root_folder_id));
         let stored_tags: Vec<i64> = json_list(&row.tags);
         let mut tags = change.tags.clone().unwrap_or_else(|| stored_tags.clone());
         // Switching between standard and 4K: what is still what the old form was given takes
