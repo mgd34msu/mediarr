@@ -1,13 +1,13 @@
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { applyCustomFilter, CustomFilterMenu, type FilterField } from "@/app/components/CustomFilters";
 import { QueryView } from "@/app/QueryView";
-import { apiPost } from "@/lib/api";
+import { apiGet, apiPost } from "@/lib/api";
 import { formatDateTime, formatRelative } from "@/lib/format";
-import { mediaTypesQuery } from "@/lib/queries";
+import { mediaTypesQuery, withQuery } from "@/lib/queries";
 import { serverList, usePagedRows } from "@/lib/paged";
-import type { CustomFilter, MediaHistoryRecord } from "@/lib/shapes";
+import type { CustomFilter, MediaHistoryRecord, Page } from "@/lib/shapes";
 import { useAction } from "@/lib/useAction";
 import { Button, IconButton } from "@/ui/Button";
 import type { Column } from "@/ui/DataList";
@@ -17,7 +17,7 @@ import { Badge, EmptyState } from "@/ui/feedback";
 import { Icon } from "@/ui/Icon";
 import { SelectField } from "@/ui/form";
 import type { Tone } from "@/ui/feedback";
-import { t } from "@/lib/i18n";
+import { formatNumber, t } from "@/lib/i18n";
 
 const EVENTS: Record<string, { label: string; icon: string; tone: Tone }> = {
   grabbed: { label: t("Grabbed"), icon: "download", tone: "accent" },
@@ -43,6 +43,36 @@ const FILTER_FIELDS: FilterField[] = [
   { key: "downloadId", label: t("Download id"), type: "text" },
   { key: "date", label: t("Date"), type: "date" },
 ];
+
+/** As many records as the server gives at once. */
+const FILTER_PAGE = 1000;
+
+/**
+ * The records of the history that meet a saved filter. The server knows nothing of such a
+ * filter, so every record is read, a page after the other, and the matches among those read
+ * so far are what the list holds.
+ */
+function useFilteredHistory(eventType: string, filter: CustomFilter | null) {
+  const enabled = filter !== null;
+  const read = useInfiniteQuery({
+    queryKey: ["history", "media", "whole", eventType],
+    initialPageParam: 1,
+    queryFn: ({ pageParam, signal }) => apiGet<Page<MediaHistoryRecord>>(withQuery("/media-history", { eventType, page: pageParam, pageSize: FILTER_PAGE }), signal),
+    getNextPageParam: (last, pages) => (pages.length * FILTER_PAGE < last.total ? pages.length + 1 : undefined),
+    enabled,
+  });
+  const { hasNextPage, isFetching, isError, fetchNextPage } = read;
+  useEffect(() => {
+    if (enabled && hasNextPage && !isFetching && !isError) void fetchNextPage();
+  }, [enabled, hasNextPage, isFetching, isError, fetchNextPage]);
+  const { pages, looked, matches } = useMemo(() => {
+    const pages = read.data?.pages ?? [];
+    // What happens while the pages are read pushes records on to the next one: each counts once.
+    const records = new Map(pages.flatMap((page) => page.records).map((record) => [record.id, record]));
+    return { pages, looked: records.size, matches: applyCustomFilter([...records.values()], filter) };
+  }, [read.data, filter]);
+  return { read, matches, looked, total: pages.at(-1)?.total, complete: read.data !== undefined && !hasNextPage };
+}
 
 function EventBadge({ record }: { record: MediaHistoryRecord }) {
   const event = EVENTS[record.eventType] ?? EVENTS.unknown;
@@ -85,6 +115,7 @@ export function ActivityHistoryPage() {
   const rows = usePagedRows(serverList<MediaHistoryRecord>(["history", "media"], "/media-history", { eventType: view.eventType }));
   const types = useQuery(mediaTypesQuery());
   const [filter, setFilter] = useState<CustomFilter | null>(null);
+  const filtered = useFilteredHistory(view.eventType, filter);
   const [shown, setShown] = useState<MediaHistoryRecord | null>(null);
   const [failing, setFailing] = useState<MediaHistoryRecord | null>(null);
   const fail = useAction((record: MediaHistoryRecord) => apiPost<MediaHistoryRecord>(`/media-history/${record.id}/failed`), {
@@ -159,26 +190,40 @@ export function ActivityHistoryPage() {
             </EmptyState>
           ) : (
             <>
-              {filter ? <p className="mb-2 text-sm text-ink-muted">{t("The filter applies to the records loaded so far, as the list is scrolled.")}</p> : null}
-              <VirtualDataList
-                label={t("History")}
-                columns={columns}
-                count={rows.total ?? 0}
-                rowAt={rows.rowAt}
-                onRange={rows.setRange}
-                rowKey={(record) => record.id}
-                resetKey={view.eventType}
-                actionsWidth="7rem"
-                {...(filter ? { hidden: (record: MediaHistoryRecord) => applyCustomFilter([record], filter).length === 0 } : {})}
-                actions={(record) => (
-                  <>
-                    {record.eventType === "grabbed" && record.downloadId ? (
-                      <IconButton icon="warning" label={t("Mark {sourceTitle} as failed", { sourceTitle: record.sourceTitle })} onClick={() => setFailing(record)} />
-                    ) : null}
-                    <IconButton icon="info" label={t("Details of {sourceTitle}", { sourceTitle: record.sourceTitle })} onClick={() => setShown(record)} />
-                  </>
-                )}
-              />
+              {filter && filtered.read.isError ? (
+                <p className="mb-2 flex flex-wrap items-center gap-2 text-sm text-danger" role="alert">
+                  {t("The whole history could not be looked through.")}
+                  <Button variant="quiet" icon="refresh" onClick={() => void (filtered.read.hasNextPage ? filtered.read.fetchNextPage() : filtered.read.refetch())}>
+                    {t("Try again")}
+                  </Button>
+                </p>
+              ) : filter && !filtered.complete ? (
+                <p className="mb-2 text-sm text-ink-muted" role="status">
+                  {t("Looking through the history: {looked} of {total} records so far.", { looked: formatNumber(filtered.looked), total: formatNumber(filtered.total ?? rows.total ?? 0) })}
+                </p>
+              ) : null}
+              {filter && filtered.complete && filtered.matches.length === 0 ? (
+                <EmptyState icon="search" title={t("Nothing matches the filter")} />
+              ) : (
+                <VirtualDataList
+                  label={t("History")}
+                  columns={columns}
+                  count={filter ? filtered.matches.length : (rows.total ?? 0)}
+                  rowAt={filter ? (index) => filtered.matches[index] : rows.rowAt}
+                  {...(filter ? {} : { onRange: rows.setRange })}
+                  rowKey={(record) => record.id}
+                  resetKey={`${view.eventType}|${filter?.id ?? ""}`}
+                  actionsWidth="7rem"
+                  actions={(record) => (
+                    <>
+                      {record.eventType === "grabbed" && record.downloadId ? (
+                        <IconButton icon="warning" label={t("Mark {sourceTitle} as failed", { sourceTitle: record.sourceTitle })} onClick={() => setFailing(record)} />
+                      ) : null}
+                      <IconButton icon="info" label={t("Details of {sourceTitle}", { sourceTitle: record.sourceTitle })} onClick={() => setShown(record)} />
+                    </>
+                  )}
+                />
+              )}
             </>
           )
         }
