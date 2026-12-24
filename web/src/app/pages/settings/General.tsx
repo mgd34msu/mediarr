@@ -341,13 +341,13 @@ export const SECTIONS: Record<string, SectionSpec> = {
       applicationTitle: {
         label: t("Application title"),
         help: t(
-          "The name on the sign-in page, in the title bar and in notifications. Empty: Mediarr.",
+          "The name on the sign-in page, in notifications and in email. Empty: Mediarr.",
         ),
       },
       applicationUrl: {
         label: t("Application URL"),
         help: t(
-          "The address people reach Mediarr at, such as https://media.example.org, for links in notifications and email.",
+          "The address people reach Mediarr at, such as https://media.example.org, for links in notifications and email. Empty: links in notifications lead to the address Mediarr listens on.",
         ),
       },
     },
@@ -360,12 +360,14 @@ export const SECTIONS: Record<string, SectionSpec> = {
     fields: {
       instanceName: {
         label: t("Instance name"),
-        help: t("Shown in the browser's tab and in notifications."),
+        help: t(
+          "Shown in the browser's tab and at the top of every page. The name in notifications is the application title under Interface.",
+        ),
       },
       applicationUrl: {
         label: t("Application URL"),
         help: t(
-          "The address this installation is reached at from outside, such as https://media.example.org. Links in notifications and webhook addresses are made from it.",
+          "The address this installation is reached at from outside, such as https://media.example.org. The redirect address of single sign-on and the webhook address for Plex are made from it. Links in notifications use the application URL under Interface.",
         ),
       },
       launchBrowser: {
