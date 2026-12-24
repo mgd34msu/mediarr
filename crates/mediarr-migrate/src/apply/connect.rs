@@ -760,14 +760,10 @@ pub async fn import_lists(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         if app == SourceApp::Lidarr {
             report_list_options(ctx, src, record, &name).await?;
         }
-        if let Some(series_type) = v::s(record, "seriesType").filter(|t| t != "standard") {
-            ctx.tally.unmapped(
-                &src.key,
-                format!("import list: {name}"),
-                "seriesType",
-                Some(series_type),
-                "series a list adds take their type from their metadata in Mediarr",
-            );
+        if app == SourceApp::Sonarr
+            && let Some(kind) = int_choice(v::get(record, "seriesType"), &["standard", "daily", "anime"])
+        {
+            version_data.insert("seriesType".into(), json!(kind));
         }
         let mut input = ListInput {
             name: name.clone(),
