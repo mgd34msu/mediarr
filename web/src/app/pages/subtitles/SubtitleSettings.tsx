@@ -399,6 +399,9 @@ function General({ draft, edit }: { draft: SubtitleSettings; edit: Edit }) {
 
 // ----- languages and profiles ----------------------------------------------------------------
 
+/** The cutoff that any language (or group) of a profile meets. */
+const ANY_CUTOFF = 65535;
+
 const emptyProfile: ProfileDraft = {
   name: "",
   profileType: "basic",
@@ -481,6 +484,7 @@ function ProfileEditor({ profile, onClose }: { profile: SubtitleProfile | null; 
     { refresh: ["subtitleProfile", "subtitle", "subtitleWanted"], done: (saved) => t("{name} was saved", { name: saved.name }), failed: t("The profile was not saved."), onDone: onClose },
   );
   const allItems = draft.profileType === "enhanced" ? draft.groups.flatMap((g) => g.items) : draft.items;
+  const languageOf = (item: Item) => `${names.get(item.language) ?? item.language}${item.forced ? " " + t("(forced)") : item.hi === "required" ? " " + t("(HI)") : ""}`;
   const setGroup = (id: number, change: Partial<Group>) => setDraft((d) => ({ ...d, groups: d.groups.map((g) => (g.id === id ? { ...g, ...change } : g)) }));
   return (
     <Dialog
@@ -502,13 +506,20 @@ function ProfileEditor({ profile, onClose }: { profile: SubtitleProfile | null; 
           label={t("Kind")}
           help={t("An enhanced profile groups languages; a group joined with OR is met by any one of its languages.")}
           value={draft.profileType}
-          onChange={(event) => setDraft({ ...draft, profileType: event.target.value as ProfileDraft["profileType"] })}
+          // A basic profile's cutoff is one of its languages and an enhanced one's is a group:
+          // the number of one means nothing, or something else, in the other.
+          onChange={(event) => setDraft({ ...draft, profileType: event.target.value as ProfileDraft["profileType"], cutoff: draft.cutoff === ANY_CUTOFF ? ANY_CUTOFF : null })}
         >
           <option value="basic">{t("Basic: a list of languages")}</option>
           <option value="enhanced">{t("Enhanced: groups of languages")}</option>
         </SelectField>
         {draft.profileType === "basic" ? (
-          <ItemsEditor items={draft.items} onChange={(items) => setDraft({ ...draft, items })} firstId={1} />
+          <ItemsEditor
+            items={draft.items}
+            // A cutoff goes with its language: the next one added may get the same number.
+            onChange={(items) => setDraft({ ...draft, items, cutoff: draft.cutoff === ANY_CUTOFF || items.some((item) => item.id === draft.cutoff) ? draft.cutoff : null })}
+            firstId={1}
+          />
         ) : (
           <>
             {draft.groups.map((group) => (
@@ -523,13 +534,13 @@ function ProfileEditor({ profile, onClose }: { profile: SubtitleProfile | null; 
                       <option value="or">{t("OR")}</option>
                     </SelectField>
                   </div>
-                  <IconButton icon="trash" label={t("Remove {name}", { name: group.name })} onClick={() => setDraft((d) => ({ ...d, groups: d.groups.filter((g) => g.id !== group.id) }))} />
+                  <IconButton icon="trash" label={t("Remove {name}", { name: group.name })} onClick={() => setDraft((d) => ({ ...d, groups: d.groups.filter((g) => g.id !== group.id), cutoff: d.cutoff === group.id ? null : d.cutoff }))} />
                 </div>
                 <ItemsEditor items={group.items} onChange={(items) => setGroup(group.id, { items })} firstId={nextId(allItems)} />
               </div>
             ))}
             <div>
-              <Button icon="plus" onClick={() => setDraft((d) => ({ ...d, groups: [...d.groups, { id: nextId(d.groups), name: `Group ${d.groups.length + 1}`, operator: "and", items: [] }] }))}>
+              <Button icon="plus" onClick={() => setDraft((d) => ({ ...d, groups: [...d.groups, { id: nextId(d.groups), name: t("Group {number}", { number: d.groups.length + 1 }), operator: "and", items: [] }] }))}>
                 {t("Add a group")}
               </Button>
             </div>
@@ -542,13 +553,18 @@ function ProfileEditor({ profile, onClose }: { profile: SubtitleProfile | null; 
           onChange={(event) => setDraft({ ...draft, cutoff: event.target.value === "" ? null : Number(event.target.value) })}
         >
           <option value="">{t("None")}</option>
-          <option value="65535">{t("Any language of the profile")}</option>
-          {allItems.map((item) => (
-            <option key={item.id} value={item.id}>
-              {names.get(item.language) ?? item.language}
-              {item.forced ? " " + t("(forced)") : item.hi === "required" ? " " + t("(HI)") : ""}
-            </option>
-          ))}
+          <option value={ANY_CUTOFF}>{t("Any language of the profile")}</option>
+          {draft.profileType === "enhanced"
+            ? draft.groups.map((group) => (
+                <option key={group.id} value={group.id}>
+                  {group.items.length === 0 ? group.name : `${group.name} (${group.items.map(languageOf).join(", ")})`}
+                </option>
+              ))
+            : draft.items.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {languageOf(item)}
+                </option>
+              ))}
         </SelectField>
         <Switch label={t("Keep the original format")} help={t("Otherwise every subtitle is turned into SubRip.")} checked={draft.originalFormat} onChange={(v) => setDraft({ ...draft, originalFormat: v })} />
         <Chips label={t("Release must contain")} values={draft.mustContain} onChange={(v) => setDraft({ ...draft, mustContain: v })} />
@@ -688,7 +704,11 @@ function ProviderForm({ provider, onClose }: { provider: SubtitleProviderView; o
   const body = () => ({ enabled, priority, values });
   const save = useAction(() => apiPut<SubtitleProviderView>(`/subtitle/provider/${provider.key}`, body()), {
     refresh: ["subtitleProvider"],
-    done: () => t("{name} was saved", { name: provider.name }),
+    // A password set to null is one to remove; the answer says whether it is still saved.
+    done: (saved) =>
+      provider.fields.some((field) => field.kind === "password" && values[field.key] === null && (saved.values as Record<string, unknown>)[field.key] === true)
+        ? t("{name} was saved, but the saved password could not be removed", { name: provider.name })
+        : t("{name} was saved", { name: provider.name }),
     failed: t("The provider was not saved."),
     onDone: onClose,
   });
@@ -753,16 +773,24 @@ function ProviderForm({ provider, onClose }: { provider: SubtitleProviderView; o
               return <Chips key={field.key} label={field.label} help={field.help || undefined} values={Array.isArray(value) ? (value as string[]) : []} onChange={(v) => set(field.key, v)} />;
             case "password":
               return (
-                <TextField
-                  key={field.key}
-                  label={field.label}
-                  help={field.help || undefined}
-                  type="password"
-                  autoComplete="new-password"
-                  placeholder={savedSecret ? t("Saved; type to replace") : ""}
-                  value={String(value ?? "")}
-                  onChange={(event) => set(field.key, event.target.value)}
-                />
+                <div key={field.key} className="flex items-end gap-2">
+                  <div className="flex-1">
+                    <TextField
+                      label={field.label}
+                      help={field.help || undefined}
+                      type="password"
+                      autoComplete="new-password"
+                      placeholder={savedSecret ? (value === null ? t("Removed when you save") : t("Saved; type to replace")) : ""}
+                      value={String(value ?? "")}
+                      onChange={(event) => set(field.key, event.target.value)}
+                    />
+                  </div>
+                  {savedSecret && value !== null ? (
+                    <Button variant="quiet" onClick={() => set(field.key, null)}>
+                      {t("Clear")}
+                    </Button>
+                  ) : null}
+                </div>
               );
             default:
               return <TextField key={field.key} label={field.label} help={field.help || undefined} value={String(value ?? "")} onChange={(event) => set(field.key, event.target.value)} />;
@@ -801,7 +829,7 @@ function Providers() {
                   </div>
                   <p className="text-sm text-ink-muted">{provider.description}</p>
                   <p className="text-xs text-ink-muted">
-                    {[provider.movies ? t("Films") : "", provider.episodes ? t("Episodes") : ""].filter(Boolean).join(" and ")}
+                    {provider.movies && provider.episodes ? t("Films and episodes") : provider.movies ? t("Films") : provider.episodes ? t("Episodes") : ""}
                     {provider.languages.length > 0 ? " " + t("· {length} language(s)", { length: provider.languages.length }) : ""}
                     {provider.hashes.length > 0 ? " " + t("· hashes: {hashes}", { hashes: provider.hashes.join(", ") }) : ""}
                   </p>
@@ -901,7 +929,11 @@ function Sync({ draft, edit }: { draft: SubtitleSettings; edit: Edit }) {
         <Switch label={t("Golden-section search")} checked={sync.gss} onChange={(v) => edit((d) => void (d.sync.gss = v))} />
         <NumberField label={t("Largest offset (seconds)")} value={sync.maxOffsetSeconds} onChange={(v) => edit((d) => void (d.sync.maxOffsetSeconds = v))} />
         <NumberField label={t("Syncs at once")} value={sync.concurrentSyncs} onChange={(v) => edit((d) => void (d.sync.concurrentSyncs = v))} />
-        <Switch label={t("Keep the aligner's working files")} checked={sync.debug} onChange={(v) => edit((d) => void (d.sync.debug = v))} />
+        {/* Only ffsubsync has working files to keep; of the other programs the setting logs what
+            they print, and the built-in aligner has nothing to do with it. */}
+        {sync.engine === "builtin" ? null : (
+          <Switch label={sync.engine === "ffsubsync" ? t("Keep the aligner's working files") : t("Log what the aligner prints")} checked={sync.debug} onChange={(v) => edit((d) => void (d.sync.debug = v))} />
+        )}
       </Group>
       <Group title={t("Quality checks")} help={t("A sync that does not pass these is not kept.")}>
         <NumberField label={t("Lowest score")} step={0.01} value={sync.qualityMinScore} onChange={(v) => edit((d) => void (d.sync.qualityMinScore = v))} />
@@ -936,6 +968,7 @@ function Translation({ draft, edit }: { draft: SubtitleSettings; edit: Edit }) {
     onDone: setResult,
   });
   const translation = draft.translation;
+  const removingKeys = change.geminiKeys?.length === 0;
   return (
     <>
       <Group title={t("Translator")}>
@@ -949,7 +982,18 @@ function Translation({ draft, edit }: { draft: SubtitleSettings; edit: Edit }) {
           <>
             <TextField label={t("Model")} value={translation.geminiModel} onChange={(event) => edit((d) => void (d.translation.geminiModel = event.target.value))} />
             <NumberField label={t("Lines per request")} value={translation.geminiBatchSize} onChange={(v) => edit((d) => void (d.translation.geminiBatchSize = v))} />
-            <Chips label={t("API keys ({value} saved; the list given replaces them)", { value: secrets.data?.geminiKeys ?? 0 })} values={keys} onChange={setKeys} />
+            <Chips
+              label={removingKeys ? t("API keys (the saved ones are removed when you save)") : t("API keys ({value} saved; the list given replaces them)", { value: secrets.data?.geminiKeys ?? 0 })}
+              values={keys}
+              onChange={setKeys}
+            />
+            {secrets.data && secrets.data.geminiKeys > 0 && !removingKeys ? (
+              <div>
+                <Button variant="quiet" onClick={() => setChange({ ...change, geminiKeys: [] })}>
+                  {t("Remove the saved keys")}
+                </Button>
+              </div>
+            ) : null}
           </>
         ) : null}
         {translation.translator === "openaiCompatible" ? (
@@ -970,7 +1014,8 @@ function Translation({ draft, edit }: { draft: SubtitleSettings; edit: Edit }) {
         ) : null}
         {Object.keys(change).length > 0 || keys.length > 0 ? (
           <div>
-            <Button variant="primary" busy={save.isPending} onClick={() => save.mutate(keys.length > 0 ? { ...change, geminiKeys: keys } : change)}>
+            {/* The list typed in is emptied once it is saved, so that no key stays on the screen. */}
+            <Button variant="primary" busy={save.isPending} onClick={() => save.mutate(keys.length > 0 ? { ...change, geminiKeys: keys } : change, { onSuccess: () => setKeys([]) })}>
               {t("Save the keys")}
             </Button>
           </div>

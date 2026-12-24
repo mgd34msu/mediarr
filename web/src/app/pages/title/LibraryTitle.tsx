@@ -278,7 +278,9 @@ export function TitleFiles({ title }: { title: TitleDetail }) {
       header: t("File"),
       primary: true,
       cell: (file) => (
-        <span className="wrap-anywhere">
+        // Never narrower than this: the other columns would leave the name a letter a line.
+        // The table scrolls sideways instead.
+        <span className="block min-w-48 wrap-anywhere">
           {file.relativePath}
           {title.versions.length > 1 ? <span className="text-ink-muted"> · {versions.get(file.versionId)}</span> : null}
         </span>
@@ -301,13 +303,17 @@ export function TitleFiles({ title }: { title: TitleDetail }) {
           list.length === 0 ? (
             <p className={`${card} p-4 text-sm text-ink-muted`}>{t("Nothing is on disk for this yet.")}</p>
           ) : (
-            <DataList
-              label={t("Files")}
-              columns={columns}
-              rows={list}
-              rowKey={(file) => file.id}
-              actions={(file) => <IconButton icon="trash" label={t("Delete {relativePath}", { relativePath: file.relativePath })} onClick={() => setRemoving(file)} />}
-            />
+            // Cut off here: what the table hides for screen readers is placed out of its
+            // scrolling box, and would make the whole page scroll sideways.
+            <div className="relative overflow-x-clip">
+              <DataList
+                label={t("Files")}
+                columns={columns}
+                rows={list}
+                rowKey={(file) => file.id}
+                actions={(file) => <IconButton icon="trash" label={t("Delete {relativePath}", { relativePath: file.relativePath })} onClick={() => setRemoving(file)} />}
+              />
+            </div>
           )
         }
       </QueryView>
@@ -340,10 +346,14 @@ function eventTone(record: MediaHistoryRecord) {
   }
 }
 
+/** How many records of a title's history are shown at a time: a long series has hundreds. */
+const HISTORY_STEP = 50;
+
 /** What happened to a title: grabs, imports, failures, renames and deletions. */
 export function TitleHistory({ titleId }: { titleId: number }) {
   const history = useQuery(titleHistoryQuery(titleId));
   const [open, setOpen] = useState<MediaHistoryRecord | null>(null);
+  const [shown, setShown] = useState(HISTORY_STEP);
   const columns: Column<MediaHistoryRecord>[] = [
     { id: "event", header: t("Event"), cell: (record) => <Badge tone={eventTone(record)}>{EVENT_LABEL[record.eventType] ?? record.eventType}</Badge> },
     { id: "source", header: t("Release or file"), primary: true, cell: (record) => <span className="wrap-anywhere">{record.sourceTitle}</span> },
@@ -360,13 +370,22 @@ export function TitleHistory({ titleId }: { titleId: number }) {
           page.records.length === 0 ? (
             <p className={`${card} p-4 text-sm text-ink-muted`}>{t("Nothing has happened to this yet.")}</p>
           ) : (
-            <DataList
-              label={t("History")}
-              columns={columns}
-              rows={page.records}
-              rowKey={(record) => record.id}
-              actions={(record) => <IconButton icon="info" label={t("Details of {sourceTitle}", { sourceTitle: record.sourceTitle })} onClick={() => setOpen(record)} />}
-            />
+            <>
+              <DataList
+                label={t("History")}
+                columns={columns}
+                rows={page.records.slice(0, shown)}
+                rowKey={(record) => record.id}
+                actions={(record) => <IconButton icon="info" label={t("Details of {sourceTitle}", { sourceTitle: record.sourceTitle })} onClick={() => setOpen(record)} />}
+              />
+              {page.records.length > shown ? (
+                <div className="mt-2">
+                  <Button variant="quiet" onClick={() => setShown(shown + HISTORY_STEP)}>
+                    {t("Show more")}
+                  </Button>
+                </div>
+              ) : null}
+            </>
           )
         }
       </QueryView>

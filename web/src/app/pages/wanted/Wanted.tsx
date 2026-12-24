@@ -11,7 +11,7 @@ import { useAction } from "@/lib/useAction";
 import { Button } from "@/ui/Button";
 import { type Column } from "@/ui/DataList";
 import { Badge, EmptyState } from "@/ui/feedback";
-import { SelectField, Switch } from "@/ui/form";
+import { SelectField } from "@/ui/form";
 import { Artwork } from "../MetadataSearch";
 import { t } from "@/lib/i18n";
 import { VirtualDataList } from "@/ui/VirtualDataList";
@@ -114,20 +114,33 @@ function WantedPage({ kind }: { kind: Kind }) {
             </SelectField>
           </div>
         ) : null}
-        <div className="sm:w-64">
-          <Switch label={t("Monitored only")} checked={monitored} onChange={setMonitored} />
+        <div className="w-full sm:w-56">
+          {/* One or the other: the server lists what is monitored or what is not, never both. */}
+          <SelectField label={t("Show")} value={monitored ? "monitored" : "unmonitored"} onChange={(event) => setMonitored(event.target.value === "monitored")}>
+            <option value="monitored">{t("Monitored")}</option>
+            <option value="unmonitored">{t("Not monitored")}</option>
+          </SelectField>
         </div>
-        <div className="ms-auto">
-          <Button variant="primary" icon="search" busy={searchAll.isPending} disabled={mediaType === ""} onClick={() => searchAll.mutate(undefined)}>
-            {t("Search all")}
-          </Button>
-        </div>
+        {/* The search for everything is for what is monitored; it has no place beside the rest. */}
+        {monitored ? (
+          <div className="ms-auto">
+            <Button variant="primary" icon="search" busy={searchAll.isPending} disabled={mediaType === ""} onClick={() => searchAll.mutate(undefined)}>
+              {t("Search all")}
+            </Button>
+          </div>
+        ) : null}
       </div>
       <QueryView query={list.first} loading={t("Loading what is wanted")} failure={t("What is wanted could not be loaded.")}>
         {() =>
           list.total === 0 ? (
             <EmptyState icon="check" title={kind === "missing" ? t("Nothing is missing") : t("Everything has reached its cutoff")}>
-              {kind === "missing" ? t("Every monitored title that is out has a file.") : t("No file is below the cutoff of its quality profile.")}
+              {kind === "missing"
+                ? monitored
+                  ? t("Every monitored title that is out has a file.")
+                  : t("Nothing that is out and not monitored is without a file.")
+                : monitored
+                  ? t("No monitored file is below the cutoff of its quality profile.")
+                  : t("No file that is not monitored is below the cutoff of its quality profile.")}
             </EmptyState>
           ) : (
             <VirtualDataList

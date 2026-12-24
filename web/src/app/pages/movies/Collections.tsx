@@ -19,7 +19,7 @@ import { AreaUnknown, useArea } from "../Library";
 import { Artwork } from "../MetadataSearch";
 import { NotFound } from "../NotFound";
 import { qualityProfilesQuery } from "../settings/profiles/common";
-import { t } from "@/lib/i18n";
+import { t, tn } from "@/lib/i18n";
 
 const REFRESH = ["collection", "title"];
 
@@ -105,10 +105,12 @@ function CollectionRow({ collection, type }: { collection: MovieCollection; type
   });
   const owned = collection.movies.length - collection.missing;
   return (
-    <section className="relative overflow-hidden rounded-2xl border border-line bg-surface">
+    // A large library has thousands of films in hundreds of collections: the browser draws a
+    // collection, and fetches its pictures, only when it comes near the screen.
+    <section className="relative overflow-hidden rounded-2xl border border-line bg-surface [contain-intrinsic-size:auto_24rem] [content-visibility:auto]">
       {collection.fanart ? (
         <>
-          <img src={pictureSrc(collection.fanart, 360)} alt="" className="absolute inset-0 size-full object-cover opacity-25" />
+          <img src={pictureSrc(collection.fanart, 360)} alt="" loading="lazy" decoding="async" className="absolute inset-0 size-full object-cover opacity-25" />
           <div className="absolute inset-0 bg-linear-to-r from-surface via-surface/90 to-surface/60 rtl:bg-linear-to-l" />
         </>
       ) : null}
@@ -140,11 +142,11 @@ function CollectionRow({ collection, type }: { collection: MovieCollection; type
             return (
               <li key={movie.tmdbId} className="w-32 shrink-0 snap-start">
                 {movie.titleId !== null ? (
-                  <Link to="/$area/$titleId" params={{ area: type.area, titleId: String(movie.titleId) }}>
+                  <Link to="/$area/$titleId" params={{ area: type.area, titleId: String(movie.titleId) }} aria-label={movie.title}>
                     {art}
                   </Link>
                 ) : (
-                  <Link to="/$area/metadata/$source/$id" params={{ area: type.area, source: "tmdb", id: String(movie.tmdbId) }}>
+                  <Link to="/$area/metadata/$source/$id" params={{ area: type.area, source: "tmdb", id: String(movie.tmdbId) }} aria-label={movie.title}>
                     {art}
                   </Link>
                 )}
@@ -182,7 +184,7 @@ export function CollectionsPage() {
     <>
       <PageHeader
         title={t("Collections")}
-        description={collections.data ? t("{length} collections", { length: collections.data.length }) : undefined}
+        description={collections.data ? tn("{count} collection", "{length} collections", collections.data.length, { length: collections.data.length }) : undefined}
         actions={
           <Button icon="refresh" busy={refreshAll.isPending} onClick={() => refreshAll.mutate(undefined)}>
             {t("Refresh all")}

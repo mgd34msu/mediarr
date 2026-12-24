@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { type FormEvent, useId, useMemo, useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { apiDelete, apiPost, apiPut } from "@/lib/api";
+import { useCan } from "@/lib/auth";
 import { rootFoldersQuery, tagsQuery, titleQuery } from "@/lib/queries";
 import type { MediaFile, MediaHistoryRecord, ScanResult, Title } from "@/lib/api-types";
 import { formatBytes, formatDateTime } from "@/lib/format";
@@ -21,9 +22,11 @@ import { Badge, EmptyState } from "@/ui/feedback";
 import { SelectField, Switch, TextField } from "@/ui/form";
 import { Icon } from "@/ui/Icon";
 import { PageHeader } from "@/ui/PageHeader";
+import { defaultsOf, VersionFieldInput } from "./AddToLibrary";
 import { AreaUnknown, useArea } from "./Library";
 import { NotFound } from "./NotFound";
 import { ReleaseSearch } from "./ReleaseSearch";
+import { qualityProfilesQuery } from "./settings/profiles/common";
 import { TitleSubtitles } from "./subtitles/TitleSubtitles";
 import { hasChosenItems, MusicAlbums } from "./title/Music";
 import { DeleteTitleDialog, RenameDialog, scanText, TitleAlternateTitles, TitleCast, TitleFacts, TitleFiles, TitleHero, TitleHistory } from "./title/LibraryTitle";
@@ -141,6 +144,18 @@ function TagsEditor({
   );
 }
 
+/** The settings of a version that its media type declares; those of a new one are the defaults. */
+function versionSettings(
+  type: MediaTypeDescriptor,
+  version: Version | undefined,
+): Record<string, unknown> {
+  const stored = version?.data;
+  return {
+    ...defaultsOf(type.versionFields),
+    ...(stored !== null && typeof stored === "object" ? stored : {}),
+  };
+}
+
 function VersionForm({
   title,
   type,
@@ -149,7 +164,7 @@ function VersionForm({
 }: {
   title: TitleDetail;
   type: MediaTypeDescriptor;
-  /** The version to rename; a new one is made when there is none. */
+  /** The version to change; a new one is made when there is none. */
   version: Version | undefined;
   onClose: () => void;
 }) {
@@ -166,6 +181,12 @@ function VersionForm({
   // The first folder until another is chosen; the folders may arrive after the form opened.
   const [picked, setPicked] = useState("");
   const folder = picked || (folders[0] ? String(folders[0].id) : "");
+  const profiles = useQuery(qualityProfilesQuery(type.id));
+  const [pickedProfile, setPickedProfile] = useState<number | null>(null);
+  // A version without a profile is held to the media type's first.
+  const profileId =
+    pickedProfile ?? version?.profileId ?? profiles.data?.[0]?.id ?? null;
+  const [data, setData] = useState(() => versionSettings(type, version));
   const taken = title.versions.some(
     (other) =>
       other.id !== version?.id &&
@@ -174,23 +195,33 @@ function VersionForm({
   const save = useAction(
     () =>
       version
-        ? apiPut<Version>(`/version/${version.id}`, { name: name.trim() })
+        ? apiPut<Version>(`/version/${version.id}`, {
+            name: name.trim(),
+            profileId,
+            data,
+          })
         : apiPost<Version>(`/title/${title.id}/version`, {
             name: name.trim(),
             rootFolderId: Number(folder),
+            profileId,
+            data,
             monitored: true,
           }),
     {
       refresh: REFRESH,
       failed: version
-        ? t("The version was not renamed.")
+        ? t("The version was not changed.")
         : t("The version was not added."),
       onDone: onClose,
     },
   );
   const formId = "version-form";
+  // A new version waits for the profiles: added without one it would get the media type's
+  // first, whatever that allows, and nobody would have seen it.
   const ready =
-    name.trim() !== "" && !taken && (version !== undefined || folder !== "");
+    name.trim() !== "" &&
+    !taken &&
+    (version !== undefined || (folder !== "" && profiles.data !== undefined));
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (ready) save.mutate();
@@ -199,7 +230,7 @@ function VersionForm({
     <Dialog
       open
       title={
-        version ? t("Rename {name}", { name: version.name }) : t("Add a version of {name}", { name: title.name })
+        version ? t("Edit {name}", { name: version.name }) : t("Add a version of {name}", { name: title.name })
       }
       onClose={onClose}
       footer={
@@ -212,7 +243,7 @@ function VersionForm({
             busy={save.isPending}
             disabled={!ready}
           >
-            {version ? t("Rename") : t("Add version")}
+            {version ? t("Save") : t("Add version")}
           </Button>
         </>
       }
@@ -266,8 +297,62 @@ function VersionForm({
             }
           </QueryView>
         )}
+        <QueryView
+          query={profiles}
+          loading={t("Loading quality profiles")}
+          failure={t("The quality profiles could not be loaded.")}
+          compact
+        >
+          {(list) => (
+            <SelectField
+              label={t("Quality profile")}
+              value={profileId ?? ""}
+              onChange={(event) => setPickedProfile(Number(event.target.value))}
+            >
+              {list.map((profile) => (
+                <option key={profile.id} value={profile.id}>
+                  {profile.name}
+                </option>
+              ))}
+            </SelectField>
+          )}
+        </QueryView>
+        {type.versionFields.map((field) => (
+          <VersionFieldInput
+            key={field.key}
+            field={field}
+            value={data[field.key]}
+            onChange={(value) => setData({ ...data, [field.key]: value })}
+          />
+        ))}
       </form>
     </Dialog>
+  );
+}
+
+/** The name of the quality profile a version is held to, for those who may read the profiles. */
+function VersionProfile({ version, mediaType }: { version: Version; mediaType: string }) {
+  const allowed = useCan()("MANAGE_SETTINGS");
+  const profiles = useQuery({ ...qualityProfilesQuery(mediaType), enabled: allowed });
+  if (!allowed) return null;
+  return (
+    <QueryView
+      query={profiles}
+      loading={t("Loading quality profiles")}
+      failure={t("The quality profiles could not be loaded.")}
+      compact
+    >
+      {(list) => {
+        // A version without a profile is held to the media type's first.
+        const profile =
+          version.profileId === null
+            ? list[0]
+            : list.find((candidate) => candidate.id === version.profileId);
+        return profile ? (
+          <p className="mt-1 text-sm">{t("Quality profile: {name}", { name: profile.name })}</p>
+        ) : null;
+      }}
+    </QueryView>
   );
 }
 
@@ -321,11 +406,12 @@ function Versions({
                 <p className="mt-1 text-sm wrap-anywhere text-ink-muted">
                   {version.path}
                 </p>
+                <VersionProfile version={version} mediaType={type.id} />
               </div>
               <div className="flex shrink-0">
                 <IconButton
                   icon="edit"
-                  label={t("Rename {name}", { name: version.name })}
+                  label={t("Edit {name}", { name: version.name })}
                   onClick={() => setEditing(version)}
                 />
                 <IconButton
@@ -460,14 +546,14 @@ function ItemRow({
     </span>
   );
   const tools = (
-    <span className="flex shrink-0 items-center gap-1">
+    <span className="ms-auto flex shrink-0 items-center gap-1">
       {status}
       {below.length === 0 ? <IconButton icon="info" label={t("About {label}{value}", { label, value: name ? `, ${name}` : "" })} onClick={() => onOpen(item)} /> : null}
       <IconButton icon="search" label={t("Search for {label}{value}", { label, value: name ? `, ${name}` : "" })} onClick={() => onSearch(item)} />
     </span>
   );
   const monitor = (
-    <label className="flex min-h-11 shrink-0 cursor-pointer items-center gap-2 text-sm text-ink-muted">
+    <label className="flex min-h-11 shrink-0 cursor-pointer items-center gap-2 text-sm text-ink-muted max-sm:min-w-11 max-sm:justify-center">
       <input
         type="checkbox"
         className="size-5 shrink-0 accent-(--color-accent) aria-disabled:opacity-50"
@@ -480,7 +566,9 @@ function ItemRow({
         }}
         aria-label={t("Monitor {label}{value} in {name}", { label, value: name ? `, ${name},` : "", name: version.name })}
       />
-      <span aria-hidden="true">{t("Monitor")}</span>
+      <span aria-hidden="true" className="max-sm:hidden">
+        {t("Monitor")}
+      </span>
     </label>
   );
   // A long list starts folded, so that the page is not all of it.
@@ -488,8 +576,10 @@ function ItemRow({
   const belowId = useId();
   if (below.length === 0)
     return (
-      <li className="flex min-h-11 items-center gap-3 px-4">
-        {what}
+      // On a phone the name has a line to itself: beside the badge and the buttons there is
+      // no room left to read it in.
+      <li className="flex min-h-11 flex-wrap items-center gap-x-3 px-4 sm:flex-nowrap">
+        <span className="flex min-w-0 basis-full max-sm:pt-2 sm:flex-1 sm:basis-0">{what}</span>
         {tools}
         {monitor}
       </li>
@@ -545,7 +635,6 @@ function ItemDialog({ item, title, type, file, onClose }: { item: Item; title: T
   const label = itemLabel(item, type);
   const parent = title.items.find((candidate) => candidate.id === item.parentId);
   const history = useQuery(titleHistoryQuery(title.id));
-  const mine = (history.data?.records ?? []).filter((record: MediaHistoryRecord) => record.itemIds.includes(item.id));
   const overview = itemText(item, "overview");
   const facts = (kind?.fields ?? []).flatMap((field) => {
     const value = itemText(item, field.key);
@@ -578,18 +667,23 @@ function ItemDialog({ item, title, type, file, onClose }: { item: Item; title: T
         </section>
         <section aria-label={t("History")}>
           <h3 className="mb-1 font-semibold">{t("History")}</h3>
-          {mine.length === 0 ? (
-            <p className="text-sm text-ink-muted">{t("Nothing has happened to this yet.")}</p>
-          ) : (
-            <ul className="divide-y divide-line text-sm">
-              {mine.map((record) => (
-                <li key={record.id} className="py-1">
-                  <span className="font-medium">{EVENT_LABEL[record.eventType] ?? record.eventType}</span> · {record.sourceTitle} ·{" "}
-                  <span className="text-ink-muted">{formatDateTime(record.date)}</span>
-                </li>
-              ))}
-            </ul>
-          )}
+          <QueryView query={history} loading={t("Loading the history")} failure={t("The history could not be loaded.")} compact>
+            {(page) => {
+              const mine = page.records.filter((record: MediaHistoryRecord) => record.itemIds.includes(item.id));
+              return mine.length === 0 ? (
+                <p className="text-sm text-ink-muted">{t("Nothing has happened to this yet.")}</p>
+              ) : (
+                <ul className="divide-y divide-line text-sm">
+                  {mine.map((record) => (
+                    <li key={record.id} className="py-1">
+                      <span className="font-medium">{EVENT_LABEL[record.eventType] ?? record.eventType}</span> · {record.sourceTitle} ·{" "}
+                      <span className="text-ink-muted">{formatDateTime(record.date)}</span>
+                    </li>
+                  ))}
+                </ul>
+              );
+            }}
+          </QueryView>
         </section>
         <ReleaseSearch title={title} itemId={item.id} />
       </div>
@@ -728,7 +822,22 @@ function Detail({
     done: (results) => scanText(results),
     failed: t("The folders were not scanned."),
   });
-  const search = useAction(() => apiPost("/release/search/automatic", { titleId: title.id }), {
+  // Once for each version that is monitored, or for each when none is: a search that names no
+  // version looks for the first one only.
+  const searchVersions = async () => {
+    const monitored = title.versions.filter((version) => version.monitored);
+    let failure: unknown = null;
+    for (const version of monitored.length > 0 ? monitored : title.versions) {
+      try {
+        await apiPost("/release/search/automatic", { titleId: title.id, versionId: version.id });
+      } catch (error) {
+        // The other versions are still looked for.
+        failure ??= error;
+      }
+    }
+    if (failure !== null) throw failure;
+  };
+  const search = useAction(searchVersions, {
     refresh: ["queue", "history"],
     done: () => t("Searched for {name}", { name: title.name }),
     failed: t("The search did not run."),

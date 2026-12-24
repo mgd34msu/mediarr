@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { apiDelete, apiPost } from "@/lib/api";
@@ -51,7 +52,7 @@ function Progress({ item }: { item: QueueItem }) {
     return (
       <p className="mt-2 flex flex-wrap gap-x-3 text-xs text-ink-muted">
         <span>{formatBytes(item.size)}</span>
-        {item.estimatedCompletion ? <span title={item.estimatedCompletion}>Grabbed {formatRelative(item.estimatedCompletion)} unless a better release comes</span> : null}
+        {item.estimatedCompletion ? <span title={item.estimatedCompletion}>{t("Grabbed {time} unless a better release comes", { time: formatRelative(item.estimatedCompletion) })}</span> : null}
       </p>
     );
   }
@@ -145,10 +146,14 @@ function Entry({ item, onRemove }: { item: QueueItem; onRemove: () => void }) {
   });
   const grabNow = useAction(() => apiPost(`/queue/grab/${item.id}`), {
     refresh: REFRESH,
-    done: () => `${item.title} was sent to a download client`,
+    done: () => t("{title} was sent to a download client", { title: item.title }),
     failed: t("It could not be grabbed."),
   });
   const canRetry = item.grabbed && (item.trackedState === "importBlocked" || item.trackedState === "importPending" || item.trackedState === "failed" || item.trackedState === "failedPending");
+  const navigate = useNavigate();
+  // What was grabbed is named by its download, so that the import is tied to it and its client
+  // says whether the files must stay. Of anything else only the folder is known.
+  const byHand = item.grabbed && item.downloadId ? { folder: "", downloadId: item.downloadId } : item.outputPath ? { folder: item.outputPath, downloadId: "" } : null;
   return (
     <div className="px-4 py-3" data-testid="queue-item">
       <div className="flex items-start justify-between gap-3">
@@ -165,6 +170,9 @@ function Entry({ item, onRemove }: { item: QueueItem; onRemove: () => void }) {
         </div>
         <div className="flex shrink-0 gap-1">
           {isWaiting(item) ? <IconButton icon="download" label={t("Grab {title} now", { title: item.title })} busy={grabNow.isPending} onClick={() => grabNow.mutate(undefined)} /> : null}
+          {item.trackedState === "importBlocked" && byHand ? (
+            <IconButton icon="folder" label={t("Import {title} by hand", { title: item.title })} onClick={() => void navigate({ to: "/wanted/manual-import", search: byHand, state: item.versionId === null ? {} : { grabbedVersion: item.versionId } })} />
+          ) : null}
           {canRetry ? <IconButton icon="refresh" label={t("Try {title} again", { title: item.title })} busy={retry.isPending} onClick={() => retry.mutate(undefined)} /> : null}
           <IconButton icon="trash" label={t("Remove {title}", { title: item.title })} onClick={onRemove} />
         </div>

@@ -6,7 +6,7 @@ import { moduleOf } from "@/app/media/registry";
 import { apiGet } from "@/lib/api";
 import type { MediaSources, TitleStats } from "@/lib/api-types";
 import { formatBytes, formatRelative } from "@/lib/format";
-import { formatNumber, t } from "@/lib/i18n";
+import { formatNumber, t, tn } from "@/lib/i18n";
 import { dataImages, dataText, pickDataImage, pictureSrc, statsQuery } from "@/lib/library";
 import { metadataMediaTypesQuery, metadataSearchQuery } from "@/lib/metadata";
 import { usePagedRows } from "@/lib/paged";
@@ -57,7 +57,15 @@ function titleLink(type: MediaTypeDescriptor, title: Title) {
   return { to: "/$area/$titleId" as const, params: { area: type.area, titleId: String(title.id) } };
 }
 
-function columns(type: MediaTypeDescriptor, stats: Map<number, TitleStats>): Column<Title>[] {
+/** The statistics by title; only titles that have files are among them. Undefined until they are here. */
+type Stats = Map<number, TitleStats> | undefined;
+
+/** Whether a title has no file at all. Not said before the statistics are here. */
+function isMissing(stats: Stats, titleId: number): boolean {
+  return stats !== undefined && (stats.get(titleId)?.fileCount ?? 0) === 0;
+}
+
+function columns(type: MediaTypeDescriptor, stats: Stats): Column<Title>[] {
   return [
     {
       id: "name",
@@ -104,12 +112,9 @@ function columns(type: MediaTypeDescriptor, stats: Map<number, TitleStats>): Col
       wideOnly: true,
       width: "10rem",
       cell: (title) => {
-        const stat = stats.get(title.id);
-        return stat && stat.fileCount > 0 ? (
-          t("{count} files · {size}", { count: stat.fileCount, size: formatBytes(stat.sizeOnDisk) })
-        ) : (
-          <Badge tone="warn">{t("Missing")}</Badge>
-        );
+        const stat = stats?.get(title.id);
+        if (stat && stat.fileCount > 0) return tn("{count} file · {size}", "{count} files · {size}", stat.fileCount, { size: formatBytes(stat.sizeOnDisk) });
+        return isMissing(stats, title.id) ? <Badge tone="warn">{t("Missing")}</Badge> : "";
       },
     },
     { id: "added", header: t("Added"), wideOnly: true, width: "8rem", cell: (title) => formatRelative(title.addedAt) },
@@ -150,11 +155,10 @@ function useLook(area: string, firstSortKey: string): [LibraryLook, (change: Par
 }
 
 /** A title's poster with its name under it; dimmed when nothing of it is monitored. */
-function PosterCard({ type, title, stat }: { type: MediaTypeDescriptor; title: Title; stat: TitleStats | undefined }) {
+function PosterCard({ type, title, missing }: { type: MediaTypeDescriptor; title: Title; missing: boolean }) {
   const poster = pickDataImage(dataImages(title), "poster", "cover", "thumb");
   const monitored = title.versions.some((version) => version.monitored);
   const square = moduleOf(type).artwork === "square";
-  const missing = stat !== undefined && stat.fileCount === 0;
   return (
     <Link {...titleLink(type, title)} className="group block rounded-lg focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-accent">
       <div className="relative">
@@ -175,11 +179,13 @@ function PosterCard({ type, title, stat }: { type: MediaTypeDescriptor; title: T
 }
 
 /** One title with its poster and what it is about, for reading through a library. */
-function OverviewCard({ type, title, stat }: { type: MediaTypeDescriptor; title: Title; stat: TitleStats | undefined }) {
+function OverviewCard({ type, title, stats }: { type: MediaTypeDescriptor; title: Title; stats: Stats }) {
   const poster = pickDataImage(dataImages(title), "poster", "cover", "thumb");
   const monitored = title.versions.some((version) => version.monitored);
   const square = moduleOf(type).artwork === "square";
   const status = dataText(title, "status");
+  const stat = stats?.get(title.id);
+  const onDisk = stat && stat.fileCount > 0 ? formatBytes(stat.sizeOnDisk) : isMissing(stats, title.id) ? t("Missing") : undefined;
   return (
     <div className="flex gap-4 rounded-xl border border-line bg-surface p-3">
       <Link {...titleLink(type, title)} className="shrink-0" tabIndex={-1} aria-hidden="true">
@@ -190,7 +196,7 @@ function OverviewCard({ type, title, stat }: { type: MediaTypeDescriptor; title:
           {title.name}
         </Link>
         <p className="text-sm text-ink-muted">
-          {[title.year, status, stat && stat.fileCount > 0 ? formatBytes(stat.sizeOnDisk) : undefined].filter((part) => part !== undefined && part !== null && part !== "").join(" · ")}
+          {[title.year, status, onDisk].filter((part) => part !== undefined && part !== null && part !== "").join(" · ")}
         </p>
         {title.overview ? <p className="mt-2 line-clamp-3 text-sm leading-relaxed">{title.overview}</p> : null}
         {!monitored ? <Badge tone="neutral">{t("Not monitored")}</Badge> : null}
@@ -203,7 +209,7 @@ interface ListProps {
   type: MediaTypeDescriptor;
   count: number;
   rowAt: (index: number) => Title | undefined;
-  stats: Map<number, TitleStats>;
+  stats: Stats;
   onRange: (range: [number, number]) => void;
   resetKey: string;
 }
@@ -235,7 +241,7 @@ function PosterGrid({ type, count, rowAt, stats, onRange, resetKey }: ListProps)
                 return (
                   <div key={title?.id ?? `p${at}`} role="listitem" aria-setsize={count} aria-posinset={at + 1}>
                     {title ? (
-                      <PosterCard type={type} title={title} stat={stats.get(title.id)} />
+                      <PosterCard type={type} title={title} missing={isMissing(stats, title.id)} />
                     ) : (
                       <div className={`${square ? "aspect-square" : "aspect-[2/3]"} animate-pulse rounded-lg bg-surface-raised motion-reduce:animate-none`}>
                         <span className="sr-only">{t("Loading")}</span>
@@ -265,7 +271,7 @@ function OverviewList({ type, count, rowAt, stats, onRange, resetKey }: ListProp
         return (
           <li key={title?.id ?? `p${index}`} data-index={index} ref={measure} aria-setsize={count} aria-posinset={index + 1} className="pb-3">
             {title ? (
-              <OverviewCard type={type} title={title} stat={stats.get(title.id)} />
+              <OverviewCard type={type} title={title} stats={stats} />
             ) : (
               <div className="h-36 animate-pulse rounded-xl bg-surface-raised motion-reduce:animate-none">
                 <span className="sr-only">{t("Loading")}</span>
@@ -368,7 +374,7 @@ function RecentlyAdded({ type, recent }: { type: MediaTypeDescriptor; recent: Ti
     <ArtworkRow title={t("Recently added")}>
       {recent.map((title) => (
         <li key={title.id} className={square ? "w-36 shrink-0 sm:w-44" : "w-32 shrink-0 sm:w-40"}>
-          <PosterCard type={type} title={title} stat={undefined} />
+          <PosterCard type={type} title={title} missing={false} />
         </li>
       ))}
     </ArtworkRow>
@@ -419,6 +425,12 @@ const LAYOUTS: [Layout, () => string, string][] = [
 /** The library of one media type. What it is called and how it reads comes from the type's own description. */
 export function LibraryPage() {
   const { area } = useParams({ from: "/$area" });
+  // The router keeps one page for every area. Keyed by the area, so that the layout, the sort,
+  // the filters and the ticked titles of one library do not stay on in the next.
+  return <AreaLibrary key={area} area={area} />;
+}
+
+function AreaLibrary({ area }: { area: string }) {
   const view = useSearch({ from: "/$area" });
   const navigate = useNavigate({ from: "/$area" });
   const { type, known, types } = useArea(area);
@@ -452,8 +464,14 @@ export function LibraryPage() {
   const recent = useQuery({ ...libraryQuery(mediaType, { page: 1, search: "", sortBy: addedKey ?? "", descending: true, pageSize: 20 }), enabled: type !== undefined && addedKey !== undefined });
   const featured = (recent.data?.records ?? []).find((title) => pickDataImage(dataImages(title), "fanart", "banner") !== undefined);
   const stats = useQuery({ ...statsQuery(mediaType), enabled: type !== undefined });
-  const byTitle = new Map((stats.data ?? []).map((stat) => [stat.titleId, stat]));
-  const [selected, setSelected] = useState<Set<string | number>>(() => new Set());
+  const byTitle: Stats = stats.data && new Map(stats.data.map((stat) => [stat.titleId, stat]));
+  // Ticked titles are dropped when a search or a filter changes which titles are shown, so that
+  // nothing off the screen is edited or removed with those on it.
+  const shown = JSON.stringify([view.q, look.monitored, filter]);
+  const [ticked, setTicked] = useState(() => ({ shown, titles: new Set<string | number>() }));
+  if (ticked.shown !== shown) setTicked({ shown, titles: new Set() });
+  const selected = ticked.titles;
+  const setSelected = (titles: Set<string | number>) => setTicked({ shown, titles });
   const [editing, setEditing] = useState(false);
   const layoutArrows = useArrowKeys("horizontal");
   usePageTitle(known && !type ? t("Not found") : type?.plural);
@@ -463,13 +481,14 @@ export function LibraryPage() {
 
   const resetKey = JSON.stringify(listView);
   const total = rows.total;
+  const narrowed = look.monitored !== "" || filter !== "";
 
   return (
     <>
       <AreaHero
         type={type}
         featured={view.q === "" ? featured : undefined}
-        total={view.q === "" ? total : undefined}
+        total={view.q === "" && !narrowed ? total : undefined}
         q={view.q}
         onSearch={(q) => void navigate({ search: { q } })}
         hasMetadata={sources !== undefined}
@@ -541,7 +560,15 @@ export function LibraryPage() {
         <QueryView query={rows.first} loading={t("Loading {plural}", { plural: type.plural.toLowerCase() })} failure={t("{plural} could not be loaded.", { plural: type.plural })}>
           {() =>
             total === 0 ? (
-              view.q ? (
+              narrowed ? (
+                <EmptyState
+                  icon="search"
+                  title={t("Nothing matches the filter")}
+                  action={<Button onClick={() => setLook({ monitored: "", filter: "" })}>{t("Show all")}</Button>}
+                >
+                  {view.q ? t("Nothing that matches “{q}” passes the filter.", { q: view.q }) : t("No {titleLabel} in the library passes the filter.", { titleLabel: type.titleLabel.toLowerCase() })}
+                </EmptyState>
+              ) : view.q ? (
                 <EmptyState icon="search" title={t("Nothing matches “{q}”", { q: view.q })}>
                   {t("Check the spelling, or search for less.")}
                 </EmptyState>

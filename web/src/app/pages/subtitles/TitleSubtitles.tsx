@@ -15,6 +15,7 @@ import type {
   SubtitleTrack,
 } from "@/lib/api-types";
 import { formatRelative } from "@/lib/format";
+import { titleFilesQuery } from "@/lib/library";
 import { languageLabel, subtitleLanguagesQuery, subtitleModsQuery, subtitleProfilesQuery, titleSubtitlesQuery } from "@/lib/subtitles";
 import { useAction } from "@/lib/useAction";
 import { Button, IconButton } from "@/ui/Button";
@@ -174,7 +175,7 @@ function readBase64(file: File): Promise<string> {
       const text = String(reader.result ?? "");
       resolve(text.slice(text.indexOf(",") + 1));
     };
-    reader.onerror = () => reject(new Error("the file could not be read"));
+    reader.onerror = () => reject(new Error(t("The file could not be read.")));
     reader.readAsDataURL(file);
   });
 }
@@ -254,7 +255,7 @@ function UploadSeveral({ files, onClose }: { files: SubtitleFileOverview[]; onCl
     },
     {
       refresh: REFRESH,
-      done: (count) => `${count} subtitle${count === 1 ? " was" : "s were"} uploaded`,
+      done: (count) => tn("{count} subtitle was uploaded", "{count} subtitles were uploaded", count),
       failed: t("Not every subtitle was uploaded."),
       onDone: onClose,
     },
@@ -382,7 +383,7 @@ function ModsDialog({ track, onClose }: { track: SubtitleTrack; onClose: () => v
   );
 }
 
-function SyncDialog({ track, file, onClose }: { track: SubtitleTrack; file: SubtitleFileOverview; onClose: () => void }) {
+function SyncDialog({ titleId, track, file, onClose }: { titleId: number; track: SubtitleTrack; file: SubtitleFileOverview; onClose: () => void }) {
   const [reference, setReference] = useState("");
   const [maxOffset, setMaxOffset] = useState("60");
   const [noFixFramerate, setNoFixFramerate] = useState(false);
@@ -398,6 +399,12 @@ function SyncDialog({ track, file, onClose }: { track: SubtitleTrack; file: Subt
     { refresh: REFRESH, done: (result) => result.message, failed: t("The subtitle was not synced."), onDone: onClose },
   );
   const embedded = file.subtitles.filter((t) => t.embeddedTrack !== null);
+  // The aligner counts every audio stream of the file, and the languages name only those that
+  // have one: they say which stream is which only when none is without.
+  const files = useQuery(titleFilesQuery(titleId));
+  const info = files.data?.find((candidate) => candidate.id === file.mediaFileId)?.mediaInfo;
+  const languages = info?.audioLanguages ?? [];
+  const audioTracks = Math.max(info?.audioStreamCount ?? 0, languages.length);
   return (
     <Dialog
       open
@@ -415,9 +422,11 @@ function SyncDialog({ track, file, onClose }: { track: SubtitleTrack; file: Subt
       <div className="flex flex-col gap-3">
         <SelectField label={t("Align to")} value={reference} onChange={(event) => setReference(event.target.value)}>
           <option value="">{t("The audio (the original language's track when known)")}</option>
-          {file.audioLanguages.map((language, index) => (
+          {Array.from({ length: audioTracks }, (_, index) => (
             <option key={`a${index}`} value={`a:${index}`}>
-              {t("Audio track {number}: {language}", { number: index + 1, language })}
+              {languages.length === audioTracks
+                ? t("Audio track {number}: {language}", { number: index + 1, language: languages[index] })
+                : t("Audio track {number}", { number: index + 1 })}
             </option>
           ))}
           {embedded.map((track) => (
@@ -612,7 +621,7 @@ function SubtitlesPanel({ titleId }: { titleId: number }) {
       {several && overview.data ? <UploadSeveral files={overview.data.files} onClose={() => setSeveral(false)} /> : null}
       {open?.kind === "content" ? <ContentDialog track={open.track} onClose={close} /> : null}
       {open?.kind === "mods" ? <ModsDialog track={open.track} onClose={close} /> : null}
-      {open?.kind === "sync" ? <SyncDialog track={open.track} file={open.file} onClose={close} /> : null}
+      {open?.kind === "sync" ? <SyncDialog titleId={titleId} track={open.track} file={open.file} onClose={close} /> : null}
       {open?.kind === "translate" ? <TranslateDialog track={open.track} onClose={close} /> : null}
       <ConfirmDialog
         open={open?.kind === "delete"}

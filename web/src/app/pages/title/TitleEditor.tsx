@@ -1,7 +1,7 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { TagPicker } from "@/app/TagPicker";
-import { apiDelete, apiPut } from "@/lib/api";
+import { apiDelete, apiPost, apiPut } from "@/lib/api";
 import type { MediaTypeDescriptor, SettingField, Title } from "@/lib/api-types";
 import { rootFoldersQuery } from "@/lib/queries";
 import { useAction } from "@/lib/useAction";
@@ -9,7 +9,8 @@ import { Button } from "@/ui/Button";
 import { Dialog } from "@/ui/Dialog";
 import { SelectField, Switch } from "@/ui/form";
 import { qualityProfilesQuery } from "../settings/profiles/common";
-import { t } from "@/lib/i18n";
+import { metadataProfilesQuery } from "../settings/profiles/MetadataProfiles";
+import { t, tn } from "@/lib/i18n";
 
 const KEEP = "";
 
@@ -44,6 +45,9 @@ export function TitleEditor({ type, ids, onClose, onDone }: { type: MediaTypeDes
   const profiles = useQuery(qualityProfilesQuery(type.id));
   const mine = (folders.data ?? []).filter((folder) => folder.mediaType === type.id);
   const settings = [...type.versionFields, ...type.titleSettings];
+  const hasMetadataProfiles = type.addOptions.some((field) => field.key === "metadataProfileId");
+  const metadataProfiles = useQuery({ ...metadataProfilesQuery(), enabled: hasMetadataProfiles });
+  const [metadataProfile, setMetadataProfile] = useState(KEEP);
   const [monitored, setMonitored] = useState(KEEP);
   const [profile, setProfile] = useState(KEEP);
   const [chosen, setChosen] = useState<Record<string, string>>({});
@@ -54,15 +58,27 @@ export function TitleEditor({ type, ids, onClose, onDone }: { type: MediaTypeDes
   const [removing, setRemoving] = useState(false);
   const [deleteFiles, setDeleteFiles] = useState(false);
   const [exclude, setExclude] = useState(false);
+  // What is chosen here that each version of a title has for itself.
+  const changesVersions = [monitored, profile, root, ...type.versionFields.map((field) => chosen[field.key] ?? KEEP)].some((value) => value !== KEEP);
   const plural = type.titlePlural.toLowerCase();
+  const singular = type.titleLabel.toLowerCase();
+  const one = ids.length === 1;
   const finish = () => {
     onDone();
     onClose();
   };
+  const queryClient = useQueryClient();
+  // A removal that fails part way has removed some of the titles: the lists are read again and
+  // nothing stays chosen, so that the next try does not ask for titles that are gone.
+  const removeFailed = () => {
+    for (const key of ["title", "mediaFile"]) void queryClient.invalidateQueries({ queryKey: [key] });
+    finish();
+  };
   const save = useAction(
-    () =>
-      apiPut<Title[]>(`/${type.api}/editor`, {
+    async () => {
+      const changed = await apiPut<Title[]>(`/${type.api}/editor`, {
         titleIds: ids,
+        ...(metadataProfile === KEEP ? {} : { metadataProfileId: Number(metadataProfile) }),
         monitored: monitored === KEEP ? null : monitored === "yes",
         profileId: profile === KEEP ? null : Number(profile),
         ...Object.fromEntries(settings.filter((field) => (chosen[field.key] ?? KEEP) !== KEEP).map((field) => [field.key, valueOf(field, chosen[field.key] ?? KEEP)])),
@@ -70,26 +86,35 @@ export function TitleEditor({ type, ids, onClose, onDone }: { type: MediaTypeDes
         moveFiles,
         tags: applyTags === KEEP ? null : tags,
         applyTags: applyTags === KEEP ? null : applyTags,
-      }),
-    { refresh: ["title", "mediaFile"], done: (list) => t("{length} {plural} were changed", { length: list.length, plural }), failed: t("The {plural} were not changed.", { plural }), onDone: finish },
+      });
+      // Which albums the library keeps follows the profile when the artists are read again.
+      if (metadataProfile !== KEEP) await apiPost("/command", { name: "BulkRefreshArtist", body: { artistIds: ids } });
+      return changed;
+    },
+    {
+      refresh: ["title", "mediaFile", "command"],
+      done: (list) => tn("{count} {titleLabel} was changed", "{length} {plural} were changed", list.length, { length: list.length, titleLabel: singular, plural }),
+      failed: one ? t("The {titleLabel} was not changed.", { titleLabel: singular }) : t("The {plural} were not changed.", { plural }),
+      onDone: finish,
+    },
   );
   const remove = useAction(() => apiDelete(`/${type.api}/editor`, { titleIds: ids, deleteFiles, addImportExclusion: exclude }), {
     refresh: ["title", "mediaFile"],
-    done: () => t("{length} {plural} were removed", { length: ids.length, plural }),
-    failed: t("The {plural} were not removed.", { plural }),
+    done: () => tn("{count} {titleLabel} was removed", "{length} {plural} were removed", ids.length, { length: ids.length, titleLabel: singular, plural }),
+    failed: one ? t("The {titleLabel} was not removed.", { titleLabel: singular }) : t("The {plural} were not removed.", { plural }),
     onDone: finish,
   });
   if (removing) {
     return (
       <Dialog
         open
-        title={t("Remove {length} {plural}?", { length: ids.length, plural })}
+        title={tn("Remove {count} {titleLabel}?", "Remove {length} {plural}?", ids.length, { length: ids.length, titleLabel: singular, plural })}
         onClose={() => setRemoving(false)}
         footer={
           <>
             <Button onClick={() => setRemoving(false)}>{t("Back")}</Button>
-            <Button variant="danger" busy={remove.isPending} onClick={() => remove.mutate(undefined)}>
-              {t("Remove {plural}", { plural })}
+            <Button variant="danger" busy={remove.isPending} onClick={() => remove.mutate(undefined, { onError: removeFailed })}>
+              {one ? t("Remove {titleLabel}", { titleLabel: singular }) : t("Remove {plural}", { plural })}
             </Button>
           </>
         }
@@ -104,7 +129,7 @@ export function TitleEditor({ type, ids, onClose, onDone }: { type: MediaTypeDes
   return (
     <Dialog
       open
-      title={t("Edit {length} {plural}", { length: ids.length, plural })}
+      title={tn("Edit {count} {titleLabel}", "Edit {length} {plural}", ids.length, { length: ids.length, titleLabel: singular, plural })}
       onClose={onClose}
       footer={
         <>
@@ -132,6 +157,21 @@ export function TitleEditor({ type, ids, onClose, onDone }: { type: MediaTypeDes
             </option>
           ))}
         </SelectField>
+        {hasMetadataProfiles ? (
+          <SelectField
+            label={t("Metadata profile")}
+            help={t("The artists are refreshed. Albums the profile leaves out are removed from the library, unless they have files or were added by hand.")}
+            value={metadataProfile}
+            onChange={(event) => setMetadataProfile(event.target.value)}
+          >
+            <option value={KEEP}>{t("No change")}</option>
+            {(metadataProfiles.data ?? []).map((candidate) => (
+              <option key={candidate.id} value={candidate.id}>
+                {candidate.name}
+              </option>
+            ))}
+          </SelectField>
+        ) : null}
         {settings.map((field) => (
           <KeepOrSet key={field.key} field={field} value={chosen[field.key] ?? KEEP} onChange={(value) => setChosen({ ...chosen, [field.key]: value })} />
         ))}
@@ -144,6 +184,11 @@ export function TitleEditor({ type, ids, onClose, onDone }: { type: MediaTypeDes
           ))}
         </SelectField>
         {root !== KEEP ? <Switch label={t("Move the files too")} checked={moveFiles} onChange={setMoveFiles} /> : null}
+        {changesVersions ? (
+          <p role="status" className="text-sm text-ink-muted">
+            {t("A title with several versions gets this change in every one of them.")}
+          </p>
+        ) : null}
         <SelectField label={t("Tags")} value={applyTags} onChange={(event) => setApplyTags(event.target.value)}>
           <option value={KEEP}>{t("No change")}</option>
           <option value="add">{t("Add these")}</option>

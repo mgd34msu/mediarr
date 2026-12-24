@@ -4,7 +4,7 @@ import { QueryView } from "@/app/QueryView";
 import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
 import type { AlbumStatistics, ArtistStatistics, FileTags, MediaFile, RetagOutcome, RetagPreview } from "@/lib/api-types";
 import { formatBytes } from "@/lib/format";
-import { titleFilesQuery } from "@/lib/library";
+import { pictureSrc, titleFilesQuery } from "@/lib/library";
 import { type UiSettings, useUiSettings } from "@/lib/uiSettings";
 import type { Item, MediaTypeDescriptor, TitleDetail, Version } from "@/lib/shapes";
 import { useAction } from "@/lib/useAction";
@@ -13,20 +13,23 @@ import { ConfirmDialog, Dialog } from "@/ui/Dialog";
 import { Badge } from "@/ui/feedback";
 import { SelectField, Switch } from "@/ui/form";
 import { Icon } from "@/ui/Icon";
+import { MetadataProfileSelect } from "../AddToLibrary";
 import { ReleaseSearch } from "../ReleaseSearch";
+import { metadataProfilesQuery } from "../settings/profiles/MetadataProfiles";
 import { t, tn } from "@/lib/i18n";
 
 const card = "rounded-xl border border-line bg-surface";
-const REFRESH = ["title", "mediaFile", "artistStatistics"];
+const REFRESH = ["title", "mediaFile"];
 
 /** Whether a media type's items are grouped as music's are: one of their kinds is chosen among its siblings (an album's releases). */
 export function hasChosenItems(type: MediaTypeDescriptor): boolean {
   return type.itemKinds.some((kind) => kind.exclusive);
 }
 
+// Counted from the files, and so read again whenever they change.
 const statisticsQuery = (titleId: number) =>
   queryOptions({
-    queryKey: ["artistStatistics", titleId],
+    queryKey: ["mediaFile", "artistStatistics", titleId],
     queryFn: ({ signal }) => apiGet<ArtistStatistics[]>(`/artist/${titleId}/statistics`, signal),
   });
 
@@ -58,7 +61,7 @@ function flag(item: Item, key: string): boolean {
   return data !== null && typeof data === "object" && !Array.isArray(data) && (data as Record<string, unknown>)[key] === true;
 }
 
-/** The address of a picture of an item, of a kind. */
+/** Where the provider has a picture of an item, of a kind; shown through `pictureSrc`. */
 function picture(item: Item, kind: string): string | undefined {
   const data = item.data;
   if (data === null || typeof data !== "object" || Array.isArray(data)) return undefined;
@@ -100,6 +103,11 @@ function expandedByDefault(ui: UiSettings, group: string): boolean {
   }
 }
 
+/** A group's name as its heading says it: the kind in the reader's words where there are any. */
+function groupHeading(group: string): string {
+  return group.replace(/^Album(?=$| \()/, t("Album")).replace(/^Other(?=$| \()/, t("Other"));
+}
+
 /** The albums of an artist, grouped by their kind, as covers to open (upstream Lidarr's artist details). */
 export function MusicAlbums({ title, type }: { title: TitleDetail; type: MediaTypeDescriptor }) {
   const [versionId, setVersionId] = useState(title.versions[0]?.id);
@@ -109,6 +117,7 @@ export function MusicAlbums({ title, type }: { title: TitleDetail; type: MediaTy
   const [open, setOpen] = useState<Item | null>(null);
   const [retagging, setRetagging] = useState(false);
   const [monitoring, setMonitoring] = useState(false);
+  const [profiling, setProfiling] = useState(false);
   const albumKind = type.itemKinds[0];
   const ui = useUiSettings();
   const albums = useMemo(() => title.items.filter((item) => item.parentId === null).sort(byDate).reverse(), [title.items]);
@@ -120,7 +129,8 @@ export function MusicAlbums({ title, type }: { title: TitleDetail; type: MediaTy
       const group = secondary ? `${kind} (${secondary})` : kind;
       map.set(group, [...(map.get(group) ?? []), album]);
     }
-    const order = [t("Album"), "EP", "Single", "Broadcast", "Other"];
+    // The kinds as the items name them, which is not translated.
+    const order = ["Album", "EP", "Single", "Broadcast", "Other"];
     return [...map.entries()].sort(([a], [b]) => {
       const rank = (name: string) => {
         const index = order.findIndex((kind) => name === kind || name.startsWith(`${kind} (`));
@@ -161,6 +171,11 @@ export function MusicAlbums({ title, type }: { title: TitleDetail; type: MediaTy
               </SelectField>
             </div>
           ) : null}
+          {type.addOptions.some((field) => field.key === "metadataProfileId") ? (
+            <Button icon="library" onClick={() => setProfiling(true)}>
+              {t("Metadata profile")}
+            </Button>
+          ) : null}
           <Button icon="check" onClick={() => setMonitoring(true)}>
             {t("Monitoring")}
           </Button>
@@ -173,9 +188,9 @@ export function MusicAlbums({ title, type }: { title: TitleDetail; type: MediaTy
         <p className={`${card} p-4 text-sm text-ink-muted`}>{t("No {plural} are known for this yet. Refresh the artist to fetch them.", { plural: albumKind.plural.toLowerCase() })}</p>
       ) : (
         groups.map(([group, members]) => (
-          <details key={group} aria-label={group} className="mb-6" open={expandedByDefault(ui, group)}>
+          <details key={group} aria-label={groupHeading(group)} className="mb-6" open={expandedByDefault(ui, group)}>
             <summary className="mb-2 min-h-11 cursor-pointer font-semibold">
-              {group} <span className="text-sm font-normal text-ink-muted">({members.length})</span>
+              {groupHeading(group)} <span className="text-sm font-normal text-ink-muted">({members.length})</span>
             </summary>
             <ul className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
               {members.map((album) => (
@@ -205,7 +220,47 @@ export function MusicAlbums({ title, type }: { title: TitleDetail; type: MediaTy
       ) : null}
       {retagging ? <RetagDialog artistId={title.id} albumId={null} name={title.name} onClose={() => setRetagging(false)} /> : null}
       {monitoring ? <ArtistMonitorDialog title={title} version={version} onClose={() => setMonitoring(false)} /> : null}
+      {profiling ? <MetadataProfileDialog title={title} onClose={() => setProfiling(false)} /> : null}
     </section>
+  );
+}
+
+/** Which metadata profile the artist has, and with it which albums the library keeps. */
+function MetadataProfileDialog({ title, onClose }: { title: TitleDetail; onClose: () => void }) {
+  const profiles = useQuery(metadataProfilesQuery());
+  const [picked, setPicked] = useState<number | null>(null);
+  const data = title.data as { metadataProfileId?: unknown } | null;
+  const current = typeof data?.metadataProfileId === "number" ? data.metadataProfileId : null;
+  // An artist without a profile, or whose profile is gone, is held to the one shown first.
+  const chosen = picked ?? (profiles.data?.some((profile) => profile.id === current) ? current : (profiles.data?.[0]?.id ?? null));
+  const save = useAction(
+    async () => {
+      await apiPut("/artist/editor", { titleIds: [title.id], metadataProfileId: chosen });
+      // The albums follow the profile when the artist is read again.
+      await apiPost("/command", { name: "RefreshArtist", body: { artistIds: [title.id] } });
+    },
+    { refresh: [...REFRESH, "command"], done: () => t("{name} is being refreshed", { name: title.name }), failed: t("{name} was not changed.", { name: title.name }), onDone: onClose },
+  );
+  return (
+    <Dialog
+      open
+      title={t("Metadata profile")}
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
+          <Button variant="primary" busy={save.isPending} disabled={chosen === null} onClick={() => save.mutate(undefined)}>
+            {t("Save")}
+          </Button>
+        </>
+      }
+    >
+      <QueryView query={profiles} loading={t("Loading the profiles")} failure={t("The profiles could not be loaded.")} compact>
+        {() => (
+          <MetadataProfileSelect help={t("Saving refreshes the artist. Albums the profile leaves out are then removed from the library, unless they have files or were added by hand.")} value={chosen} onChange={setPicked} />
+        )}
+      </QueryView>
+    </Dialog>
   );
 }
 
@@ -233,7 +288,7 @@ function AlbumCard({
       <button type="button" className="group cursor-pointer text-start" onClick={onOpen} aria-label={t("Open {name}", { name: album.name })}>
         <div className="aspect-square w-full bg-line/40">
           {cover ? (
-            <img src={cover} alt="" loading="lazy" className="size-full object-cover transition-opacity group-hover:opacity-90" />
+            <img src={pictureSrc(cover, 250)} alt="" loading="lazy" className="size-full object-cover transition-opacity group-hover:opacity-90" />
           ) : (
             <div className="flex size-full items-center justify-center text-ink-muted">
               <Icon name="music" className="size-10" />
@@ -323,7 +378,7 @@ function AlbumDialog({
     [t("Released"), year],
     [t("Type"), [text(album, "albumType"), text(album, "secondaryTypes")].filter(Boolean).join(" · ")],
     [t("Genres"), text(album, "genres")],
-    [t("Tracks"), figures ? `${figures.trackFileCount} of ${figures.totalTrackCount} on disk` : ""],
+    [t("Tracks"), figures ? tn("{trackFileCount} of {count} track on disk", "{trackFileCount} of {count} tracks on disk", figures.totalTrackCount, { trackFileCount: figures.trackFileCount }) : ""],
     [t("Size"), figures ? formatBytes(figures.sizeOnDisk) : ""],
   ].filter((entry): entry is [string, string] => entry[1] !== "");
   const overview = text(album, "overview");
@@ -353,7 +408,7 @@ function AlbumDialog({
     >
       <div className="flex flex-col gap-5">
         <div className="flex flex-col gap-4 sm:flex-row">
-          {cover ? <img src={cover} alt="" className="size-40 shrink-0 rounded-lg object-cover" /> : null}
+          {cover ? <img src={pictureSrc(cover, 500)} alt="" className="size-40 shrink-0 rounded-lg object-cover" /> : null}
           <div className="flex min-w-0 flex-col gap-2">
             <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
               {facts.map(([name, value]) => (
@@ -384,7 +439,7 @@ function AlbumDialog({
               >
                 {releases.map((candidate) => (
                   <option key={candidate.id} value={candidate.id}>
-                    {[candidate.name, text(candidate, "format"), text(candidate, "trackCount") && `${text(candidate, "trackCount")} tracks`, text(candidate, "country"), text(candidate, "releaseDate").slice(0, 4), text(candidate, "labels")]
+                    {[candidate.name, text(candidate, "format"), text(candidate, "trackCount") && tn("{count} track", "{count} tracks", Number(text(candidate, "trackCount"))), text(candidate, "country"), text(candidate, "releaseDate").slice(0, 4), text(candidate, "labels")]
                       .filter(Boolean)
                       .join(" · ")}
                   </option>
@@ -496,8 +551,8 @@ function TrackFileDialog({ file, onClose }: { file: MediaFile; onClose: () => vo
               [t("Artist"), found.artist],
               [t("Album artist"), found.albumArtist],
               [t("Album"), found.album],
-              [t("Track"), found.trackNumber ? `${found.trackNumber}${found.trackTotal ? ` of ${found.trackTotal}` : ""}` : ""],
-              [t("Disc"), found.discNumber ? `${found.discNumber}${found.discTotal ? ` of ${found.discTotal}` : ""}` : ""],
+              [t("Track"), found.trackNumber ? (found.trackTotal ? t("{number} of {total}", { number: String(found.trackNumber), total: String(found.trackTotal) }) : String(found.trackNumber)) : ""],
+              [t("Disc"), found.discNumber ? (found.discTotal ? t("{number} of {total}", { number: String(found.discNumber), total: String(found.discTotal) }) : String(found.discNumber)) : ""],
               [t("Year"), found.year ? String(found.year) : ""],
               [t("Date"), found.date],
               [t("Original date"), found.originalDate],
