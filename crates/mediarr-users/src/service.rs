@@ -2,6 +2,7 @@
 //! type. Its parts are in the modules beside this one, each adding methods.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -217,8 +218,18 @@ impl Users {
             .unwrap_or_else(|| row.username.clone())
     }
 
+    /// Where the picture of a user is served here, relative to the API. Its own address stays
+    /// inside: pages load pictures from this server only, and a browser may not reach the media
+    /// server. The number changes with the address, so that a new picture is fetched at once.
+    pub(crate) fn picture_of(row: &user::Model) -> Option<String> {
+        let address = row.avatar.as_deref().filter(|address| !address.trim().is_empty())?;
+        let mut hasher = DefaultHasher::new();
+        address.hash(&mut hasher);
+        Some(format!("avatarproxy/user/{}?v={:x}", row.id, hasher.finish()))
+    }
+
     pub(crate) fn brief_of(row: &user::Model) -> UserBrief {
-        UserBrief { id: row.id, display_name: Self::display_name(row), avatar: row.avatar.clone() }
+        UserBrief { id: row.id, display_name: Self::display_name(row), avatar: Self::picture_of(row) }
     }
 
     /// Short views of users by id; an id that is gone is named as a removed user.
@@ -256,7 +267,7 @@ impl Users {
             username: row.username.clone(),
             display_name: Self::display_name(row),
             email: row.email.clone(),
-            avatar: row.avatar.clone(),
+            avatar: Self::picture_of(row),
             user_type: UserType::parse(&row.user_type),
             permissions: if row.is_owner { permissions::ALL } else { row.permissions },
             is_owner: row.is_owner,
