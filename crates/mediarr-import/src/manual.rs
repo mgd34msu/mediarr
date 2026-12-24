@@ -288,7 +288,7 @@ impl Pipeline {
             looked => looked.map(drop),
         };
         looked.map_err(|error| match error.io_kind() {
-            Some(ErrorKind::NotFound) => Error::not_found(format!("there is no folder or file {shown}")),
+            Some(ErrorKind::NotFound) => Error::not_found(format!("the folder or file {shown}")),
             Some(ErrorKind::PermissionDenied) => Error::invalid(format!("Mediarr may not read {shown}")),
             _ => Error::invalid(format!("{shown} cannot be read: {error}")),
         })
