@@ -2,9 +2,11 @@
 //! application key.
 //!
 //! Read from `api.acoustid.org/v2`. AcoustID publishes a limit of three requests a second.
-//! The key goes in the `client` parameter. Music uses it through [`crate::Gateway::acoustid`]
-//! when files cannot be told apart by their tags. A fingerprint is some thousand characters
-//! long, so a lookup is posted, packed, as AcoustID asks for.
+//! The application's key goes in the `client` parameter. From 2027 a lookup also needs the key
+//! of an AcoustID account, the user key, which goes in the `Acoustid-User-Key` header. Music
+//! uses AcoustID through [`crate::Gateway::acoustid`] when files cannot be told apart by their
+//! tags. A fingerprint is some thousand characters long, so a lookup is posted, packed, as
+//! AcoustID asks for.
 
 use std::time::Duration;
 
@@ -28,7 +30,15 @@ static INFO: Info = Info {
     website: "https://acoustid.org",
     kinds: &[Kind::Music],
     hosts: &[Host::api("api.acoustid.org", "/v2").with_login("/v2/lookup")],
-    credentials: &[Credential { name: "apiKey", label: "Application API key", required: true }],
+    credentials: &[
+        Credential { name: "apiKey", label: "Application API key", required: true },
+        // Lookups without it are answered until the end of 2026, so AcoustID stays usable.
+        Credential {
+            name: "userKey",
+            label: "Your user API key from acoustid.org/api-key, needed from 2027",
+            required: false,
+        },
+    ],
     limit: Limit::new(3, Duration::from_secs(1), "published by AcoustID: three requests a second"),
     asks_for_contact: false,
 };
@@ -80,7 +90,11 @@ impl Provider for AcoustId {
     }
 
     async fn sign(&self, session: &Session, ask: Ask) -> Result<Ask> {
-        Ok(ask.secret_query("client", &session.key("apiKey")?))
+        let ask = ask.secret_query("client", &session.key("apiKey")?);
+        Ok(match session.credential("userKey") {
+            Some(user) => ask.secret_header("acoustid-user-key", &user),
+            None => ask,
+        })
     }
 
     /// AcoustID answers 400 for whatever is wrong with a request and says what in the body.
@@ -91,8 +105,13 @@ impl Provider for AcoustId {
         let answer: Value = serde_json::from_str(body).ok()?;
         let error = &answer["error"];
         Some(match int(error, "code")? {
-            // Invalid API key.
-            4 => Refusal::Key,
+            // Invalid API key, invalid user API key.
+            4 | 6 => Refusal::Key,
+            21 => Refusal::Incomplete(
+                "a user key is needed: enter the one shown at https://acoustid.org/api-key in the metadata \
+                 settings"
+                    .into(),
+            ),
             code => Refusal::Question(
                 text(error, "message").unwrap_or_else(|| format!("it refused with its code {code}")),
             ),

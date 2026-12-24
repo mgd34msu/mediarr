@@ -890,7 +890,8 @@ impl Session {
     }
 
     /// What an answer that is none comes to: a refused key, a key that is used up, one
-    /// question the provider does not answer, or trouble at the provider. `renewed` says that
+    /// question the provider does not answer, something it was not given, or trouble at the
+    /// provider. `renewed` says that
     /// the provider has just taken the key in exchange for a new token.
     async fn turned_down(&self, response: mediarr_http::Response, renewed: bool) -> Unanswered {
         let status = response.status();
@@ -908,6 +909,7 @@ impl Session {
                 Error::RateLimited { provider: self.name(), retry_after: rest }
             }
             Some(Refusal::Key) => Error::KeyRejected { provider: self.name() },
+            Some(Refusal::Incomplete(what)) => self.unexpected(what),
             None if status == StatusCode::UNAUTHORIZED && !renewed => {
                 Error::KeyRejected { provider: self.name() }
             }

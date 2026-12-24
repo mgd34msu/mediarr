@@ -154,6 +154,9 @@ pub enum Refusal {
     /// It does not answer this one question, for the reason it gives. Its key and every other
     /// question are not concerned.
     Question(String),
+    /// It wants something the user has not given it, which this says. The key that is set is
+    /// not refused, and the provider shows as failing until it has what it wants.
+    Incomplete(String),
 }
 
 #[async_trait::async_trait]
