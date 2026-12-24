@@ -136,11 +136,13 @@ function only4k(presence: DiscoverTitle["presence"][number]): boolean {
 
 /**
  * Whether anything of a title can still be asked for: the title itself, or a season or album
- * nobody asked for yet. The status of a whole series says nothing about its other seasons.
+ * nobody asked for yet. Specials count only where the settings let them be asked for.
  */
 function canAskFor(title: DiscoverTitle, fourK = false): boolean {
-  const specials = allowsSpecials(title) === true;
-  return requestable(title.status, fourK) || title.parts.some((part) => (part.number !== 0 || specials) && (fourK ? part.availability4k : part.availability) === "unknown");
+  const specials = allowsSpecials(title);
+  if (specials === true && title.parts.some((part) => part.number === 0 && (fourK ? part.availability4k : part.availability) === "unknown")) return true;
+  const parts = specials === false ? title.parts.filter((part) => part.number !== 0) : title.parts;
+  return requestable(title.status, fourK, parts);
 }
 
 function AvailabilityBadge({ availability, label }: { availability: MediaAvailability; label?: string }) {
