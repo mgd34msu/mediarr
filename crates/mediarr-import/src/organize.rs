@@ -162,7 +162,7 @@ impl Pipeline {
             let profile = self.profile_of(&detail.title.media_type, version).await;
             let (file, names) = with_formats_now(file, &detail.title, &formats, profile.as_ref());
             let target = PathBuf::from(mediarr_core::files::join_path(&version.path, &preview.new_path));
-            if fs.exists(&target).await {
+            if fs.symlink_metadata(&target).await.is_ok() {
                 tracing::warn!(file = %file.path, to = %target.display(), "a file was not renamed: the new name is taken");
                 continue;
             }

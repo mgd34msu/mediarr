@@ -353,7 +353,13 @@ pub async fn rename_extras(pipeline: &Pipeline, old: &MediaFile, new_path: &Path
         let name =
             Path::new(&extra.path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let Some(suffix) = rest_after(&old_stem, &name) else { continue };
-        let target = folder.join(format!("{new_stem}{suffix}.{}", extra.extension));
+        let mut target = folder.join(format!("{new_stem}{suffix}.{}", extra.extension));
+        // A file that has the name already is another one, which a rename would replace.
+        let mut copy = 1;
+        while target != Path::new(&extra.path) && fs.symlink_metadata(&target).await.is_ok() {
+            copy += 1;
+            target = folder.join(format!("{new_stem}{suffix}.{copy}.{}", extra.extension));
+        }
         if target == Path::new(&extra.path) {
             continue;
         }
