@@ -51,8 +51,8 @@ const TABS: { id: Tab; label: string }[] = [
 const PINNABLE = new Set(["upgradeAllowed", "cutoff", "minFormatScore", "cutoffFormatScore", "minUpgradeFormatScore", "language", "qualities"]);
 
 function guideLabel(guide: TrashGuideState): string {
-  const where = guide.origin === "github" ? "GitHub" : "the copy built into Mediarr";
-  return guide.commit ? `${where}, commit ${guide.commit.slice(0, 10)}` : where;
+  const where = guide.origin === "github" ? "GitHub" : t("the copy built into Mediarr");
+  return guide.commit ? t("{where}, commit {commit}", { where, commit: guide.commit.slice(0, 10) }) : where;
 }
 
 function GuideState({ guide }: { guide: TrashGuideState }) {
@@ -396,7 +396,7 @@ function SelectionEditor({ catalog, saved: stored }: { catalog: TrashCatalog; sa
     failed: t("The picks were not saved."),
   });
   const profiles = new Map(catalog.profiles.map((profile) => [profile.trashId, profile]));
-  const grouped = catalog.profileGroups.length > 0 ? catalog.profileGroups : [{ name: "Profiles", profiles: catalog.profiles.map((profile) => profile.trashId) }];
+  const grouped = catalog.profileGroups.length > 0 ? catalog.profileGroups : [{ name: t("Profiles"), profiles: catalog.profiles.map((profile) => profile.trashId) }];
   const picked = new Map(draft.profiles.map((pick) => [pick.trashId, pick]));
   const setPick = (trashId: string, pick: PickDraft | null) =>
     setDraft((current) => {

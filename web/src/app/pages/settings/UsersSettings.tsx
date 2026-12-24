@@ -674,7 +674,7 @@ function Blocklist() {
                   <div className="min-w-0 flex-1">
                     <p className="font-medium">{entry.title}</p>
                     <p className="text-xs text-ink-muted">
-                      {[entry.mediaType, entry.user ? `by ${entry.user.displayName}` : null, formatRelative(entry.createdAt), entry.reason].filter(Boolean).join(" · ")}
+                      {[entry.mediaType, entry.user ? t("by {name}", { name: entry.user.displayName }) : null, formatRelative(entry.createdAt), entry.reason].filter(Boolean).join(" · ")}
                     </p>
                   </div>
                   <Button variant="quiet" onClick={() => unblock.mutate(entry.id)}>

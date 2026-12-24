@@ -26,7 +26,7 @@ function qualityName(catalog: ReleaseCatalog, id: number | null | undefined): st
 }
 
 function itemName(catalog: ReleaseCatalog, item: ProfileItem): string {
-  return isGroup(item) ? (item.name ?? "Group") : qualityName(catalog, item.quality);
+  return isGroup(item) ? (item.name ?? t("Group")) : qualityName(catalog, item.quality);
 }
 
 /** The name of the item a profile stops upgrading at. */

@@ -45,20 +45,17 @@ function size(value: string): number | null {
 
 /** What is wrong with a row, if anything. */
 function problemOf(row: Row, limit: number): string | null {
-  if (row.title.trim() === "") return "needs a title";
+  if (row.title.trim() === "") return t("needs a title");
   const min = size(row.min);
   const preferred = size(row.preferred);
   const max = size(row.max);
-  for (const [what, value] of [
-    ["minimum", min],
-    ["preferred", preferred],
-    ["maximum", max],
-  ] as const) {
-    if (value !== null && (!Number.isFinite(value) || value < 0 || value > limit)) return `the ${what} size must be between 0 and ${limit}`;
-  }
-  if (min !== null && max !== null && min > max) return "the minimum is above the maximum";
-  if (preferred !== null && max !== null && preferred > max) return "the preferred size is above the maximum";
-  if (preferred !== null && min !== null && preferred < min) return "the preferred size is below the minimum";
+  const outside = (value: number | null) => value !== null && (!Number.isFinite(value) || value < 0 || value > limit);
+  if (outside(min)) return t("the minimum size must be between 0 and {limit}", { limit });
+  if (outside(preferred)) return t("the preferred size must be between 0 and {limit}", { limit });
+  if (outside(max)) return t("the maximum size must be between 0 and {limit}", { limit });
+  if (min !== null && max !== null && min > max) return t("the minimum is above the maximum");
+  if (preferred !== null && max !== null && preferred > max) return t("the preferred size is above the maximum");
+  if (preferred !== null && min !== null && preferred < min) return t("the preferred size is below the minimum");
   return null;
 }
 

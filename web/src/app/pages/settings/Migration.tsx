@@ -534,11 +534,8 @@ function ProgressPanel({ progress }: { progress: MigrationProgress }) {
 
 function CountRow({ count }: { count: MigrationKindCount }) {
   const reasons = [
-    ...count.skippedReasons.map((reason) => ({
-      ...reason,
-      what: t("Skipped"),
-    })),
-    ...count.failedReasons.map((reason) => ({ ...reason, what: t("Failed") })),
+    ...count.skippedReasons.map((reason) => ({ ...reason, failed: false })),
+    ...count.failedReasons.map((reason) => ({ ...reason, failed: true })),
   ];
   return (
     <tr className="align-top">
@@ -552,10 +549,8 @@ function CountRow({ count }: { count: MigrationKindCount }) {
             <ul className="mt-1 flex flex-col gap-1 text-ink-muted">
               {reasons.map((reason, index) => (
                 <li key={index}>
-                  <span
-                    className={reason.what === "Failed" ? "text-danger" : ""}
-                  >
-                    {reason.what}
+                  <span className={reason.failed ? "text-danger" : ""}>
+                    {reason.failed ? t("Failed") : t("Skipped")}
                   </span>{" "}
                   {reason.item}: {reason.reason}
                 </li>

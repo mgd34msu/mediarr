@@ -166,7 +166,7 @@ function RuleForm({ rule, kind, status, onClose }: { rule: MaintenanceRule | nul
   });
   const save = useAction(() => (rule ? apiPut<MaintenanceRule>(`/maintenance/rule/${rule.id}`, draft) : apiPost<MaintenanceRule>("/maintenance/rule", draft)), {
     refresh: ["maintenanceRule"],
-    done: (saved) => t("{name} was saved{value}", { name: saved.rule.name, value: saved.rule.dryRun ? "; it only reports what it would do" : "" }),
+    done: (saved) => (saved.rule.dryRun ? t("{name} was saved; it only reports what it would do", { name: saved.rule.name }) : t("{name} was saved", { name: saved.rule.name })),
     failed: t("The rule was not saved."),
     onDone: onClose,
   });

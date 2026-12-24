@@ -176,7 +176,11 @@ function ProviderCard({ provider }: { provider: ProviderStatus }) {
           {provider.credentials.map((credential) => (
             <TextField
               key={credential.name}
-              label={`${credential.label}${credential.required ? "" : " (optional)"}`}
+              label={
+                credential.required
+                  ? credential.label
+                  : t("{label} (optional)", { label: credential.label })
+              }
               help={
                 credential.isSet
                   ? t("A value is stored. Type a new one to replace it.")
@@ -903,9 +907,10 @@ function MissingKeys() {
     <Banner tone="warn" title={t("Some providers cannot be used")}>
       {t("{map}. Other providers are asked in their place.", {
         map: missing
-          .map(
-            (provider) =>
-              `${provider.name} ${provider.keyRejected ? "refused its key" : "needs a key"}`,
+          .map((provider) =>
+            provider.keyRejected
+              ? t("{name} refused its key", { name: provider.name })
+              : t("{name} needs a key", { name: provider.name }),
           )
           .join(". "),
       })}
