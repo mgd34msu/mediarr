@@ -859,6 +859,7 @@ impl ReleaseSearch {
             total.found += results.releases.len();
             let known: HashMap<i64, IndexerResource> =
                 indexers.for_use(usage).await?.into_iter().map(|i| (i.id, i)).collect();
+            let minimums = app_minimum_seeders(&indexers).await?;
             let planner = self.planner(media_type);
             let index = self.title_index(kind, media_type).await?;
             // With each release, the versions it is decided on for: all of them when the feed
@@ -957,7 +958,8 @@ impl ReleaseSearch {
                             );
                             continue;
                         };
-                        let indexer = candidate_indexer(kind, resource, known.get(&resource.indexer_id));
+                        let indexer =
+                            candidate_indexer(kind, resource, known.get(&resource.indexer_id), &minimums);
                         let languages = languages_of(parsed, resource, known.get(&resource.indexer_id));
                         let candidate = Candidate::new(
                             &ctx,
@@ -1025,6 +1027,7 @@ impl ReleaseSearch {
             (None, Some(name)) => all.iter().find(|i| i.name.eq_ignore_ascii_case(name.trim())),
             (None, None) => None,
         };
+        let minimums = app_minimum_seeders(&indexers).await?;
         let now = Utc::now();
         let published = pushed.publish_date.unwrap_or(now);
         let age = now - published;
@@ -1113,7 +1116,7 @@ impl ReleaseSearch {
                         continue;
                     }
                 };
-                let candidate_indexer = candidate_indexer(kind, &resource, indexer);
+                let candidate_indexer = candidate_indexer(kind, &resource, indexer, &minimums);
                 let languages = languages_of(&parsed, &resource, indexer);
                 let candidate = Candidate::new(
                     &ctx,
@@ -1245,6 +1248,7 @@ impl ReleaseSearch {
         let found = releases.len();
         let known: HashMap<i64, IndexerResource> =
             indexers.for_use(&usage).await?.into_iter().map(|i| (i.id, i)).collect();
+        let minimums = app_minimum_seeders(&indexers).await?;
         let names = self.names.of(kind, &detail.title, planner.as_deref());
         let mut decided = Vec::with_capacity(planned.len());
         for (ctx, scope, asked) in planned {
@@ -1259,6 +1263,7 @@ impl ReleaseSearch {
                     &asked,
                     resource,
                     &known,
+                    &minimums,
                     planner.as_deref(),
                 ) {
                     Ok(candidate) => candidates.push(candidate),
@@ -1361,11 +1366,12 @@ impl ReleaseSearch {
         asked: &[i64],
         resource: ReleaseResource,
         known: &HashMap<i64, IndexerResource>,
+        minimums: &HashMap<i64, i32>,
         planner: Option<&dyn SearchPlanner>,
     ) -> std::result::Result<Candidate, Box<Decision>> {
         let title = resource.release.title.clone().unwrap_or_default();
         let mut parsed = parser::parse(ctx.kind, &title);
-        let indexer = candidate_indexer(ctx.kind, &resource, known.get(&resource.indexer_id));
+        let indexer = candidate_indexer(ctx.kind, &resource, known.get(&resource.indexer_id), minimums);
         let languages = languages_of(&parsed, &resource, known.get(&resource.indexer_id));
         let mut mapped =
             match planner.and_then(|p| p.map_items(detail, scope, asked, &parsed, &resource.release)) {
@@ -1869,10 +1875,18 @@ fn field_i64(indexer: Option<&IndexerResource>, names: &[&str]) -> Option<i64> {
         .and_then(|f| f.value.as_i64().or_else(|| f.value.as_str().and_then(|s| s.trim().parse().ok())))
 }
 
+/// The fewest seeders each app profile asks for, by the profile's id.
+async fn app_minimum_seeders(indexers: &Indexers) -> Result<HashMap<i64, i32>> {
+    Ok(indexers.profiles().await?.into_iter().map(|p| (p.id, p.minimum_seeders)).collect())
+}
+
+/// `minimums` are those of the app profiles: one applies to an indexer that sets none itself, as
+/// the automatic search and the RSS sync leave out what is below it.
 fn candidate_indexer(
     kind: ReleaseKind,
     resource: &ReleaseResource,
     indexer: Option<&IndexerResource>,
+    minimums: &HashMap<i64, i32>,
 ) -> CandidateIndexer {
     // Flags are chosen by name, the same for every kind of media, and checked as the kind's bits.
     let bits = crate::custom_formats::indexer_flags(kind);
@@ -1902,7 +1916,8 @@ fn candidate_indexer(
         priority: resource.indexer_priority,
         tags: indexer.map(|i| i.tags.clone()).unwrap_or_default(),
         minimum_seeders: field_i64(indexer, &["minimumSeeders", "torrentBaseSettings.appMinimumSeeders"])
-            .and_then(|v| i32::try_from(v).ok()),
+            .and_then(|v| i32::try_from(v).ok())
+            .or_else(|| indexer.and_then(|i| minimums.get(&i.app_profile_id).copied())),
         required_flags,
         early_release_limit: field_i64(indexer, &["earlyReleaseLimit", "earlyReleaseLimitDays"])
             .and_then(|v| i32::try_from(v).ok()),
