@@ -9,6 +9,7 @@
   "All": "Sve",
   "All seasons": "Sve sezone",
   "Anime": "Anime",
+  "Announced": "Najavljeno",
   "Appearances": "Pojavljivanja",
   "Approve": "Odobri",
   "Approved": "Odobreno",
@@ -23,7 +24,6 @@
   "Command": "Komanda",
   "Comment": "Komentar",
   "Create": "Kreiraj",
-  "Crew": "Uloge",
   "Current password": "Trenutna lozinka",
   "Debug": "Otklanjanje grešaka",
   "Decline": "Odbij",
@@ -60,7 +60,6 @@
   "New password": "Nova lozinka",
   "None": "Nijedan",
   "Notifications": "Notifikacije",
-  "Open": "Otvori",
   "Original language": "Originalni jezik",
   "Original title": "Originalni naslov",
   "Other": "Ostalo",
@@ -95,6 +94,7 @@
   "Season {number}": "Sezona {number}",
   "Series": "serije",
   "Series genres": "Žanrovi serija",
+  "Series type": "Tip serije",
   "Server": "Server",
   "Settings": "Podešavanja",
   "Show more": "Prikaži više",
@@ -114,7 +114,6 @@
   "Upcoming series": "Predstojeće serije",
   "Use SSL": "Koristi SSL",
   "User": "Korisnik",
-  "User ids": "ID korisnika",
   "Users": "Korisnici",
   "Version": "Verzija",
   "Video": "Video",
@@ -124,5 +123,6 @@
   "none": "Nijedan",
   "releases": "Izdanja",
   "remote": "udaljeni",
-  "unknown": "Nepoznat"
+  "unknown": "Nepoznat",
+  "{genre} series": "{genre} Serije"
 }

@@ -2,5 +2,6 @@
   "Movies": "Filmi",
   "Overview": "Pregled",
   "Remove": "Odstrani",
-  "Series": "Serije"
+  "Series": "Serije",
+  "{genre} series": "{genre} Series"
 }

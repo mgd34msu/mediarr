@@ -60,7 +60,8 @@ function punctuate(english: string, translated: string): string {
 // trace or the act of tracking, a "Period" of time as the punctuation mark. Some catalogues also
 // have the text of a neighbour there: the word for "Reason" at "Season", "Pending" at
 // "Trending", or the button "Add release profile" for editing one. "Open" is both the state of
-// an issue and what a link does, so no one translation of it is right in both places.
+// an issue and what a link does, so no one translation of it is right in both places, and
+// "Medium" is a disc of an album here but a size of posters there.
 const OTHER_SENSE: Record<string, readonly string[] | "all"> = {
   "Add condition": ["el", "hi", "is", "th"],
   Clear: ["ar", "bg", "hi", "ja", "nb-NO", "th", "vi"],
@@ -84,6 +85,7 @@ const OTHER_SENSE: Record<string, readonly string[] | "all"> = {
   "Edit delay profile": ["hr", "id", "lv", "nb-NO", "zh-Hant"],
   "Edit release profile": ["ar", "cs", "da", "el", "hi", "hr", "id", "is", "ja", "lv", "nb-NO", "pt", "ro", "th", "vi", "zh-Hant"],
   "Import lists": ["el"],
+  Medium: "all",
   "Metadata profile": ["nl"],
   "Metadata profiles": ["nl"],
   "Minimum custom format score": ["hr", "id", "lv"],
@@ -97,21 +99,23 @@ const OTHER_SENSE: Record<string, readonly string[] | "all"> = {
   "Release hash": ["cs", "da", "el", "hi", "is", "ja", "th", "vi"],
   "Release profiles": ["ar", "hi", "id", "is", "ja", "lv", "ro", "th", "vi"],
   Reload: ["nb-NO"],
+  "Required.": ["es"],
   Season: ["ar", "hi", "is", "ja", "th", "vi"],
   Track: ["ar", "bg", "ca", "de", "el", "fi", "fr", "he", "hi", "is", "ja", "ko", "pl", "pt", "ro", "sk", "th", "tr", "vi", "zh-Hans"],
   Tracks: ["ar", "ca", "de", "el", "es", "es-MX", "fr", "he", "hi", "is", "ja", "ko", "pl", "pt", "ro", "sk", "th", "tr", "vi", "zh-Hans"],
   Trending: ["ar", "cs", "da", "el", "hi", "hu", "is", "ja", "pt", "th", "vi"],
 };
 
-// Services a translation must not bring in: one that names a service the English does not is
-// the translation of another string ("IMDb id" given as the id of TMDb).
+// Services a translation has to name as the English does: one that names another is the
+// translation of another string ("IMDb id" given as the id of TMDb), and one that names none
+// has the name misspelt or in other letters.
 const SERVICES = ["tmdb", "tvdb", "imdb", "trakt", "plex", "jellyfin", "emby", "musicbrainz", "tvmaze"].map((name) => new RegExp(`(?<![a-z])(?:the)?${name}`, "i"));
 
 /** Whether a translation found for `english` is one that would mislead in `tag`. */
 function misleading(english: string, translated: string, tag: string): boolean {
   const senses = OTHER_SENSE[english];
   if (senses === "all" || senses?.includes(tag)) return true;
-  if (SERVICES.some((service) => service.test(translated) && !service.test(english))) return true;
+  if (SERVICES.some((service) => service.test(translated) !== service.test(english))) return true;
   // The Persian catalogues name several pages and lists after the button that adds to them.
   return tag === "fa" && translated.startsWith("افزودن") && !/^(Add|New)\b/.test(english);
 }

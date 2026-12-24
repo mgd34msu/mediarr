@@ -11,6 +11,7 @@
   "All": "Denak",
   "All seasons": "Denboraldi guztiak",
   "Anime": "Animea",
+  "Announced": "Iragarrita",
   "Appearances": "Agerraldiak",
   "Application URL": "Aplikazioaren URLa",
   "Application title": "Aplikazioaren izenburua",
@@ -53,6 +54,7 @@
   "Downloads": "Deskargaren egoera",
   "Edit": "Editatu",
   "Email": "E-posta",
+  "Ended": "Bukatuta",
   "Error": "Errorea",
   "Failed": "Huts egin du",
   "Failed.": "Huts egin du.",
@@ -92,7 +94,6 @@
   "None": "Bat ere ez",
   "Not tested": "Ez da probatu",
   "Notifications": "Jakinarazpenak",
-  "Open": "Ireki",
   "Original language": "Jatorrizko hizkuntza",
   "Original title": "Jatorrizko izenburua",
   "Other": "Bestelakoa",
@@ -135,6 +136,7 @@
   "Seasons": "Denboraldiak",
   "Series": "Telesailak",
   "Series genres": "Telesailen generoak",
+  "Series type": "Telesail mota",
   "Server": "Zerbitzaria",
   "Service": "Zerbitzua",
   "Settings": "Ezarpenak",
@@ -164,7 +166,6 @@
   "Use Quick Connect": "Erabili Quick Connect",
   "Use SSL": "Erabili SSL",
   "User": "Erabiltzailea",
-  "User ids": "Erabiltzailearen IDak",
   "Users": "Erabiltzaileak",
   "Version": "Bertsioa",
   "Video": "Bideoa",
@@ -176,5 +177,6 @@
   "none": "Bat ere ez",
   "releases": "Bertsioak",
   "remote": "urrunekoa",
-  "unknown": "Ezezaguna"
+  "unknown": "Ezezaguna",
+  "{genre} series": "{genre}-(e)ko telesailak"
 }
