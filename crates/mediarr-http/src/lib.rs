@@ -52,6 +52,12 @@
 //! A request cannot name its own `Host`, proxies from the environment are not used, and a
 //! redirect to another origin carries none of the caller's headers but the harmless ones.
 //!
+//! # Cookies
+//!
+//! A client keeps the cookies it is given, in a store its clones share ([`cookies`]). A login
+//! made with one client is therefore not seen by a client with a store of its own
+//! ([`HttpClient::with_own_cookies`], [`HttpClient::for_service`]).
+//!
 //! # Proxies
 //!
 //! A client can be given an HTTP, SOCKS4 or SOCKS5 proxy the user configured
@@ -69,6 +75,7 @@ pub mod allowlist;
 mod ambient;
 pub mod audit;
 pub mod cert;
+pub mod cookies;
 pub mod disposable;
 pub mod live_env;
 pub mod mail;
@@ -90,6 +97,7 @@ pub use url::Url;
 pub use allowlist::{Access, ReadAllowlist};
 pub use audit::{AuditRecord, AuditSink, FileAudit, MemoryAudit};
 pub use cert::{CertificateValidation, certificate_validation, set_certificate_validation};
+pub use cookies::Cookies;
 pub use live_env::LiveEnv;
 pub use network::{
     DnsCacheBounds, DnsEntry, NetworkOptions, api_request_timeout, dns_entries, flush_dns, network_options,
@@ -462,7 +470,8 @@ impl HttpClientBuilder {
             timeout: self.timeout,
             accept_invalid_certs: self.accept_invalid_certs,
         };
-        let inner = transport_client(&transport, &policy, None)?;
+        let cookies = Cookies::new();
+        let inner = transport_client(&transport, &policy, None, &cookies)?;
         Ok(HttpClient {
             inner,
             policy,
@@ -470,6 +479,7 @@ impl HttpClientBuilder {
             max_redirects: self.max_redirects,
             transport,
             proxy: None,
+            cookies,
             lenient: Arc::default(),
             general: Arc::default(),
         })
@@ -477,11 +487,12 @@ impl HttpClientBuilder {
 }
 
 /// The transport of a client: redirects left to [`HttpClient::execute`], names resolved
-/// through the policy, and no proxy but the one given.
+/// through the policy, no proxy but the one given, and the cookies of the client it is for.
 fn transport_client(
     transport: &Transport,
     policy: &Arc<Policy>,
     proxy: Option<&OutboundProxy>,
+    cookies: &Cookies,
 ) -> Result<reqwest::Client> {
     let mut builder = reqwest::Client::builder()
         .user_agent(transport.user_agent.clone())
@@ -493,7 +504,7 @@ fn transport_client(
         .no_proxy()
         // Connections go to the addresses the guard checked.
         .dns_resolver(Arc::new(CheckedResolver { policy: policy.clone() }))
-        .cookie_store(true)
+        .cookie_provider(cookies.jar())
         .danger_accept_invalid_certs(transport.accept_invalid_certs);
     if let Some(proxy) = proxy {
         let mut p = reqwest::Proxy::all(proxy.url())?.no_proxy(proxy.no_proxy());
@@ -538,6 +549,8 @@ pub struct HttpClient {
     max_redirects: usize,
     transport: Transport,
     proxy: Option<OutboundProxy>,
+    /// The store every transport of this client uses, those made later included.
+    cookies: Cookies,
     /// The same transport accepting certificates it cannot verify, made the first time the
     /// application's certificate validation setting asks for it. Shared by clones.
     lenient: Arc<std::sync::OnceLock<reqwest::Client>>,
@@ -569,9 +582,52 @@ impl HttpClient {
         &self.policy
     }
 
+    /// The cookies this client keeps and sends.
+    pub fn cookies(&self) -> &Cookies {
+        &self.cookies
+    }
+
+    /// The same client (policy, audit, settings, proxy, certificate rules) with an empty
+    /// cookie store that nobody else uses, for one account at a site: it is signed in nowhere,
+    /// and what it signs in to stays its own. It makes connections of its own too, so it is
+    /// made once per account and kept, not for each request.
+    pub fn with_own_cookies(&self) -> Result<HttpClient> {
+        self.with_cookies(&Cookies::new())
+    }
+
+    /// The same client (policy, audit, settings, proxy, certificate rules) with the cookies of
+    /// another one: a client that reaches a site another way, such as one made by
+    /// [`HttpClient::via_proxy`], goes on with the session of the client it stands in for.
+    pub fn with_cookies(&self, cookies: &Cookies) -> Result<HttpClient> {
+        self.sibling(self.policy.clone(), self.transport.clone(), self.proxy.clone(), cookies.clone())
+    }
+
+    /// A client with the audit and the settings of this one, and connections of its own.
+    fn sibling(
+        &self,
+        policy: Arc<Policy>,
+        transport: Transport,
+        proxy: Option<OutboundProxy>,
+        cookies: Cookies,
+    ) -> Result<HttpClient> {
+        let inner = transport_client(&transport, &policy, proxy.as_ref(), &cookies)?;
+        Ok(HttpClient {
+            inner,
+            policy,
+            audit: self.audit.clone(),
+            max_redirects: self.max_redirects,
+            transport,
+            proxy,
+            cookies,
+            lenient: Arc::default(),
+            general: Arc::default(),
+        })
+    }
+
     /// The same client (policy, audit, settings) sending its requests through a proxy. Every
     /// hop is judged by the policy as before. Refused in safe mode, where nothing is sent but
-    /// to registered services, directly.
+    /// to registered services, directly. Cookies and connections are its own; give it those of
+    /// this client with [`HttpClient::with_cookies`] to go on with its sessions.
     pub fn via_proxy(&self, proxy: &OutboundProxy) -> Result<HttpClient> {
         if self.policy.safe_mode() {
             return Err(Error::ProxyRefused("no proxy is used in safe mode".into()));
@@ -579,17 +635,7 @@ impl HttpClient {
         if proxy.host.trim().is_empty() || proxy.port == 0 {
             return Err(Error::ProxyRefused("a proxy needs a host and a port".into()));
         }
-        let inner = transport_client(&self.transport, &self.policy, Some(proxy))?;
-        Ok(HttpClient {
-            inner,
-            policy: self.policy.clone(),
-            audit: self.audit.clone(),
-            max_redirects: self.max_redirects,
-            transport: self.transport.clone(),
-            proxy: Some(proxy.clone()),
-            lenient: Arc::default(),
-            general: Arc::default(),
-        })
+        self.sibling(self.policy.clone(), self.transport.clone(), Some(proxy.clone()), Cookies::new())
     }
 
     /// A client for one service the user set up, such as a download client. It guards and
@@ -606,18 +652,7 @@ impl HttpClient {
                 Error::InvalidUrl(Url::parse(service_url).map(|url| audit::redact(&url)).unwrap_or_default())
             })?;
         }
-        let policy = Arc::new(policy);
-        let inner = transport_client(&self.transport, &policy, self.proxy.as_ref())?;
-        Ok(HttpClient {
-            inner,
-            policy,
-            audit: self.audit.clone(),
-            max_redirects: self.max_redirects,
-            transport: self.transport.clone(),
-            proxy: self.proxy.clone(),
-            lenient: Arc::default(),
-            general: Arc::default(),
-        })
+        self.sibling(Arc::new(policy), self.transport.clone(), self.proxy.clone(), Cookies::new())
     }
 
     /// A client for reading the installs data is imported from (Sonarr, Radarr, Lidarr,
@@ -651,17 +686,7 @@ impl HttpClient {
     /// service the user said has a broken certificate. Cookies and connections are its own.
     pub fn accepting_invalid_certs(&self) -> Result<HttpClient> {
         let transport = Transport { accept_invalid_certs: true, ..self.transport.clone() };
-        let inner = transport_client(&transport, &self.policy, self.proxy.as_ref())?;
-        Ok(HttpClient {
-            inner,
-            policy: self.policy.clone(),
-            audit: self.audit.clone(),
-            max_redirects: self.max_redirects,
-            transport,
-            proxy: self.proxy.clone(),
-            lenient: Arc::default(),
-            general: Arc::default(),
-        })
+        self.sibling(self.policy.clone(), transport, self.proxy.clone(), Cookies::new())
     }
 
     /// The transport for a hop to `url`: the strict one, unless the application's
@@ -681,7 +706,7 @@ impl HttpClient {
             return Ok(client.clone());
         }
         let transport = Transport { accept_invalid_certs: true, ..self.transport.clone() };
-        let client = transport_client(&transport, &self.policy, self.proxy.as_ref())?;
+        let client = transport_client(&transport, &self.policy, self.proxy.as_ref(), &self.cookies)?;
         Ok(self.lenient.get_or_init(|| client).clone())
     }
 
@@ -689,7 +714,7 @@ impl HttpClient {
     fn general_transport(&self, proxy: OutboundProxy, waived: bool) -> Result<reqwest::Client> {
         let mut slot = self.general.lock().unwrap_or_else(|e| e.into_inner());
         if slot.as_ref().is_none_or(|made| made.proxy != proxy) {
-            let strict = transport_client(&self.transport, &self.policy, Some(&proxy))?;
+            let strict = transport_client(&self.transport, &self.policy, Some(&proxy), &self.cookies)?;
             *slot = Some(GeneralTransports { proxy, strict, lenient: None });
         }
         let Some(made) = slot.as_mut() else { unreachable!("filled above") };
@@ -698,7 +723,8 @@ impl HttpClient {
         }
         if made.lenient.is_none() {
             let transport = Transport { accept_invalid_certs: true, ..self.transport.clone() };
-            made.lenient = Some(transport_client(&transport, &self.policy, Some(&made.proxy))?);
+            made.lenient =
+                Some(transport_client(&transport, &self.policy, Some(&made.proxy), &self.cookies)?);
         }
         Ok(made.lenient.clone().unwrap_or_else(|| made.strict.clone()))
     }
