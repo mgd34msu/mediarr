@@ -509,7 +509,9 @@ pub fn fill_variables(ctx: &Ctx, notice: &RequestNotice, text: &str, encode: boo
         if WEBHOOK_VARIABLES.contains(&name) || name.ends_with("_discordIds") {
             let value = variable(ctx, notice, name);
             if encode {
-                out.extend(url::form_urlencoded::byte_serialize(value.as_bytes()));
+                // A plus sign stands for a space in a query only, and `%20` everywhere.
+                let encoded: String = url::form_urlencoded::byte_serialize(value.as_bytes()).collect();
+                out.push_str(&encoded.replace('+', "%20"));
             } else {
                 out.push_str(&value);
             }
