@@ -858,7 +858,17 @@ impl ReleaseSearch {
                     }
                 };
                 let names = self.names.of(kind, &detail.title, planner.as_deref());
-                for version in detail.title.versions.iter().filter(|v| v.monitored) {
+                // What waits for a version that is not monitored (any more), or is no longer
+                // of anything in the title, is never decided on again: it would stay in the
+                // queue for good.
+                let monitored: Vec<&Version> =
+                    detail.title.versions.iter().filter(|v| v.monitored).collect();
+                let mut stranded: Vec<i64> = waiting
+                    .iter()
+                    .filter(|p| p.title_id == title_id && !monitored.iter().any(|v| v.id == p.version_id))
+                    .map(|p| p.id)
+                    .collect();
+                for version in monitored {
                     let ctx = match self.context(kind, &detail, version, DecisionSource::Rss, None).await {
                         Ok(ctx) => ctx,
                         Err(error) => {
@@ -897,6 +907,14 @@ impl ReleaseSearch {
                                 .map(|p| (p.item_ids.clone(), None))
                                 .ok_or(reason)
                         }) else {
+                            stranded.extend(
+                                waiting
+                                    .iter()
+                                    .filter(|p| {
+                                        p.version_id == version.id && p.is_release(title_id, resource)
+                                    })
+                                    .map(|p| p.id),
+                            );
                             continue;
                         };
                         let indexer = candidate_indexer(kind, resource, known.get(&resource.indexer_id));
@@ -918,6 +936,9 @@ impl ReleaseSearch {
                     total.approved += result.approved;
                     total.grabbed.extend(result.grabbed);
                     total.failed.extend(result.failed);
+                }
+                if let Err(error) = self.pending.delete(stranded).await {
+                    tracing::warn!(%error, "waiting releases could not be dropped");
                 }
             }
         }
