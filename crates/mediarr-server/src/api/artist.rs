@@ -3,6 +3,7 @@
 //! their own, metadata profiles, figures, the tags inside audio files (retag), and taking in
 //! folders already on disk.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::Json;
@@ -20,6 +21,7 @@ use mediarr_music::service::{
 use mediarr_music::stats::ArtistStatistics;
 use mediarr_music::tags::FileTags;
 
+use super::library::{Bulk, LargeBody, StatisticsQuery, statistics_ids, titles_named, titles_to_change};
 use super::{ApiError, ApiResult, Body, Path, Query, answers};
 
 pub(crate) fn artists(core: &Core) -> Result<Arc<ArtistService>, ApiError> {
@@ -92,23 +94,36 @@ pub async fn statistics(State(core): State<Core>, Path(id): Path<i64>) -> ApiRes
     Ok(Json(mediarr_music::stats::of(&core, id).await?))
 }
 
-/// The figures of every artist of the library.
+/// The figures of every artist of the library, or of a page of them.
+///
+/// With `pageSize` the artists are taken in the order of their ids, that many to a page; a
+/// page past the last is empty.
 #[utoipa::path(
     get,
     path = "/artist/statistics",
     operation_id = "allArtistStatistics",
     tag = "Music",
+    params(StatisticsQuery),
     responses(
         (status = 200, description = "The figures, one per version of each artist", body = Vec<ArtistStatistics>),
+        answers::Invalid,
         answers::NotFound,
         answers::Internal
     )
 )]
-pub async fn all_statistics(State(core): State<Core>) -> ApiResult<Vec<ArtistStatistics>> {
+pub async fn all_statistics(
+    State(core): State<Core>,
+    Query(query): Query<StatisticsQuery>,
+) -> ApiResult<Vec<ArtistStatistics>> {
     artists(&core)?;
     let mut out = Vec::new();
-    for id in core.library().title_ids(mediarr_music::MEDIA_TYPE).await? {
-        out.extend(mediarr_music::stats::of(&core, id).await?);
+    for id in statistics_ids(&core, mediarr_music::MEDIA_TYPE, &query).await? {
+        match mediarr_music::stats::of(&core, id).await {
+            Ok(figures) => out.extend(figures),
+            // Removed since the ids were read.
+            Err(mediarr_core::Error::NotFound(_)) => {}
+            Err(error) => return Err(error.into()),
+        }
     }
     Ok(Json(out))
 }
@@ -141,6 +156,7 @@ pub struct ArtistMonitorChange {
         answers::NotFound,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::BodyTooLarge,
         answers::Internal
     )
 )]
@@ -173,14 +189,33 @@ pub async fn monitor(
         answers::NotFound,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::BodyTooLarge,
         answers::Internal
     )
 )]
 pub async fn album_studio(
     State(core): State<Core>,
-    Body(studio): Body<AlbumStudio>,
+    Body(mut studio): Body<AlbumStudio>,
 ) -> ApiResult<Vec<Title>> {
-    Ok(Json(artists(&core)?.album_studio(studio).await?))
+    let service = artists(&core)?;
+    let entries = std::mem::take(&mut studio.artists);
+    let ids: Vec<i64> = entries.iter().map(|entry| entry.title_id).collect();
+    let names: HashMap<i64, String> =
+        titles_to_change(&core, mediarr_music::MEDIA_TYPE, &ids, None, None).await?.into_iter().collect();
+    let total = entries.len();
+    let mut changes = Bulk::new(&core);
+    let mut changed = Vec::new();
+    for entry in entries {
+        if changes.give_up() {
+            break;
+        }
+        let name = names.get(&entry.title_id).cloned().unwrap_or_default();
+        let mut one = studio.clone();
+        one.artists = vec![entry];
+        changed.extend(changes.keep(name, service.album_studio(one).await).into_iter().flatten());
+    }
+    changes.finish("Changed", total)?;
+    Ok(Json(changed))
 }
 
 #[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
@@ -195,6 +230,9 @@ pub struct ArtistEditorDelete {
 
 /// Changes many artists at once: monitoring, new albums, quality and metadata profile,
 /// root folder, tags.
+///
+/// Nothing is changed when one of the ids is not there. A title that cannot be changed does not
+/// keep the others; the answer then names it and says how many were changed.
 #[utoipa::path(
     put,
     path = "/artist/editor",
@@ -208,14 +246,39 @@ pub struct ArtistEditorDelete {
         answers::NotFound,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::BodyTooLarge,
         answers::Internal
     )
 )]
-pub async fn edit(State(core): State<Core>, Body(change): Body<EditorChange>) -> ApiResult<Vec<Title>> {
-    Ok(Json(artists(&core)?.edit(change).await?))
+pub async fn edit(State(core): State<Core>, Body(mut change): Body<EditorChange>) -> ApiResult<Vec<Title>> {
+    let service = artists(&core)?;
+    let ids = std::mem::take(&mut change.title_ids);
+    let titles = titles_to_change(
+        &core,
+        mediarr_music::MEDIA_TYPE,
+        &ids,
+        change.tags.as_deref(),
+        change.apply_tags.as_deref(),
+    )
+    .await?;
+    let total = titles.len();
+    let mut changes = Bulk::new(&core);
+    let mut changed = Vec::new();
+    for (id, name) in titles {
+        if changes.give_up() {
+            break;
+        }
+        let one = EditorChange { title_ids: vec![id], ..change.clone() };
+        changed.extend(changes.keep(name, service.edit(one).await).into_iter().flatten());
+    }
+    changes.finish("Changed", total)?;
+    Ok(Json(changed))
 }
 
 /// Deletes many artists at once.
+///
+/// One that cannot be deleted does not keep the others; the answer then names it and says how
+/// many were removed. Ids that no title has any more are passed over.
 #[utoipa::path(
     delete,
     path = "/artist/editor",
@@ -229,6 +292,7 @@ pub async fn edit(State(core): State<Core>, Body(change): Body<EditorChange>) ->
         answers::NotFound,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::BodyTooLarge,
         answers::Internal
     )
 )]
@@ -239,9 +303,21 @@ pub async fn delete_many(
     let service = artists(&core)?;
     let options =
         DeleteOptions { delete_files: input.delete_files, add_import_exclusion: input.add_import_exclusion };
-    for id in input.title_ids {
-        service.delete(id, &options).await?;
+    // An id that no title has any more is one that is already removed.
+    let there: Vec<(i64, String)> = titles_named(&core, mediarr_music::MEDIA_TYPE, &input.title_ids)
+        .await?
+        .into_iter()
+        .filter_map(|(id, name)| Some((id, name?)))
+        .collect();
+    let total = there.len();
+    let mut removals = Bulk::new(&core);
+    for (id, name) in there {
+        if removals.give_up() {
+            break;
+        }
+        removals.keep(name, service.delete(id, &options).await);
     }
+    removals.finish("Removed", total)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -267,6 +343,10 @@ pub async fn import_candidates(
 }
 
 /// Takes in folders already on disk as artists of the library.
+///
+/// A folder that cannot be taken in does not keep the others; the answer then names it and says
+/// how many were added. When three fail because a metadata provider cannot be reached, the rest
+/// are not tried, and the answer says how many those are.
 #[utoipa::path(
     post,
     path = "/artist/import",
@@ -281,14 +361,27 @@ pub async fn import_candidates(
         answers::Conflict,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::BodyTooLarge,
         answers::Internal
     )
 )]
 pub async fn import_existing(
     State(core): State<Core>,
-    Body(folders): Body<Vec<ImportExisting>>,
+    LargeBody(folders): LargeBody<Vec<ImportExisting>>,
 ) -> Result<(StatusCode, Json<Vec<TitleDetail>>), ApiError> {
-    Ok((StatusCode::CREATED, Json(artists(&core)?.import_existing(folders).await?)))
+    let service = artists(&core)?;
+    let total = folders.len();
+    let mut imports = Bulk::new(&core);
+    let mut added = Vec::new();
+    for folder in folders {
+        if imports.give_up() {
+            break;
+        }
+        let name = folder.folder.clone();
+        added.extend(imports.keep(name, service.import_existing(vec![folder]).await).into_iter().flatten());
+    }
+    imports.finish("Imported", total)?;
+    Ok((StatusCode::CREATED, Json(added)))
 }
 
 /// Adds one album from MusicBrainz: to its artist when the artist is in the library, else
@@ -307,6 +400,7 @@ pub async fn import_existing(
         answers::Conflict,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::BodyTooLarge,
         answers::Internal
     )
 )]
@@ -333,6 +427,7 @@ pub async fn add_album(
         answers::NotFound,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::BodyTooLarge,
         answers::Internal
     )
 )]
@@ -407,6 +502,7 @@ pub async fn refresh_album(State(core): State<Core>, Path(id): Path<i64>) -> Api
         answers::NotFound,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::BodyTooLarge,
         answers::Internal
     )
 )]
@@ -453,6 +549,7 @@ pub async fn list_profiles(State(core): State<Core>) -> ApiResult<Vec<MetadataPr
         answers::Conflict,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::BodyTooLarge,
         answers::Internal
     )
 )]
@@ -512,6 +609,7 @@ pub async fn get_profile(State(core): State<Core>, Path(id): Path<i64>) -> ApiRe
         answers::Conflict,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::BodyTooLarge,
         answers::Internal
     )
 )]
@@ -607,6 +705,7 @@ pub struct RetagOutcome {
         answers::NotFound,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::BodyTooLarge,
         answers::Internal
     )
 )]

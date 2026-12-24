@@ -94,8 +94,32 @@ async fn entry_of(core: &Core, kind: EntryKind, path: &FsPath) -> Entry {
     }
 }
 
+/// The tops of the filesystems: `/`, or on Windows the drives that answer.
+async fn drives(core: &Core) -> Vec<Entry> {
+    let tops: Vec<String> = if cfg!(windows) {
+        // Every letter is asked at once: a network drive that is away can take long to say so.
+        let asked = ('A'..='Z').map(|letter| async move {
+            let top = format!("{letter}:\\");
+            core.fs().metadata(FsPath::new(&top)).await.is_ok().then_some(top)
+        });
+        futures_util::future::join_all(asked).await.into_iter().flatten().collect()
+    } else {
+        vec!["/".to_string()]
+    };
+    tops.into_iter()
+        .map(|top| Entry {
+            kind: EntryKind::Drive,
+            name: top.clone(),
+            path: top,
+            size: None,
+            last_modified: None,
+        })
+        .collect()
+}
+
 /// The folders, and with `includeFiles` the files, of a folder on the server. Without a path
-/// the filesystems are listed: the top of the filesystem and every root folder.
+/// the filesystems are listed: the top of the filesystem (on Windows every drive) and every
+/// root folder.
 #[utoipa::path(
     get,
     path = "/filesystem",
@@ -111,13 +135,7 @@ async fn entry_of(core: &Core, kind: EntryKind, path: &FsPath) -> Entry {
 )]
 pub async fn list(State(core): State<Core>, Query(query): Query<ListingQuery>) -> ApiResult<Listing> {
     if query.path.trim().is_empty() {
-        let mut directories = vec![Entry {
-            kind: EntryKind::Drive,
-            name: "/".into(),
-            path: "/".into(),
-            size: None,
-            last_modified: None,
-        }];
+        let mut directories = drives(&core).await;
         for folder in core.root_folders().list(None).await? {
             let path = PathBuf::from(&folder.path);
             let mut entry = entry_of(&core, EntryKind::Folder, &path).await;
@@ -146,7 +164,28 @@ pub async fn list(State(core): State<Core>, Query(query): Query<ListingQuery>) -
             .into());
         }
     };
-    let truncated = entries.len() > MOST_ENTRIES;
+    let mut entries: Vec<_> = entries
+        .into_iter()
+        .filter(|e| query.include_hidden || !e.file_name.to_string_lossy().starts_with('.'))
+        .collect();
+    entries.sort_by_cached_key(|e| e.file_name.to_string_lossy().to_lowercase());
+    // Folders and files are told apart before the listing is cut, so that a folder full of
+    // files still gives all its subfolders.
+    let mut folders_found = Vec::new();
+    let mut files_found = Vec::new();
+    for entry in entries {
+        // A link is followed to see what it points at.
+        let is_dir = entry.is_dir
+            || (entry.is_symlink && core.fs().metadata(&entry.path).await.is_ok_and(|m| m.is_dir()));
+        if is_dir {
+            folders_found.push(entry.path);
+        } else if query.include_files {
+            files_found.push(entry.path);
+        }
+    }
+    let truncated = folders_found.len() + files_found.len() > MOST_ENTRIES;
+    folders_found.truncate(MOST_ENTRIES);
+    files_found.truncate(MOST_ENTRIES - folders_found.len());
     let mut directories = Vec::new();
     let mut files = Vec::new();
     if let Some(parent) = path.parent() {
@@ -154,21 +193,11 @@ pub async fn list(State(core): State<Core>, Query(query): Query<ListingQuery>) -
         entry.name = "..".into();
         directories.push(entry);
     }
-    let mut entries: Vec<_> = entries
-        .into_iter()
-        .filter(|e| query.include_hidden || !e.file_name.to_string_lossy().starts_with('.'))
-        .take(MOST_ENTRIES)
-        .collect();
-    entries.sort_by_key(|e| e.file_name.to_string_lossy().to_lowercase());
-    for entry in entries {
-        // A link is followed to see what it points at.
-        let is_dir = entry.is_dir
-            || (entry.is_symlink && core.fs().metadata(&entry.path).await.is_ok_and(|m| m.is_dir()));
-        if is_dir {
-            directories.push(entry_of(&core, EntryKind::Folder, &entry.path).await);
-        } else if query.include_files {
-            files.push(entry_of(&core, EntryKind::File, &entry.path).await);
-        }
+    for found in folders_found {
+        directories.push(entry_of(&core, EntryKind::Folder, &found).await);
+    }
+    for found in files_found {
+        files.push(entry_of(&core, EntryKind::File, &found).await);
     }
     Ok(Json(Listing {
         path: path.display().to_string(),

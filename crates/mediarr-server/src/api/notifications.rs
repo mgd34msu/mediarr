@@ -307,7 +307,14 @@ pub async fn action(
     Path(name): Path<String>,
     Body(input): Body<ActionInput>,
 ) -> ApiResult<serde_json::Value> {
-    Ok(Json(service(&core)?.action(&name, input).await?))
+    match service(&core)?.action(&name, input).await {
+        Ok(answer) => Ok(Json(answer)),
+        // The rules for outgoing requests refuse some addresses with safe mode off as well.
+        Err(Error::Refused(message)) if !core.fs().safe_mode() => {
+            Err(ApiError { status: StatusCode::FORBIDDEN, code: "refused", message })
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// Every service the Apprise notification delivers to, with its URL schemes and the shapes

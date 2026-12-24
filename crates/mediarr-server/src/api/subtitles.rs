@@ -18,6 +18,7 @@ use mediarr_subtitles::{Error, Subtitles};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
+use super::library::LargeBody;
 use super::{ApiError, ApiResult, Body, Path, Query, answers};
 
 impl From<Error> for ApiError {
@@ -154,6 +155,7 @@ pub async fn put_secrets(
         answers::BodyTooLarge,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::Invalid,
         answers::Internal
     )
 )]
@@ -177,6 +179,7 @@ pub async fn test_webhook(
         answers::BodyTooLarge,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::Invalid,
         answers::Internal
     )
 )]
@@ -200,6 +203,7 @@ pub async fn test_translation(
         answers::BodyTooLarge,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::Invalid,
         answers::Internal
     )
 )]
@@ -464,6 +468,7 @@ pub async fn languages(State(core): State<Core>) -> ApiResult<Vec<SubtitleLangua
         answers::BodyTooLarge,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::OtherSite,
         answers::Internal
     )
 )]
@@ -676,6 +681,7 @@ pub async fn provider_status(State(core): State<Core>) -> ApiResult<Vec<Subtitle
         answers::BodyTooLarge,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::Invalid,
         answers::Internal
     )
 )]
@@ -812,7 +818,7 @@ pub async fn download_file(
 pub async fn upload_file(
     State(core): State<Core>,
     Path(id): Path<i64>,
-    Body(input): Body<SubtitleUploadInput>,
+    LargeBody(input): LargeBody<SubtitleUploadInput>,
 ) -> ApiResult<SubtitleActionResult> {
     Ok(Json(service(&core)?.upload(id, input).await?))
 }

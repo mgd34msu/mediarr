@@ -6,8 +6,10 @@ use axum::http::StatusCode;
 use mediarr_core::Core;
 use mediarr_core::commands::{Command, Priority, Trigger};
 use mediarr_core::scheduler::Task;
+use mediarr_users::permissions as p;
 
 use super::{ApiError, ApiResult, Body, Path, Query, answers};
+use crate::auth::{Caller, forbidden};
 
 #[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
@@ -66,10 +68,18 @@ pub struct NewCommand {
     pub priority: Priority,
 }
 
+/// Whether a command is for administrators only. Preparing an update runs programs, so
+/// queueing it needs what `POST /system/update/prepare` needs.
+fn for_administrators(name: &str) -> bool {
+    name == crate::update::PREPARE
+}
+
 /// Queues a command.
 ///
 /// If the same command with the same body is already waiting or running, that one is
 /// returned instead of queueing the work twice.
+///
+/// `PrepareUpdate` is for administrators; anyone else is answered with `403`.
 ///
 /// Answered with `409` while a backup is being restored, and after a restore that requires a
 /// restart, until the restart.
@@ -82,7 +92,7 @@ pub struct NewCommand {
     responses(
         (status = 201, description = "The queued command, or the one already doing this work", body = Command),
         answers::Invalid,
-        answers::OtherSite,
+        (status = 403, description = "`refused`: a page of another site asked; `forbidden`: the command is for administrators", body = super::ErrorBody),
         answers::BodyTooLarge,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
@@ -92,8 +102,12 @@ pub struct NewCommand {
 )]
 pub async fn push(
     State(core): State<Core>,
+    Caller(caller): Caller,
     Body(new): Body<NewCommand>,
 ) -> Result<(StatusCode, Json<Command>), ApiError> {
+    if for_administrators(&new.name) && !caller.has(p::ADMIN) {
+        return Err(forbidden(format!("only an administrator may queue {}", new.name)));
+    }
     let command = core.commands().push(&new.name, new.body, new.priority, Trigger::Manual).await?;
     Ok((StatusCode::CREATED, Json(command)))
 }

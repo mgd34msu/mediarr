@@ -310,7 +310,7 @@ pub struct CustomFormatBulkChange {
 #[utoipa::path(put, path = "/customformat/bulk", operation_id = "updateCustomFormats", tag = "Releases",
     request_body = CustomFormatBulkChange,
     responses((status = 200, description = "The formats as they are now", body = [CustomFormat]), answers::OtherSite, answers::NotFound,
-        answers::BodyTooLarge, answers::BodyNotJson, answers::BodyOfWrongShape, answers::Internal))]
+        answers::BodyTooLarge, answers::BodyNotJson, answers::BodyOfWrongShape, answers::Invalid, answers::Internal))]
 pub async fn update_custom_formats(
     State(core): State<Core>,
     Body(change): Body<CustomFormatBulkChange>,
@@ -326,7 +326,7 @@ pub async fn update_custom_formats(
 #[utoipa::path(delete, path = "/customformat/bulk", operation_id = "deleteCustomFormats", tag = "Releases",
     request_body = CustomFormatIds,
     responses((status = 204, description = "Deleted"), answers::OtherSite, answers::NotFound,
-        answers::BodyTooLarge, answers::BodyNotJson, answers::BodyOfWrongShape, answers::Internal))]
+        answers::BodyTooLarge, answers::BodyNotJson, answers::BodyOfWrongShape, answers::Invalid, answers::Internal))]
 pub async fn delete_custom_formats(
     State(core): State<Core>,
     Body(ids): Body<CustomFormatIds>,
@@ -547,7 +547,7 @@ pub async fn put_naming(
 #[utoipa::path(post, path = "/naming/preview", operation_id = "previewNaming", tag = "Releases", params(MediaTypeParam),
     request_body = NamingConfig,
     responses((status = 200, description = "Sample names", body = NamingExamples), answers::Invalid,
-        answers::BodyTooLarge, answers::BodyNotJson, answers::BodyOfWrongShape, answers::Internal))]
+        answers::BodyTooLarge, answers::BodyNotJson, answers::BodyOfWrongShape, answers::OtherSite, answers::Internal))]
 pub async fn preview_naming(
     State(core): State<Core>,
     Query(p): Query<MediaTypeParam>,
@@ -655,6 +655,7 @@ fn search(core: &Core) -> Result<Arc<ReleaseSearch>, ApiError> {
     request_body = SearchRequest,
     responses((status = 200, description = "The releases found, best first", body = [SearchedRelease]),
         answers::Invalid, answers::NotFound, answers::BodyTooLarge, answers::BodyNotJson, answers::BodyOfWrongShape,
+        answers::OtherSite,
         answers::Internal))]
 pub async fn search_releases(
     State(core): State<Core>,
@@ -690,7 +691,7 @@ pub struct ReleaseGrabInput {
     request_body = ReleaseGrabInput,
     responses((status = 201, description = "The grab", body = GrabResult), answers::Invalid, SafeMode,
         answers::NotFound, answers::Conflict, answers::BodyTooLarge, answers::BodyNotJson,
-        answers::BodyOfWrongShape, Unavailable, answers::Internal))]
+        answers::BodyOfWrongShape, Unavailable, answers::OtherSite, answers::Internal))]
 pub async fn grab_found_release(
     State(core): State<Core>,
     Body(input): Body<ReleaseGrabInput>,
@@ -704,6 +705,7 @@ pub async fn grab_found_release(
     request_body = SearchRequest,
     responses((status = 200, description = "What the search did", body = AutomaticSearchResult),
         answers::Invalid, answers::NotFound, answers::BodyTooLarge, answers::BodyNotJson, answers::BodyOfWrongShape,
+        answers::OtherSite,
         answers::Internal))]
 pub async fn search_and_grab(
     State(core): State<Core>,

@@ -6,10 +6,11 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use chrono::{Days, NaiveDate};
 use mediarr_core::Core;
 use mediarr_core::announce::DeleteReason;
 use mediarr_core::files::{MediaFile, TitleStats};
-use mediarr_core::media::library::{AddFromSource, TitleDetail};
+use mediarr_core::media::library::{AddFromSource, Title, TitleDetail};
 use mediarr_core::paging::Page;
 use mediarr_import::Pipeline;
 use mediarr_import::manual::{ManualImport, ManualImportItem, ManualImportQuery};
@@ -17,9 +18,14 @@ use mediarr_import::organize::RenamePreview;
 use mediarr_import::pipeline::ImportResult;
 use mediarr_import::scan::ScanResult;
 use mediarr_import::views::{CalendarEntry, CalendarQuery, WantedEntry, WantedQuery};
+use mediarr_releases::custom_formats::FileFormats;
+use mediarr_releases::profiles::QualityProfile;
+use mediarr_releases::service::Releases;
 use serde::Deserialize;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use super::library::LargeBody;
 use super::{ApiError, ApiResult, Body, Path, Query, answers};
 
 /// A page of wanted entries, under one name for the description.
@@ -29,6 +35,49 @@ fn pipeline(core: &Core) -> Result<Arc<Pipeline>, ApiError> {
     core.service::<Pipeline>().ok_or_else(|| {
         ApiError::from(mediarr_core::Error::Internal("the import pipeline is not running".into()))
     })
+}
+
+fn releases(core: &Core) -> Result<Arc<Releases>, ApiError> {
+    core.service::<Releases>().ok_or_else(|| {
+        ApiError::from(mediarr_core::Error::Internal("the release pipeline is not running".into()))
+    })
+}
+
+/// The files with the custom formats they match now, and what these score now in the quality
+/// profile of the file's version. What was noted when a file was imported is out of date as
+/// soon as a format, a score or a detail of the file changes.
+async fn with_formats(core: &Core, mut files: Vec<MediaFile>) -> Result<Vec<MediaFile>, ApiError> {
+    let ids: HashSet<i64> = files.iter().map(|file| file.title_id).collect();
+    let titles = core.library().titles(&ids.into_iter().collect::<Vec<_>>()).await?;
+    let mut known: HashMap<String, (FileFormats, Vec<QualityProfile>)> = HashMap::new();
+    for title in &titles {
+        if !known.contains_key(&title.media_type) {
+            let formats = FileFormats::load(core, &title.media_type).await?;
+            let profiles = releases(core)?.quality_profiles(&title.media_type).await?;
+            known.insert(title.media_type.clone(), (formats, profiles));
+        }
+    }
+    // A series can have thousands of files, and the patterns of every format run on each.
+    tokio::task::spawn_blocking(move || {
+        let titles: HashMap<i64, Title> = titles.into_iter().map(|title| (title.id, title)).collect();
+        for file in &mut files {
+            // The title was removed just now: what was noted of the file is all there is.
+            let Some(title) = titles.get(&file.title_id) else { continue };
+            let Some((formats, profiles)) = known.get(&title.media_type) else { continue };
+            let version = title.versions.iter().find(|version| version.id == file.version_id);
+            // A version without a profile is held to the first one, as in a search.
+            let profile = match version.and_then(|version| version.profile_id) {
+                Some(id) => profiles.iter().find(|profile| profile.id == id),
+                None => profiles.first(),
+            };
+            file.custom_formats = formats.ids(file, title);
+            file.custom_format_score =
+                profile.map_or(0, |profile| profile.format_score(&file.custom_formats));
+        }
+        files
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("the custom formats of the files: {error}")))
 }
 
 /// Adds a title from what a metadata provider knows of it: its name, year, pictures and ids
@@ -73,7 +122,7 @@ pub async fn add_from_source(
 )]
 pub async fn title_files(State(core): State<Core>, Path(id): Path<i64>) -> ApiResult<Vec<MediaFile>> {
     core.library().get_title(id).await?;
-    Ok(Json(core.files().of_title(id).await?))
+    Ok(Json(with_formats(&core, core.files().of_title(id).await?).await?))
 }
 
 /// The files beside the media files of a title: subtitles, metadata files and other extras
@@ -123,6 +172,10 @@ pub async fn get_item(
     detail.items.into_iter().find(|item| item.id == id).map(Json).ok_or_else(not_found)
 }
 
+fn not_there(id: i64) -> ApiError {
+    mediarr_core::Error::not_found(format!("media file {id}")).into()
+}
+
 /// One media file.
 #[utoipa::path(
     get,
@@ -137,7 +190,8 @@ pub async fn get_item(
     )
 )]
 pub async fn get_file(State(core): State<Core>, Path(id): Path<i64>) -> ApiResult<MediaFile> {
-    Ok(Json(core.files().get(id).await?))
+    let files = with_formats(&core, vec![core.files().get(id).await?]).await?;
+    files.into_iter().next().map(Json).ok_or_else(|| not_there(id))
 }
 
 /// What is changed of recorded media files; what is left out stays as it is. Nothing on
@@ -191,9 +245,7 @@ async fn changed_files(
 ) -> Result<Vec<(i64, mediarr_core::files::NewMediaFile)>, ApiError> {
     use mediarr_releases::language::Language;
     use mediarr_releases::quality::{Revision, StoredQuality};
-    let releases = core.service::<mediarr_releases::service::Releases>().ok_or_else(|| {
-        ApiError::from(mediarr_core::Error::Internal("the release pipeline is not running".into()))
-    })?;
+    let releases = releases(core)?;
     let text = |value: &Option<String>, current: &Option<String>| match value {
         Some(v) if v.trim().is_empty() => None,
         Some(v) => Some(v.trim().to_string()),
@@ -274,8 +326,8 @@ pub async fn update_file(
     Body(change): Body<MediaFileChange>,
 ) -> ApiResult<MediaFile> {
     let changes = changed_files(&core, &[id], &change).await?;
-    let mut files = core.files().update_many(changes).await?;
-    files.pop().map(Json).ok_or_else(|| mediarr_core::Error::not_found(format!("media file {id}")).into())
+    let files = with_formats(&core, core.files().update_many(changes).await?).await?;
+    files.into_iter().next().map(Json).ok_or_else(|| not_there(id))
 }
 
 /// Changes several media files at once (upstream's file editor): all of them or none.
@@ -301,7 +353,7 @@ pub async fn update_files(
     Body(change): Body<MediaFileBulkChange>,
 ) -> ApiResult<Vec<MediaFile>> {
     let changes = changed_files(&core, &change.ids, &change.change).await?;
-    Ok(Json(core.files().update_many(changes).await?))
+    Ok(Json(with_formats(&core, core.files().update_many(changes).await?).await?))
 }
 
 /// Deletes several media files from disk (into the recycle bin when one is set) and from
@@ -318,6 +370,8 @@ pub async fn update_files(
         answers::NotFound,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::Invalid,
+        answers::BodyTooLarge,
         answers::Internal
     )
 )]
@@ -393,6 +447,9 @@ pub struct RenameInput {
         answers::Invalid,
         answers::OtherSite,
         answers::NotFound,
+        answers::BodyTooLarge,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]
@@ -486,7 +543,7 @@ pub async fn manual_candidates(
 )]
 pub async fn manual_import(
     State(core): State<Core>,
-    Body(request): Body<ManualImport>,
+    LargeBody(request): LargeBody<ManualImport>,
 ) -> ApiResult<Vec<ImportResult>> {
     Ok(Json(pipeline(&core)?.manual_import(request).await?))
 }
@@ -556,13 +613,45 @@ pub async fn calendar(
 #[schema(value_type = String)]
 pub struct CalendarFeed(pub String);
 
+/// How far around today the feed reaches. A calendar application asks with the same address
+/// for good, so what it is given moves with the day.
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[serde(default, rename_all = "camelCase")]
+#[into_params(parameter_in = Query)]
+pub struct FeedSpan {
+    /// Days before today.
+    #[serde(deserialize_with = "mediarr_core::paging::count")]
+    pub past_days: u64,
+    /// Days after today.
+    #[serde(deserialize_with = "mediarr_core::paging::count")]
+    pub future_days: u64,
+}
+
+impl Default for FeedSpan {
+    fn default() -> Self {
+        Self { past_days: 7, future_days: 28 }
+    }
+}
+
+/// The first and last day of a feed asked for on `today`.
+fn feed_days(span: &FeedSpan, today: NaiveDate) -> (String, String) {
+    // A calendar covers at most a year, so neither side is ever longer.
+    let days = |count: u64| Days::new(count.min(366));
+    let first = today.checked_sub_days(days(span.past_days)).unwrap_or(today);
+    let last = today.checked_add_days(days(span.future_days)).unwrap_or(today);
+    (first.to_string(), last.to_string())
+}
+
 /// The calendar as an iCalendar feed, for calendar applications.
+///
+/// Without `start` and `end` it holds the last 7 and the next 28 days, or what `pastDays`
+/// and `futureDays` say.
 #[utoipa::path(
     get,
     path = "/calendar/feed.ics",
     operation_id = "calendarFeed",
     tag = "Library files",
-    params(CalendarQuery),
+    params(CalendarQuery, FeedSpan),
     responses(
         (status = 200, description = "The feed", body = CalendarFeed, content_type = "text/calendar"),
         answers::Invalid,
@@ -571,8 +660,13 @@ pub struct CalendarFeed(pub String);
 )]
 pub async fn calendar_feed(
     State(core): State<Core>,
-    Query(query): Query<CalendarQuery>,
+    Query(mut query): Query<CalendarQuery>,
+    Query(span): Query<FeedSpan>,
 ) -> Result<Response, ApiError> {
+    if query.start.is_none() && query.end.is_none() {
+        let (first, last) = feed_days(&span, chrono::Utc::now().date_naive());
+        (query.start, query.end) = (Some(first), Some(last));
+    }
     let feed = pipeline(&core)?.calendar_feed(&query).await?;
     Ok(([(header::CONTENT_TYPE, "text/calendar; charset=utf-8")], feed).into_response())
 }

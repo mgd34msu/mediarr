@@ -12,7 +12,7 @@ use mediarr_metadata::discover::{
 };
 use mediarr_users::model::{
     DiscoverCollection, DiscoverRecent, DiscoverResults, DiscoverSlider, DiscoverSliderInput,
-    DiscoverSliderOrder, DiscoverTitle, UserWatchlistEntry,
+    DiscoverSliderKind, DiscoverSliderOrder, DiscoverTitle, UserWatchlistEntry,
 };
 use mediarr_users::permissions as p;
 
@@ -41,7 +41,8 @@ pub struct DiscoverListQuery {
     pub id: Option<String>,
     /// The language, for `language`.
     pub code: Option<String>,
-    /// The region, for `watchProvider`, and the region release dates count in.
+    /// The region, for `watchProvider` (the user's streaming region when left out), and the
+    /// region release dates count in.
     pub region: Option<String>,
     /// The words, for `search`.
     pub term: Option<String>,
@@ -77,11 +78,8 @@ fn list_of(query: &DiscoverListQuery) -> Result<DiscoverList, ApiError> {
         },
         "watchProvider" => DiscoverList::WatchProvider {
             id: number(id, "streaming service")?,
-            region: query
-                .region
-                .clone()
-                .filter(|r| !r.is_empty())
-                .ok_or_else(|| ApiError::invalid("give the region"))?,
+            // Left empty, the user's streaming region is filled in.
+            region: query.region.clone().unwrap_or_default(),
         },
         "recommendations" => DiscoverList::Recommendations {
             id: id
@@ -128,7 +126,7 @@ pub async fn list(
 ) -> ApiResult<DiscoverResults> {
     let mut asked = DiscoverQuery::new(query.media, list_of(&query)?, query.page.clamp(1, 500));
     if query.list == "watchProvider" {
-        asked.region = query.region.clone();
+        asked.region = query.region.clone().filter(|region| !region.trim().is_empty());
     }
     Ok(Json(users(&core)?.discover(asked, &me).await?))
 }
@@ -398,6 +396,25 @@ pub async fn sliders(State(core): State<Core>) -> ApiResult<Vec<DiscoverSlider>>
     Ok(Json(users(&core)?.sliders().await?))
 }
 
+/// A row of a keyword, genre, studio or network shows the list of one id: a row saved with
+/// several could never be shown.
+fn one_id(input: &DiscoverSliderInput) -> Result<(), ApiError> {
+    use DiscoverSliderKind as Kind;
+    let by_id = matches!(
+        input.kind,
+        Kind::MovieKeyword
+            | Kind::SeriesKeyword
+            | Kind::MovieGenre
+            | Kind::SeriesGenre
+            | Kind::Studio
+            | Kind::Network
+    );
+    if by_id && input.data.trim().parse::<i64>().is_err() {
+        return Err(ApiError::invalid("give one id, as a number"));
+    }
+    Ok(())
+}
+
 /// Adds a row to the Discover page.
 #[utoipa::path(
     post,
@@ -411,6 +428,9 @@ pub async fn sliders(State(core): State<Core>) -> ApiResult<Vec<DiscoverSlider>>
         answers::OtherSite,
         Unauthorized,
         Forbidden,
+        answers::BodyTooLarge,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]
@@ -420,6 +440,7 @@ pub async fn create_slider(
     Body(input): Body<DiscoverSliderInput>,
 ) -> Result<(StatusCode, Json<DiscoverSlider>), ApiError> {
     me.require(p::MANAGE_SETTINGS, "change the Discover page")?;
+    one_id(&input)?;
     Ok((StatusCode::CREATED, Json(users(&core)?.create_slider(input).await?)))
 }
 
@@ -438,6 +459,9 @@ pub async fn create_slider(
         Unauthorized,
         Forbidden,
         answers::NotFound,
+        answers::BodyTooLarge,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]
@@ -448,6 +472,7 @@ pub async fn update_slider(
     Body(input): Body<DiscoverSliderInput>,
 ) -> ApiResult<DiscoverSlider> {
     me.require(p::MANAGE_SETTINGS, "change the Discover page")?;
+    one_id(&input)?;
     Ok(Json(users(&core)?.update_slider(id, input).await?))
 }
 
@@ -483,6 +508,10 @@ pub async fn delete_slider(
         Unauthorized,
         Forbidden,
         answers::NotFound,
+        answers::Invalid,
+        answers::BodyTooLarge,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]

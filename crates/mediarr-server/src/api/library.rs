@@ -1,19 +1,256 @@
 //! Titles, their items and their tracked versions, for every media type.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use axum::Json;
-use axum::extract::State;
+use axum::extract::{DefaultBodyLimit, FromRequest, Request, State};
 use axum::http::StatusCode;
 use mediarr_core::Core;
 use mediarr_core::media::library::{
     ListQuery, NewItem, NewTitle, NewVersion, Page, Title, TitleDetail, Version, VersionChange,
 };
+use mediarr_core::paging::Paging;
+use mediarr_metadata::Gateway;
 
 use super::{ApiError, ApiResult, Body, Path, Query, answers};
 
 /// A page of titles, under one name for the description.
 type TitlePage = Page<Title>;
+
+/// Most megabytes a [`LargeBody`] may have: room for a subtitle file of 20 MB, which grows by
+/// a third when it is written as base64.
+const LARGE_BODY_MB: usize = 32;
+
+/// A JSON request body for what is sent in one piece however much it is: a subtitle file, or
+/// every folder of a library that is taken in. [`Body`] stops at 2 MB.
+#[derive(Debug)]
+pub struct LargeBody<T>(pub T);
+
+impl<T: serde::de::DeserializeOwned, S: Send + Sync> FromRequest<S> for LargeBody<T> {
+    type Rejection = ApiError;
+
+    async fn from_request(mut request: Request, state: &S) -> Result<Self, Self::Rejection> {
+        DefaultBodyLimit::max(LARGE_BODY_MB * 1024 * 1024).apply(&mut request);
+        match Json::from_request(request, state).await {
+            Ok(Json(value)) => Ok(Self(value)),
+            Err(rejection) => {
+                let mut error = ApiError::from(rejection);
+                if error.status == StatusCode::PAYLOAD_TOO_LARGE {
+                    error.message = format!("what was sent is larger than the {LARGE_BODY_MB} MB taken here");
+                }
+                Err(error)
+            }
+        }
+    }
+}
+
+/// The same change made to many things, one after another. One that fails does not keep the
+/// others from being tried, and the answer then says which were done and which were not.
+#[derive(Debug)]
+pub(crate) struct Bulk {
+    done: usize,
+    failed: Vec<(String, ApiError)>,
+    /// How many failed since the last that was done because something did not answer that the
+    /// others need as well.
+    unanswered: usize,
+    /// When the one that is being tried was begun.
+    begun: Instant,
+    metadata: Option<Arc<Gateway>>,
+}
+
+/// After so many failures because something did not answer, the rest are not tried: each would
+/// wait for it once more, which with a few hundred takes hours.
+const UNANSWERED_BEFORE_GIVING_UP: usize = 3;
+
+/// An internal error that took this long is one of waiting in vain: the database and the
+/// providers are given up after 30 seconds, and other failures show much sooner.
+const LONG_WAIT: Duration = Duration::from_secs(20);
+
+/// The most failures an answer spells out.
+const FAILURES_NAMED: usize = 10;
+
+impl Bulk {
+    pub(crate) fn new(core: &Core) -> Self {
+        Self {
+            done: 0,
+            failed: Vec::new(),
+            unanswered: 0,
+            begun: Instant::now(),
+            metadata: core.service::<Gateway>(),
+        }
+    }
+
+    /// Takes note of what became of one.
+    pub(crate) fn keep<T, E: Into<ApiError>>(
+        &mut self,
+        name: impl Into<String>,
+        outcome: Result<T, E>,
+    ) -> Option<T> {
+        let took = std::mem::replace(&mut self.begun, Instant::now()).elapsed();
+        match outcome {
+            Ok(value) => {
+                self.done += 1;
+                self.unanswered = 0;
+                Some(value)
+            }
+            Err(error) => {
+                let error = error.into();
+                let waited = error.status == StatusCode::INTERNAL_SERVER_ERROR && took >= LONG_WAIT;
+                if waited || self.provider_away(&error) {
+                    self.unanswered += 1;
+                }
+                self.failed.push((name.into(), error));
+                None
+            }
+        }
+    }
+
+    /// Whether it failed because a metadata provider does not answer, which the gateway notes
+    /// of the provider in the words it gives as the reason. A key that is missing or refused is
+    /// not meant: nothing waits for it, and another provider may know the next title.
+    fn provider_away(&self, error: &ApiError) -> bool {
+        self.metadata.as_ref().is_some_and(|gateway| {
+            gateway.providers().iter().filter(|provider| !provider.key_rejected).any(|provider| {
+                provider.last_error.as_deref().is_some_and(|said| error.message.contains(said))
+            })
+        })
+    }
+
+    /// Whether the rest are to be left alone. A reason that lies with one of them, such as a
+    /// folder that cannot be deleted, never leads to this, however often it occurs: the same
+    /// ones would stand in the way of the others at every further try.
+    pub(crate) fn give_up(&self) -> bool {
+        self.unanswered >= UNANSWERED_BEFORE_GIVING_UP
+    }
+
+    /// The answer, after `total` were asked for. `done` says what was to happen to them, such
+    /// as `Removed`.
+    pub(crate) fn finish(mut self, done: &str, total: usize) -> Result<(), ApiError> {
+        if self.failed.is_empty() {
+            return Ok(());
+        }
+        let untried = total.saturating_sub(self.done + self.failed.len());
+        // Nothing done, all of them tried and one reason for it, such as a restart that is due or
+        // a profile that is not there, is said as it is. What went wrong inside is said in the
+        // same words whatever it was, so then the answer names them.
+        let first = &self.failed[0].1;
+        let one_reason = self.failed.len() == 1
+            || (first.status != StatusCode::INTERNAL_SERVER_ERROR
+                && self.failed.iter().all(|(_, error)| error.message == first.message));
+        if self.done == 0 && untried == 0 && one_reason {
+            return Err(self.failed.remove(0).1);
+        }
+        let mut named: Vec<String> = self
+            .failed
+            .iter()
+            .take(FAILURES_NAMED)
+            .map(|(name, error)| format!("{name}: {}", error.message))
+            .collect();
+        if self.failed.len() > FAILURES_NAMED {
+            named.push(format!("{} more", self.failed.len() - FAILURES_NAMED));
+        }
+        if untried > 0 {
+            named.push(format!("{untried} were not tried"));
+        }
+        let message =
+            format!("{done} {} of {total}. Not {}: {}", self.done, done.to_lowercase(), named.join("; "));
+        let mut error = self.failed.remove(0).1;
+        error.message = message;
+        Err(error)
+    }
+}
+
+/// The titles of a list of ids, each once and with its name, all looked up before anything is
+/// changed. The name is `None` for an id that no title has; a title of another media type is
+/// refused.
+pub(crate) async fn titles_named(
+    core: &Core,
+    media_type: &str,
+    ids: &[i64],
+) -> Result<Vec<(i64, Option<String>)>, ApiError> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for &id in ids.iter().filter(|id| seen.insert(**id)) {
+        let name = match core.library().get_title(id).await {
+            Ok(detail) if detail.title.media_type != media_type => {
+                return Err(ApiError::invalid(format!("title {id} is not of the media type {media_type}")));
+            }
+            Ok(detail) => Some(detail.title.name),
+            Err(mediarr_core::Error::NotFound(_)) => None,
+            Err(error) => return Err(error.into()),
+        };
+        out.push((id, name));
+    }
+    Ok(out)
+}
+
+/// The titles an editor is to change, which all have to be there: nothing is changed when one
+/// of them is not, when a tag is not, or when it is not said how tags are applied.
+pub(crate) async fn titles_to_change(
+    core: &Core,
+    media_type: &str,
+    ids: &[i64],
+    tags: Option<&[i64]>,
+    apply_tags: Option<&str>,
+) -> Result<Vec<(i64, String)>, ApiError> {
+    if let Some(tags) = tags {
+        let way = apply_tags.unwrap_or("replace");
+        if !matches!(way, "add" | "remove" | "replace") {
+            return Err(ApiError::invalid(format!(
+                "{way:?} is not a way to apply tags (add, remove, replace)"
+            )));
+        }
+        let known: HashSet<i64> = core.tags().list().await?.into_iter().map(|tag| tag.id).collect();
+        if let Some(unknown) = tags.iter().find(|tag| !known.contains(tag)) {
+            return Err(ApiError::invalid(format!("tag {unknown} does not exist")));
+        }
+    }
+    titles_named(core, media_type, ids)
+        .await?
+        .into_iter()
+        .map(|(id, name)| match name {
+            Some(name) => Ok((id, name)),
+            None => Err(ApiError::not_found(format!("title {id} was not found"))),
+        })
+        .collect()
+}
+
+/// Which titles the figures of a whole media type are asked for.
+#[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
+#[serde(default, rename_all = "camelCase")]
+#[into_params(parameter_in = Query)]
+pub struct StatisticsQuery {
+    /// From 1; counts only with `pageSize`.
+    #[serde(deserialize_with = "mediarr_core::paging::count")]
+    pub page: u64,
+    /// How many titles to a page, at most 1000. Left out, or 0, every title is answered at
+    /// once, which takes long in a large library.
+    #[serde(deserialize_with = "mediarr_core::paging::count")]
+    pub page_size: u64,
+}
+
+impl Default for StatisticsQuery {
+    fn default() -> Self {
+        Self { page: 1, page_size: 0 }
+    }
+}
+
+/// The ids of the titles whose figures the query asks for, in order.
+pub(crate) async fn statistics_ids(
+    core: &Core,
+    media_type: &str,
+    query: &StatisticsQuery,
+) -> Result<Vec<i64>, ApiError> {
+    let ids = core.library().title_ids(media_type).await?;
+    if query.page_size == 0 {
+        return Ok(ids);
+    }
+    let paging = Paging::new(query.page, query.page_size)?;
+    let skipped = usize::try_from(paging.offset()).unwrap_or(usize::MAX);
+    Ok(ids.into_iter().skip(skipped).take(paging.page_size() as usize).collect())
+}
 
 /// How many titles each media type has.
 #[utoipa::path(

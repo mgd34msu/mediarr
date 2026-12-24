@@ -249,7 +249,22 @@ pub async fn upload(
     )
 )]
 pub async fn restore(State(core): State<Core>, Path(id): Path<i64>) -> ApiResult<RestoreOutcome> {
-    Ok(Json(core.backups().restore(id).await?))
+    // On a task of its own: a closed tab or a proxy that stops waiting drops the request, and
+    // a restore must not end partway because of that, least of all between replacing the data
+    // and holding back every further change.
+    let restoring = tokio::spawn(async move {
+        tracing::info!(id, "restoring a backup");
+        let outcome = core.backups().restore(id).await;
+        // Nobody may be left to hear the answer, so the reason is in the log as well.
+        if let Err(error) = &outcome {
+            tracing::error!(id, %error, "the backup was not restored");
+        }
+        outcome
+    });
+    let outcome = restoring
+        .await
+        .map_err(|error| mediarr_core::Error::Internal(format!("the restore did not finish: {error}")))?;
+    Ok(Json(outcome?))
 }
 
 /// The restore waiting for the next start, or null when none is.

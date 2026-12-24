@@ -4,10 +4,16 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use mediarr_core::Core;
+use mediarr_core::media_settings::MediaManagementSettings;
+use mediarr_core::proxy::ProxySettings;
 use mediarr_core::root_folders::{DiskSpace, NewRootFolder, RootFolder};
+use mediarr_core::settings::Section;
 use mediarr_core::tags::{Tag, TagDetail};
+use mediarr_users::Identity;
+use mediarr_users::permissions as p;
 
 use super::{ApiError, ApiResult, Body, Path, Query, answers};
+use crate::auth::{Caller, forbidden};
 
 #[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -302,11 +308,51 @@ pub async fn disk_space(State(core): State<Core>) -> ApiResult<Vec<DiskSpace>> {
 ///
 /// What is in it depends on the section: each section has a schema of its own among the
 /// components (`history` is a `HistorySettings`, `logs` a `LogSettings`), and media types
-/// bring sections of their own. A field left out when saving gets its default.
+/// bring sections of their own. A field left out when saving gets its default. A password
+/// that is set is shown as `********`; sent back like that, it stays as it is.
 #[derive(Debug, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(transparent)]
 #[schema(value_type = std::collections::BTreeMap<String, serde_json::Value>)]
 pub struct SettingsDocument(pub serde_json::Value);
+
+/// What a password that is set is shown as.
+const MASK: &str = "********";
+
+/// The fields of a section that are never given out.
+fn secret_fields(section: &str) -> &'static [&'static str] {
+    match section {
+        ProxySettings::KEY => &["password"],
+        _ => &[],
+    }
+}
+
+/// Sections that hold nothing but secrets are not served by name: each has an address of its
+/// own that only says whether a secret is set.
+fn served(section: &str) -> bool {
+    !section.ends_with("Secrets")
+}
+
+/// A section as it is given out: a mask in place of every secret that is set.
+fn masked(section: &str, mut value: serde_json::Value) -> SettingsDocument {
+    for field in secret_fields(section) {
+        if let Some(secret) = value.get_mut(field)
+            && secret.as_str().is_some_and(|text| !text.is_empty())
+        {
+            *secret = MASK.into();
+        }
+    }
+    SettingsDocument(value)
+}
+
+/// The sections that decide who reaches the server and what code an update runs are for
+/// administrators. The check of the address goes by how the name is spelled there; this one
+/// goes by the section that is really read or saved.
+fn may_use(caller: &Identity, section: &str) -> Result<(), ApiError> {
+    if matches!(section, "auth" | "updates") && !caller.has(p::ADMIN) {
+        return Err(forbidden(format!("the {section} settings are for administrators")));
+    }
+    Ok(())
+}
 
 /// Names of the sections of settings.
 #[utoipa::path(
@@ -317,7 +363,7 @@ pub struct SettingsDocument(pub serde_json::Value);
     responses((status = 200, description = "The section names, sorted", body = [String]))
 )]
 pub async fn settings_sections(State(core): State<Core>) -> Json<Vec<&'static str>> {
-    Json(core.settings().sections())
+    Json(core.settings().sections().into_iter().filter(|name| served(name)).collect())
 }
 
 /// One section of settings: what is saved, with defaults for anything missing.
@@ -329,21 +375,36 @@ pub async fn settings_sections(State(core): State<Core>) -> Json<Vec<&'static st
     params(("section", description = "Name of the section, for example `history`")),
     responses(
         (status = 200, description = "The section", body = SettingsDocument),
+        (status = 403, description = "`forbidden`: the section is for administrators", body = super::ErrorBody),
         answers::NotFound,
         answers::Internal
     )
 )]
 pub async fn get_settings(
     State(core): State<Core>,
+    Caller(caller): Caller,
     Path(section): Path<String>,
 ) -> ApiResult<SettingsDocument> {
-    Ok(Json(SettingsDocument(core.settings().get_named(&section)?)))
+    may_use(&caller, &section)?;
+    if !served(&section) {
+        return Err(no_section(&section));
+    }
+    let value = core.settings().get_named(&section)?;
+    Ok(Json(masked(&section, value)))
+}
+
+fn no_section(section: &str) -> ApiError {
+    mediarr_core::Error::not_found(format!("settings section {section}")).into()
 }
 
 /// Saves one section of settings.
 ///
 /// Fields that are left out get their defaults; a field of the wrong type or a value the
-/// section refuses is an error and nothing is saved.
+/// section refuses is an error and nothing is saved. A password sent as `********` keeps its
+/// stored value.
+///
+/// The recycle bin is emptied by itself, so a folder that is or contains a root folder, or has
+/// to do with a title's folder, the data directory or the system, is refused as one.
 ///
 /// Answered with `409` while a backup is being restored, and after a restore that requires a
 /// restart, until the restart.
@@ -357,18 +418,40 @@ pub async fn get_settings(
     responses(
         (status = 200, description = "The section as saved, complete", body = SettingsDocument),
         answers::Invalid,
-        answers::OtherSite,
+        (status = 403, description = "`refused`: a page of another site asked; `forbidden`: the section is for administrators", body = super::ErrorBody),
         answers::NotFound,
         answers::BodyTooLarge,
         answers::BodyNotJson,
+        answers::BodyOfWrongShape,
         answers::Conflict,
         answers::Internal
     )
 )]
 pub async fn put_settings(
     State(core): State<Core>,
+    Caller(caller): Caller,
     Path(section): Path<String>,
-    Body(SettingsDocument(value)): Body<SettingsDocument>,
+    Body(SettingsDocument(mut value)): Body<SettingsDocument>,
 ) -> ApiResult<SettingsDocument> {
-    Ok(Json(SettingsDocument(core.settings().set_named(&section, value).await?)))
+    may_use(&caller, &section)?;
+    if !served(&section) {
+        return Err(no_section(&section));
+    }
+    for field in secret_fields(&section) {
+        if let Some(sent) = value.get_mut(field)
+            && *sent == MASK
+        {
+            *sent = core.settings().get_named(&section)?[field].take();
+        }
+    }
+    if section == MediaManagementSettings::KEY {
+        let bin = value.get("recycleBin").and_then(|bin| bin.as_str()).map_or("", str::trim);
+        // Only a new one is looked at: a page is saved as a whole, and one that has been wrong
+        // for long must not keep the other settings from being changed.
+        if !bin.is_empty() && bin != core.settings().get::<MediaManagementSettings>().recycle_bin.trim() {
+            core.root_folders().check_recycle_bin(bin).await?;
+        }
+    }
+    let saved = core.settings().set_named(&section, value).await?;
+    Ok(Json(masked(&section, saved)))
 }

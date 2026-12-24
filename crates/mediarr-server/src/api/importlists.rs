@@ -16,6 +16,7 @@ use utoipa::OpenApi as _;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
+use super::library::Bulk;
 use super::{ApiError, ApiResult, Body, Path, Query, answers};
 
 impl From<Error> for ApiError {
@@ -26,11 +27,10 @@ impl From<Error> for ApiError {
             Error::Conflict(_) => {
                 Self { status: StatusCode::CONFLICT, code: "conflict", message: error.to_string() }
             }
-            Error::SafeMode(_) => Self {
-                status: StatusCode::FORBIDDEN,
-                code: "safe_mode",
-                message: format!("Safe mode is on, so this was not done: {error}"),
-            },
+            // The error says itself that safe mode is on and what was left undone.
+            Error::SafeMode(_) => {
+                Self { status: StatusCode::FORBIDDEN, code: "safe_mode", message: error.to_string() }
+            }
             Error::Fetch(_) | Error::RateLimited { .. } => Self {
                 status: StatusCode::SERVICE_UNAVAILABLE,
                 code: "unavailable",
@@ -146,9 +146,27 @@ pub async fn delete(State(core): State<Core>, Path(id): Path<i64>) -> Result<Sta
         answers::NotFound, answers::BodyTooLarge, answers::BodyNotJson, answers::BodyOfWrongShape, answers::Internal))]
 pub async fn bulk_update(
     State(core): State<Core>,
-    Body(change): Body<mediarr_importlists::service::BulkChange>,
+    Body(mut change): Body<mediarr_importlists::service::BulkChange>,
 ) -> ApiResult<Vec<ListView>> {
-    Ok(Json(service(&core)?.bulk_update(change).await?))
+    let service = service(&core)?;
+    let ids = std::mem::take(&mut change.ids);
+    // Every list has to be there before the first is changed.
+    let mut names = Vec::new();
+    for &id in &ids {
+        names.push((id, service.list(id).await?.name));
+    }
+    let total = names.len();
+    let mut changes = Bulk::new(&core);
+    let mut changed = Vec::new();
+    for (id, name) in names {
+        if changes.give_up() {
+            break;
+        }
+        let one = mediarr_importlists::service::BulkChange { ids: vec![id], ..change.clone() };
+        changed.extend(changes.keep(name, service.bulk_update(one).await).into_iter().flatten());
+    }
+    changes.finish("Changed", total)?;
+    Ok(Json(changed))
 }
 
 /// Ids of import lists.
@@ -163,9 +181,23 @@ pub struct Ids {
 #[utoipa::path(delete, path = "/importlist/bulk", operation_id = "bulkDeleteImportLists", tag = "Import lists",
     request_body = Ids,
     responses((status = 204, description = "Removed"), answers::OtherSite, answers::NotFound, answers::BodyNotJson,
-        answers::BodyOfWrongShape, answers::Internal))]
+        answers::BodyOfWrongShape, answers::Invalid, answers::BodyTooLarge, answers::Internal))]
 pub async fn bulk_delete(State(core): State<Core>, Body(ids): Body<Ids>) -> Result<StatusCode, ApiError> {
-    service(&core)?.delete_many(&ids.ids).await?;
+    let service = service(&core)?;
+    let total = ids.ids.len();
+    let mut removals = Bulk::new(&core);
+    for id in ids.ids {
+        if removals.give_up() {
+            break;
+        }
+        let outcome = match service.delete(id).await {
+            // A list that is not there is already removed.
+            Err(Error::NotFound(_)) => Ok(()),
+            outcome => outcome,
+        };
+        removals.keep(format!("list {id}"), outcome);
+    }
+    removals.finish("Removed", total)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -307,7 +339,7 @@ pub struct SyncRequest {
 #[utoipa::path(post, path = "/importlist/sync", operation_id = "syncImportLists", tag = "Import lists",
     request_body = SyncRequest,
     responses((status = 201, description = "The command that does it", body = Command), answers::OtherSite,
-        answers::Conflict, answers::BodyTooLarge, answers::BodyNotJson, answers::BodyOfWrongShape, answers::Internal))]
+        answers::Conflict, answers::BodyTooLarge, answers::BodyNotJson, answers::BodyOfWrongShape, answers::Invalid, answers::Internal))]
 pub async fn sync(
     State(core): State<Core>,
     Body(request): Body<SyncRequest>,
@@ -436,7 +468,7 @@ pub struct Removed {
 #[utoipa::path(delete, path = "/exclusions/bulk", operation_id = "bulkDeleteImportListExclusions",
     tag = "Import list exclusions", request_body = Ids,
     responses((status = 200, description = "How many went", body = Removed), answers::OtherSite, answers::BodyTooLarge,
-        answers::BodyNotJson, answers::BodyOfWrongShape, answers::Internal))]
+        answers::BodyNotJson, answers::BodyOfWrongShape, answers::Invalid, answers::Internal))]
 pub async fn delete_exclusions(State(core): State<Core>, Body(ids): Body<Ids>) -> ApiResult<Removed> {
     Ok(Json(Removed { removed: service(&core)?.exclusions().delete_many(&ids.ids).await? }))
 }
