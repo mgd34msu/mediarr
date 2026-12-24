@@ -1134,6 +1134,18 @@ impl Backups {
             )));
         }
         check_migrations(&manifest.migrations, &(self.inner.migrations)().names())?;
+        // The mark is part of the data and comes back with it: put in place here, it would
+        // keep the application from starting.
+        let marked = manifest.tables.get(mediarr_db::SAFE_MODE_TABLE).is_some_and(|rows| *rows > 0);
+        if marked && !self.inner.fs.safe_mode() {
+            return Err(Error::conflict(
+                "this backup was made while Mediarr held data imported from real installs in safe mode \
+                 (before the lift-safe-mode command was run). Restored while safe mode is off, Mediarr would \
+                 refuse to start. Nothing was changed. To restore it, restart Mediarr with safe mode on \
+                 (--safe-mode or MEDIARR_SAFE_MODE=true), restore it there and leave safe mode on for the \
+                 restart. To leave safe mode afterwards, stop Mediarr and run the lift-safe-mode command.",
+            ));
+        }
 
         let (pending, message) = match self.inner.db.backend() {
             Backend::Sqlite => {

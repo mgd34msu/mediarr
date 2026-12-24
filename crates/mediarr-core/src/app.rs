@@ -1,6 +1,7 @@
 //! The assembled application core: one value that owns the database, the gates and every
 //! shared service, built the same way by the server and by tests.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -122,10 +123,20 @@ async fn hold_instance(fs: &Fs, database: &mediarr_db::DbConfig) -> Result<Insta
     Ok(Instance { data_dir, database })
 }
 
-fn marked_database(database: &mediarr_db::DbConfig) -> Error {
+/// `restored` is the restore that just put this database in place, when one did: the backup
+/// and where the database it replaced is kept.
+fn marked_database(database: &mediarr_db::DbConfig, restored: Option<&(String, Option<PathBuf>)>) -> Error {
+    let changed = match restored {
+        None => "Nothing was changed.".to_string(),
+        Some((backup, None)) => format!("It is the backup {backup}, which was just restored."),
+        Some((backup, Some(previous))) => format!(
+            "It is the backup {backup}, which was just restored; the database it replaced is kept as {}.",
+            previous.display()
+        ),
+    };
     Error::SafeModeRequired(format!(
         "the database {} holds data imported from real installs and carries the safe-mode mark, \
-             but safe mode is not on here; start with safe mode on. Nothing was changed. \
+             but safe mode is not on here; start with safe mode on. {changed} \
              (Only the lift-safe-mode command, run by you on the stopped application, takes the mark away.)",
         database.describe()
     ))
@@ -160,7 +171,7 @@ async fn require_safe_mode_where_marked(fs: &Fs, database: &mediarr_db::DbConfig
         }
     }
     if mediarr_db::safe_mode_marked(database, fs).await? {
-        return Err(marked_database(database));
+        return Err(marked_database(database, None));
     }
     Ok(())
 }
@@ -256,11 +267,12 @@ impl Core {
         require_safe_mode_where_marked(&fs, &database).await?;
         // A restore asked for before the last stop takes effect now, before anything reads
         // the database it replaces.
-        let mut restored = false;
+        // The restore that was just put in place, and where the database before it is.
+        let mut restored = None;
         match Backups::apply_pending_restore(&fs, &database).await? {
             StartupRestore::Nothing => {}
             StartupRestore::Applied { backup, previous } => {
-                restored = true;
+                restored = Some((backup.clone(), previous.clone()));
                 tracing::warn!(
                     %backup,
                     kept = ?previous,
@@ -278,7 +290,7 @@ impl Core {
         // Asked again of the database that is now open: a restore may just have put a marked
         // one in its place.
         if db.safe_mode_marked().await? && !fs.safe_mode() {
-            let refusal = marked_database(&database);
+            let refusal = marked_database(&database, restored.as_ref());
             if let Err(e) = db.close().await {
                 tracing::warn!(error = %e, "the database did not close cleanly");
             }
@@ -290,7 +302,7 @@ impl Core {
         if fs.data_dir_marked() {
             db.mark_safe_mode().await?;
         }
-        if restored {
+        if restored.is_some() {
             // The backup brought the command queue of its own moment with it; none of that
             // is carried on.
             CommandQueue::end_unfinished_from_backup(&db).await?;
