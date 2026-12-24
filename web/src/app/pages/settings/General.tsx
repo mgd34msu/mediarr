@@ -7,6 +7,7 @@ import { useAction } from "@/lib/useAction";
 import { Button } from "@/ui/Button";
 import { SelectField, Switch, TextField } from "@/ui/form";
 import { languageOptions, t } from "@/lib/i18n";
+import { selectMask } from "./inputs";
 
 export type Document = Record<string, unknown>;
 
@@ -586,6 +587,7 @@ function Field({
             ? ""
             : JSON.stringify(value)
       }
+      onSelect={spec.secret ? selectMask : undefined}
       onChange={(event) => onChange(event.target.value)}
       autoComplete={spec.secret ? "new-password" : "off"}
     />

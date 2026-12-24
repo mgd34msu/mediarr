@@ -11,10 +11,10 @@ import { Badge, EmptyState } from "@/ui/feedback";
 import { SelectField, Switch, TextAreaField, TextField } from "@/ui/form";
 import { NOTIFICATION_LABEL } from "@/lib/requests";
 import { t } from "@/lib/i18n";
+import { selectMask } from "./inputs";
 
 const REFRESH = ["notification", "health"];
 const card = "rounded-xl border border-line bg-surface";
-const MASK = "********";
 
 const notificationKindsQuery = () =>
   ({
@@ -495,9 +495,7 @@ function FieldControl({
       inputMode={type === "number" ? "numeric" : undefined}
       value={String(value)}
       placeholder={field.placeholder ?? undefined}
-      onFocus={(event) => {
-        if (secret && event.target.value === MASK) onChange("");
-      }}
+      onSelect={secret ? selectMask : undefined}
       onChange={(event) => onChange(event.target.value)}
       autoComplete={secret ? "new-password" : "off"}
       autoCapitalize="none"
