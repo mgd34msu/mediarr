@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use mediarr_core::Core;
 use mediarr_core::commands::{CommandContext, CommandHandler, Exclusivity, Trigger};
+use mediarr_core::{Core, Error};
 use mediarr_import::Pipeline;
 use mediarr_import::transfer::ImportMode;
 use mediarr_releases::decision::DecisionSource;
@@ -21,6 +21,7 @@ pub const BULK_REFRESH_ARTIST: &str = "BulkRefreshArtist";
 pub const REFRESH_ALBUM: &str = "RefreshAlbum";
 pub const RESCAN_FOLDERS: &str = "RescanFolders";
 pub const RENAME_ARTIST: &str = "RenameArtist";
+pub const RENAME_ARTIST_FOLDER: &str = "RenameArtistFolder";
 pub const MOVE_ARTIST: &str = "MoveArtist";
 pub const BULK_MOVE_ARTIST: &str = "BulkMoveArtist";
 pub const ARTIST_SEARCH: &str = "ArtistSearch";
@@ -55,6 +56,58 @@ fn search(core: &Core) -> std::result::Result<Arc<ReleaseSearch>, String> {
     core.service::<ReleaseSearch>().ok_or_else(|| "the release search is not running".to_string())
 }
 
+/// What became of the things a command was asked to do one after another. One that fails does
+/// not keep the others from being done.
+#[derive(Default)]
+struct Tally {
+    done: usize,
+    failed: usize,
+    /// Why the first of those that failed did.
+    error: Option<String>,
+}
+
+impl Tally {
+    fn count<T>(&mut self, what: &str, id: i64, outcome: mediarr_core::Result<T>) {
+        match outcome {
+            Ok(_) => self.done += 1,
+            Err(error) => {
+                tracing::warn!(id, %error, "{what} failed");
+                self.failed += 1;
+                self.error.get_or_insert(error.to_string());
+            }
+        }
+    }
+
+    /// The command's answer; `done` is such as `Refreshed`, `things` such as `artists`. The one
+    /// thing that was asked for fails the command with its reason.
+    fn outcome(self, done: &str, things: &str) -> Outcome {
+        match self.error {
+            Some(error) if self.done == 0 && self.failed == 1 => Err(error),
+            _ if self.failed > 0 => {
+                Ok(Some(format!("{done} {} {things}, {} failed", self.done, self.failed)))
+            }
+            _ => Ok(Some(format!("{done} {} {things}", self.done))),
+        }
+    }
+
+    /// The answer of a command that works on the files of the `asked` artists, `files` of which
+    /// it got done; `done` is such as `Renamed`.
+    fn of_files(self, done: &str, files: usize, asked: usize) -> Outcome {
+        match self.failed {
+            0 => Ok(Some(format!("{done} {files} files"))),
+            _ if asked == 1 => Err(self.error.unwrap_or_default()),
+            failed => Ok(Some(format!("{done} {files} files, {failed} artists failed"))),
+        }
+    }
+}
+
+/// Says how far a command is, every `step` things of more than that.
+async fn report(ctx: &CommandContext, doing: &str, done: usize, of: usize, step: usize) {
+    if of > step && done.is_multiple_of(step) {
+        ctx.progress(format!("{doing} ({done} of {of} done)")).await;
+    }
+}
+
 fn source(ctx: &CommandContext) -> DecisionSource {
     if ctx.trigger == Trigger::Manual { DecisionSource::UserInvokedSearch } else { DecisionSource::Search }
 }
@@ -67,6 +120,7 @@ pub fn all(core: &Core, artists: &Arc<ArtistService>) -> Vec<Arc<dyn CommandHand
         Arc::new(RefreshAlbum(artists.clone())),
         Arc::new(RescanFolders(core.clone())),
         Arc::new(RenameArtist(core.clone())),
+        Arc::new(RenameArtistFolder(core.clone())),
         Arc::new(MoveArtist(core.clone())),
         Arc::new(BulkMoveArtist(core.clone())),
         Arc::new(ArtistSearch(core.clone())),
@@ -99,15 +153,25 @@ impl CommandHandler for RefreshArtist {
     async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
         let wanted = artist_ids(&body);
         let new = body.get("isNewArtist").and_then(Value::as_bool).unwrap_or(false);
+        if ctx.trigger == Trigger::Manual {
+            self.artists.end_covers_rest();
+        }
         if wanted.is_empty() {
             let force = new || ctx.trigger == Trigger::Manual;
-            return self.artists.refresh_due(force, ctx.trigger).await.map(Some).map_err(|e| e.to_string());
+            return self.artists.refresh_due(force, ctx).await.map(Some).map_err(|e| e.to_string());
         }
         let force_albums = new || ctx.trigger == Trigger::Manual;
-        for id in &wanted {
-            self.artists.refresh(*id, ctx.trigger, force_albums).await.map_err(|e| e.to_string())?;
+        let mut tally = Tally::default();
+        let stop = || ctx.is_cancelled();
+        for (index, &id) in wanted.iter().enumerate() {
+            if stop() {
+                break;
+            }
+            report(ctx, "Refreshing artists", index, wanted.len(), 10).await;
+            let refreshed = self.artists.refresh_until(id, ctx.trigger, force_albums, &stop).await;
+            tally.count("refreshing an artist", id, refreshed);
         }
-        Ok(Some(format!("Refreshed {} artists", wanted.len())))
+        tally.outcome("Refreshed", "artists")
     }
 }
 
@@ -127,13 +191,22 @@ impl CommandHandler for RefreshAlbum {
         Ok(())
     }
 
-    async fn run(&self, _ctx: &CommandContext, body: Value) -> Outcome {
-        let wanted = ids(&body, "albumIds", "albumId");
-        for id in &wanted {
-            let (detail, album) = self.0.album_detail(*id).await.map_err(|e| e.to_string())?;
-            self.0.refresh_album(detail.title.id, album.id, true).await.map_err(|e| e.to_string())?;
+    async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
+        let mut tally = Tally::default();
+        if ctx.trigger == Trigger::Manual {
+            self.0.end_covers_rest();
         }
-        Ok(Some(format!("Refreshed {} albums", wanted.len())))
+        for id in ids(&body, "albumIds", "albumId") {
+            if ctx.is_cancelled() {
+                break;
+            }
+            let refreshed = async {
+                let (detail, album) = self.0.album_detail(id).await?;
+                self.0.refresh_album(detail.title.id, album.id, false).await
+            };
+            tally.count("refreshing an album", id, refreshed.await);
+        }
+        tally.outcome("Refreshed", "albums")
     }
 }
 
@@ -151,11 +224,10 @@ impl CommandHandler for RescanFolders {
         true
     }
 
-    async fn run(&self, _ctx: &CommandContext, body: Value) -> Outcome {
+    async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
         let pipeline = pipeline(&self.0)?;
         let mut wanted = artist_ids(&body);
-        let all = wanted.is_empty();
-        if all {
+        if wanted.is_empty() {
             let folders: Vec<String> = body
                 .get("folders")
                 .and_then(Value::as_array)
@@ -172,24 +244,55 @@ impl CommandHandler for RescanFolders {
                 }
             }
         }
-        for id in &wanted {
-            match pipeline.rescan_title(*id).await {
-                Ok(_) => {}
-                Err(error) if !all => return Err(error.to_string()),
-                Err(error) => tracing::warn!(id, %error, "an artist could not be scanned"),
+        let mut tally = Tally::default();
+        for (index, &id) in wanted.iter().enumerate() {
+            if ctx.is_cancelled() {
+                break;
             }
+            report(ctx, "Scanning artists", index, wanted.len(), 50).await;
+            tally.count("scanning an artist", id, pipeline.rescan_title(id).await);
         }
-        Ok(Some(format!("Scanned {} artists", wanted.len())))
+        tally.outcome("Scanned", "artists")
     }
 }
 
-/// Upstream's `RenameArtist`: the artists' folders get the name the naming settings give.
+/// Upstream's `RenameArtist`: the artists' files get the names the naming settings give.
 struct RenameArtist(Core);
 
 #[async_trait::async_trait]
 impl CommandHandler for RenameArtist {
     fn name(&self) -> &'static str {
         RENAME_ARTIST
+    }
+
+    fn exclusivity(&self) -> Exclusivity {
+        Exclusivity::Type
+    }
+
+    async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
+        let pipeline = pipeline(&self.0)?;
+        let wanted = artist_ids(&body);
+        let mut renamed = 0;
+        let mut tally = Tally::default();
+        for &id in &wanted {
+            if ctx.is_cancelled() {
+                break;
+            }
+            let outcome = pipeline.rename_files(id, &[]).await;
+            renamed += *outcome.as_ref().unwrap_or(&0);
+            tally.count("renaming the files of an artist", id, outcome);
+        }
+        tally.of_files("Renamed", renamed, wanted.len())
+    }
+}
+
+/// The artists' folders get the name the naming settings give.
+struct RenameArtistFolder(Core);
+
+#[async_trait::async_trait]
+impl CommandHandler for RenameArtistFolder {
+    fn name(&self) -> &'static str {
+        RENAME_ARTIST_FOLDER
     }
 
     fn exclusivity(&self) -> Exclusivity {
@@ -254,7 +357,11 @@ impl CommandHandler for BulkMoveArtist {
         Exclusivity::Type
     }
 
-    async fn run(&self, _ctx: &CommandContext, body: Value) -> Outcome {
+    fn long_running(&self) -> bool {
+        true
+    }
+
+    async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
         let root = body
             .get("destinationRootFolder")
             .and_then(Value::as_str)
@@ -263,23 +370,49 @@ impl CommandHandler for BulkMoveArtist {
         let pipeline = pipeline(&self.0)?;
         let artists = body.get("artist").and_then(Value::as_array).cloned().unwrap_or_default();
         let mut moved = 0;
-        for entry in artists {
+        let mut left = Vec::new();
+        for (index, entry) in artists.iter().enumerate() {
+            if ctx.is_cancelled() {
+                break;
+            }
             let Some(id) = entry.get("artistId").and_then(Value::as_i64) else { continue };
-            let detail = self.0.library().get_title(id).await.map_err(|e| e.to_string())?;
-            for version in &detail.title.versions {
-                let name = std::path::Path::new(&version.path)
+            // A `versionId` moves that version alone.
+            let only = entry.get("versionId").and_then(Value::as_i64);
+            let detail = match self.0.library().get_title(id).await {
+                Ok(detail) => detail,
+                // Removed from the library since the move was asked for.
+                Err(Error::NotFound(_)) => continue,
+                Err(error) => return Err(error.to_string()),
+            };
+            let name = &detail.title.name;
+            ctx.progress(format!("Moving {name} ({} of {})", index + 1, artists.len())).await;
+            for version in detail.title.versions.iter().filter(|v| only.is_none_or(|id| id == v.id)) {
+                let folder = std::path::Path::new(&version.path)
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                let target = std::path::Path::new(root).join(name).display().to_string();
-                pipeline
-                    .move_version(id, version.id, &target, move_files)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                moved += 1;
+                let target = std::path::Path::new(root).join(folder).display().to_string();
+                match pipeline.move_version(id, version.id, &target, move_files).await {
+                    Ok(_) => moved += 1,
+                    // The trouble of this one alone, such as a folder another artist uses.
+                    Err(error @ (Error::Invalid(_) | Error::Conflict(_) | Error::NotFound(_))) => {
+                        tracing::warn!(artist = %name, %error, "an artist could not be moved");
+                        left.push(format!("{name}: {error}"));
+                    }
+                    // A disk that is full or gone would stop each of the others half way too.
+                    Err(error) => {
+                        return Err(format!(
+                            "{name} could not be moved, and nothing after it was tried: {error}. Moved before it: {moved}"
+                        ));
+                    }
+                }
             }
         }
-        Ok(Some(format!("Moved {moved} artists")))
+        if left.is_empty() {
+            Ok(Some(format!("Moved {moved} artists")))
+        } else {
+            Err(format!("Moved {moved} artists. Not moved: {}", left.join("; ")))
+        }
     }
 }
 
@@ -305,7 +438,11 @@ impl CommandHandler for ArtistSearch {
         let mut grabbed = 0;
         let wanted = artist_ids(&body);
         let now = chrono::Utc::now();
-        for id in &wanted {
+        for (index, id) in wanted.iter().enumerate() {
+            if ctx.is_cancelled() {
+                break;
+            }
+            report(ctx, "Searching for artists", index, wanted.len(), 10).await;
             let detail = self.0.library().get_title(*id).await.map_err(|e| e.to_string())?;
             for version in
                 detail.title.versions.iter().filter(|v| v.monitored || ctx.trigger == Trigger::Manual)
@@ -336,7 +473,8 @@ impl CommandHandler for ArtistSearch {
     }
 }
 
-/// Upstream's `AlbumSearch`: each album on its own.
+/// Upstream's `AlbumSearch`: each album on its own, for each monitored version of its artist
+/// (for every version when a person asks and none is).
 struct AlbumSearch(Core);
 
 #[async_trait::async_trait]
@@ -367,18 +505,44 @@ impl CommandHandler for AlbumSearch {
             by_title.entry(*title_id).or_default().push(*id);
         }
         let mut grabbed = 0;
+        let mut searched = 0;
+        let mut failed = None;
         for (title_id, items) in by_title {
+            let detail = self.0.library().get_title(title_id).await.map_err(|e| e.to_string())?;
+            let versions = &detail.title.versions;
+            let any_monitored = versions.iter().any(|v| v.monitored);
+            let versions: Vec<i64> = versions
+                .iter()
+                .filter(|v| v.monitored || (!any_monitored && ctx.trigger == Trigger::Manual))
+                .map(|v| v.id)
+                .collect();
             for item in items {
-                let request =
-                    SearchRequest { title_id, version_id: None, item_ids: vec![item], protocol: None };
-                match search.automatic(&request, source(ctx)).await {
-                    Ok(result) => grabbed += result.grabbed.len(),
-                    Err(error) if wanted.len() == 1 => return Err(error.to_string()),
-                    Err(error) => tracing::warn!(item, %error, "an album could not be searched for"),
+                if ctx.is_cancelled() {
+                    break;
+                }
+                report(ctx, "Searching for albums", searched, wanted.len(), 10).await;
+                searched += 1;
+                for &version_id in &versions {
+                    let request = SearchRequest {
+                        title_id,
+                        version_id: Some(version_id),
+                        item_ids: vec![item],
+                        protocol: None,
+                    };
+                    match search.automatic(&request, source(ctx)).await {
+                        Ok(result) => grabbed += result.grabbed.len(),
+                        Err(error) => {
+                            tracing::warn!(item, version_id, %error, "an album could not be searched for");
+                            failed.get_or_insert(error);
+                        }
+                    }
                 }
             }
         }
-        Ok(Some(format!("Searched for {} albums, grabbed {grabbed}", wanted.len())))
+        match failed {
+            Some(error) if wanted.len() == 1 && grabbed == 0 => Err(error.to_string()),
+            _ => Ok(Some(format!("Searched for {} albums, grabbed {grabbed}", wanted.len()))),
+        }
     }
 }
 
@@ -466,12 +630,21 @@ impl CommandHandler for RetagArtist {
         Ok(())
     }
 
-    async fn run(&self, _ctx: &CommandContext, body: Value) -> Outcome {
+    async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
+        let wanted = artist_ids(&body);
         let mut written = 0;
-        for id in artist_ids(&body) {
-            written += crate::retag::retag(&self.0, id, None).await.map_err(|e| e.to_string())?;
+        let mut tally = Tally::default();
+        let stop = || ctx.is_cancelled();
+        for (index, &id) in wanted.iter().enumerate() {
+            if stop() {
+                break;
+            }
+            report(ctx, "Writing the tags of artists", index, wanted.len(), 10).await;
+            let outcome = crate::retag::retag_until(&self.0, id, None, &stop).await;
+            written += *outcome.as_ref().unwrap_or(&0);
+            tally.count("retagging an artist", id, outcome);
         }
-        Ok(Some(format!("Wrote the tags of {written} files")))
+        tally.of_files("Wrote the tags of", written, wanted.len())
     }
 }
 
@@ -495,10 +668,12 @@ impl CommandHandler for RetagFiles {
         Ok(())
     }
 
-    async fn run(&self, _ctx: &CommandContext, body: Value) -> Outcome {
+    async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
         let artist = body.get("artistId").and_then(Value::as_i64).ok_or("RetagFiles needs artistId")?;
         let files = ids(&body, "files", "fileId");
-        let written = crate::retag::retag(&self.0, artist, Some(&files)).await.map_err(|e| e.to_string())?;
+        let written = crate::retag::retag_until(&self.0, artist, Some(&files), &|| ctx.is_cancelled())
+            .await
+            .map_err(|e| e.to_string())?;
         Ok(Some(format!("Wrote the tags of {written} files")))
     }
 }

@@ -7,19 +7,21 @@
 //! `ArtistService`, `ArtistEditorController`, `AlbumController` and the import of existing
 //! artists).
 
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use chrono::{DateTime, Duration, Utc};
 use mediarr_core::announce::{Body, DeleteReason};
-use mediarr_core::commands::{Priority, Trigger};
+use mediarr_core::commands::{CommandContext, Priority, Trigger};
 use mediarr_core::media::library::{
-    AddFromSource, Item, ItemChange, NewTitle, NewVersion, Title, TitleAdder, TitleChange, TitleDetail,
-    VersionChange,
+    AddFromSource, Item, ItemChange, NewItem, NewTitle, NewVersion, Title, TitleAdder, TitleChange,
+    TitleDetail, VersionChange,
 };
+use mediarr_core::root_folders::RootFolder;
 use mediarr_core::{Core, Error, Result};
-use mediarr_import::Pipeline;
+use mediarr_import::{Pipeline, Work};
 use mediarr_metadata::Gateway;
 use mediarr_metadata::fetch::Mode;
 use mediarr_metadata::model::{Album, Artist, Hit, Release};
@@ -31,7 +33,7 @@ use serde_json::{Value, json};
 use utoipa::ToSchema;
 
 use crate::profiles::{MetadataProfile, MetadataProfiles};
-use crate::{MEDIA_TYPE, commands, data};
+use crate::{MEDIA_TYPE, commands, data, retag};
 
 /// Which albums of an artist to monitor (upstream's `MonitorTypes`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -106,6 +108,47 @@ impl NewItemMonitor {
     }
 }
 
+/// The MusicBrainz ids of the albums the add options name in `albumsToMonitor`, as album items
+/// keep them: named by id (plain or behind `musicbrainz:`), as `{ "id": ... }`, or, by an import
+/// list that knows no more, as `{ "title": ... }`. `albums` are the artist's, by id and title;
+/// of several with the same title the first is meant.
+fn named_albums<'a>(options: &Value, albums: impl Iterator<Item = (String, &'a str)> + Clone) -> Vec<String> {
+    // An import list names the albums it holds whatever it is set to monitor.
+    let from_list = options.get("addMethod").and_then(Value::as_str) == Some("importList");
+    if from_list && options.get("monitor").and_then(Value::as_str) != Some("specificAlbum") {
+        return Vec::new();
+    }
+    let mut out: Vec<String> = Vec::new();
+    for named in options.get("albumsToMonitor").and_then(Value::as_array).into_iter().flatten() {
+        let id = named.as_str().or_else(|| named.get("id").and_then(Value::as_str)).map(str::trim);
+        let found = match (id.filter(|id| !id.is_empty()), named.get("title").and_then(Value::as_str)) {
+            (Some(id), _) => {
+                let id = id.to_ascii_lowercase();
+                Some(id.strip_prefix("musicbrainz:").map(str::to_string).unwrap_or(id))
+            }
+            (None, Some(title)) => {
+                let written = crate::identify::clean(title);
+                let found = albums
+                    .clone()
+                    .find(|(_, name)| crate::identify::clean(name) == written)
+                    .or_else(|| albums.clone().find(|(_, name)| crate::identify::same_title(title, name)));
+                if found.is_none() {
+                    tracing::info!(album = title, "MusicBrainz lists no album of the artist by this name");
+                }
+                found.map(|(id, _)| id)
+            }
+            (None, None) => None,
+        };
+        out.extend(found.filter(|id| !out.contains(id)));
+    }
+    out
+}
+
+/// Whether two names of versions are one, as the library compares them.
+fn same_name(a: &str, b: &str) -> bool {
+    mediarr_core::text::id_key(a) == mediarr_core::text::id_key(b)
+}
+
 fn meta_error(error: mediarr_metadata::Error) -> Error {
     match error {
         mediarr_metadata::Error::NotFound(what) => Error::not_found(what),
@@ -148,13 +191,22 @@ pub struct EditorChange {
     /// Moves every version to this root folder, keeping its folder name.
     #[schema(required = false)]
     pub root_folder_id: Option<i64>,
-    /// With a new root folder: move the files along.
+    /// With a new root folder: move the files along. The command `BulkMoveArtist` does that once
+    /// the rest is saved, and each version has its new folder when its files are there.
     pub move_files: bool,
     #[schema(required = false)]
     pub tags: Option<Vec<i64>>,
     /// `add`, `remove` or `replace` (the default).
     #[schema(required = false)]
     pub apply_tags: Option<String>,
+    /// The version, by its name, that the quality profile, the monitored state, the choice for
+    /// new albums and the root folder are for. Without a name they are for the default version of
+    /// each artist, except that turning monitoring off reaches every version.
+    #[schema(required = false)]
+    pub version: Option<String>,
+    /// Makes those changes to every version.
+    #[schema(required = false)]
+    pub all_versions: bool,
 }
 
 /// Many albums monitored or not at once (upstream's `PUT album/monitor`).
@@ -303,17 +355,40 @@ pub struct AlbumRefresh {
     pub removed: usize,
 }
 
+/// How asking for covers has been going.
+#[derive(Debug, Default)]
+struct CoverSource {
+    /// How many albums in a row nobody answered for.
+    unanswered: u32,
+    /// Until when no covers are asked for.
+    rest_until: Option<DateTime<Utc>>,
+}
+
+/// What became of the pictures of an album.
+enum Covers {
+    Found(Vec<Value>),
+    /// Nobody answered.
+    Unanswered,
+    /// Not asked for, because nobody answered for the albums before.
+    Skipped,
+}
+
+/// After so many albums in a row nobody answered for, it is not the albums. One alone says
+/// nothing: the archive has albums it cannot answer for.
+const UNANSWERED_COVERS: u32 = 5;
+
 /// What the library knows of artists besides the core.
 #[derive(Debug, Clone)]
 pub struct ArtistService {
     core: Core,
     profiles: MetadataProfiles,
+    cover_source: Arc<Mutex<CoverSource>>,
 }
 
 impl ArtistService {
     pub fn new(core: Core) -> Self {
         let profiles = MetadataProfiles::new(core.clone());
-        Self { core, profiles }
+        Self { core, profiles, cover_source: Arc::default() }
     }
 
     pub fn core(&self) -> &Core {
@@ -429,6 +504,12 @@ impl ArtistService {
     /// releases and tracks follow in the refresh queued right after, when the albums are
     /// monitored as the options say and missing ones searched for.
     pub async fn add_artist(&self, request: AddFromSource) -> Result<TitleDetail> {
+        self.add_with_albums(request, &[]).await
+    }
+
+    /// [`Self::add_artist`] with albums that are kept, whatever the metadata profile says of
+    /// them, without being monitored for that.
+    async fn add_with_albums(&self, request: AddFromSource, by_hand: &[String]) -> Result<TitleDetail> {
         self.core.events().allow_change()?;
         if request.media_type != MEDIA_TYPE {
             return Err(Error::invalid(format!("this adds artists, not {}", request.media_type)));
@@ -446,14 +527,34 @@ impl ArtistService {
         }
         let options = if request.options.is_object() { request.options.clone() } else { json!({}) };
         let monitor = MonitorType::of(&options);
-        let albums_to_monitor: Vec<String> = data::strings(&options, "albumsToMonitor");
         let profile = match data::int(&options, "metadataProfileId") {
             Some(id) => self.profiles.get(id).await?,
             None => self.profiles.default_profile().await?,
         };
+        // Where an album and a single have the same title, the one the profile keeps is meant.
+        let kept = Self::kept_albums(&artist, &profile, &[]);
+        let known = kept.into_iter().chain(&artist.albums);
+        let albums_to_monitor = named_albums(
+            &options,
+            known.filter_map(|a| data::foreign_of(&a.ids).map(|id| (id, a.title.as_str()))),
+        );
+        // A name the program makes itself may be another artist's; a second one of that name is
+        // told apart by what MusicBrainz says of it. The folder stays reserved until the artist
+        // is recorded.
+        let mut reserved = None;
         let folder = match &request.folder {
             Some(folder) if !folder.trim().is_empty() => folder.trim().to_string(),
-            _ => self.folder_name(&artist).await?,
+            _ => {
+                let wanted = self.folder_name(&artist).await?;
+                let free = self
+                    .core
+                    .library()
+                    .free_folder(request.root_folder_id, &wanted, artist.disambiguation.as_deref())
+                    .await?;
+                let name = free.name();
+                reserved = Some(free);
+                name
+            }
         };
         let descriptor = self.core.library().registry().require(MEDIA_TYPE)?.clone();
         let mut version_data = json!({});
@@ -469,11 +570,15 @@ impl ArtistService {
                 .get("monitorNewItems")
                 .and_then(Value::as_str)
                 .and_then(NewItemMonitor::parse)
-                .unwrap_or(if albums_to_monitor.is_empty() {
-                    NewItemMonitor::All
-                } else {
-                    NewItemMonitor::None
-                });
+                .unwrap_or(
+                    if albums_to_monitor.is_empty()
+                        && options.get("monitor").and_then(Value::as_str) != Some("specificAlbum")
+                    {
+                        NewItemMonitor::All
+                    } else {
+                        NewItemMonitor::None
+                    },
+                );
             version_data["monitorNewItems"] = json!(new_items);
         }
         let mut title_data = data::title_data(&artist);
@@ -487,12 +592,13 @@ impl ArtistService {
         if let Some(method) = options.get("addMethod").and_then(Value::as_str) {
             title_data["addMethod"] = json!(method);
         }
-        let albums = Self::kept_albums(&artist, &profile, &albums_to_monitor);
+        let named: Vec<String> = albums_to_monitor.iter().chain(by_hand).cloned().collect();
+        let albums = Self::kept_albums(&artist, &profile, &named);
         let items = albums
             .iter()
             .map(|album| {
                 let mut item = data::new_album(album, &[]);
-                if albums_to_monitor.iter().any(|id| Some(id) == item.foreign_id.as_ref()) {
+                if named.iter().any(|id| Some(id) == item.foreign_id.as_ref()) {
                     item.data["addedManually"] = json!(true);
                 }
                 item
@@ -521,6 +627,7 @@ impl ArtistService {
             links: data::links_of(&artist),
         };
         let detail = self.core.library().add_title(new).await?;
+        drop(reserved);
         let title_id = detail.title.id;
         tracing::info!(artist = %artist.name, title_id, albums = albums.len(), "added an artist");
         if let Some(version) = detail.title.versions.first() {
@@ -547,7 +654,7 @@ impl ArtistService {
     }
 
     /// Adds one album: to its artist when the artist is in the library, else with the
-    /// artist, monitoring only that album.
+    /// artist, monitoring at most that album.
     pub async fn add_album(&self, request: AddAlbum) -> Result<TitleDetail> {
         self.core.events().allow_change()?;
         let album = self.fetch_album(&request.album_mbid, Mode::Normal).await?;
@@ -577,7 +684,7 @@ impl ArtistService {
                     .set_items_monitored(version.id, &[album_id], request.monitored, true)
                     .await?;
             }
-            self.refresh_album(title_id, album_id, true).await?;
+            self.refresh_album(title_id, album_id, false).await?;
             if request.search && request.monitored {
                 self.core
                     .commands()
@@ -595,7 +702,9 @@ impl ArtistService {
             .root_folder_id
             .ok_or_else(|| Error::invalid("the artist is not in the library yet: a root folder is needed"))?;
         let none = self.profiles.none_profile().await?;
-        self.add_artist(AddFromSource {
+        let search = request.search && request.monitored;
+        let to_monitor = if request.monitored { vec![album_mbid.clone()] } else { Vec::new() };
+        let artist = AddFromSource {
             media_type: MEDIA_TYPE.into(),
             source: "musicbrainz".into(),
             id: artist_mbid,
@@ -606,15 +715,15 @@ impl ArtistService {
             version_name: None,
             folder: None,
             tags: request.tags,
-            search: request.search,
+            search,
             options: json!({
                 "monitor": "none",
-                "albumsToMonitor": [album_mbid],
+                "albumsToMonitor": to_monitor,
                 "metadataProfileId": request.metadata_profile_id.unwrap_or(none.id),
-                "searchForMissingAlbums": request.search,
+                "searchForMissingAlbums": search,
             }),
-        })
-        .await
+        };
+        self.add_with_albums(artist, &[album_mbid]).await
     }
 
     /// The tracks that have a file in a version.
@@ -727,6 +836,35 @@ impl ArtistService {
     /// that are due with their releases and tracks (upstream's `RefreshArtistService`). A
     /// newly added artist then gets the monitoring and search it was added with.
     pub async fn refresh(&self, title_id: i64, trigger: Trigger, force_albums: bool) -> Result<Title> {
+        if trigger == Trigger::Manual {
+            self.end_covers_rest();
+        }
+        self.refresh_until(title_id, trigger, force_albums, &|| false).await
+    }
+
+    /// [`Self::refresh`] that reads no further album when `stop` says so. What the artist was
+    /// added with then waits for the next refresh.
+    pub(crate) async fn refresh_until(
+        &self,
+        title_id: i64,
+        trigger: Trigger,
+        force_albums: bool,
+        stop: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Title> {
+        let before = retag::wanted_now(&self.core, title_id).await?;
+        let refreshed = self.read_artist(title_id, trigger, force_albums, stop).await;
+        // Also after a failure half way: what was read by then is in the library.
+        retag::sync(&self.core, title_id, before).await;
+        refreshed
+    }
+
+    async fn read_artist(
+        &self,
+        title_id: i64,
+        trigger: Trigger,
+        force_albums: bool,
+        stop: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Title> {
         let detail = self.detail(title_id).await?;
         let title = &detail.title;
         let mbid =
@@ -747,6 +885,12 @@ impl ArtistService {
             Err(other) => return Err(other),
         };
         let mut new_data = data::title_data(&artist);
+        if data::stored_images(&new_data).is_empty()
+            && let Some(images) = self.pictures(Scope::Title, &mbid).await
+        {
+            new_data["images"] = json!(images);
+        }
+        keep_images(&mut new_data, &title.data);
         new_data["lastInfoSync"] = json!(now_text());
         if let (Some(object), Some(old)) = (new_data.as_object_mut(), title.data.as_object()) {
             for (key, value) in old {
@@ -766,7 +910,8 @@ impl ArtistService {
             links: Some(data::links_of(&artist)),
         };
         self.core.library().update_title(title_id, change).await?;
-        let outcome = self.refresh_albums(title_id, &artist, force_albums).await?;
+        let outcome = self.albums_until(title_id, &artist, force_albums, stop).await?;
+        self.show_newest_cover(title_id).await?;
         tracing::info!(
             artist = %artist.name,
             added = outcome.added,
@@ -774,6 +919,9 @@ impl ArtistService {
             removed = outcome.removed,
             "refreshed an artist"
         );
+        if stop() {
+            return Ok(self.core.library().get_title(title_id).await?.title);
+        }
         let settings = self.core.settings().get::<mediarr_core::media_settings::MediaManagementSettings>();
         use mediarr_core::media_settings::RescanAfterRefresh;
         let pending =
@@ -790,7 +938,16 @@ impl ArtistService {
             tracing::warn!(%error, "the folder of a refreshed artist could not be renamed");
         }
         if rescan && let Some(pipeline) = self.pipeline() {
-            pipeline.rescan_title(title_id).await?;
+            match pipeline.rescan_title(title_id).await {
+                Ok(_) => {}
+                // Its files are being worked on. The artist is read all the same; what it was
+                // added with waits for a refresh whose scan says which albums have files.
+                Err(Error::Conflict(why)) => {
+                    tracing::warn!(artist = %artist.name, %why, "a refreshed artist could not be scanned");
+                    return Ok(self.core.library().get_title(title_id).await?.title);
+                }
+                Err(error) => return Err(error),
+            }
         } else if let Err(error) = self.core.apply_auto_tags(&[title_id]).await {
             tracing::debug!(%error, "auto tags could not be applied to a refreshed artist");
         }
@@ -800,31 +957,95 @@ impl ArtistService {
         Ok(self.core.library().get_title(title_id).await?.title)
     }
 
+    /// The pictures the providers have of an artist or album; nothing when they could not be
+    /// asked.
+    async fn pictures(&self, scope: Scope, mbid: &str) -> Option<Vec<Value>> {
+        let gateway = self.gateway().ok()?;
+        match gateway.artwork(MEDIA_TYPE, scope, "musicbrainz", mbid).await {
+            Ok((images, _)) => Some(data::images_data(&images)),
+            Err(error) => {
+                tracing::debug!(%mbid, %error, "no provider of pictures answered");
+                None
+            }
+        }
+    }
+
+    /// The pictures of an album. After nobody answered for several in a row, no more are asked
+    /// for during ten minutes: an artist can have hundreds of albums, and each would wait for the
+    /// timeout.
+    async fn covers(&self, mbid: &str) -> Covers {
+        if self.covers_rest() {
+            return Covers::Skipped;
+        }
+        let found = self.pictures(Scope::Item, mbid).await;
+        let mut source = self.cover_source.lock().unwrap_or_else(PoisonError::into_inner);
+        match found {
+            Some(images) => {
+                *source = CoverSource::default();
+                Covers::Found(images)
+            }
+            None => {
+                source.unanswered += 1;
+                if source.unanswered >= UNANSWERED_COVERS {
+                    let rest_until = Some(Utc::now() + Duration::minutes(10));
+                    *source = CoverSource { unanswered: 0, rest_until };
+                }
+                Covers::Unanswered
+            }
+        }
+    }
+
+    /// Whether no covers are asked for at the moment.
+    fn covers_rest(&self) -> bool {
+        let source = self.cover_source.lock().unwrap_or_else(PoisonError::into_inner);
+        source.rest_until.is_some_and(|until| Utc::now() < until)
+    }
+
+    /// Has covers asked for again at once: for a refresh a person starts.
+    pub(crate) fn end_covers_rest(&self) {
+        *self.cover_source.lock().unwrap_or_else(PoisonError::into_inner) = CoverSource::default();
+    }
+
+    /// Shows an artist nobody has a picture of with the cover of its newest album, a studio
+    /// album when one has a cover.
+    async fn show_newest_cover(&self, title_id: i64) -> Result<()> {
+        let detail = self.detail(title_id).await?;
+        let old = &detail.title.data;
+        let mut images: Vec<Value> = data::stored_images(old)
+            .iter()
+            .filter(|i| i.get("kind").and_then(Value::as_str) != Some("cover"))
+            .cloned()
+            .collect();
+        if data::image_of(old, &["poster", "thumb"]).is_none() {
+            let studio = |album: &Item| {
+                data::text(&album.data, "albumType").as_deref() == Some("Album")
+                    && data::strings(&album.data, "secondaryTypes").is_empty()
+            };
+            let newest = data::albums(&detail)
+                .into_iter()
+                .filter_map(|album| Some((album, data::image_of(&album.data, &["cover"])?)))
+                .max_by_key(|(album, _)| (studio(album), data::release_date(album)));
+            images.extend(newest.map(|(_, cover)| cover.clone()));
+        }
+        if images != data::stored_images(old) {
+            let mut kept = old.clone();
+            kept["images"] = json!(images);
+            let change = TitleChange { data: Some(kept), ..Default::default() };
+            self.core.library().update_title(title_id, change).await?;
+        }
+        Ok(())
+    }
+
     /// What an artist was added with, once its albums are known and its folder scanned
     /// (upstream's `ArtistScannedHandler`).
     async fn finish_add(&self, title_id: i64, options: &Value) -> Result<()> {
         let detail = self.detail(title_id).await?;
         let monitor = MonitorType::of(options);
-        // Albums are named by MusicBrainz id, plain or as stored, or by an import list that
-        // only knows them by title.
         let albums = data::albums(&detail);
-        let mut albums_to_monitor: Vec<String> = Vec::new();
-        for named in options.get("albumsToMonitor").and_then(Value::as_array).into_iter().flatten() {
-            let id = named.as_str().or_else(|| named.get("id").and_then(Value::as_str));
-            let found = match (id, named.get("title").and_then(Value::as_str)) {
-                (Some(id), _) if id.starts_with("musicbrainz:") => Some(id.to_string()),
-                (Some(id), _) => Some(format!("musicbrainz:{id}")),
-                (None, Some(title)) => {
-                    let wanted = crate::identify::clean(title);
-                    albums
-                        .iter()
-                        .find(|a| crate::identify::clean(&a.name) == wanted)
-                        .and_then(|a| a.foreign_id.clone())
-                }
-                _ => None,
-            };
-            albums_to_monitor.extend(found);
-        }
+        let albums_to_monitor = named_albums(
+            options,
+            albums.iter().filter_map(|a| a.foreign_id.clone().map(|id| (id, a.name.as_str()))),
+        );
         for version in &detail.title.versions {
             self.apply_monitoring(title_id, version.id, monitor, &albums_to_monitor).await?;
         }
@@ -856,7 +1077,21 @@ impl ArtistService {
     /// longer kept removed unless they have files or were added by hand, and every album
     /// that is due refreshed with its releases.
     pub async fn refresh_albums(&self, title_id: i64, artist: &Artist, force: bool) -> Result<AlbumRefresh> {
+        self.albums_until(title_id, artist, force, &|| false).await
+    }
+
+    async fn albums_until(
+        &self,
+        title_id: i64,
+        artist: &Artist,
+        force: bool,
+        stop: &(dyn Fn() -> bool + Sync),
+    ) -> Result<AlbumRefresh> {
         let library = self.core.library();
+        // Before anything is added or removed: an album no longer listed may have been merged
+        // into one that is.
+        let listed: HashSet<String> = artist.albums.iter().filter_map(|a| data::foreign_of(&a.ids)).collect();
+        let unanswered = self.follow_merges(title_id, &listed).await?;
         let detail = self.detail(title_id).await?;
         let profile = self.profiles.of_title(&detail.title).await?;
         let excluded = self.excluded_albums().await;
@@ -884,6 +1119,7 @@ impl ArtistService {
                 Some(current) => {
                     let mut new_data = data::album_data(album);
                     keep_own(&mut new_data, &current.data);
+                    keep_unlisted(&mut new_data, &current.data);
                     changes.push(ItemChange {
                         id: current.id,
                         name: Some(album.title.clone()),
@@ -907,6 +1143,7 @@ impl ArtistService {
             .iter()
             .filter(|a| !a.foreign_id.as_ref().is_some_and(|f| seen.contains(f)))
             .filter(|a| !with_files.contains(&a.id) && data::flag(&a.data, "addedManually") != Some(true))
+            .filter(|a| !unanswered.contains(&a.id))
             .map(|a| a.id)
             .collect();
         if !gone.is_empty() {
@@ -940,16 +1177,135 @@ impl ArtistService {
         // Every album that is due, with its releases.
         let detail = self.detail(title_id).await?;
         let now = Utc::now();
-        for album in data::albums(&detail) {
+        let mut covers = Vec::new();
+        let mut albums = data::albums(&detail);
+        // Those nobody had an answer for last time come last, the longest ago first: an album that
+        // never gets one must not stand in the way of the others.
+        albums.sort_by_key(|a| data::moment(&a.data, "lastImageTry"));
+        for album in albums {
+            if stop() {
+                break;
+            }
             let fresh = !data::releases_of(&detail, album.id).is_empty();
             if !force && fresh && !should_refresh_album(album, now) {
+                if data::moment(&album.data, "lastImageSync").is_none()
+                    && let Some(mbid) = &album.foreign_id
+                {
+                    covers.push((album.id, self.covers(mbid).await));
+                }
                 continue;
             }
-            if let Err(error) = self.refresh_album(title_id, album.id, true).await {
+            if let Err(error) = self.read_album(title_id, album.id).await {
                 tracing::warn!(album = %album.name, %error, "an album could not be refreshed");
             }
         }
+        // The covers of albums that are not due and were never asked for, or without an answer.
+        covers.retain(|(_, found)| !matches!(found, Covers::Skipped));
+        if !covers.is_empty() {
+            let detail = self.detail(title_id).await?;
+            let mut changes = Vec::new();
+            for (id, found) in covers {
+                let Some(album) = detail.items.iter().find(|i| i.id == id) else { continue };
+                let mut new_data = album.data.clone();
+                put_covers(&mut new_data, found);
+                changes.push(ItemChange { id, data: Some(new_data), ..Default::default() });
+            }
+            library.update_items(title_id, &changes).await?;
+        }
         Ok(outcome)
+    }
+
+    /// Albums MusicBrainz no longer lists for the artist are asked for one by one: one merged
+    /// into another answers with that one's id, which the library's album then takes. Returns
+    /// the albums MusicBrainz could not be asked about, which are not to be removed.
+    async fn follow_merges(&self, title_id: i64, listed: &HashSet<String>) -> Result<HashSet<i64>> {
+        let detail = self.detail(title_id).await?;
+        let mut unanswered = HashSet::new();
+        for album in data::albums(&detail) {
+            let Some(mbid) = album.foreign_id.as_ref().filter(|id| !listed.contains(*id)) else { continue };
+            match self.fetch_album(mbid, Mode::Refresh).await {
+                Ok(found) => {
+                    if let Some(now) = data::foreign_of(&found.ids).filter(|now| now != mbid) {
+                        self.merge_album(title_id, album.id, &now).await?;
+                    }
+                }
+                Err(Error::NotFound(_)) => {}
+                Err(error) => {
+                    tracing::warn!(album = %album.name, %error, "an album no longer listed could not be looked up");
+                    unanswered.insert(album.id);
+                }
+            }
+        }
+        Ok(unanswered)
+    }
+
+    /// Gives an album the id MusicBrainz now answers with for it (upstream's
+    /// `RefreshAlbumService.MergeEntity`). When the artist already has an album with that id,
+    /// the two become one: the releases, and with them their tracks and files, go to the one
+    /// that stays. Returns the album that stays.
+    async fn merge_album(&self, title_id: i64, album_id: i64, now: &str) -> Result<i64> {
+        let library = self.core.library();
+        let detail = self.detail(title_id).await?;
+        // Gone since it was looked up: taken into another one.
+        let Some(album) = detail.items.iter().find(|i| i.id == album_id && i.kind == "album") else {
+            return Ok(album_id);
+        };
+        let twin = detail
+            .items
+            .iter()
+            .find(|i| i.kind == "album" && i.id != album_id && i.foreign_id.as_deref() == Some(now));
+        let (kept, other) = match twin {
+            None => (album, None),
+            Some(twin) => {
+                // The one with more files stays, and its history with it.
+                let mut files = HashSet::new();
+                for version in &detail.title.versions {
+                    files.extend(self.with_files(version.id).await?);
+                }
+                let weight = |album: &Item| {
+                    let releases = data::releases_of(&detail, album.id);
+                    let held = releases
+                        .iter()
+                        .flat_map(|r| data::tracks_of(&detail, r.id))
+                        .filter(|t| files.contains(&t.id))
+                        .count();
+                    (held, !releases.is_empty())
+                };
+                if weight(twin) > weight(album) { (twin, Some(album)) } else { (album, Some(twin)) }
+            }
+        };
+        let mut kept_data = kept.data.clone();
+        if let Some(other) = other {
+            let moved: Vec<ItemChange> = data::releases_of(&detail, other.id)
+                .iter()
+                .map(|r| ItemChange { id: r.id, parent_id: Some(kept.id), ..Default::default() })
+                .collect();
+            library.update_items(title_id, &moved).await?;
+            for version in &detail.title.versions {
+                if other.monitored_in.contains(&version.id) && !kept.monitored_in.contains(&version.id) {
+                    library.set_items_monitored(version.id, &[kept.id], true, true).await?;
+                }
+            }
+            if data::flag(&other.data, "addedManually") == Some(true) {
+                kept_data["addedManually"] = json!(true);
+            }
+            library.remove_items(title_id, &[other.id]).await?;
+            tracing::info!(album = %kept.name, "MusicBrainz merged two albums of the library");
+        }
+        kept_data["mbId"] = json!(now);
+        // Its releases are read again at the next chance.
+        if let Some(object) = kept_data.as_object_mut() {
+            object.remove("lastInfoSync");
+        }
+        let change = ItemChange {
+            id: kept.id,
+            foreign_id: Some(Some(now.to_string())),
+            data: Some(kept_data),
+            ..Default::default()
+        };
+        library.update_items(title_id, &[change]).await?;
+        self.settle_release(title_id, kept.id).await?;
+        Ok(kept.id)
     }
 
     /// The albums import lists are kept from adding, by MusicBrainz id.
@@ -965,19 +1321,44 @@ impl ArtistService {
 
     /// Reads an album from MusicBrainz again with its releases and their tracks (upstream's
     /// `RefreshAlbumService` and `RefreshAlbumReleaseService`). Releases the metadata profile
-    /// does not keep are left out; one release of the album stays the wanted one in each
-    /// version: the one that was, else the one with most files, then most tracks.
-    pub async fn refresh_album(&self, title_id: i64, album_id: i64, _force: bool) -> Result<()> {
+    /// does not keep are left out, as are those listed without tracks when others have them.
+    /// One release of the album stays the wanted one in each version: the one that was, else
+    /// the one with most files, then most tracks. `force` is for a person who asks for it: the
+    /// cover is asked for although nobody answered for others just before.
+    pub async fn refresh_album(&self, title_id: i64, album_id: i64, force: bool) -> Result<()> {
+        if force {
+            self.end_covers_rest();
+        }
+        let before = retag::wanted_now(&self.core, title_id).await?;
+        let refreshed = self.read_album(title_id, album_id).await;
+        retag::sync(&self.core, title_id, before).await;
+        refreshed
+    }
+
+    async fn read_album(&self, title_id: i64, album_id: i64) -> Result<()> {
         let library = self.core.library();
         let detail = self.detail(title_id).await?;
-        let album_item = detail
-            .items
-            .iter()
-            .find(|i| i.id == album_id && i.kind == "album")
-            .ok_or_else(|| Error::not_found(format!("album {album_id}")))?;
-        let mbid =
-            album_item.foreign_id.clone().ok_or_else(|| Error::invalid("the album has no MusicBrainz id"))?;
-        let album = self.fetch_album(&mbid, Mode::Refresh).await?;
+        let find = |detail: &TitleDetail, id: i64| {
+            detail
+                .items
+                .iter()
+                .find(|i| i.id == id && i.kind == "album")
+                .cloned()
+                .ok_or_else(|| Error::not_found(format!("album {id}")))
+        };
+        let mbid = find(&detail, album_id)?
+            .foreign_id
+            .ok_or_else(|| Error::invalid("the album has no MusicBrainz id"))?;
+        let (album, covers) = tokio::join!(self.fetch_album(&mbid, Mode::Refresh), self.covers(&mbid));
+        let album = album?;
+        let (album_id, detail) = match data::foreign_of(&album.ids).filter(|now| *now != mbid) {
+            Some(now) => {
+                let kept = self.merge_album(title_id, album_id, &now).await?;
+                (kept, self.detail(title_id).await?)
+            }
+            None => (album_id, detail),
+        };
+        let album_item = &find(&detail, album_id)?;
         let profile = self.profiles.of_title(&detail.title).await?;
         let mut kept: Vec<&Release> =
             album.releases.iter().filter(|r| profile.keeps_release(r.status.as_deref())).collect();
@@ -985,20 +1366,57 @@ impl ArtistService {
             // An album asked for by hand keeps every release.
             kept = album.releases.iter().collect();
         }
+        // An announced or half entered release has no track list yet.
+        let has_tracks = |release: &&Release| release.media.iter().any(|m| !m.tracks.is_empty());
+        if kept.iter().any(has_tracks) {
+            kept.retain(has_tracks);
+        }
         let mut album_data = data::album_data(&album);
         keep_own(&mut album_data, &album_item.data);
-        album_data["lastInfoSync"] = json!(now_text());
-        library
-            .update_items(
-                title_id,
-                &[ItemChange {
-                    id: album_id,
-                    name: Some(album.title.clone()),
-                    data: Some(album_data),
-                    ..Default::default()
-                }],
-            )
-            .await?;
+        // Said to be read only once all of it is: a refresh that breaks off, also by the program
+        // being stopped, is done again at the next one.
+        if let Some(object) = album_data.as_object_mut() {
+            object.remove("lastInfoSync");
+        }
+        put_covers(&mut album_data, covers);
+        let change = ItemChange {
+            id: album_id,
+            name: Some(album.title.clone()),
+            data: Some(album_data.clone()),
+            ..Default::default()
+        };
+        library.update_items(title_id, &[change]).await?;
+        match self.read_releases(title_id, &detail, album_item, &kept).await {
+            Ok(true) => {
+                album_data["lastInfoSync"] = json!(now_text());
+                let change = ItemChange { id: album_id, data: Some(album_data), ..Default::default() };
+                library.update_items(title_id, &[change]).await
+            }
+            // The album went with its releases.
+            Ok(false) => Ok(()),
+            Err(error) => {
+                // What was changed by then is in the library, where the album must not stay
+                // without a wanted release.
+                if let Err(settling) = self.settle_release(title_id, album_id).await {
+                    tracing::warn!(album = %album.title, error = %settling, "no release could be chosen for an album");
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// Brings the releases of an album in line with what MusicBrainz lists, of which `kept`
+    /// are those the library takes, and chooses the wanted one. `false` when the album itself
+    /// was removed, having no release left.
+    async fn read_releases(
+        &self,
+        title_id: i64,
+        detail: &TitleDetail,
+        album_item: &Item,
+        kept: &[&Release],
+    ) -> Result<bool> {
+        let library = self.core.library();
+        let album_id = album_item.id;
         let tracks_with_files: HashSet<i64> = {
             let mut tracks = HashSet::new();
             for version in &detail.title.versions {
@@ -1006,20 +1424,57 @@ impl ArtistService {
             }
             tracks
         };
-        let current: Vec<&Item> = data::releases_of(&detail, album_id);
+        let current: Vec<&Item> = data::releases_of(detail, album_id);
+        // Releases the album gets for the first time have none to stay with: the library has
+        // only taken the first of them.
+        let first_releases = current.is_empty();
         let by_foreign: HashMap<String, &Item> =
             current.iter().filter_map(|r| r.foreign_id.clone().map(|f| (f, *r))).collect();
         let mut seen = HashSet::new();
         let mut new_releases = Vec::new();
-        for release in &kept {
+        let mut changes = ReleaseChanges::default();
+        for release in kept {
             let Some(foreign) = data::foreign_of(&release.ids) else { continue };
-            seen.insert(foreign.clone());
-            match by_foreign.get(&foreign) {
-                Some(item) => {
-                    self.refresh_release(title_id, &detail, item, release, &tracks_with_files).await?
+            // Listed twice, it would be changed twice.
+            if !seen.insert(foreign.clone()) {
+                continue;
+            }
+            let item = match by_foreign.get(&foreign) {
+                Some(item) => Some(*item),
+                // MusicBrainz lists it here now and the library under another album: it comes
+                // over with its tracks and files.
+                None => {
+                    let elsewhere = detail
+                        .items
+                        .iter()
+                        .find(|i| i.kind == "release" && i.foreign_id.as_deref() == Some(foreign.as_str()));
+                    if let Some(item) = elsewhere {
+                        let change =
+                            ItemChange { id: item.id, parent_id: Some(album_id), ..Default::default() };
+                        library.update_items(title_id, &[change]).await?;
+                        // At once: what follows may fail, and the other album must not stay
+                        // without a wanted release.
+                        if let Some(other) = item.parent_id {
+                            self.settle_release(title_id, other).await?;
+                        }
+                    }
+                    elsewhere
                 }
+            };
+            match item {
+                Some(item) => changes.add_release(detail, item, release),
                 None => new_releases.push(data::new_release(release)),
             }
+        }
+        if !changes.gone.is_empty() {
+            if changes.gone.iter().any(|t| tracks_with_files.contains(t)) {
+                self.unlink_files(detail, &changes.gone).await?;
+            }
+            library.remove_items(title_id, &changes.gone).await?;
+        }
+        library.update_items(title_id, &changes.changed).await?;
+        for (release, tracks) in changes.added {
+            library.add_items(title_id, Some(release), tracks).await?;
         }
         // Releases gone: their files lose their tracks.
         let gone: Vec<&Item> = current
@@ -1029,8 +1484,8 @@ impl ArtistService {
             .collect();
         if !gone.is_empty() {
             let gone_tracks: Vec<i64> =
-                gone.iter().flat_map(|r| data::tracks_of(&detail, r.id)).map(|t| t.id).collect();
-            self.unlink_files(&detail, &gone_tracks).await?;
+                gone.iter().flat_map(|r| data::tracks_of(detail, r.id)).map(|t| t.id).collect();
+            self.unlink_files(detail, &gone_tracks).await?;
             let gone_ids: Vec<i64> = gone.iter().map(|r| r.id).collect();
             // The wanted release cannot be given up while it is the only one; new ones go in
             // first.
@@ -1051,91 +1506,21 @@ impl ArtistService {
                 .any(|t| tracks_with_files.contains(&t.id));
             if !has_files {
                 library.remove_items(title_id, &[album_id]).await?;
-                return Ok(());
+                return Ok(false);
             }
         }
-        self.settle_release(title_id, album_id).await
-    }
-
-    /// A release known to the library brought in line with MusicBrainz, its tracks matched by
-    /// their id, else by their place.
-    async fn refresh_release(
-        &self,
-        title_id: i64,
-        detail: &TitleDetail,
-        item: &Item,
-        release: &Release,
-        tracks_with_files: &HashSet<i64>,
-    ) -> Result<()> {
-        let library = self.core.library();
-        library
-            .update_items(
-                title_id,
-                &[ItemChange {
-                    id: item.id,
-                    name: Some(release.title.clone()),
-                    data: Some(data::release_data(release)),
-                    ..Default::default()
-                }],
-            )
-            .await?;
-        let existing = data::tracks_of(detail, item.id);
-        let by_foreign: HashMap<String, usize> = existing
-            .iter()
-            .enumerate()
-            .filter_map(|(i, t)| t.foreign_id.as_ref().map(|f| (f.to_lowercase(), i)))
-            .collect();
-        let by_number: HashMap<i32, usize> =
-            existing.iter().enumerate().filter_map(|(i, t)| t.number.map(|n| (n, i))).collect();
-        let mut taken = HashSet::new();
-        let mut changes = Vec::new();
-        let mut added = Vec::new();
-        for (absolute, medium, track) in data::release_tracks(release) {
-            let foreign = data::foreign_of(&track.ids);
-            let found = foreign
-                .as_ref()
-                .and_then(|f| by_foreign.get(&f.to_lowercase()))
-                .copied()
-                .filter(|i| !taken.contains(i))
-                .or_else(|| by_number.get(&absolute).copied().filter(|i| !taken.contains(i)));
-            match found {
-                Some(index) => {
-                    taken.insert(index);
-                    let current = existing[index];
-                    changes.push(ItemChange {
-                        id: current.id,
-                        number: (current.number != Some(absolute)).then_some(Some(absolute)),
-                        name: Some(if track.title.trim().is_empty() {
-                            format!("Track {absolute}")
-                        } else {
-                            track.title.clone()
-                        }),
-                        foreign_id: (current.foreign_id != foreign).then(|| foreign.clone()),
-                        data: Some(data::track_data(track, medium, absolute)),
-                        ..Default::default()
-                    });
-                }
-                None => added.push(data::new_track(track, medium, absolute)),
-            }
-        }
-        let gone: Vec<i64> =
-            existing.iter().enumerate().filter(|(i, _)| !taken.contains(i)).map(|(_, t)| t.id).collect();
-        if !gone.is_empty() {
-            if gone.iter().any(|t| tracks_with_files.contains(t)) {
-                self.unlink_files(detail, &gone).await?;
-            }
-            library.remove_items(title_id, &gone).await?;
-        }
-        library.update_items(title_id, &changes).await?;
-        if !added.is_empty() {
-            library.add_items(title_id, Some(item.id), added).await?;
-        }
-        Ok(())
+        self.settle(title_id, album_id, first_releases).await?;
+        Ok(true)
     }
 
     /// Makes one release of an album the wanted one in each version (upstream's
     /// `MonitorSingleRelease`), and has its tracks follow the album's monitoring.
     pub async fn settle_release(&self, title_id: i64, album_id: i64) -> Result<()> {
+        self.settle(title_id, album_id, false).await
+    }
+
+    /// [`Self::settle_release`]; with `anew`, whichever release is wanted now does not count.
+    async fn settle(&self, title_id: i64, album_id: i64, anew: bool) -> Result<()> {
         let library = self.core.library();
         let detail = self.detail(title_id).await?;
         let releases = data::releases_of(&detail, album_id);
@@ -1145,20 +1530,33 @@ impl ArtistService {
         let Some(album) = detail.items.iter().find(|i| i.id == album_id) else { return Ok(()) };
         for version in &detail.title.versions {
             let files = self.with_files(version.id).await?;
-            let current = releases.iter().find(|r| r.monitored_in.contains(&version.id));
+            // Releases that came from two albums can both be wanted: one of them stays so.
+            let wanted: Vec<&Item> =
+                releases.iter().copied().filter(|r| !anew && r.monitored_in.contains(&version.id)).collect();
+            let current = (wanted.len() == 1).then(|| wanted[0]);
             let chosen = match current {
-                Some(release) => *release,
-                None => releases
+                Some(release) => release,
+                // The first of those with most files, then most tracks.
+                None => if wanted.is_empty() { &releases } else { &wanted }
                     .iter()
-                    .max_by_key(|r| {
+                    .min_by_key(|r| {
                         let tracks = data::tracks_of(&detail, r.id);
-                        (tracks.iter().filter(|t| files.contains(&t.id)).count(), tracks.len())
+                        Reverse((tracks.iter().filter(|t| files.contains(&t.id)).count(), tracks.len()))
                     })
                     .copied()
                     .unwrap_or(releases[0]),
             };
             if current.is_none() {
                 library.set_items_monitored(version.id, &[chosen.id], true, false).await?;
+                let others: Vec<i64> = wanted
+                    .iter()
+                    .filter(|r| r.id != chosen.id)
+                    .flat_map(|r| data::tracks_of(&detail, r.id))
+                    .map(|t| t.id)
+                    .collect();
+                if !others.is_empty() {
+                    library.set_items_monitored(version.id, &others, false, false).await?;
+                }
             }
             let monitored = album.monitored_in.contains(&version.id);
             let tracks: Vec<i64> = data::tracks_of(&detail, chosen.id).iter().map(|t| t.id).collect();
@@ -1209,15 +1607,23 @@ impl ArtistService {
 
     /// Refreshes the artists that are due (upstream's `ShouldRefreshArtist`); all of them
     /// when `force` is set.
-    pub async fn refresh_due(&self, force: bool, trigger: Trigger) -> Result<String> {
+    pub async fn refresh_due(&self, force: bool, ctx: &CommandContext) -> Result<String> {
         let now = Utc::now();
         let mut refreshed = 0;
         let mut failed = 0;
-        for title in self.core.library().all_titles(MEDIA_TYPE).await? {
-            if !force && !self.should_refresh(&title, now).await {
+        let stop = || ctx.is_cancelled();
+        let titles = self.core.library().all_titles(MEDIA_TYPE).await?;
+        for (index, title) in titles.iter().enumerate() {
+            if stop() {
+                break;
+            }
+            if index.is_multiple_of(10) {
+                ctx.progress(format!("Refreshing artists ({index} of {} looked at)", titles.len())).await;
+            }
+            if !force && !self.should_refresh(title, now).await {
                 continue;
             }
-            match self.refresh(title.id, trigger, false).await {
+            match self.refresh_until(title.id, ctx.trigger, false, &stop).await {
                 Ok(_) => refreshed += 1,
                 Err(error) => {
                     failed += 1;
@@ -1243,7 +1649,11 @@ impl ArtistService {
             return true;
         }
         let Ok(detail) = self.core.library().get_title(title.id).await else { return true };
-        data::albums(&detail)
+        let albums = data::albums(&detail);
+        if !self.covers_rest() && albums.iter().any(|a| awaits_covers(a, now)) {
+            return true;
+        }
+        albums
             .iter()
             .filter_map(|a| data::release_date(a))
             .max()
@@ -1253,6 +1663,16 @@ impl ArtistService {
     /// Deletes an artist from the library.
     pub async fn delete(&self, title_id: i64, options: &DeleteOptions) -> Result<()> {
         self.core.events().allow_change()?;
+        let deleted = self.delete_in_turn(title_id, options);
+        // Nothing may be imported between the folders going and the artist going: it would lie
+        // in a folder of no artist.
+        match self.pipeline() {
+            Some(pipeline) => pipeline.for_title(title_id, Work::Deleting, deleted).await,
+            None => deleted.await,
+        }
+    }
+
+    async fn delete_in_turn(&self, title_id: i64, options: &DeleteOptions) -> Result<()> {
         let detail = self.detail(title_id).await?;
         let info =
             mediarr_import::announce::title_info(&self.core, &detail.title, detail.title.versions.first())
@@ -1348,68 +1768,147 @@ impl ArtistService {
         if let Some(id) = change.metadata_profile_id {
             self.profiles.get(id).await?;
         }
-        let pipeline = self.pipeline();
-        let mut out = Vec::new();
-        for title_id in &change.title_ids {
-            let detail = self.detail(*title_id).await?;
-            for version in &detail.title.versions {
-                let data = change.monitor_new_items.map(|m| json!({ "monitorNewItems": m }));
-                let mut version_change = VersionChange {
-                    monitored: change.monitored,
-                    profile_id: change.profile_id,
-                    data,
-                    ..Default::default()
-                };
-                if let Some(root) = change.root_folder_id
-                    && version.root_folder_id != Some(root)
-                {
-                    let folder = self.core.root_folders().get(root).await?;
-                    let name = Path::new(&version.path)
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    let target = Path::new(&folder.path).join(&name).display().to_string();
-                    match (&pipeline, change.move_files) {
-                        (Some(pipeline), true) => {
-                            pipeline.move_version(*title_id, version.id, &target, true).await?;
-                        }
-                        _ => {
-                            version_change.root_folder_id = Some(root);
-                            version_change.folder = Some(name);
-                        }
-                    }
-                }
-                self.core.library().update_version(version.id, version_change).await?;
-            }
-            if let Some(profile) = change.metadata_profile_id
-                && data::int(&detail.title.data, "metadataProfileId") != Some(profile)
-            {
-                let mut data = detail.title.data.clone();
-                data["metadataProfileId"] = json!(profile);
-                self.core
-                    .library()
-                    .update_title(*title_id, TitleChange { data: Some(data), ..Default::default() })
-                    .await?;
-            }
-            if let Some(tags) = &change.tags {
-                let mut current = detail.title.tags.clone();
-                match change.apply_tags.as_deref().unwrap_or("replace") {
-                    "add" => current.extend(tags.iter().copied()),
-                    "remove" => current.retain(|t| !tags.contains(t)),
-                    "replace" => current = tags.clone(),
-                    other => {
-                        return Err(Error::invalid(format!(
-                            "{other:?} is not a way to apply tags (add, remove, replace)"
-                        )));
-                    }
-                }
-                current.sort_unstable();
-                current.dedup();
-                self.core.library().set_tags(*title_id, &current).await?;
-            }
-            out.push(self.core.library().get_title(*title_id).await?.title);
+        let apply_tags = change.apply_tags.as_deref().unwrap_or("replace");
+        if !matches!(apply_tags, "add" | "remove" | "replace") {
+            return Err(Error::invalid(format!(
+                "{apply_tags:?} is not a way to apply tags (add, remove, replace)"
+            )));
         }
-        Ok(out)
+        let root = match change.root_folder_id {
+            Some(id) => {
+                let folder = self.core.root_folders().get(id).await?;
+                if folder.media_type != MEDIA_TYPE {
+                    return Err(Error::invalid("that root folder is not for music"));
+                }
+                Some(folder)
+            }
+            None => None,
+        };
+        // Nothing is changed when one of them is not there.
+        let titles = self.core.library().titles(&change.title_ids).await?;
+        for id in &change.title_ids {
+            match titles.iter().find(|t| t.id == *id) {
+                None => return Err(Error::not_found(format!("title {id}"))),
+                Some(title) if title.media_type != MEDIA_TYPE => {
+                    return Err(Error::invalid(format!("title {id} is not an artist")));
+                }
+                Some(_) => {}
+            }
+        }
+        if change.version.is_some() && change.all_versions {
+            return Err(Error::invalid("name one version or choose all of them, not both"));
+        }
+        if let Some(name) = &change.version
+            && !titles.iter().flat_map(|t| &t.versions).any(|v| same_name(&v.name, name))
+        {
+            return Err(Error::invalid(format!("no artist of the selection has a version named {name}")));
+        }
+        // Moving the files may take hours, longer than anybody waits for an answer: a command
+        // does that once everything else is saved.
+        let mut to_move = Vec::new();
+        let mut out = Vec::new();
+        let mut busy = None;
+        let mut failed = None;
+        for &title_id in &change.title_ids {
+            let edited = self.edit_title(title_id, &change, root.as_ref(), apply_tags, &mut to_move);
+            // A folder changes only while nothing is being imported into it or moved.
+            let edited = match self.pipeline().filter(|_| root.is_some()) {
+                Some(pipeline) => {
+                    let work = if change.move_files { Work::Moving } else { Work::Changing };
+                    pipeline.for_title(title_id, work, edited).await
+                }
+                None => edited.await,
+            };
+            match edited {
+                Ok(title) => out.push(title),
+                // Such as files that are being worked on: the others are not held up by that.
+                Err(error @ Error::Conflict(_)) => busy = busy.or(Some(error)),
+                // Those before it are changed, and their folders are still to move.
+                Err(error) => {
+                    failed = Some(error);
+                    break;
+                }
+            }
+        }
+        if let Some(root) = root.filter(|_| !to_move.is_empty()) {
+            let body = json!({ "destinationRootFolder": root.path, "moveFiles": true, "artist": to_move });
+            self.core
+                .commands()
+                .push(commands::BULK_MOVE_ARTIST, body, Priority::Normal, Trigger::Manual)
+                .await?;
+        }
+        failed.or(busy).map_or(Ok(out), Err)
+    }
+
+    /// One artist of [`Self::edit`]; the versions whose folders are to move go into `to_move`.
+    async fn edit_title(
+        &self,
+        title_id: i64,
+        change: &EditorChange,
+        root: Option<&RootFolder>,
+        apply_tags: &str,
+        to_move: &mut Vec<Value>,
+    ) -> Result<Title> {
+        let library = self.core.library();
+        // Read here: its folders may have changed while it was someone else's turn.
+        let title = library
+            .titles(&[title_id])
+            .await?
+            .pop()
+            .ok_or_else(|| Error::not_found(format!("title {title_id}")))?;
+        let default = title.versions.iter().min_by_key(|v| v.position).map(|v| v.id);
+        for version in &title.versions {
+            // Each version has settings of its own, which a change for another one of the
+            // versions must not overwrite.
+            let chosen = change.all_versions
+                || match &change.version {
+                    Some(name) => same_name(&version.name, name),
+                    None => default == Some(version.id),
+                };
+            if !chosen {
+                if change.version.is_none() && change.monitored == Some(false) {
+                    let off = VersionChange { monitored: Some(false), ..Default::default() };
+                    library.update_version(version.id, off).await?;
+                }
+                continue;
+            }
+            let data = change.monitor_new_items.map(|m| json!({ "monitorNewItems": m }));
+            let mut version_change = VersionChange {
+                monitored: change.monitored,
+                profile_id: change.profile_id,
+                data,
+                ..Default::default()
+            };
+            if let Some(root) = root
+                && version.root_folder_id != Some(root.id)
+            {
+                if change.move_files {
+                    to_move.push(json!({ "artistId": title_id, "versionId": version.id }));
+                } else {
+                    version_change.root_folder_id = Some(root.id);
+                }
+            }
+            library.update_version(version.id, version_change).await?;
+        }
+        if let Some(profile) = change.metadata_profile_id
+            && data::int(&title.data, "metadataProfileId") != Some(profile)
+        {
+            let mut data = title.data.clone();
+            data["metadataProfileId"] = json!(profile);
+            library.update_title(title_id, TitleChange { data: Some(data), ..Default::default() }).await?;
+        }
+        if let Some(tags) = &change.tags {
+            let mut current = title.tags.clone();
+            match apply_tags {
+                "add" => current.extend(tags.iter().copied()),
+                "remove" => current.retain(|t| !tags.contains(t)),
+                _ => current = tags.clone(),
+            }
+            current.sort_unstable();
+            current.dedup();
+            library.set_tags(title_id, &current).await?;
+        }
+        Ok(library.get_title(title_id).await?.title)
     }
 
     /// The album studio: for each artist, its monitoring, its albums' and the option given.
@@ -1545,79 +2044,264 @@ impl ArtistService {
             .ok_or_else(|| Error::not_found(format!("album {album_id}")))
     }
 
-    /// The folders of a root folder no artist uses, each with the artists its name fits.
-    pub async fn import_candidates(&self, root_folder_id: i64) -> Result<Vec<ImportCandidate>> {
-        let root = self.core.root_folders().get(root_folder_id).await?;
-        if root.media_type != MEDIA_TYPE {
-            return Err(Error::invalid("that root folder is not for music"));
-        }
+    /// The folders of a root folder no artist uses, not looked up yet: there at once, however
+    /// many they are. [`Self::look_up_folders`] then finds the artists, a few folders at a time.
+    pub async fn unmapped_folders(&self, root_folder_id: i64) -> Result<Vec<ImportCandidate>> {
+        self.music_root(root_folder_id).await?;
         let listed = self.core.root_folders().list_with(Some(MEDIA_TYPE), true).await?;
         let folders = listed
             .into_iter()
             .find(|r| r.id == root_folder_id)
             .map(|r| r.unmapped_folders)
             .unwrap_or_default();
+        Ok(folders
+            .into_iter()
+            .map(|f| ImportCandidate {
+                name: f.name,
+                path: f.path,
+                matches: Vec::new(),
+                existing_title_id: None,
+            })
+            .collect())
+    }
+
+    /// The artists that fit the names of folders of a root folder. MusicBrainz takes one
+    /// request a second, so each folder costs that long.
+    pub async fn look_up_folders(
+        &self,
+        root_folder_id: i64,
+        names: &[String],
+    ) -> Result<Vec<ImportCandidate>> {
+        let root = self.music_root(root_folder_id).await?;
         let gateway = self.gateway()?;
         let links = self.core.library().links_of(MEDIA_TYPE, "musicbrainz").await?;
         let mut out = Vec::new();
-        for folder in folders {
-            let term = folder.name.replace(['.', '_'], " ");
+        for name in names {
+            if Path::new(name).file_name() != Some(name.as_ref()) {
+                return Err(Error::invalid(format!("{name:?} is not the name of a folder")));
+            }
+            let term = name.replace(['.', '_'], " ");
             let term = term.split_whitespace().collect::<Vec<_>>().join(" ");
             let matches = gateway
                 .search(MEDIA_TYPE, &Query { term, year: None, scope: Scope::Title, artist: None, limit: 10 })
                 .await
                 .map(|(h, _)| h)
                 .unwrap_or_else(|error| {
-                    tracing::debug!(folder = %folder.name, %error, "no artist could be looked up for a folder");
+                    tracing::debug!(folder = %name, %error, "no artist could be looked up for a folder");
                     Vec::new()
                 });
             let existing_title_id = matches
                 .first()
                 .and_then(|hit| hit.ids.get("musicbrainz"))
                 .and_then(|id| links.get(id).copied());
-            out.push(ImportCandidate { name: folder.name, path: folder.path, matches, existing_title_id });
+            out.push(ImportCandidate {
+                name: name.clone(),
+                path: Path::new(&root.path).join(name).display().to_string(),
+                matches,
+                existing_title_id,
+            });
         }
         Ok(out)
     }
 
-    /// Takes in folders already on disk as artists of the library.
-    pub async fn import_existing(&self, folders: Vec<ImportExisting>) -> Result<Vec<TitleDetail>> {
-        let mut out = Vec::new();
-        for folder in folders {
-            let mut options = json!({ "monitor": folder.monitor, "addMethod": "import" });
-            if let Some(profile) = folder.metadata_profile_id {
-                options["metadataProfileId"] = json!(profile);
-            }
-            let request = AddFromSource {
-                media_type: MEDIA_TYPE.into(),
-                source: "musicbrainz".into(),
-                id: folder.id.clone(),
-                root_folder_id: folder.root_folder_id,
-                profile_id: folder.profile_id,
-                monitored: folder.monitored,
-                version_data: json!({ "monitorNewItems": folder.monitor_new_items }),
-                version_name: None,
-                folder: Some(folder.folder.clone()),
-                tags: folder.tags.clone(),
-                search: folder.search || folder.search_for_missing_albums,
-                options,
-            };
-            out.push(self.add_artist(request).await?);
+    async fn music_root(&self, id: i64) -> Result<RootFolder> {
+        let root = self.core.root_folders().get(id).await?;
+        if root.media_type != MEDIA_TYPE {
+            return Err(Error::invalid("that root folder is not for music"));
         }
-        Ok(out)
+        Ok(root)
+    }
+
+    /// The folders of a root folder no artist uses, each with the artists its name fits.
+    pub async fn import_candidates(&self, root_folder_id: i64) -> Result<Vec<ImportCandidate>> {
+        let names: Vec<String> =
+            self.unmapped_folders(root_folder_id).await?.into_iter().map(|f| f.name).collect();
+        self.look_up_folders(root_folder_id, &names).await
+    }
+
+    /// Takes in folders already on disk as artists of the library. One that fails does not stop
+    /// the others; the error then says how many were added and why the rest were not.
+    pub async fn import_existing(&self, folders: Vec<ImportExisting>) -> Result<Vec<TitleDetail>> {
+        self.core.events().allow_change()?;
+        let total = folders.len();
+        let mut added = Vec::new();
+        let mut failed = Vec::new();
+        for folder in folders {
+            let name = folder.folder.clone();
+            match self.import_folder(folder).await {
+                Ok(detail) => added.push(detail),
+                Err(error) => failed.push((name, error)),
+            }
+        }
+        match failed.pop() {
+            None => Ok(added),
+            Some((_, error)) if total == 1 => Err(error),
+            Some(last) => {
+                failed.push(last);
+                const NAMED: usize = 10;
+                let mut reasons: Vec<String> =
+                    failed.iter().take(NAMED).map(|(folder, error)| format!("{folder}: {error}")).collect();
+                if failed.len() > NAMED {
+                    reasons.push(format!("and {} more", failed.len() - NAMED));
+                }
+                Err(Error::Conflict(format!(
+                    "Added {} of {total} folders. Not added: {}",
+                    added.len(),
+                    reasons.join("; ")
+                )))
+            }
+        }
+    }
+
+    async fn import_folder(&self, folder: ImportExisting) -> Result<TitleDetail> {
+        let mut options = json!({ "monitor": folder.monitor, "addMethod": "import" });
+        if let Some(profile) = folder.metadata_profile_id {
+            options["metadataProfileId"] = json!(profile);
+        }
+        let request = AddFromSource {
+            media_type: MEDIA_TYPE.into(),
+            source: "musicbrainz".into(),
+            id: folder.id,
+            root_folder_id: folder.root_folder_id,
+            profile_id: folder.profile_id,
+            monitored: folder.monitored,
+            version_data: json!({ "monitorNewItems": folder.monitor_new_items }),
+            version_name: None,
+            folder: Some(folder.folder),
+            tags: folder.tags,
+            search: folder.search || folder.search_for_missing_albums,
+            options,
+        };
+        self.add_artist(request).await
+    }
+}
+
+/// What a refresh changes of the releases of an album the library knows, gathered to be written
+/// at once: every write reads all items of the artist, who may have thousands.
+#[derive(Default)]
+struct ReleaseChanges {
+    changed: Vec<ItemChange>,
+    /// Tracks the releases no longer have.
+    gone: Vec<i64>,
+    /// Tracks that are new, by the release they are of.
+    added: Vec<(i64, Vec<NewItem>)>,
+}
+
+impl ReleaseChanges {
+    /// Brings a release known to the library in line with MusicBrainz, its tracks matched by
+    /// their id, else by their place.
+    fn add_release(&mut self, detail: &TitleDetail, item: &Item, release: &Release) {
+        self.changed.push(ItemChange {
+            id: item.id,
+            name: Some(release.title.clone()),
+            data: Some(data::release_data(release)),
+            ..Default::default()
+        });
+        let existing = data::tracks_of(detail, item.id);
+        let by_foreign: HashMap<String, usize> = existing
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| t.foreign_id.as_ref().map(|f| (f.to_lowercase(), i)))
+            .collect();
+        let by_number: HashMap<i32, usize> =
+            existing.iter().enumerate().filter_map(|(i, t)| t.number.map(|n| (n, i))).collect();
+        let mut taken = HashSet::new();
+        let mut added = Vec::new();
+        for (absolute, medium, track) in data::release_tracks(release) {
+            let foreign = data::foreign_of(&track.ids);
+            let found = foreign
+                .as_ref()
+                .and_then(|f| by_foreign.get(&f.to_lowercase()))
+                .copied()
+                .filter(|i| !taken.contains(i))
+                .or_else(|| by_number.get(&absolute).copied().filter(|i| !taken.contains(i)));
+            match found {
+                Some(index) => {
+                    taken.insert(index);
+                    let current = existing[index];
+                    self.changed.push(ItemChange {
+                        id: current.id,
+                        number: (current.number != Some(absolute)).then_some(Some(absolute)),
+                        name: Some(if track.title.trim().is_empty() {
+                            format!("Track {absolute}")
+                        } else {
+                            track.title.clone()
+                        }),
+                        foreign_id: (current.foreign_id != foreign).then(|| foreign.clone()),
+                        data: Some(data::track_data(track, medium, absolute)),
+                        ..Default::default()
+                    });
+                }
+                None => added.push(data::new_track(track, medium, absolute)),
+            }
+        }
+        self.gone.extend(existing.iter().enumerate().filter(|(i, _)| !taken.contains(i)).map(|(_, t)| t.id));
+        if !added.is_empty() {
+            self.added.push((item.id, added));
+        }
     }
 }
 
 /// Keeps what is the library's own in an item's data when MusicBrainz's is written over it.
 fn keep_own(new: &mut Value, old: &Value) {
-    for key in ["anyReleaseOk", "addedManually", "lastInfoSync", "lastSearchTime"] {
+    for key in
+        ["anyReleaseOk", "addedManually", "lastInfoSync", "lastImageSync", "lastImageTry", "lastSearchTime"]
+    {
         if let Some(value) = old.get(key) {
             new[key] = value.clone();
         }
     }
+    keep_images(new, old);
     if new.get("anyReleaseOk").is_none() {
         new["anyReleaseOk"] = json!(true);
     }
+}
+
+/// The list of an artist's albums says nothing of who an album is credited to or what it
+/// links to; only the album itself does, which is not read at every refresh of the artist.
+fn keep_unlisted(new: &mut Value, old: &Value) {
+    for key in ["artistCredit", "artistMbIds", "links", "overview"] {
+        let empty = new[key].is_null() || new[key].as_array().is_some_and(Vec::is_empty);
+        if empty && let Some(value) = old.get(key) {
+            new[key] = value.clone();
+        }
+    }
+}
+
+/// Keeps the stored pictures when there are no new ones.
+fn keep_images(new: &mut Value, old: &Value) {
+    if data::stored_images(new).is_empty() && !data::stored_images(old).is_empty() {
+        new["images"] = old["images"].clone();
+    }
+}
+
+/// Puts the pictures found into an album's data, with when they were asked for. Without an
+/// answer the next refresh of the artist asks again.
+fn put_covers(album: &mut Value, covers: Covers) {
+    let Some(album) = album.as_object_mut() else { return };
+    album.remove("lastImageSync");
+    match covers {
+        Covers::Found(images) => {
+            if !images.is_empty() {
+                album.insert("images".into(), json!(images));
+            }
+            album.insert("lastImageSync".into(), json!(now_text()));
+            album.remove("lastImageTry");
+        }
+        Covers::Unanswered => {
+            album.insert("lastImageTry".into(), json!(now_text()));
+        }
+        Covers::Skipped => {}
+    }
+}
+
+/// Whether the pictures of an album are still to be asked for: nobody has been yet, because
+/// nobody answered for the albums before it, or it is two days ago that nobody answered.
+fn awaits_covers(album: &Item, now: DateTime<Utc>) -> bool {
+    album.foreign_id.is_some()
+        && data::moment(&album.data, "lastInfoSync").is_some()
+        && data::moment(&album.data, "lastImageSync").is_none()
+        && data::moment(&album.data, "lastImageTry").is_none_or(|tried| tried < now - Duration::days(2))
 }
 
 /// Upstream's `ShouldRefreshAlbum`.

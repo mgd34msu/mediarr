@@ -2,11 +2,11 @@
 //! them from FLAC, MP3 (ID3), M4A/MP4, Ogg Vorbis, Opus, WavPack, APE and WMA files, the
 //! audio properties beside them, and writing the library's metadata into them.
 //!
-//! Files are read through the filesystem gate and tags are written by building the whole
-//! new file in memory and putting it in place through the gate, so that safe mode keeps
-//! every file as it is.
+//! Files are opened through the filesystem gate, and of a file only read for its tags no
+//! more is read than they take up. Tags are written by building the whole new file in memory
+//! and putting it in place through the gate, so that safe mode keeps every file as it is.
 
-use std::io::Cursor;
+use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -14,12 +14,18 @@ use lofty::config::{ParseOptions, WriteOptions};
 use lofty::file::{AudioFile, FileType, TaggedFile, TaggedFileExt};
 use lofty::picture::{Picture, PictureType};
 use lofty::probe::Probe;
-use lofty::tag::{Accessor, ItemKey, Tag, TagExt};
+use lofty::tag::{Accessor, ItemKey, Tag, TagExt, TagType};
 use mediarr_core::media_info::MediaInfo;
 use mediarr_core::{Core, Error, Result};
+use mediarr_fs::ReadFile;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio::runtime::Handle;
+use tokio::sync::Semaphore;
 use utoipa::ToSchema;
+
+use crate::asf;
 
 /// What the tags and the audio properties of a file say.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -55,6 +61,9 @@ pub struct FileTags {
     pub duration: f64,
     /// Kilobits a second.
     pub bitrate: i32,
+    /// An MP3 file whose bitrate varies, `bitrate` being the average.
+    #[serde(default)]
+    pub variable_bitrate: bool,
     pub sample_rate: i32,
     pub bit_depth: i32,
     pub channels: i32,
@@ -188,14 +197,91 @@ fn year_of(date: &str) -> i32 {
     date.get(..4).and_then(|y| y.parse().ok()).filter(|y| (1000..=9999).contains(y)).unwrap_or(0)
 }
 
+/// The bitrates an MP3 frame can have, in kilobits a second.
+const MP3_BITRATES: [i32; 18] =
+    [8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 192, 224, 256, 320];
+
+/// Whether the encoder of an MP3 file wrote into its first frame that the bitrate varies (`Xing`
+/// or `VBRI`) or that it does not (`Info`); nothing when it wrote neither.
+fn mp3_bitrate_varies<R: Read + Seek>(file: &mut R) -> std::io::Result<Option<bool>> {
+    // The frames begin after the ID3v2 tags.
+    let mut start = 0;
+    loop {
+        let mut head = [0u8; 10];
+        file.seek(SeekFrom::Start(start))?;
+        if file.read_exact(&mut head).is_err() || !head.starts_with(b"ID3") {
+            break;
+        }
+        let size = head[6..].iter().fold(0u64, |size, byte| size << 7 | u64::from(byte & 0x7f));
+        let footer = if head[5] & 0x10 != 0 { 10 } else { 0 };
+        start += 10 + size + footer;
+    }
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    file.take(64 * 1024).read_to_end(&mut bytes)?;
+    let marked = |at: usize, marker: &[u8]| bytes.get(at..at + 4) == Some(marker);
+    for (at, header) in bytes.windows(4).enumerate() {
+        // A frame of layer III with a valid version, bitrate and sample rate.
+        if header[0] != 0xff
+            || header[1] & 0xe6 != 0xe2
+            || header[1] & 0x18 == 0x08
+            || header[2] & 0xf0 == 0xf0
+            || header[2] & 0x0c == 0x0c
+        {
+            continue;
+        }
+        // The marker of LAME and others comes after the side information, whose length depends
+        // on the version and the number of channels, that of Fraunhofer's encoder in a fixed
+        // place.
+        let (mpeg1, mono) = (header[1] & 0x18 == 0x18, header[3] & 0xc0 == 0xc0);
+        let side = match (mpeg1, mono) {
+            (true, false) => 32,
+            (false, true) => 9,
+            _ => 17,
+        };
+        let after = at + 4 + side;
+        if marked(after, b"Xing") || marked(at + 36, b"VBRI") {
+            return Ok(Some(true));
+        }
+        if marked(after, b"Info") {
+            return Ok(Some(false));
+        }
+    }
+    Ok(None)
+}
+
 /// Reads the tags of an audio file in memory.
 pub fn read_bytes(bytes: Vec<u8>) -> std::result::Result<FileTags, String> {
-    let probe = Probe::new(Cursor::new(bytes))
+    read_from(Cursor::new(bytes))
+}
+
+fn read_from<R: Read + Seek>(mut file: R) -> std::result::Result<FileTags, String> {
+    let failed = |e: std::io::Error| format!("the file could not be read: {e}");
+    let mut start = [0; 16];
+    let is_asf = file.read_exact(&mut start).is_ok() && asf::is_asf(&start);
+    file.rewind().map_err(failed)?;
+    if is_asf {
+        return asf::read(&mut file);
+    }
+    let probe = Probe::new(&mut file)
         .options(ParseOptions::new())
         .guess_file_type()
         .map_err(|e| format!("the file could not be read: {e}"))?;
     let tagged = probe.read().map_err(|e| format!("the file could not be read: {e}"))?;
-    Ok(tags_of(&tagged))
+    let mut out = tags_of(&tagged);
+    if tagged.file_type() == FileType::Mpeg {
+        match mp3_bitrate_varies(&mut file).map_err(|e| format!("the file could not be read: {e}"))? {
+            Some(true) => out.variable_bitrate = true,
+            // The average of a short file is a little off, since it counts the frame with the
+            // marker too.
+            Some(false) if out.bitrate > 0 => {
+                let nearest = MP3_BITRATES.into_iter().min_by_key(|rate| (rate - out.bitrate).abs());
+                out.bitrate = nearest.unwrap_or(out.bitrate);
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
 }
 
 fn tags_of(tagged: &TaggedFile) -> FileTags {
@@ -233,6 +319,10 @@ fn tags_of(tagged: &TaggedFile) -> FileTags {
     out.year = year_of(&out.date);
     out.country = text_of(tag, ItemKey::ReleaseCountry);
     out.label = text_of(tag, ItemKey::Label);
+    // ID3 has one frame for both, which is read back as the publisher.
+    if out.label.is_empty() && tag.tag_type() == TagType::Id3v2 {
+        out.label = text_of(tag, ItemKey::Publisher);
+    }
     out.catalog_number = text_of(tag, ItemKey::CatalogNumber);
     out.media_format = text_of(tag, ItemKey::OriginalMediaType);
     out.comment = tag.comment().map(|t| t.trim().to_string()).unwrap_or_default();
@@ -246,10 +336,67 @@ fn tags_of(tagged: &TaggedFile) -> FileTags {
     out
 }
 
+/// How much of a file is read at once. The tag library asks for a few bytes at a time.
+const READ_AHEAD: usize = 16 * 1024;
+
+/// A file opened through the filesystem gate, read the way the tag library reads: blocking,
+/// and from wherever it asks. Only for a thread that may block.
+struct GateFile {
+    file: ReadFile,
+    runtime: Handle,
+    /// Where the next byte asked for is.
+    at: u64,
+    /// The bytes last read, and where in the file they begin.
+    read: Vec<u8>,
+    start: u64,
+}
+
+impl Read for GateFile {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        let held = self.at.checked_sub(self.start).and_then(|n| usize::try_from(n).ok());
+        let held = match held.filter(|n| *n < self.read.len()) {
+            Some(offset) => offset,
+            None => {
+                self.read.resize(into.len().max(READ_AHEAD), 0);
+                let came = self.runtime.block_on(async {
+                    self.file.seek(SeekFrom::Start(self.at)).await?;
+                    self.file.read(&mut self.read).await
+                });
+                self.start = self.at;
+                self.read.truncate(*came.as_ref().unwrap_or(&0));
+                came?;
+                0
+            }
+        };
+        let count = into.len().min(self.read.len() - held);
+        into[..count].copy_from_slice(&self.read[held..held + count]);
+        self.at += count as u64;
+        Ok(count)
+    }
+}
+
+impl Seek for GateFile {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        let at = match to {
+            SeekFrom::Start(at) => Some(at),
+            SeekFrom::Current(by) => self.at.checked_add_signed(by),
+            SeekFrom::End(by) => self.runtime.block_on(self.file.metadata())?.len().checked_add_signed(by),
+        };
+        self.at = at.ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+        Ok(self.at)
+    }
+}
+
+/// Reads of tags under way at once. Each holds a blocking thread while it waits for another
+/// one to read the file, so there must never be as many as there are threads.
+static READS: Semaphore = Semaphore::const_new(8);
+
 /// Reads the tags of an audio file through the filesystem gate.
 pub async fn read(core: &Core, path: &Path) -> Result<FileTags> {
-    let bytes = core.fs().read(path).await?;
-    tokio::task::spawn_blocking(move || read_bytes(bytes))
+    let _turn = READS.acquire().await;
+    let file = core.fs().open(path).await?;
+    let file = GateFile { file, runtime: Handle::current(), at: 0, read: Vec::new(), start: 0 };
+    tokio::task::spawn_blocking(move || read_from(file))
         .await
         .map_err(|e| Error::Internal(format!("the tags could not be read: {e}")))?
         .map_err(Error::invalid)
@@ -344,6 +491,9 @@ pub fn write_bytes(
     scrub: bool,
     cover: Option<Vec<u8>>,
 ) -> std::result::Result<Vec<u8>, String> {
+    if asf::is_asf(&bytes) {
+        return asf::write(&bytes, wanted, scrub, cover);
+    }
     let probe = Probe::new(Cursor::new(bytes.clone()))
         .options(ParseOptions::new())
         .guess_file_type()
@@ -382,6 +532,11 @@ pub fn write_bytes(
     set_text(&mut tag, ItemKey::Year, &if wanted.year > 0 { wanted.year.to_string() } else { String::new() });
     set_text(&mut tag, ItemKey::OriginalReleaseDate, &wanted.original_date);
     set_text(&mut tag, ItemKey::ReleaseCountry, &wanted.country);
+    // The publisher read from ID3 is the frame the label goes into: it would be written back
+    // over the label, or stay when there is none.
+    if tag.tag_type() == TagType::Id3v2 {
+        tag.remove_key(ItemKey::Publisher);
+    }
     set_text(&mut tag, ItemKey::Label, &wanted.label);
     set_text(&mut tag, ItemKey::CatalogNumber, &wanted.catalog_number);
     set_text(&mut tag, ItemKey::OriginalMediaType, &wanted.media_format);
@@ -394,14 +549,11 @@ pub fn write_bytes(
     set_text(&mut tag, ItemKey::MusicBrainzReleaseArtistId, &wanted.album_artist_mbid);
     set_text(&mut tag, ItemKey::MusicBrainzReleaseType, &wanted.release_type);
     if let Some(cover) = cover {
-        match Picture::from_reader(&mut Cursor::new(cover)) {
-            Ok(mut picture) => {
-                picture.set_pic_type(PictureType::CoverFront);
-                tag.remove_picture_type(PictureType::CoverFront);
-                tag.push_picture(picture);
-            }
-            Err(error) => tracing::debug!(%error, "the cover is not a picture a tag can hold"),
-        }
+        let mut picture = Picture::from_reader(&mut Cursor::new(cover))
+            .map_err(|e| format!("the cover is not a picture a tag can hold: {e}"))?;
+        picture.set_pic_type(PictureType::CoverFront);
+        tag.remove_picture_type(PictureType::CoverFront);
+        tag.push_picture(picture);
     }
     cursor.set_position(0);
     tag.save_to(&mut cursor, WriteOptions::default())
