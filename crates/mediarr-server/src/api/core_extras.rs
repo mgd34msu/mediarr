@@ -1,22 +1,26 @@
-//! What happened to the library (history), the filters people save for lists, and the rules
-//! that tag titles by themselves.
+//! What happened to the library (history), the filters people save for lists, the rules that
+//! tag titles by themselves, and the pictures of the users.
 
 use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use mediarr_core::Core;
 use mediarr_core::auto_tags::{AutoTag, AutoTagConditionSchema, AutoTagInput};
 use mediarr_core::filters::{CustomFilter, CustomFilterInput};
 use mediarr_core::history::{HistoryEventType, HistoryQuery, HistoryRecord};
 use mediarr_core::paging::{Page, Paging};
+use mediarr_db::sea_orm::EntityTrait;
 use mediarr_downloads::Downloads;
 use mediarr_downloads::tracking::QueueRemoval;
+use mediarr_users::entity::user;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
+use super::auth::{Forbidden, Unauthorized, Unavailable, users};
 use super::{ApiError, ApiResult, Body, Path, Query, answers};
 
 /// The routes of this part of the API, described.
@@ -33,6 +37,7 @@ pub fn routes() -> OpenApiRouter<Core> {
         .routes(routes!(auto_tag_schema))
         .routes(routes!(apply_auto_tags))
         .routes(routes!(get_auto_tag, update_auto_tag, delete_auto_tag))
+        .routes(routes!(user_picture))
 }
 
 // ----- history -------------------------------------------------------------------------------
@@ -477,4 +482,119 @@ pub async fn update_auto_tag(
 pub async fn delete_auto_tag(State(core): State<Core>, Path(id): Path<i64>) -> Result<StatusCode, ApiError> {
     core.auto_tags().delete(id).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+// ----- the pictures of the users -------------------------------------------------------------
+
+/// Most bytes a picture of a user may have.
+const LARGEST_PICTURE: usize = 5 * 1024 * 1024;
+
+/// How often the address of a picture may lead on to another one: plex.tv sends on to where a
+/// picture is kept, which may send on once more.
+const PICTURE_REDIRECTS: usize = 5;
+
+/// The picture of a user, read from where their account has it: the Jellyfin or Emby server,
+/// plex.tv, or the single sign-on provider. The browser itself is never sent there: the pages
+/// load pictures from this server only, and it may not reach the media server at all.
+#[utoipa::path(
+    get,
+    path = "/avatarproxy/user/{id}",
+    operation_id = "getUserPicture",
+    tag = "Users",
+    params(("id", description = "Id of the user")),
+    responses(
+        (status = 200, description = "The picture, as JPEG, PNG, GIF or WebP", content_type = "image/*"),
+        Unauthorized,
+        Forbidden,
+        answers::NotFound,
+        Unavailable,
+        answers::Internal
+    )
+)]
+pub async fn user_picture(State(core): State<Core>, Path(id): Path<i64>) -> Result<Response, ApiError> {
+    let none = || ApiError::not_found(format!("user {id} has no picture"));
+    let row = user::Entity::find_by_id(id)
+        .one(core.db().conn())
+        .await
+        .map_err(|e| ApiError::from(mediarr_users::Error::from(e)))?
+        .ok_or_else(none)?;
+    let address = row.avatar.unwrap_or_default();
+    // An account at a media server is named in the address of its picture there.
+    let bytes = match row.media_server_user_id.filter(|account| address.contains(account.as_str())) {
+        Some(account) => users(&core)?.media_server_avatar(&account).await?.1,
+        None if address.starts_with("https://") => picture_at(&core, &address).await?,
+        None => return Err(none()),
+    };
+    // What it is, is read from the picture and not from what was said about it: anything else
+    // would be shown to the browser as something of this server.
+    let kind = picture_kind(&bytes).ok_or_else(none)?;
+    let headers = [
+        (header::CONTENT_TYPE, kind),
+        (header::CACHE_CONTROL, "private, max-age=86400"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+    ];
+    Ok((headers, bytes).into_response())
+}
+
+fn picture_kind(bytes: &[u8]) -> Option<&'static str> {
+    match bytes {
+        [0xff, 0xd8, 0xff, ..] => Some("image/jpeg"),
+        [0x89, b'P', b'N', b'G', ..] => Some("image/png"),
+        [b'G', b'I', b'F', b'8', ..] => Some("image/gif"),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("image/webp"),
+        _ => None,
+    }
+}
+
+/// Reads the picture at an address outside. Only https is asked, also where the address leads
+/// on to: a single sign-on provider may let people choose the address of their own picture,
+/// and the devices of a home network that act on a plain request are on http.
+async fn picture_at(core: &Core, address: &str) -> Result<Vec<u8>, ApiError> {
+    // The address is for the log: whoever looks at a page need not learn it.
+    let unavailable = |why: String| {
+        tracing::debug!(%address, %why, "the picture of a user could not be read");
+        ApiError {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            code: "unavailable",
+            message: "the picture could not be read from where it is kept".into(),
+        }
+    };
+    let mut url = address.to_string();
+    for _ in 0..=PICTURE_REDIRECTS {
+        let request = mediarr_http::Request::get(&url)
+            .and_then(|request| request.header("accept", "image/*"))
+            .map_err(|e| unavailable(e.to_string()))?
+            .timeout(std::time::Duration::from_secs(20))
+            .without_redirects();
+        // Asked beforehand, because a request that safe mode refuses is a warning in the log,
+        // and a page of users would write one for every picture.
+        if let mediarr_http::Decision::Rejected { reason, .. } = core.http().check(&request).await {
+            return Err(unavailable(reason));
+        }
+        let mut response = core.http().execute(request).await.map_err(|e| unavailable(e.to_string()))?;
+        let status = response.status();
+        if status.is_redirection() {
+            url = response
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|location| location.to_str().ok())
+                .and_then(|location| response.url().join(location).ok())
+                .filter(|next| next.scheme() == "https")
+                .ok_or_else(|| unavailable("it leads to an address that is not https".into()))?
+                .to_string();
+            continue;
+        }
+        if !status.is_success() {
+            return Err(unavailable(format!("the answer was {status}")));
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|e| unavailable(e.to_string()))? {
+            if bytes.len() + chunk.len() > LARGEST_PICTURE {
+                return Err(unavailable("it is larger than 5 MB".into()));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        return Ok(bytes);
+    }
+    Err(unavailable("its address leads on again and again".into()))
 }
