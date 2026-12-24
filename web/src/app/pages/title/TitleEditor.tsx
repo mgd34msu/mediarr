@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { TagPicker } from "@/app/TagPicker";
-import { apiDelete, apiPut } from "@/lib/api";
+import { apiDelete, apiPost, apiPut } from "@/lib/api";
 import type { MediaTypeDescriptor, SettingField, Title } from "@/lib/api-types";
 import { rootFoldersQuery } from "@/lib/queries";
 import { useAction } from "@/lib/useAction";
@@ -9,6 +9,7 @@ import { Button } from "@/ui/Button";
 import { Dialog } from "@/ui/Dialog";
 import { SelectField, Switch } from "@/ui/form";
 import { qualityProfilesQuery } from "../settings/profiles/common";
+import { metadataProfilesQuery } from "../settings/profiles/MetadataProfiles";
 import { t } from "@/lib/i18n";
 
 const KEEP = "";
@@ -44,6 +45,9 @@ export function TitleEditor({ type, ids, onClose, onDone }: { type: MediaTypeDes
   const profiles = useQuery(qualityProfilesQuery(type.id));
   const mine = (folders.data ?? []).filter((folder) => folder.mediaType === type.id);
   const settings = [...type.versionFields, ...type.titleSettings];
+  const hasMetadataProfiles = type.addOptions.some((field) => field.key === "metadataProfileId");
+  const metadataProfiles = useQuery({ ...metadataProfilesQuery(), enabled: hasMetadataProfiles });
+  const [metadataProfile, setMetadataProfile] = useState(KEEP);
   const [monitored, setMonitored] = useState(KEEP);
   const [profile, setProfile] = useState(KEEP);
   const [chosen, setChosen] = useState<Record<string, string>>({});
@@ -60,9 +64,10 @@ export function TitleEditor({ type, ids, onClose, onDone }: { type: MediaTypeDes
     onClose();
   };
   const save = useAction(
-    () =>
-      apiPut<Title[]>(`/${type.api}/editor`, {
+    async () => {
+      const changed = await apiPut<Title[]>(`/${type.api}/editor`, {
         titleIds: ids,
+        ...(metadataProfile === KEEP ? {} : { metadataProfileId: Number(metadataProfile) }),
         monitored: monitored === KEEP ? null : monitored === "yes",
         profileId: profile === KEEP ? null : Number(profile),
         ...Object.fromEntries(settings.filter((field) => (chosen[field.key] ?? KEEP) !== KEEP).map((field) => [field.key, valueOf(field, chosen[field.key] ?? KEEP)])),
@@ -70,8 +75,12 @@ export function TitleEditor({ type, ids, onClose, onDone }: { type: MediaTypeDes
         moveFiles,
         tags: applyTags === KEEP ? null : tags,
         applyTags: applyTags === KEEP ? null : applyTags,
-      }),
-    { refresh: ["title", "mediaFile"], done: (list) => t("{length} {plural} were changed", { length: list.length, plural }), failed: t("The {plural} were not changed.", { plural }), onDone: finish },
+      });
+      // Which albums the library keeps follows the profile when the artists are read again.
+      if (metadataProfile !== KEEP) await apiPost("/command", { name: "BulkRefreshArtist", body: { artistIds: ids } });
+      return changed;
+    },
+    { refresh: ["title", "mediaFile", "command"], done: (list) => t("{length} {plural} were changed", { length: list.length, plural }), failed: t("The {plural} were not changed.", { plural }), onDone: finish },
   );
   const remove = useAction(() => apiDelete(`/${type.api}/editor`, { titleIds: ids, deleteFiles, addImportExclusion: exclude }), {
     refresh: ["title", "mediaFile"],
@@ -132,6 +141,21 @@ export function TitleEditor({ type, ids, onClose, onDone }: { type: MediaTypeDes
             </option>
           ))}
         </SelectField>
+        {hasMetadataProfiles ? (
+          <SelectField
+            label={t("Metadata profile")}
+            help={t("The artists are refreshed. Albums the profile leaves out are removed from the library, unless they have files or were added by hand.")}
+            value={metadataProfile}
+            onChange={(event) => setMetadataProfile(event.target.value)}
+          >
+            <option value={KEEP}>{t("No change")}</option>
+            {(metadataProfiles.data ?? []).map((candidate) => (
+              <option key={candidate.id} value={candidate.id}>
+                {candidate.name}
+              </option>
+            ))}
+          </SelectField>
+        ) : null}
         {settings.map((field) => (
           <KeepOrSet key={field.key} field={field} value={chosen[field.key] ?? KEEP} onChange={(value) => setChosen({ ...chosen, [field.key]: value })} />
         ))}

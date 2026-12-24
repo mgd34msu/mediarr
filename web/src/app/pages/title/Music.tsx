@@ -13,7 +13,9 @@ import { ConfirmDialog, Dialog } from "@/ui/Dialog";
 import { Badge } from "@/ui/feedback";
 import { SelectField, Switch } from "@/ui/form";
 import { Icon } from "@/ui/Icon";
+import { MetadataProfileSelect } from "../AddToLibrary";
 import { ReleaseSearch } from "../ReleaseSearch";
+import { metadataProfilesQuery } from "../settings/profiles/MetadataProfiles";
 import { t, tn } from "@/lib/i18n";
 
 const card = "rounded-xl border border-line bg-surface";
@@ -109,6 +111,7 @@ export function MusicAlbums({ title, type }: { title: TitleDetail; type: MediaTy
   const [open, setOpen] = useState<Item | null>(null);
   const [retagging, setRetagging] = useState(false);
   const [monitoring, setMonitoring] = useState(false);
+  const [profiling, setProfiling] = useState(false);
   const albumKind = type.itemKinds[0];
   const ui = useUiSettings();
   const albums = useMemo(() => title.items.filter((item) => item.parentId === null).sort(byDate).reverse(), [title.items]);
@@ -161,6 +164,11 @@ export function MusicAlbums({ title, type }: { title: TitleDetail; type: MediaTy
               </SelectField>
             </div>
           ) : null}
+          {type.addOptions.some((field) => field.key === "metadataProfileId") ? (
+            <Button icon="library" onClick={() => setProfiling(true)}>
+              {t("Metadata profile")}
+            </Button>
+          ) : null}
           <Button icon="check" onClick={() => setMonitoring(true)}>
             {t("Monitoring")}
           </Button>
@@ -205,7 +213,47 @@ export function MusicAlbums({ title, type }: { title: TitleDetail; type: MediaTy
       ) : null}
       {retagging ? <RetagDialog artistId={title.id} albumId={null} name={title.name} onClose={() => setRetagging(false)} /> : null}
       {monitoring ? <ArtistMonitorDialog title={title} version={version} onClose={() => setMonitoring(false)} /> : null}
+      {profiling ? <MetadataProfileDialog title={title} onClose={() => setProfiling(false)} /> : null}
     </section>
+  );
+}
+
+/** Which metadata profile the artist has, and with it which albums the library keeps. */
+function MetadataProfileDialog({ title, onClose }: { title: TitleDetail; onClose: () => void }) {
+  const profiles = useQuery(metadataProfilesQuery());
+  const [picked, setPicked] = useState<number | null>(null);
+  const data = title.data as { metadataProfileId?: unknown } | null;
+  const current = typeof data?.metadataProfileId === "number" ? data.metadataProfileId : null;
+  // An artist without a profile, or whose profile is gone, is held to the one shown first.
+  const chosen = picked ?? (profiles.data?.some((profile) => profile.id === current) ? current : (profiles.data?.[0]?.id ?? null));
+  const save = useAction(
+    async () => {
+      await apiPut("/artist/editor", { titleIds: [title.id], metadataProfileId: chosen });
+      // The albums follow the profile when the artist is read again.
+      await apiPost("/command", { name: "RefreshArtist", body: { artistIds: [title.id] } });
+    },
+    { refresh: [...REFRESH, "command"], done: () => t("{name} is being refreshed", { name: title.name }), failed: t("{name} was not changed.", { name: title.name }), onDone: onClose },
+  );
+  return (
+    <Dialog
+      open
+      title={t("Metadata profile")}
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
+          <Button variant="primary" busy={save.isPending} disabled={chosen === null} onClick={() => save.mutate(undefined)}>
+            {t("Save")}
+          </Button>
+        </>
+      }
+    >
+      <QueryView query={profiles} loading={t("Loading the profiles")} failure={t("The profiles could not be loaded.")} compact>
+        {() => (
+          <MetadataProfileSelect help={t("Saving refreshes the artist. Albums the profile leaves out are then removed from the library, unless they have files or were added by hand.")} value={chosen} onChange={setPicked} />
+        )}
+      </QueryView>
+    </Dialog>
   );
 }
 
