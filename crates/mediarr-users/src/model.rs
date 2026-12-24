@@ -1129,6 +1129,15 @@ pub struct DiscoverPartStatus {
     pub availability_4k: MediaAvailability,
 }
 
+/// A version of a title as it is in the library, and whether it is the one 4K requests go to.
+/// The request page uses this to say exactly which files a delete takes.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryVersion {
+    pub name: String,
+    pub is_4k: bool,
+}
+
 /// One title in full, with everything a request page shows.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -1148,6 +1157,9 @@ pub struct DiscoverTitle {
     pub requests: Vec<MediaRequestView>,
     /// Where the media servers have it.
     pub presence: Vec<MediaServerPresence>,
+    /// The versions of the title that are in the library, with whether each is the 4K one.
+    /// Empty when the title is not in the library.
+    pub library_versions: Vec<LibraryVersion>,
     pub open_issues: u64,
     pub blocklisted: bool,
     /// The version names a request can go to: the standard one and, when allowed, 4K.
