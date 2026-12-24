@@ -24,6 +24,9 @@ pub struct FormatInput {
     pub release_title: String,
     /// The file name of a file, which release title conditions also look at.
     pub filename: Option<String>,
+    /// The name a file had before, when that is another one. Release title conditions look at
+    /// it as well: the new name need not say all that the old one did.
+    pub original_filename: Option<String>,
     /// Bytes.
     pub size: i64,
     /// The indexer flags, as the kind's upstream bit mask (see [`indexer_flag_bits`]).
@@ -65,6 +68,7 @@ impl FormatInput {
         Self {
             release_title,
             filename: None,
+            original_filename: None,
             size,
             indexer_flags,
             languages: languages.to_vec(),
@@ -160,7 +164,7 @@ fn condition_holds(
     match condition {
         Condition::ReleaseTitle(_) => {
             matches_text(pattern, Some(&input.release_title))
-                || input.filename.as_ref().is_some_and(|name| {
+                || [&input.filename, &input.original_filename].into_iter().flatten().any(|name| {
                     // A file still named like its release needs no second look.
                     *name != input.release_title && matches_text(pattern, Some(name))
                 })
