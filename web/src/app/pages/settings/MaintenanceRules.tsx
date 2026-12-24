@@ -354,12 +354,15 @@ function RuleForm({ rule, kind, status, onClose }: { rule: MaintenanceRule | nul
 
         <section className="flex flex-col gap-4" aria-label={t("Exclusions")}>
           <h3 className="font-semibold">{t("Exclusions")}</h3>
-          <Switch
-            label={t("Keep titles with an open request")}
-            help={t("Pending, approved or partly available requests.")}
-            checked={draft.exclusions.activeRequests}
-            onChange={(value) => setExclusions({ activeRequests: value })}
-          />
+          {/* A download of a requested title is there because of the request: rules for downloads deal with it like any other. */}
+          {draft.kind === "cleanup" ? (
+            <Switch
+              label={t("Keep titles with an open request")}
+              help={t("Pending, approved or partly available requests.")}
+              checked={draft.exclusions.activeRequests}
+              onChange={(value) => setExclusions({ activeRequests: value })}
+            />
+          ) : null}
           <OptionalNumber label={t("Keep titles requested in the last (days)")} value={draft.exclusions.requestedWithinDays} onChange={(value) => setExclusions({ requestedWithinDays: value })} />
           <ChoiceList legend={t("Keep titles with these tags")} options={tagOptions} removed={goneTag} selected={draft.exclusions.tagIds} onChange={(selected) => setExclusions({ tagIds: numbers(selected) })} />
           {mediaTypeOptions.length > 0 ? <TitleExclusions mediaTypes={mediaTypeOptions} ids={draft.exclusions.titleIds} onChange={(ids) => setExclusions({ titleIds: ids })} /> : null}
