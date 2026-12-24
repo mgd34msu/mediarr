@@ -417,12 +417,31 @@ pub fn visible(event: &mediarr_core::Event, identity: &Identity) -> bool {
                 || identity.has_any(&[p::MANAGE_ISSUES, p::VIEW_ISSUES])
                 || id_at(&["createdBy", "id"]) == Some(identity.id())
         }
-        "notification" => body
-            .get("recipients")
-            .and_then(|r| r.as_array())
-            .is_some_and(|r| r.iter().any(|id| id.as_i64() == Some(identity.id()))),
+        // Two different things share this name. A personal notice to one or more users carries
+        // a `recipients` list and goes only to those it names. The settings of a notification
+        // (its configuration and its health) carry none; they are a settings resource and
+        // follow the same rule their routes do, so a change reaches those who manage the
+        // settings and nobody else, instead of being dropped for everyone for lack of a list.
+        "notification" => match body.get("recipients").and_then(|r| r.as_array()) {
+            Some(recipients) => recipients.iter().any(|id| id.as_i64() == Some(identity.id())),
+            None => identity.has(p::MANAGE_SETTINGS),
+        },
         "user" => identity.has(p::MANAGE_USERS) || event.id == Some(identity.id()),
-        "userWatchlist" | "discoverSlider" | "mediaRequestBlock" | "mediaRequestRule" => true,
+        // The Discover sliders are the same for everyone, and every signed-in page reads them.
+        "discoverSlider" => true,
+        // A watchlist belongs to one user: its owner hears of changes to it, and anyone else
+        // needs the permission to see the watchlists of others, exactly as the read route does.
+        // The owner is read from the event's `userId`; a bulk sync carries no owner (and names
+        // other users in its result), so it goes only to holders of that permission.
+        "userWatchlist" => {
+            identity.has(p::WATCHLIST_VIEW)
+                || body.get("userId").and_then(|v| v.as_i64()) == Some(identity.id())
+        }
+        // The request blocklist and the request rules are read through routes that need these
+        // permissions; the bodies carried here (the reason a title was blocked and by whom, a
+        // rule's users, genres and profile) must not reach anyone those routes would refuse.
+        "mediaRequestBlock" => identity.has_any(&[p::MANAGE_BLOCKLIST, p::VIEW_BLOCKLIST]),
+        "mediaRequestRule" => identity.has_any(&[p::MANAGE_SETTINGS, p::MANAGE_REQUESTS]),
         "mediaServer" | "mediaServerItem" => identity.has_any(&[p::MANAGE_SETTINGS, p::MANAGE_REQUESTS]),
         // The library and what is available: delivered to whoever manages requests, as the
         // matching read routes allow them (see [`rule_for`]).
