@@ -625,11 +625,11 @@ repository address needs neither: Mediarr clones it into its data directory.
 Once a newer version has upgraded the database, an older one does not start on it: it stops with
 "the database was last used by a newer version of Mediarr" (and systemd or Docker start it over
 and over). `mediarr restore` puts the backup made before the upgrade back while Mediarr is
-stopped, also on a database that a newer version has upgraded:
+stopped. Run it with the newer version, which knows the upgraded database, and put the older one in
+place after that:
 
 1. Stop Mediarr (`sudo systemctl stop mediarr`, `docker compose stop mediarr`).
-2. Put the older version in place (after a failed in-place update it is back already).
-3. List the backups, and restore one by its name:
+2. List the backups, and restore one by its name:
 
    ```sh
    mediarr --data-dir DIR restore
@@ -640,7 +640,13 @@ stopped, also on a database that a newer version has upgraded:
    variables that say where the data is, as the application has them, and run it as the same
    user: `mediarr_cli restore` [with the systemd service](configuration.md#with-the-systemd-service),
    `docker compose run --rm mediarr restore` with Docker Compose.
+3. Put the older version in place; with Docker, set its tag in the compose file now, not before the
+   restore.
 4. Start Mediarr, and sign in as before.
+
+After a failed in-place update the older version is back in its place already. Its own `restore`
+works too; when it says that it has no such command, use the newer version, which lies beside it with
+`.failed` added to its name.
 
 With SQLite, the start replaces the database, and the one it replaces stays beside it as
 `mediarr.db.before-restore`. With PostgreSQL, the data is in the database as soon as the command
