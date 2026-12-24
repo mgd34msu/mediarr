@@ -22,7 +22,13 @@ const ALWAYS_THERE: &str = "/artist/89ad4ac3-39f7-470e-963a-56509c546377?fmt=jso
 /// when it does not have what was asked for. Whether it answered is noted for the status.
 async fn ask(copies: &Copies, server: &str, rest: &str) -> Result<Option<String>, Error> {
     let answered = read(copies, server, rest).await;
-    copies.server_answered(server, answered.as_ref().err().map(ToString::to_string));
+    match &answered {
+        Ok(Some(_)) => copies.server_answered(server, None),
+        // Any web server says so of an address it does not know: it is no sign that this one
+        // is a MusicBrainz server.
+        Ok(None) => {}
+        Err(error) => copies.server_answered(server, Some(error.to_string())),
+    }
     answered
 }
 
