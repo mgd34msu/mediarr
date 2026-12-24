@@ -295,6 +295,7 @@ pub struct Entry {
 
 impl Fs {
     pub fn new(config: FsConfig) -> Self {
+        process::note_own_program();
         // The data directory may not exist yet; what exists of it is resolved through links.
         let app_data = resolve(&config.app_data).unwrap_or_else(|_| config.app_data.clone());
         let app_data_usable = app_data.is_absolute() && app_data.parent().is_some();

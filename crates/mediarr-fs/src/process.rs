@@ -11,15 +11,22 @@
 //!
 //! Every program is given a time limit and is killed when it runs over it or when the caller
 //! gives up waiting.
+//!
+//! A program gets the environment of the application without the database password.
 
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use crate::{Fs, FsError, Mutation, Result};
 
 /// Names of programs that only read the files they are pointed at.
 const READERS: &[&str] = &["ffprobe", "ffprobe.exe", "mediainfo", "mediainfo.exe", "fpcalc", "fpcalc.exe"];
+
+/// Variables of the application's environment that hold the database password. Only Mediarr
+/// itself has a use for them; a script of somebody else's is not given them.
+const PASSWORD_VARIABLES: [&str; 2] = ["MEDIARR_POSTGRES_URL", "PGPASSWORD"];
 
 /// What a program printed and how it ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,7 +52,7 @@ impl ProgramOutput {
 }
 
 /// A program to run: the program, its arguments and the environment it gets on top of the
-/// application's own.
+/// application's own (see the module).
 #[derive(Debug, Clone, Default)]
 pub struct Program {
     pub args: Vec<OsString>,
@@ -120,6 +127,36 @@ impl Fs {
     }
 }
 
+/// The path this process was started from. An update puts the new program there, and runs it
+/// from there to see that it starts.
+fn own_program() -> Option<&'static Path> {
+    static STARTED_FROM: OnceLock<Option<PathBuf>> = OnceLock::new();
+    STARTED_FROM
+        .get_or_init(|| {
+            let path = std::env::current_exe().ok()?;
+            // A program replaced on disk while it runs is listed with this note on Linux.
+            match path.to_str().and_then(|text| text.strip_suffix(" (deleted)")) {
+                Some(stripped) => Some(PathBuf::from(stripped)),
+                None => Some(path),
+            }
+        })
+        .as_deref()
+}
+
+/// Notes where this process was started from while the file there is still the one it runs.
+pub(crate) fn note_own_program() {
+    let _ = own_program();
+}
+
+/// Leaves the database password out of what a program inherits, unless it is Mediarr itself.
+fn keep_password(command: &mut tokio::process::Command, program: &Path) {
+    if own_program() != Some(program) {
+        for name in PASSWORD_VARIABLES {
+            command.env_remove(name);
+        }
+    }
+}
+
 async fn spawn(program: &Path, spec: Program) -> Result<ProgramOutput> {
     let fail = |source: std::io::Error| FsError::Io { op: "run", path: program.to_path_buf(), source };
     let mut command = tokio::process::Command::new(program);
@@ -129,6 +166,7 @@ async fn spawn(program: &Path, spec: Program) -> Result<ProgramOutput> {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
+    keep_password(&mut command, program);
     for (name, value) in &spec.env {
         command.env(name, value);
     }
@@ -190,6 +228,7 @@ impl Fs {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
+        keep_password(&mut command, program);
         for (name, value) in &spec.env {
             command.env(name, value);
         }
