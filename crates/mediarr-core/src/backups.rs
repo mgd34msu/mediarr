@@ -916,6 +916,12 @@ impl Backups {
                     if stop() || snapshot.parent() == local.parent() {
                         return Err(error.into());
                     }
+                    // The room was looked at in the backup folder only.
+                    if let Err(no_room) = self.room_for_backup(fs.app_data()).await {
+                        return Err(Error::conflict(format!(
+                            "the database could not be copied into the backup folder ({error}), and copying it in the data directory first is not possible either: {no_room}"
+                        )));
+                    }
                     tracing::warn!(%error, "the database could not be copied into the backup folder; copying it in the data directory first");
                     snapshot = local;
                     db.sqlite_snapshot(snapshot, fs).await?;
