@@ -113,6 +113,9 @@ pub struct Staged {
     original_left: bool,
     /// The link that led to `from`, which goes too when the file is moved away.
     link: Option<PathBuf>,
+    /// The date the original had, for a file under a temporary name: a copy gets it with its
+    /// own name. The original may be one of the files that are replaced.
+    date: Option<SystemTime>,
 }
 
 async fn is_link(fs: &Fs, path: &Path) -> bool {
@@ -204,12 +207,17 @@ pub async fn stage_within(
         }
         Transferred::Moved
     };
-    let staged = Staged { from: from.to_path_buf(), to: to.to_path_buf(), at, how, original_left, link };
+    let date = if taken { modified(fs, from).await } else { None };
+    let staged = Staged { from: from.to_path_buf(), to: to.to_path_buf(), at, how, original_left, link, date };
     if staged.replaces_its_original(fs).await {
         staged.take_back(fs).await;
         return Err(format!("{} is the file of the library itself, under another path", from.display()));
     }
     Ok(staged)
+}
+
+async fn modified(fs: &Fs, path: &Path) -> Option<SystemTime> {
+    fs.metadata(path).await.ok()?.modified().ok()
 }
 
 async fn link_or_copy(fs: &Fs, from: &Path, to: &Path, link: bool) -> Result<Transferred, String> {
@@ -283,6 +291,12 @@ impl Staged {
                 self.take_back(fs).await;
             }
             return Err(error.to_string());
+        }
+        if let Some(date) = self.date
+            && modified(fs, &self.to).await != Some(date)
+            && let Err(error) = fs.set_modified(&self.to, date).await
+        {
+            tracing::debug!(file = %self.to.display(), %error, "a copy could not be given the date of its original");
         }
         // The library has the file now. An import that failed for this would be tried again and
         // again.

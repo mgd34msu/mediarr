@@ -26,7 +26,7 @@ use cap_std::fs::{Dir, Metadata};
 use crate::folders::identity;
 use crate::resolve::{Last, resolve_with};
 use crate::sandbox::{self, Outcome, Stop};
-use crate::temporary::new_beside;
+use crate::temporary::{made_at, new_beside};
 
 /// How much is copied before looking again whether the caller is still there. Every part is
 /// handed to the operating system whole, which on many file systems shares the data between
@@ -398,6 +398,9 @@ fn same_size(original: u64, copy: u64) -> io::Result<()> {
 
 /// Copies the file at `from` (anywhere; it is only read) to `to`, a path in `place` that is
 /// not a link. Nothing is left behind when it fails or `turn` says that it is given up.
+///
+/// The copy gets the date of the original, unless `to` is a temporary name itself: who gives
+/// it its own name later gives it the date as well.
 pub(crate) fn copy(place: &impl Place, from: &Path, to: &Path, turn: &Turn) -> Outcome<u64> {
     turn.check()?;
     let source = open_source(from)?;
@@ -420,7 +423,7 @@ pub(crate) fn copy(place: &impl Place, from: &Path, to: &Path, turn: &Turn) -> O
     unfinished.finished = true;
     // Only under its own name: under the temporary one an old date would make a copy that was
     // cut off look like a file that was moved there (see `Fs::remove_leftover`).
-    if let Some(time) = modified
+    if let Some(time) = modified.filter(|_| made_at(to).is_none())
         && let Err(error) = place.set_modified(to, time)
     {
         tracing::debug!(file = %to.display(), %error, "a copy could not be given the date of its original");
