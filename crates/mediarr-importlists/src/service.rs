@@ -799,6 +799,7 @@ impl ImportLists {
                 let mut item = ListItem::from_links(&links, row.title, row.year);
                 item.parts = row.parts.and_then(|p| serde_json::from_value(p).ok()).unwrap_or_default();
                 item.asked_at = row.asked_at;
+                item.asked_without = store::strings_of(row.asked_without);
                 item
             })
             .collect())

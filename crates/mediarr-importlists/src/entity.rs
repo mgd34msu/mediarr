@@ -92,6 +92,9 @@ pub mod item {
         pub parts: Option<Json>,
         /// When the metadata providers were last asked for the title and did not know it.
         pub asked_at: Option<DateTimeUtc>,
+        /// The providers that could not be asked then, because they had no key, as a list of
+        /// their ids.
+        pub asked_without: Option<Json>,
     }
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

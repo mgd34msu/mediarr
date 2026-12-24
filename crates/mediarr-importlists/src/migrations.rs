@@ -13,7 +13,28 @@ pub fn all() -> Vec<Box<dyn MigrationTrait>> {
         Box::new(ItemParts),
         Box::new(WholeLists),
         Box::new(AskedAlbums),
+        Box::new(AskedWithout),
     ]
+}
+
+/// Which metadata providers had no key when the others did not know a title.
+#[derive(Debug)]
+pub struct AskedWithout;
+
+impl MigrationName for AskedWithout {
+    fn name(&self) -> &str {
+        "importlists_0007_asked_without"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for AskedWithout {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.alter_table(
+            Table::alter().table("import_list_item").add_column(json_binary_null("asked_without")).to_owned(),
+        )
+        .await
+    }
 }
 
 /// The albums of the library that lists have had their say about.

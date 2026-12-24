@@ -538,6 +538,9 @@ impl Store {
                             year: Set(i.year),
                             parts: Set((!i.parts.is_empty()).then(|| serde_json::json!(i.parts))),
                             asked_at: Set(i.asked_at),
+                            asked_without: Set(
+                                (!i.asked_without.is_empty()).then(|| serde_json::json!(i.asked_without))
+                            ),
                             ..Default::default()
                         });
                         item::Entity::insert_many(rows).exec_without_returning(&*txn).await?;
@@ -633,6 +636,11 @@ fn same_reading(a: &Value, b: &Value) -> bool {
         map
     };
     but_expiry(a) == but_expiry(b)
+}
+
+/// A stored list of texts; none when nothing is stored.
+pub fn strings_of(value: Option<Value>) -> Vec<String> {
+    value.and_then(|value| serde_json::from_value(value).ok()).unwrap_or_default()
 }
 
 /// The identifiers of a stored item or exclusion, by provider.

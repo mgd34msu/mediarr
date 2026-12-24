@@ -134,6 +134,8 @@ pub struct ListItem {
     pub parts: Vec<(i32, bool)>,
     /// When the metadata providers were last asked for the title and did not know it.
     pub asked_at: Option<DateTime<Utc>>,
+    /// The providers that could not be asked then, because they had no key.
+    pub asked_without: Vec<String>,
 }
 
 impl ListItem {

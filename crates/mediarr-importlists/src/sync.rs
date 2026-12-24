@@ -25,7 +25,7 @@ use chrono::{DateTime, Duration as Span, Utc};
 use mediarr_core::commands::{CommandContext, CommandHandler, Exclusivity};
 use mediarr_core::media::library::{AddFromSource, Title, TitleDetail};
 use mediarr_core::text::search_key;
-use mediarr_metadata::model::{Freshness, Outcome};
+use mediarr_metadata::model::{Outcome, SourceReport};
 use serde_json::{Value, json};
 
 use crate::albums::NamedAlbum;
@@ -35,7 +35,7 @@ use crate::kinds;
 use crate::model::{ListItem, ListKind, identifies};
 use crate::service::{ImportLists, retry_of};
 use crate::settings::CleanLevel;
-use crate::store::{Stored, links_of};
+use crate::store::{Stored, links_of, strings_of};
 
 /// The command, and the task that queues it.
 pub const COMMAND: &str = "ImportListSync";
@@ -139,6 +139,52 @@ fn question_key(name: &str, identifiers: &BTreeMap<String, String>) -> String {
     format!("{name}|{identifiers:?}")
 }
 
+/// The last time the providers were asked for a title that none of them knew.
+#[derive(Debug, Clone)]
+struct Asked {
+    at: DateTime<Utc>,
+    /// The providers that could not be asked, because they had no key.
+    keyless: Vec<String>,
+}
+
+/// What the providers said of a title.
+enum Answer {
+    /// Its id at the provider its media type adds titles by.
+    Known(String),
+    /// None of those that could be asked knows it.
+    Unknown { keyless: Vec<String> },
+}
+
+/// The providers that did not say whether they know a title.
+#[derive(Default)]
+struct Silent {
+    /// Why the first that should have answered did not.
+    why: Option<String>,
+    /// Those that need a key and have none.
+    keyless: BTreeSet<String>,
+}
+
+impl Silent {
+    fn note(&mut self, sources: &[SourceReport]) {
+        for source in sources {
+            match source.outcome {
+                Outcome::NoKey => {
+                    self.keyless.insert(source.provider.clone());
+                }
+                Outcome::KeyRejected | Outcome::RateLimited | Outcome::Unreachable => {
+                    let why = source.detail.as_deref().unwrap_or("it could not be asked");
+                    self.failed(format!("{}: {why}", source.provider));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn failed(&mut self, why: String) {
+        self.why.get_or_insert(why);
+    }
+}
+
 /// What a round knows while it reads the lists.
 #[derive(Default)]
 struct Round {
@@ -146,8 +192,8 @@ struct Round {
     /// another provider, or a name and year, to the id at the provider a media type adds
     /// titles by. Empty for a name that stands for more than one.
     known: HashMap<String, String>,
-    /// When the providers were last asked for a title they did not know.
-    asked: HashMap<String, DateTime<Utc>>,
+    /// What came of asking the providers for a title they did not know.
+    asked: HashMap<String, Asked>,
     /// How many titles were looked up.
     lookups: usize,
     /// What the library holds, by media type.
@@ -267,15 +313,6 @@ fn doubt(list: &Stored, unread: &HashSet<i64>, now: DateTime<Utc>) -> Option<Str
     list.status.as_ref().and_then(|s| s.incomplete.clone())
 }
 
-/// The first provider that could not be asked, with the reason: what the others do not know,
-/// it may know.
-fn not_asked(sources: &Freshness) -> Option<String> {
-    let silent =
-        |outcome| matches!(outcome, Outcome::KeyRejected | Outcome::RateLimited | Outcome::Unreachable);
-    let source = sources.sources.iter().find(|s| silent(s.outcome))?;
-    Some(format!("{}: {}", source.provider, source.detail.as_deref().unwrap_or("it could not be asked")))
-}
-
 /// Whether the command that runs the round was asked to stop.
 fn stopped(ctx: Option<&CommandContext>) -> bool {
     ctx.is_some_and(CommandContext::is_cancelled)
@@ -303,6 +340,14 @@ impl ImportLists {
         // The lists that should have been read and were not.
         let mut unread: HashSet<i64> = HashSet::new();
         let mut round = Round::default();
+        let with_key: HashSet<String> = self
+            .inner
+            .gateway
+            .iter()
+            .flat_map(|gateway| gateway.providers())
+            .filter(|provider| provider.configured)
+            .map(|provider| provider.id)
+            .collect();
         for row in self.store().items().await? {
             let kind = self.kind_of(&row.media_type);
             let primary = kind.primary();
@@ -315,8 +360,13 @@ impl ImportLists {
                 }
                 round.learn_name(name, id);
             } else if let Some(at) = row.asked_at {
+                let keyless = strings_of(row.asked_without);
+                // A provider that has been given a key since then may know the title.
+                if keyless.iter().any(|provider| with_key.contains(provider)) {
+                    continue;
+                }
                 let identifiers = links.into_iter().filter(|(scheme, _)| identifies(scheme)).collect();
-                round.asked.insert(question_key(&name, &identifiers), at);
+                round.asked.insert(question_key(&name, &identifiers), Asked { at, keyless });
             }
         }
 
@@ -511,17 +561,18 @@ impl ImportLists {
                 continue;
             }
             let question = question_key(&name, &links);
-            let mut asked = round.asked.get(&question).copied().filter(|at| *at + ASK_AGAIN > now);
+            let mut asked = round.asked.get(&question).filter(|asked| asked.at + ASK_AGAIN > now).cloned();
             let mut found = None;
             if asked.is_none() && round.lookups < MAX_LOOKUPS && !stopped(ctx) {
                 round.lookups += 1;
                 match self.find_id(media_type, primary, &item).await {
-                    Ok(Some(id)) => found = Some((primary.to_string(), id)),
+                    Ok(Answer::Known(id)) => found = Some((primary.to_string(), id)),
                     // Without its other ids an anime is asked for again.
-                    Ok(None) if matches!(round.anime, Some(None)) && AnimeIds::concerns(&item) => {}
-                    Ok(None) => {
-                        asked = Some(now);
-                        round.asked.insert(question, now);
+                    Ok(_) if matches!(round.anime, Some(None)) && AnimeIds::concerns(&item) => {}
+                    Ok(Answer::Unknown { keyless }) => {
+                        let said = Asked { at: now, keyless };
+                        round.asked.insert(question, said.clone());
+                        asked = Some(said);
                     }
                     Err(error) => {
                         tracing::debug!(title = %item.title, %error, "a title of an import list could not be looked up");
@@ -541,15 +592,17 @@ impl ImportLists {
             match found {
                 Some((scheme, id)) => set_id(&mut item, &scheme, &id),
                 None => {
-                    item.asked_at = asked;
-                    // A title with an id that nobody knows is not one the library has.
-                    if asked.is_none() || !links.keys().any(|scheme| CARRIED.contains(&scheme.as_str())) {
+                    // A title with an id that nobody knows is told from those of the library by it.
+                    let has_id = links.keys().any(|scheme| CARRIED.contains(&scheme.as_str()));
+                    if asked.is_none() || !has_id {
                         unidentified.push(if item.title.is_empty() {
                             links.values().next().cloned().unwrap_or_default()
                         } else {
                             item.title.clone()
                         });
                     }
+                    item.asked_at = asked.as_ref().map(|asked| asked.at);
+                    item.asked_without = asked.map(|asked| asked.keyless).unwrap_or_default();
                 }
             }
             out.push(item);
@@ -571,26 +624,27 @@ impl ImportLists {
     }
 
     /// The id at `primary` of a list's title, from the providers: by another id they know,
-    /// else by its name and year. An error when nobody could say.
-    async fn find_id(&self, media_type: &str, primary: &str, item: &ListItem) -> Result<Option<String>> {
+    /// else by its name and year. An error when one that may know it should have answered and
+    /// did not; one without a key is not asked at all.
+    async fn find_id(&self, media_type: &str, primary: &str, item: &ListItem) -> Result<Answer> {
         let gateway = self
             .inner
             .gateway
             .as_ref()
             .ok_or_else(|| Error::Internal("the metadata gateway is not running".into()))?;
-        // Why a provider that may know the title did not say.
-        let mut silent: Option<String> = None;
+        let mut silent = Silent::default();
         for (scheme, id) in item.identifiers() {
             match gateway.lookup(media_type, &scheme, &id).await {
                 Ok((hits, sources)) => {
                     if let Some(found) = hits.iter().find_map(|h| h.ids.get(primary)) {
-                        return Ok(Some(found.clone()));
+                        return Ok(Answer::Known(found.clone()));
                     }
-                    silent = silent.or_else(|| not_asked(&sources));
+                    silent.note(&sources.sources);
                 }
                 // Nobody finds titles by such an id, or nobody has this one.
                 Err(mediarr_metadata::Error::Invalid(_) | mediarr_metadata::Error::NotFound(_)) => {}
-                Err(error) => silent = Some(error.to_string()),
+                Err(mediarr_metadata::Error::Unavailable { sources, .. }) => silent.note(&sources),
+                Err(error) => silent.failed(error.to_string()),
             }
         }
         for name in std::iter::once(&item.title).chain(&item.names).filter(|name| !name.trim().is_empty()) {
@@ -610,16 +664,20 @@ impl ImportLists {
                         .filter(|h| year.is_none() || h.year.is_none() || h.year == year)
                         .filter(|h| same_name(&h.title, name))
                         .find_map(|h| h.ids.get(primary).cloned());
-                    if found.is_some() {
-                        return Ok(found);
+                    if let Some(id) = found {
+                        return Ok(Answer::Known(id));
                     }
-                    silent = silent.or_else(|| not_asked(&sources));
+                    silent.note(&sources.sources);
                 }
                 Err(mediarr_metadata::Error::NotFound(_)) => {}
-                Err(error) => silent = Some(error.to_string()),
+                Err(mediarr_metadata::Error::Unavailable { sources, .. }) => silent.note(&sources),
+                Err(error) => silent.failed(error.to_string()),
             }
         }
-        silent.map_or(Ok(None), |why| Err(Error::fetch(why)))
+        match silent.why {
+            Some(why) => Err(Error::fetch(why)),
+            None => Ok(Answer::Unknown { keyless: silent.keyless.into_iter().collect() }),
+        }
     }
 
     /// Handles the titles of the library that no list returns. Those of a media type are left
