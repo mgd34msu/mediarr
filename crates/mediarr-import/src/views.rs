@@ -12,7 +12,7 @@ use mediarr_core::paging::{Page, Paging};
 use mediarr_core::{Error, Result};
 use mediarr_releases::ReleaseKind;
 use mediarr_releases::custom_formats::FileFormats;
-use mediarr_releases::decision::{DecisionSettings, Upgradable};
+use mediarr_releases::decision::{DecisionSettings, MinimumAvailability, MovieAvailability, Upgradable};
 use mediarr_releases::profiles::QualityProfile;
 use mediarr_releases::quality::{ProperDownloadType, QualityModel, StoredQuality};
 use mediarr_releases::search::{ReleaseSearch, SearchRequest};
@@ -133,25 +133,18 @@ fn day(value: &str) -> Result<NaiveDate> {
         .map_err(|_| Error::invalid(format!("{value:?} is not a date (yyyy-MM-dd)")))
 }
 
-/// Whether a film is far enough along to be looked for (upstream's `Movie.IsAvailable`).
-pub fn movie_available(title: &Title, version: &Version, delay_days: i32, now: DateTime<Utc>) -> bool {
-    let minimum = version.data.get("minimumAvailability").and_then(Value::as_str).unwrap_or("released");
-    let in_cinemas = date_of(title.data.get("inCinemas"));
-    let digital = date_of(title.data.get("digitalRelease"));
-    let physical = date_of(title.data.get("physicalRelease"));
-    let delay = Duration::days(i64::from(delay_days));
-    let from = match minimum {
-        "announced" => return true,
-        "inCinemas" => in_cinemas,
-        _ => match [digital, physical].into_iter().flatten().min() {
-            Some(released) => Some(released),
-            None => in_cinemas.map(|d| d + Duration::days(90)),
+/// The dates of a film in the version's eyes, for the same question the release search asks.
+fn movie_availability(title: &Title, version: &Version) -> MovieAvailability {
+    let date = |key: &str| date_of(title.data.get(key));
+    MovieAvailability {
+        minimum: match version.data.get("minimumAvailability").and_then(Value::as_str) {
+            Some("announced") => MinimumAvailability::Announced,
+            Some("inCinemas") => MinimumAvailability::InCinemas,
+            _ => MinimumAvailability::Released,
         },
-    };
-    match from {
-        Some(date) => date + delay <= now,
-        // A film without dates is looked for once its status says it is out.
-        None => title.data.get("status").and_then(Value::as_str) == Some("released"),
+        in_cinemas: date("inCinemas"),
+        physical_release: date("physicalRelease"),
+        digital_release: date("digitalRelease"),
     }
 }
 
@@ -410,7 +403,7 @@ impl Pipeline {
                         }
                         let available = match kind {
                             ReleaseKind::Movie => {
-                                movie_available(title, version, decision.availability_delay, now)
+                                movie_availability(title, version).is_available(now, decision.availability_delay)
                             }
                             _ => true,
                         };
