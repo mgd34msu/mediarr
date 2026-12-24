@@ -7,21 +7,36 @@
 //! The kernel tells of changes (inotify), so nothing is read from disk while the library is
 //! quiet. Where there is no inotify (systems other than Linux) the setting has no effect.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::time::Instant;
+
+use mediarr_core::entity::{title, title_version};
 use mediarr_core::media_settings::MediaManagementSettings;
 use mediarr_core::{Core, Error};
+use mediarr_db::sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QuerySelect};
 
 use crate::pipeline::Pipeline;
+use crate::rows::AT_A_TIME;
 
 /// How long a folder must be quiet before it is scanned (upstream's `DEBOUNCE_TIMEOUT_SECONDS`).
 const QUIET: Duration = Duration::from_secs(30);
 
 /// How often the settings and the root folders are looked at again.
 const RECHECK: Duration = Duration::from_secs(60);
+
+/// How long changes wait for the rest to become quiet.
+const LONGEST: Duration = Duration::from_secs(5 * 60);
+
+/// Something the kernel told of.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Change {
+    path: PathBuf,
+    is_folder: bool,
+}
 
 /// Whether watching is possible on this system.
 pub fn supported() -> bool {
@@ -52,17 +67,20 @@ async fn roots(core: &Core) -> BTreeSet<PathBuf> {
 
 async fn run(pipeline: Arc<Pipeline>) {
     let core = pipeline.core().clone();
-    let (sender, mut changes) = tokio::sync::mpsc::unbounded_channel::<PathBuf>();
+    let (sender, mut changes) = tokio::sync::mpsc::unbounded_channel::<Change>();
     let mut watching: Option<(BTreeSet<PathBuf>, imp::Watcher)> = None;
-    let mut pending: BTreeSet<PathBuf> = BTreeSet::new();
-    let mut last_change = tokio::time::Instant::now();
-    let mut next_check = tokio::time::Instant::now();
+    // Each changed path and when it last changed.
+    let mut pending: BTreeMap<Change, Instant> = BTreeMap::new();
+    let mut last_change = Instant::now();
+    let mut waiting_since = Instant::now();
+    let mut next_check = Instant::now();
     loop {
-        if tokio::time::Instant::now() >= next_check {
-            next_check = tokio::time::Instant::now() + RECHECK;
+        if Instant::now() >= next_check {
+            next_check = Instant::now() + RECHECK;
             let want = if wanted(&core) { Some(roots(&core).await) } else { None };
             let same = match (&want, &watching) {
-                (Some(want), Some((now, _))) => want == now,
+                // One that gave up after an error is started again.
+                (Some(want), Some((now, watcher))) => want == now && watcher.is_running(),
                 (None, None) => true,
                 _ => false,
             };
@@ -82,27 +100,32 @@ async fn run(pipeline: Arc<Pipeline>) {
                 }
             }
         }
-        let wait = if pending.is_empty() {
-            RECHECK
-        } else {
-            (last_change + QUIET).saturating_duration_since(tokio::time::Instant::now())
-        };
-        let wait = wait.min(next_check.saturating_duration_since(tokio::time::Instant::now()));
-        match tokio::time::timeout(wait, changes.recv()).await {
-            Ok(Some(path)) => {
-                if !ignored(&path) {
-                    pending.insert(path);
-                    last_change = tokio::time::Instant::now();
+        // Once everything is quiet, or once something has waited long enough: a file that is
+        // written over and over must not keep the other folders from being scanned.
+        let due = (last_change + QUIET).min(waiting_since + LONGEST);
+        let until = if pending.is_empty() { next_check } else { due.min(next_check) };
+        match tokio::time::timeout(until.saturating_duration_since(Instant::now()), changes.recv()).await {
+            Ok(Some(change)) => {
+                if !ignored(&change.path) {
+                    if pending.is_empty() {
+                        waiting_since = Instant::now();
+                    }
+                    last_change = Instant::now();
+                    pending.insert(change, last_change);
                 }
             }
             Ok(None) => return,
-            Err(_) => {
-                if !pending.is_empty() && last_change.elapsed() >= QUIET {
-                    let paths = std::mem::take(&mut pending);
-                    pending = scan_changed(&pipeline, paths).await;
-                    last_change = tokio::time::Instant::now();
-                }
-            }
+            Err(_) => {}
+        }
+        if !pending.is_empty() && Instant::now() >= (last_change + QUIET).min(waiting_since + LONGEST) {
+            let now = Instant::now();
+            let (quiet, busy): (BTreeMap<_, _>, BTreeMap<_, _>) =
+                pending.into_iter().partition(|(_, at)| now.duration_since(*at) >= QUIET);
+            pending = busy;
+            let later = scan_changed(&pipeline, quiet.into_keys().collect()).await;
+            last_change = Instant::now();
+            waiting_since = last_change;
+            pending.extend(later.into_iter().map(|change| (change, last_change)));
         }
     }
 }
@@ -114,62 +137,116 @@ fn ignored(path: &Path) -> bool {
     name.ends_with(".partial~") || name.ends_with(".backup~")
 }
 
+/// The titles some changes are about, each with its media type and the change that stands for it
+/// when it has to be looked at again. A change belongs to the title whose folder it is or lies
+/// in, the nearest one first. A folder that is in no title's folder can hold such folders; a
+/// root folder does, and it is what is reported when too much changed to tell.
+async fn titles_of(
+    core: &Core,
+    changes: BTreeSet<Change>,
+) -> mediarr_core::Result<BTreeMap<i64, (String, Vec<Change>)>> {
+    let db = core.db();
+    // Only the folders on the way to a change are asked for, not the whole library.
+    let asked: BTreeSet<String> = changes
+        .iter()
+        .flat_map(|change| change.path.ancestors())
+        .filter_map(Path::to_str)
+        .flat_map(|path| [path.to_string(), format!("{path}{}", std::path::MAIN_SEPARATOR)])
+        .collect();
+    let asked: Vec<String> = asked.into_iter().collect();
+    let mut folders: HashMap<PathBuf, i64> = HashMap::new();
+    for chunk in asked.chunks(AT_A_TIME) {
+        let found: Vec<(i64, String)> = title_version::Entity::find()
+            .select_only()
+            .column(title_version::Column::TitleId)
+            .column(title_version::Column::Path)
+            .filter(title_version::Column::Path.is_in(chunk.iter().cloned()))
+            .into_tuple()
+            .all(db.conn())
+            .await?;
+        folders.extend(found.into_iter().map(|(title, path)| (PathBuf::from(path), title)));
+    }
+    let mut out: Vec<(i64, Change)> = Vec::new();
+    let mut around: Vec<PathBuf> = Vec::new();
+    for change in changes {
+        match change.path.ancestors().find_map(|folder| folders.get(folder)) {
+            Some(title) => out.push((*title, change)),
+            None if change.is_folder => around.push(change.path),
+            None => {}
+        }
+    }
+    if !around.is_empty() {
+        let all: Vec<(i64, String)> = title_version::Entity::find()
+            .select_only()
+            .column(title_version::Column::TitleId)
+            .column(title_version::Column::Path)
+            .into_tuple()
+            .all(db.conn())
+            .await?;
+        for (title, path) in all {
+            let path = PathBuf::from(path);
+            if around.iter().any(|folder| path.starts_with(folder)) {
+                out.push((title, Change { path, is_folder: true }));
+            }
+        }
+    }
+    let ids: Vec<i64> = out.iter().map(|(title, _)| *title).collect::<BTreeSet<_>>().into_iter().collect();
+    let mut media_types: HashMap<i64, String> = HashMap::new();
+    for chunk in ids.chunks(AT_A_TIME) {
+        let found: Vec<(i64, String)> = title::Entity::find()
+            .select_only()
+            .column(title::Column::Id)
+            .column(title::Column::MediaType)
+            .filter(title::Column::Id.is_in(chunk.iter().copied()))
+            .into_tuple()
+            .all(db.conn())
+            .await?;
+        media_types.extend(found);
+    }
+    let mut titles: BTreeMap<i64, (String, Vec<Change>)> = BTreeMap::new();
+    for (title, change) in out {
+        let Some(media_type) = media_types.get(&title) else { continue };
+        titles.entry(title).or_insert_with(|| (media_type.clone(), Vec::new())).1.push(change);
+    }
+    Ok(titles)
+}
+
 /// Scans again each title whose folder holds a changed folder or media file. Gives back the
-/// paths of titles whose files are being worked on: they are looked at again later, and the
+/// changes of titles whose files are being worked on: they are looked at again later, and the
 /// other titles do not wait for that.
-async fn scan_changed(pipeline: &Pipeline, paths: BTreeSet<PathBuf>) -> BTreeSet<PathBuf> {
+async fn scan_changed(pipeline: &Pipeline, changes: BTreeSet<Change>) -> BTreeSet<Change> {
     let core = pipeline.core();
-    // The folder of every version, longest first, so a folder inside another goes to its own.
-    let mut folders: Vec<(PathBuf, i64, String)> = Vec::new();
-    for descriptor in core.library().registry().descriptors() {
-        let titles = match core.library().all_titles(&descriptor.id).await {
-            Ok(titles) => titles,
-            Err(error) => {
-                tracing::warn!(%error, media_type = descriptor.id, "the titles could not be listed for a changed folder");
-                continue;
-            }
-        };
-        for title in titles {
-            for version in title.versions.iter().filter(|v| !v.path.is_empty()) {
-                folders.push((PathBuf::from(&version.path), title.id, title.media_type.clone()));
-            }
-        }
-    }
-    folders.sort_by_key(|(path, _, _)| std::cmp::Reverse(path.as_os_str().len()));
-    let mut titles: BTreeMap<i64, PathBuf> = BTreeMap::new();
-    for path in paths {
-        let Some((_, title_id, media_type)) = folders.iter().find(|(folder, _, _)| path.starts_with(folder))
-        else {
-            continue;
-        };
-        if titles.contains_key(title_id) {
-            continue;
-        }
-        let counts = match pipeline.handler(media_type) {
-            Ok(handler) => {
-                let is_folder = core.fs().metadata(&path).await.is_ok_and(|m| m.is_dir());
-                let has_extension = path.extension().is_some();
-                is_folder
-                    || (!has_extension && !core.fs().exists(&path).await)
-                    || crate::local::is_media(handler.kind(), &path)
-            }
-            Err(_) => false,
-        };
-        if counts {
-            titles.insert(*title_id, path);
-        }
-    }
     let mut later = BTreeSet::new();
-    for (title_id, path) in titles {
+    let titles = match titles_of(core, changes).await {
+        Ok(titles) => titles,
+        Err(error) => {
+            tracing::warn!(%error, "the titles of changed folders could not be looked up");
+            return later;
+        }
+    };
+    for (title_id, (media_type, changes)) in titles {
+        let Ok(handler) = pipeline.handler(&media_type) else { continue };
+        let mut counting = None;
+        for change in changes {
+            let counts = change.is_folder
+                || crate::local::is_media(handler.kind(), &change.path)
+                // Something that is gone and had no ending was most likely a folder.
+                || change.path.extension().is_none() && !core.fs().exists(&change.path).await;
+            if counts {
+                counting = Some(change);
+                break;
+            }
+        }
+        let Some(change) = counting else { continue };
         if pipeline.work_on(title_id).is_some() {
-            later.insert(path);
+            later.insert(change);
             continue;
         }
         tracing::debug!(title = title_id, "the folder of a title changed, so it is scanned again");
         match pipeline.rescan_title(title_id).await {
             Ok(_) => {}
             Err(Error::Conflict(_)) => {
-                later.insert(path);
+                later.insert(change);
             }
             Err(error) => {
                 tracing::warn!(title = title_id, %error, "a title whose folder changed could not be scanned");
@@ -187,6 +264,7 @@ mod imp {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
+    use super::Change;
     use nix::errno::Errno;
     use nix::sys::inotify::{AddWatchFlags, InitFlags, Inotify, WatchDescriptor};
     use tokio::sync::mpsc::UnboundedSender;
@@ -206,19 +284,25 @@ mod imp {
     #[derive(Debug)]
     pub struct Watcher {
         stop: Arc<AtomicBool>,
+        thread: std::thread::JoinHandle<()>,
     }
 
     impl Watcher {
-        pub fn start(roots: BTreeSet<PathBuf>, sender: UnboundedSender<PathBuf>) -> Result<Self, String> {
+        pub fn start(roots: BTreeSet<PathBuf>, sender: UnboundedSender<Change>) -> Result<Self, String> {
             let inotify = Inotify::init(InitFlags::IN_NONBLOCK | InitFlags::IN_CLOEXEC)
                 .map_err(|e| format!("inotify could not be started: {e}"))?;
             let stop = Arc::new(AtomicBool::new(false));
             let flag = stop.clone();
-            std::thread::Builder::new()
+            let thread = std::thread::Builder::new()
                 .name("mediarr-watch".into())
                 .spawn(move || watch(inotify, roots, sender, flag))
                 .map_err(|e| format!("the watching thread could not be started: {e}"))?;
-            Ok(Self { stop })
+            Ok(Self { stop, thread })
+        }
+
+        /// Whether it still reads what the kernel tells.
+        pub fn is_running(&self) -> bool {
+            !self.thread.is_finished()
         }
 
         pub fn stop(self) {
@@ -278,7 +362,7 @@ mod imp {
     fn watch(
         inotify: Inotify,
         roots: BTreeSet<PathBuf>,
-        sender: UnboundedSender<PathBuf>,
+        sender: UnboundedSender<Change>,
         stop: Arc<AtomicBool>,
     ) {
         let mut watches = Watches { inotify, paths: HashMap::new(), full: false };
@@ -291,8 +375,10 @@ mod imp {
                     for event in events {
                         if event.mask.contains(AddWatchFlags::IN_Q_OVERFLOW) {
                             // Too much happened to tell: every root folder counts as changed.
+                            // New folders may be among what was not told, so they are watched.
                             for root in &roots {
-                                if sender.send(root.clone()).is_err() {
+                                watches.add_tree(root.clone());
+                                if sender.send(Change { path: root.clone(), is_folder: true }).is_err() {
                                     return;
                                 }
                             }
@@ -312,7 +398,8 @@ mod imp {
                         {
                             watches.add_tree(path.clone());
                         }
-                        if sender.send(path).is_err() {
+                        let is_folder = event.mask.contains(AddWatchFlags::IN_ISDIR);
+                        if sender.send(Change { path, is_folder }).is_err() {
                             return;
                         }
                     }
@@ -333,6 +420,7 @@ mod imp {
     use std::collections::BTreeSet;
     use std::path::PathBuf;
 
+    use super::Change;
     use tokio::sync::mpsc::UnboundedSender;
 
     /// No watching where the system has no inotify; `supported` says so.
@@ -340,8 +428,12 @@ mod imp {
     pub struct Watcher;
 
     impl Watcher {
-        pub fn start(_roots: BTreeSet<PathBuf>, _sender: UnboundedSender<PathBuf>) -> Result<Self, String> {
+        pub fn start(_roots: BTreeSet<PathBuf>, _sender: UnboundedSender<Change>) -> Result<Self, String> {
             Err("watching folders is not available on this system".into())
+        }
+
+        pub fn is_running(&self) -> bool {
+            true
         }
 
         pub fn stop(self) {}
