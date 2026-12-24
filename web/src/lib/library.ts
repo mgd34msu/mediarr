@@ -101,12 +101,15 @@ export const importFoldersQuery = (api: string, rootFolderId: number) =>
     queryFn: ({ signal }) => apiGet<ImportCandidate[]>(withQuery(`/${api}/import/${rootFolderId}`, { lookUp: false }), signal),
   });
 
-/** What one folder fits, asked of the metadata providers: up to a second or more for each. */
+/**
+ * What one folder fits, asked of the metadata providers: up to a second or more for each. That
+ * nothing fits is asked anew the next time, as one of the providers may have been away.
+ */
 export const importMatchQuery = (api: string, rootFolderId: number, folder: string) =>
   queryOptions({
     queryKey: ["importMatch", api, rootFolderId, folder],
     queryFn: async ({ signal }) => (await apiGet<ImportCandidate[]>(withQuery(`/${api}/import/${rootFolderId}`, { folder }), signal))[0] ?? null,
-    staleTime: 15 * 60_000,
+    staleTime: (query) => (query.state.data?.matches.length ? 15 * 60_000 : 0),
     gcTime: 15 * 60_000,
   });
 

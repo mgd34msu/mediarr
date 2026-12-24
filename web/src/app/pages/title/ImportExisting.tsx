@@ -8,7 +8,7 @@ import { type ImportCandidate, importFoldersQuery, importMatchQuery } from "@/li
 import { rootFoldersQuery } from "@/lib/queries";
 import { useAction } from "@/lib/useAction";
 import { usePageTitle } from "@/lib/usePageTitle";
-import { Button } from "@/ui/Button";
+import { Button, IconButton } from "@/ui/Button";
 import type { Column } from "@/ui/DataList";
 import { Badge, Banner, EmptyState } from "@/ui/feedback";
 import { SelectField, Switch } from "@/ui/form";
@@ -206,7 +206,10 @@ function Candidates({ type, rootFolderId }: { type: MediaTypeDescriptor; rootFol
             {t("Already in the library")}
           </Link>
         ) : candidate.matches.length === 0 ? (
-          <Badge tone="warn">{t("No match found")}</Badge>
+          <span className="flex items-center gap-1">
+            <Badge tone="warn">{t("No match found")}</Badge>
+            <IconButton icon="refresh" label={t("Look up {name} again", { name: candidate.name })} onClick={() => again([candidate.name])} />
+          </span>
         ) : (
           <select
             aria-label={t("{titleLabel} for {name}", { titleLabel: type.titleLabel, name: candidate.name })}
