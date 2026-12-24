@@ -659,8 +659,10 @@ impl CommandHandler for DownloadedEpisodesScan {
         let download_id = body.get("downloadClientId").and_then(Value::as_str);
         let mode: ImportMode =
             body.get("importMode").and_then(|m| serde_json::from_value(m.clone()).ok()).unwrap_or_default();
-        let results =
-            pipeline(&self.0)?.import_folder(path, download_id, mode).await.map_err(|e| e.to_string())?;
+        let results = pipeline(&self.0)?
+            .import_folder_of(Some(MEDIA_TYPE), path, download_id, mode)
+            .await
+            .map_err(|e| e.to_string())?;
         let imported = results.iter().filter(|r| r.imported).count();
         Ok(Some(format!("Imported {imported} of {} files", results.len())))
     }
