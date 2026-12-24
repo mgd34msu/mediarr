@@ -442,9 +442,10 @@ impl GroupImport for MusicImport {
                     unknown("Neither the name nor the tags of the file say which track of the album it is")
                 }
                 (None, Some((track, distance))) => {
-                    // CloseTrackMatchSpecification.
+                    // CloseTrackMatchSpecification. A file found in the library that is taken for
+                    // another track is deleted once that track is imported.
                     let value = distance.normalized();
-                    if context.new_download && value > TRACK_THRESHOLD {
+                    if !by_hand && value > TRACK_THRESHOLD {
                         rejections.push(Rejection::permanent(
                             "trackMatchNotCloseEnough",
                             format!(
