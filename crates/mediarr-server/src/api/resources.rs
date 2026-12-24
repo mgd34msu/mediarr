@@ -4,7 +4,9 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use mediarr_core::Core;
+use mediarr_core::proxy::ProxySettings;
 use mediarr_core::root_folders::{DiskSpace, NewRootFolder, RootFolder};
+use mediarr_core::settings::Section;
 use mediarr_core::tags::{Tag, TagDetail};
 
 use super::{ApiError, ApiResult, Body, Path, Query, answers};
@@ -302,11 +304,41 @@ pub async fn disk_space(State(core): State<Core>) -> ApiResult<Vec<DiskSpace>> {
 ///
 /// What is in it depends on the section: each section has a schema of its own among the
 /// components (`history` is a `HistorySettings`, `logs` a `LogSettings`), and media types
-/// bring sections of their own. A field left out when saving gets its default.
+/// bring sections of their own. A field left out when saving gets its default. A password
+/// that is set is shown as `********`; sent back like that, it stays as it is.
 #[derive(Debug, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(transparent)]
 #[schema(value_type = std::collections::BTreeMap<String, serde_json::Value>)]
 pub struct SettingsDocument(pub serde_json::Value);
+
+/// What a password that is set is shown as.
+const MASK: &str = "********";
+
+/// The fields of a section that are never given out.
+fn secret_fields(section: &str) -> &'static [&'static str] {
+    match section {
+        ProxySettings::KEY => &["password"],
+        _ => &[],
+    }
+}
+
+/// Sections that hold nothing but secrets are not served by name: each has an address of its
+/// own that only says whether a secret is set.
+fn served(section: &str) -> bool {
+    !section.ends_with("Secrets")
+}
+
+/// A section as it is given out: a mask in place of every secret that is set.
+fn masked(section: &str, mut value: serde_json::Value) -> SettingsDocument {
+    for field in secret_fields(section) {
+        if let Some(secret) = value.get_mut(field)
+            && secret.as_str().is_some_and(|text| !text.is_empty())
+        {
+            *secret = MASK.into();
+        }
+    }
+    SettingsDocument(value)
+}
 
 /// Names of the sections of settings.
 #[utoipa::path(
@@ -317,7 +349,7 @@ pub struct SettingsDocument(pub serde_json::Value);
     responses((status = 200, description = "The section names, sorted", body = [String]))
 )]
 pub async fn settings_sections(State(core): State<Core>) -> Json<Vec<&'static str>> {
-    Json(core.settings().sections())
+    Json(core.settings().sections().into_iter().filter(|name| served(name)).collect())
 }
 
 /// One section of settings: what is saved, with defaults for anything missing.
@@ -337,13 +369,22 @@ pub async fn get_settings(
     State(core): State<Core>,
     Path(section): Path<String>,
 ) -> ApiResult<SettingsDocument> {
-    Ok(Json(SettingsDocument(core.settings().get_named(&section)?)))
+    if !served(&section) {
+        return Err(no_section(&section));
+    }
+    let value = core.settings().get_named(&section)?;
+    Ok(Json(masked(&section, value)))
+}
+
+fn no_section(section: &str) -> ApiError {
+    mediarr_core::Error::not_found(format!("settings section {section}")).into()
 }
 
 /// Saves one section of settings.
 ///
 /// Fields that are left out get their defaults; a field of the wrong type or a value the
-/// section refuses is an error and nothing is saved.
+/// section refuses is an error and nothing is saved. A password sent as `********` keeps its
+/// stored value.
 ///
 /// Answered with `409` while a backup is being restored, and after a restore that requires a
 /// restart, until the restart.
@@ -368,7 +409,18 @@ pub async fn get_settings(
 pub async fn put_settings(
     State(core): State<Core>,
     Path(section): Path<String>,
-    Body(SettingsDocument(value)): Body<SettingsDocument>,
+    Body(SettingsDocument(mut value)): Body<SettingsDocument>,
 ) -> ApiResult<SettingsDocument> {
-    Ok(Json(SettingsDocument(core.settings().set_named(&section, value).await?)))
+    if !served(&section) {
+        return Err(no_section(&section));
+    }
+    for field in secret_fields(&section) {
+        if let Some(sent) = value.get_mut(field)
+            && *sent == MASK
+        {
+            *sent = core.settings().get_named(&section)?[field].take();
+        }
+    }
+    let saved = core.settings().set_named(&section, value).await?;
+    Ok(Json(masked(&section, saved)))
 }
