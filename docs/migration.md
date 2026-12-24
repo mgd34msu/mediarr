@@ -70,8 +70,21 @@ install without one is the default instance and its versions get the media type'
 version name; the others are named after the instance (`4k` becomes `4K`, `anime` becomes
 `Anime`). Profiles and custom formats of the same name are merged when they are the
 same, and imported side by side with the instance added to the name when they differ, so that
-each version keeps the profile it had. Download clients that several installs point at (the
-same kind, host and port) become one client with a category per media type.
+each version keeps the profile it had.
+
+Every **download client** record of an install becomes a client here. Two records of one install
+stay two clients even when both point at the same program, such as one for TV and one tagged for
+anime: each keeps its own category and tags. Records of different installs that point at the same
+program (the same kind, host and port) become one client with a category per media type, as long
+as their tags are the same; with different tags they stay apart too. In a client made from
+several records:
+
+- the priority is that of the first record;
+- completed and failed downloads are removed only when every install removes them (Prowlarr has
+  no such setting and does not count);
+- when two installs of one application use different categories, the first one is kept.
+
+The report lists every value that was not taken.
 
 When Prowlarr is among the installs, indexers come from Prowlarr: the copies Prowlarr synced
 into Sonarr, Radarr and Lidarr are matched with Prowlarr's instead of being imported twice.
