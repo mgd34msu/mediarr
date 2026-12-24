@@ -124,7 +124,14 @@ impl Fanzub {
             }
             (Some(_), None) => Vec::new(),
             (None, Some(e)) => quoted([format!("{title}%20{e:02}"), format!("{title}%20-%20{e:02}")]),
-            (None, None) => vec![format!("\"{title}\"")],
+            (None, None) => match title.rsplit_once("%20") {
+                // An absolute number at the end of the words: releases put a dash before it
+                // more often than not.
+                Some((name, number)) if number.chars().all(|c| c.is_ascii_digit()) => {
+                    quoted([title.clone(), format!("{name}%20-%20{number}")])
+                }
+                _ => vec![format!("\"{title}\"")],
+            },
         }
     }
 }
