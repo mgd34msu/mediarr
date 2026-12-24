@@ -1052,6 +1052,9 @@ impl Pipeline {
         let existing = self.core.files().of_version(version.id).await?;
         let mut rejections = self.decide(&local, detail, &version, &items, &existing, request.manual).await;
         rejections.extend(of_group);
+        if request.manual {
+            rejections.retain(Rejection::holds_for_a_person);
+        }
         if !rejections.is_empty() {
             return Ok(ImportResult::refused(&item.path, rejections));
         }

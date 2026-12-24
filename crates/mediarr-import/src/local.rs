@@ -118,6 +118,22 @@ impl Rejection {
     pub fn temporary(reason: &str, message: impl Into<String>) -> Self {
         Self { reason: reason.into(), message: message.into(), kind: "temporary".into() }
     }
+
+    /// Whether it also holds for a file that a person chose to import although the list said
+    /// what speaks against it: the import cannot be done, now or at all. The others are
+    /// judgements, and there the person decides (upstream's `ManualImportService`).
+    pub fn holds_for_a_person(&self) -> bool {
+        matches!(
+            self.reason.as_str(),
+            "minimumFreeSpace"
+                | "unpacking"
+                | "notInRootFolder"
+                | "rootFolderNotFound"
+                | "rootFolderUnknown"
+                | "customFormats"
+                | "unknownMediaType"
+        )
+    }
 }
 
 fn parsed_quality_known(parsed: &ParsedRelease) -> bool {
