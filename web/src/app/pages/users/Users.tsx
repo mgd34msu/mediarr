@@ -1,11 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { useState } from "react";
+import { UserPicture } from "@/app/components/UserPicture";
 import { QueryView } from "@/app/QueryView";
 import { apiPost, apiPut } from "@/lib/api";
 import { useMe } from "@/lib/auth";
 import { formatRelative } from "@/lib/format";
-import { importCandidatesQuery, localSrc, mediaServersQuery, PAGE, SERVER_KIND_LABEL, USER_TYPE_LABEL, usersQuery } from "@/lib/requests";
+import { importCandidatesQuery, mediaServersQuery, PAGE, SERVER_KIND_LABEL, USER_TYPE_LABEL, usersQuery } from "@/lib/requests";
 import type { UserDetail, UserView } from "@/lib/shapes";
 import { useAction } from "@/lib/useAction";
 import { usePageTitle } from "@/lib/usePageTitle";
@@ -22,16 +23,14 @@ import { PermissionEditor } from "./Permissions";
 import { t, tn } from "@/lib/i18n";
 import { useLastPage } from "../useLastPage";
 
+/** A user's picture, or the sign for a person where there is none or it cannot be shown. */
 export function Avatar({ src, className = "size-9" }: { src: string | null | undefined; className?: string }) {
-  const address = localSrc(src);
-  // A picture that cannot be had leaves the same sign as no picture at all.
-  const [failed, setFailed] = useState<string>();
-  return address && address !== failed ? (
-    <img src={address} alt="" className={`${className} shrink-0 rounded-full object-cover`} onError={() => setFailed(address)} />
-  ) : (
-    <span className={`${className} flex shrink-0 items-center justify-center rounded-full bg-surface-raised`}>
-      <Icon name="user" className="size-5 text-ink-muted" />
-    </span>
+  return (
+    <UserPicture src={src} className={className}>
+      <span className={`${className} flex shrink-0 items-center justify-center rounded-full bg-surface-raised`}>
+        <Icon name="user" className="size-5 text-ink-muted" />
+      </span>
+    </UserPicture>
   );
 }
 
