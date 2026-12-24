@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, apiGet, apiPost, urlBase } from "@/lib/api";
 import { localSrc } from "@/lib/requests";
 import type { AuthMe, AuthPlexPin, AuthQuickConnect, AuthQuickConnectState, AuthStatus } from "@/lib/shapes";
@@ -78,10 +78,20 @@ function Frame({ title, appTitle, children }: { title: string; appTitle?: string
 /** After signing in, what is shown is read again as this user. */
 function useSignedIn() {
   const queryClient = useQueryClient();
-  return (me: AuthMe) => {
-    queryClient.setQueryData(["authMe"], me);
-    void queryClient.invalidateQueries();
-  };
+  // The same function for as long as the page lasts: the waits for Plex and Quick Connect
+  // start anew when it changes, and an answer under way would be lost.
+  return useCallback(
+    (me: AuthMe) => {
+      queryClient.setQueryData(["authMe"], me);
+      void queryClient.invalidateQueries();
+    },
+    [queryClient],
+  );
+}
+
+/** Whether a request got no answer, rather than a refusal. */
+function unanswered(cause: unknown): boolean {
+  return cause instanceof ApiError && cause.code === "network";
 }
 
 /** The first start: the owner's account is made here. Until it is, nothing else answers. */
@@ -222,9 +232,13 @@ function QuickConnectForm() {
         }
       } catch (cause) {
         if (stopped) return;
-        setStarted(null);
-        setError(cause instanceof Error ? cause.message : String(cause));
-        return;
+        // With no answer at all, as on a phone that has just come back to the page, the
+        // question is put again.
+        if (!unanswered(cause)) {
+          setStarted(null);
+          setError(cause instanceof Error ? cause.message : String(cause));
+          return;
+        }
       }
       timer = window.setTimeout(() => void ask(), QUICK_CONNECT_POLL_MS);
     };
@@ -394,10 +408,12 @@ function PlexForm() {
         }
       } catch (cause) {
         if (stopped) return;
-        popup.current?.close();
-        setPin(null);
-        setError(cause instanceof Error ? cause.message : String(cause));
-        return;
+        if (!unanswered(cause)) {
+          popup.current?.close();
+          setPin(null);
+          setError(cause instanceof Error ? cause.message : String(cause));
+          return;
+        }
       }
       timer = window.setTimeout(() => void ask(), PLEX_POLL_MS);
     };
