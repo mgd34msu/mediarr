@@ -1165,6 +1165,13 @@ impl Indexers {
         out
     }
 
+    /// The native kinds that are no longer offered. Those that are set up keep working, and one
+    /// can still be brought over from another program.
+    pub fn retired_schema(&self) -> Vec<IndexerSchema> {
+        let retired = native::all().iter().filter(|n| native::is_obsolete(n.implementation));
+        retired.map(Self::native_schema).collect()
+    }
+
     fn native_schema(n: &native::NativeDefinition) -> IndexerSchema {
         let info = (n.info)();
         IndexerSchema {
