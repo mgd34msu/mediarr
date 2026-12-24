@@ -1897,7 +1897,7 @@ impl Subtitles {
                 under(sync.use_threshold_episode, sync.threshold_episode)
             }
         {
-            match self.sync_path(media, &path, &doc, None, None).await {
+            match self.sync_path(media, &path, Some(&lang.language), &doc, None, None).await {
                 Ok(outcome) => message.push_str(&format!(" {}", capitalize(&outcome))),
                 Err(error) => tracing::warn!(path = %path.display(), %error, "subtitle not synced"),
             }
@@ -2387,12 +2387,13 @@ impl Subtitles {
     }
 
     /// Syncs a subtitle file; the aligned subtitle replaces it when the sync is good enough.
-    /// With `record`, the subtitle's language, the history gets a record of it. Returns what
-    /// happened.
+    /// `language` is the subtitle's, which its character set is told by. With `record`, the
+    /// subtitle's language and marks, the history gets a record of it. Returns what happened.
     async fn sync_path(
         &self,
         media: &SubtitleMedia,
         path: &Path,
+        language: Option<&Language>,
         doc: &SubDoc,
         input: Option<&SubtitleSyncInput>,
         record: Option<SubLang>,
@@ -2450,7 +2451,7 @@ impl Subtitles {
         .await
         .map_err(Error::Unavailable)?;
         if let Some(synced) = &outcome.doc {
-            let label = encoding::decode(&self.core().fs().read(path).await?, None).1;
+            let label = encoding::decode(&self.core().fs().read(path).await?, language).1;
             self.write_doc(path, synced, label).await?;
         }
         if let Some(lang) = record.filter(|_| outcome.accepted) {
@@ -2478,7 +2479,7 @@ impl Subtitles {
         let lang = Language::from_code2(&row.language);
         let (doc, _) = self.read_doc(&path, lang.as_ref(), media.fps).await?;
         let marked = lang.map(|language| SubLang::new(language, row.forced, row.hi));
-        let message = self.sync_path(&media, &path, &doc, Some(&input), marked).await?;
+        let message = self.sync_path(&media, &path, lang.as_ref(), &doc, Some(&input), marked).await?;
         Ok(SubtitleActionResult {
             message: capitalize(&message),
             subtitle: self.track_at(media.file_id, &path).await?,
