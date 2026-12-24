@@ -170,16 +170,19 @@ fn of_music(root: RootFolder) -> Result<RootFolder> {
     Ok(root)
 }
 
-/// The artists MusicBrainz finds for the name of a folder; none when it could not be asked.
-async fn artists_named(gateway: &Gateway, folder: &str) -> Vec<Hit> {
+/// The artists MusicBrainz finds for the name of a folder. It fails when it could not be asked,
+/// which says nothing about the folder.
+async fn artists_named(gateway: &Gateway, folder: &str) -> Result<Vec<Hit>> {
     let term = folder.replace(['.', '_'], " ");
     let term = term.split_whitespace().collect::<Vec<_>>().join(" ");
     let query = Query { term, year: None, scope: Scope::Title, artist: None, limit: 10 };
     match gateway.search(MEDIA_TYPE, &query).await {
-        Ok((matches, _)) => matches,
+        Ok((matches, _)) => Ok(matches),
+        // The name has no word to search for.
+        Err(mediarr_metadata::Error::NotFound(_) | mediarr_metadata::Error::Invalid(_)) => Ok(Vec::new()),
         Err(error) => {
             tracing::debug!(%folder, %error, "no artist could be looked up for a folder");
-            Vec::new()
+            Err(error.into())
         }
     }
 }
@@ -2197,7 +2200,9 @@ impl ArtistService {
     }
 
     /// The artists that fit the names of folders of a root folder. MusicBrainz takes one
-    /// request a second, so each folder costs that long.
+    /// request a second, so each folder costs that long. A folder it could not be asked about
+    /// has no matches. When none of the others has any either, as when only one is looked up,
+    /// it fails with the reason.
     pub async fn look_up_folders(
         &self,
         root_folder_id: i64,
@@ -2224,17 +2229,26 @@ impl ArtistService {
                 None => break,
             }
         }
+        if !found.iter().any(|(_, matches, _)| matches!(matches, Ok(some) if !some.is_empty()))
+            && let Some(failed) = found.iter().position(|(_, matches, _)| matches.is_err())
+            && let (_, Err(error), _) = found.swap_remove(failed)
+        {
+            return Err(error);
+        }
         found.sort_by_key(|(place, ..)| *place);
         Ok(found
             .into_iter()
-            .map(|(_, matches, name)| ImportCandidate {
-                path: Path::new(&root.path).join(&name).display().to_string(),
-                existing_title_id: matches
-                    .first()
-                    .and_then(|hit| hit.ids.get("musicbrainz"))
-                    .and_then(|id| links.get(id).copied()),
-                name,
-                matches,
+            .map(|(_, matches, name)| {
+                let matches = matches.unwrap_or_default();
+                ImportCandidate {
+                    path: Path::new(&root.path).join(&name).display().to_string(),
+                    existing_title_id: matches
+                        .first()
+                        .and_then(|hit| hit.ids.get("musicbrainz"))
+                        .and_then(|id| links.get(id).copied()),
+                    name,
+                    matches,
+                }
             })
             .collect())
     }

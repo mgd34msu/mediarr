@@ -309,20 +309,27 @@ const LATE_DAYS: i64 = 14;
 /// Folders looked up side by side; the providers' rate limits hold them back further.
 const LOOKUPS_AT_ONCE: usize = 8;
 
-/// The series a folder's name fits, the likeliest first.
-async fn series_named(gateway: &Gateway, folder: &str) -> Vec<Hit> {
+/// The series a folder's name fits, the likeliest first. It fails when no provider could be asked,
+/// which says nothing about the folder.
+async fn series_named(gateway: &Gateway, folder: &str) -> Result<Vec<Hit>> {
     let (ids, term, year) = read_folder(folder);
-    let matches = match ids.first() {
-        Some((scheme, id)) => gateway.lookup(MEDIA_TYPE, scheme, id).await.map(|(h, _)| h),
-        None => gateway
-            .search(MEDIA_TYPE, &Query { term, year, scope: Scope::Title, artist: None, limit: 10 })
-            .await
-            .map(|(h, _)| h),
+    let found = match ids.first() {
+        Some((scheme, id)) => gateway.lookup(MEDIA_TYPE, scheme, id).await,
+        None => {
+            gateway
+                .search(MEDIA_TYPE, &Query { term, year, scope: Scope::Title, artist: None, limit: 10 })
+                .await
+        }
     };
-    matches.unwrap_or_else(|error| {
-        tracing::debug!(%folder, %error, "no series could be looked up for a folder");
-        Vec::new()
-    })
+    match found {
+        Ok((matches, _)) => Ok(matches),
+        // Nobody knows the id in the name, or the name has no word to search for.
+        Err(mediarr_metadata::Error::NotFound(_) | mediarr_metadata::Error::Invalid(_)) => Ok(Vec::new()),
+        Err(error) => {
+            tracing::debug!(%folder, %error, "no series could be looked up for a folder");
+            Err(error.into())
+        }
+    }
 }
 
 const NOT_A_SERIES: &str = "the metadata service answered with something that is not a series";
@@ -1656,6 +1663,8 @@ impl SeriesService {
 
     /// Asks the providers which series the names of folders fit, several folders at a time:
     /// one after another, a large collection would keep the person waiting for many minutes.
+    /// A folder no provider could be asked about has no matches. When none of the others has
+    /// any either, as when only one is looked up, it fails with the reason.
     pub async fn look_up_folders(&self, folders: Vec<UnmappedFolder>) -> Result<Vec<ImportCandidate>> {
         let gateway = self.gateway()?;
         let mut links: HashMap<(String, String), i64> = HashMap::new();
@@ -1682,10 +1691,17 @@ impl SeriesService {
                 None => break,
             }
         }
+        if !found.iter().any(|(.., matches)| matches!(matches, Ok(some) if !some.is_empty()))
+            && let Some(failed) = found.iter().position(|(.., matches)| matches.is_err())
+            && let (.., Err(error)) = found.swap_remove(failed)
+        {
+            return Err(error);
+        }
         found.sort_by_key(|(place, ..)| *place);
         Ok(found
             .into_iter()
             .map(|(_, folder, matches)| {
+                let matches = matches.unwrap_or_default();
                 let existing_title_id = matches.first().and_then(|hit| {
                     hit.ids.iter().find_map(|(scheme, id)| links.get(&(scheme.clone(), id.clone())).copied())
                 });

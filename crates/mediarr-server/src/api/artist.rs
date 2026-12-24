@@ -328,6 +328,7 @@ pub async fn delete_many(
         (status = 200, description = "The folders", body = Vec<ImportCandidate>),
         answers::Invalid,
         answers::NotFound,
+        super::metadata::Unavailable,
         answers::Internal
     )
 )]

@@ -59,6 +59,19 @@ impl From<mediarr_core::Error> for Error {
     }
 }
 
+/// What a provider could not answer is kept apart from what the library refuses: asking again
+/// later can help there.
+impl From<Error> for mediarr_core::Error {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::NotFound(what) => Self::NotFound(what),
+            Error::Invalid(message) => Self::Invalid(message),
+            Error::Internal(message) => Self::Internal(message),
+            other => Self::Unavailable(other.to_string()),
+        }
+    }
+}
+
 impl From<mediarr_db::Error> for Error {
     fn from(error: mediarr_db::Error) -> Self {
         Self::Internal(error.to_string())
