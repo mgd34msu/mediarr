@@ -61,7 +61,8 @@ const UNSAID_RETRY: Duration = Duration::from_secs(5);
 /// refuse a good key by mistake, and must not stay switched off until somebody notices.
 const REFUSED_KEY_REST: chrono::TimeDelta = chrono::TimeDelta::hours(1);
 /// The pace of pictures. Their hosts are not the addresses the providers publish their limits
-/// for, and a page of a library asks for many at once.
+/// for: TVmaze lets anybody link to its pictures, the Cover Art Archive has no limit in force,
+/// and the others name none. A page of a library asks for many at once.
 const PICTURE_LIMIT: Limit = Limit::new(20, Duration::from_secs(1), "chosen here");
 /// The longest a copy waits before it tries a request again, whatever the source asks.
 const LONGEST_COPY_WAIT: Duration = Duration::from_secs(15 * 60);
