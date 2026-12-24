@@ -722,8 +722,8 @@ impl Pipeline {
             history: &history,
             working_folders,
             destination_folder: &folder,
-            skip_free_space_check: settings.skip_free_space_check_when_importing
-                || decision.skip_free_space_check,
+            // The release setting of the same name is about grabbing.
+            skip_free_space_check: settings.skip_free_space_check_when_importing,
             minimum_free_space: i64::from(settings.minimum_free_space_when_importing),
             runtime: handler.runtime(detail, items),
             grabbed_for: local.grab.as_ref().and_then(|g| g.title_id.map(|t| (t, g.item_ids.clone()))),
