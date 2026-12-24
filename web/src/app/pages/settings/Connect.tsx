@@ -176,7 +176,7 @@ function fromDraft(field: NotificationField, draft: Draft): { value: unknown } |
         .split(/[,\n]/)
         .map((item) => item.trim())
         .filter(Boolean);
-      if (field.required && items.length === 0) return { error: "Required." };
+      if (field.required && items.length === 0) return { error: t("Required.") };
       return { value: items };
     }
     case "multiSelect":
@@ -186,7 +186,7 @@ function fromDraft(field: NotificationField, draft: Draft): { value: unknown } |
       return { value: (Array.isArray(draft) ? (draft as Pair[]) : []).filter((p) => p.key.trim() !== "") };
     default: {
       const text = String(draft);
-      if (field.required && text.trim() === "") return { error: "Required." };
+      if (field.required && text.trim() === "") return { error: t("Required.") };
       return { value: text };
     }
   }
@@ -541,7 +541,7 @@ function NotificationForm({ kind, notification, tags, onClose }: { kind: Notific
   const [test, setTest] = useState<NotificationTestResult | null>(null);
 
   const { settings, errors } = settingsOf(kind.fields, drafts);
-  const nameError = name.trim() === "" ? "Required." : undefined;
+  const nameError = name.trim() === "" ? t("Required.") : undefined;
   const valid = Object.keys(errors).length === 0 && !nameError;
   const input: NotificationInput = { name: name.trim(), implementation: kind.id, settings, tags: chosenTags, ...triggers, requestTypes };
 

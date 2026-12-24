@@ -58,7 +58,7 @@ function fromForm(field: ClientField, value: FormValue): { value: unknown } | { 
       };
     default: {
       const text = String(value);
-      if (field.required && text.trim() === "") return { error: "Required." };
+      if (field.required && text.trim() === "") return { error: t("Required.") };
       return { value: text };
     }
   }
@@ -219,7 +219,7 @@ function ClientForm({ kind, client, tags, onClose }: { kind: DownloadClientKind;
   const { settings, errors } = settingsOf(kind.fields, draft);
   const priorityNumber = Number(priority);
   const priorityError = Number.isInteger(priorityNumber) && priorityNumber >= 1 && priorityNumber <= 50 ? undefined : t("A whole number from 1 to 50.");
-  const nameError = name.trim() === "" ? "Required." : undefined;
+  const nameError = name.trim() === "" ? t("Required.") : undefined;
   const valid = Object.keys(errors).length === 0 && !priorityError && !nameError;
   const input: DownloadClientInput = {
     name: name.trim(),

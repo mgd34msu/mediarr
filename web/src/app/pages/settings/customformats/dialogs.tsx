@@ -56,7 +56,7 @@ export function FormatDialog({
   const [tried, setTried] = useState(false);
 
   const { specifications, errors } = specificationsOf(conditions, schemas);
-  const nameError = name.trim() === "" ? "Required." : undefined;
+  const nameError = name.trim() === "" ? t("Required.") : undefined;
   const noConditions = conditions.length === 0;
   const valid = !nameError && Object.keys(errors).length === 0 && !noConditions;
   const input = inputOf(name, includeWhenRenaming, specifications);

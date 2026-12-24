@@ -91,7 +91,7 @@ function settingsOf(fields: ListField[], draft: Draft): { settings: Record<strin
       else if (number < kind.min || number > kind.max) errors[field.key] = t("From {min} to {max}.", { min: kind.min, max: kind.max });
       else settings[field.key] = number;
     } else {
-      if (field.required && typeof value === "string" && value.trim() === "") errors[field.key] = "Required.";
+      if (field.required && typeof value === "string" && value.trim() === "") errors[field.key] = t("Required.");
       settings[field.key] = value;
     }
   }
@@ -363,7 +363,7 @@ function ListForm({ kind, list, schema, descriptors, tags, onClose }: { kind: Im
   const profiles = useQuery(qualityProfilesQuery(mediaType));
 
   const { settings, errors } = settingsOf(kind.fields, draft);
-  const nameError = name.trim() === "" ? "Required." : undefined;
+  const nameError = name.trim() === "" ? t("Required.") : undefined;
   const rootError = enableAuto && rootFolder === "" ? t("A list that adds titles needs a root folder.") : undefined;
   const valid = Object.keys(errors).length === 0 && !nameError && !rootError;
   const input: ImportListInput = {
@@ -680,7 +680,7 @@ function ExclusionForm({ mediaTypes, onClose }: { mediaTypes: ImportListSchema["
   const yearNumber = year.trim() === "" ? null : Number(year);
   const yearError = yearNumber === null || (Number.isInteger(yearNumber) && yearNumber > 0 && yearNumber < 10000) ? undefined : t("A four digit year.");
   const wanted = EXCLUSION_IDS[mediaTypes.find((one) => one.id === mediaType)?.kind ?? "movie"];
-  const titleError = title.trim() === "" ? "Required." : undefined;
+  const titleError = title.trim() === "" ? t("Required.") : undefined;
   const links: Record<string, string> = {};
   for (const { source } of wanted.fields) {
     const id = (ids[source] ?? "").trim();
