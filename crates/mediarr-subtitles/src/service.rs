@@ -756,7 +756,8 @@ impl Subtitles {
         out
     }
 
-    /// Merges what was given over what is saved: passwords left out or empty stay.
+    /// Merges what was given over what is saved: passwords left out or empty stay, and a
+    /// null one is removed.
     fn merged(&self, key: &str, input: &SubtitleProviderInput) -> Result<ProviderConfig> {
         let provider =
             providers::by_key(key).ok_or_else(|| Error::not_found(format!("subtitle provider {key}")))?;
@@ -767,6 +768,7 @@ impl Subtitles {
             let given = input.values.get(&field.key).cloned();
             let value = match (field.kind, given) {
                 (FieldKind::Password, Some(Value::String(s))) if !s.is_empty() => Value::String(s),
+                (FieldKind::Password, Some(Value::Null)) => field.default.clone(),
                 (FieldKind::Password, _) => {
                     saved.values.get(&field.key).cloned().unwrap_or_else(|| field.default.clone())
                 }

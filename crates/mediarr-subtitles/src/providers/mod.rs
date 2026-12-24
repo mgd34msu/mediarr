@@ -150,6 +150,10 @@ impl SubtitleProviderField {
     }
 }
 
+/// Settings that are keys or sessions. Once saved they are not shown again, so they are
+/// password fields however a provider declares them.
+const SECRET_SETTINGS: &[&str] = &["api_key", "apikey", "token", "passkey", "cookies", "hashed_password"];
+
 /// The providers whose sites say which subtitles are forced (foreign parts only).
 const TELLS_FORCED: &[&str] = &[
     "altyazidb",
@@ -260,7 +264,12 @@ impl ProviderInfo {
         self
     }
 
-    pub fn fields(mut self, fields: Vec<SubtitleProviderField>) -> Self {
+    pub fn fields(mut self, mut fields: Vec<SubtitleProviderField>) -> Self {
+        for field in &mut fields {
+            if SECRET_SETTINGS.contains(&field.key.as_str()) {
+                field.kind = FieldKind::Password;
+            }
+        }
         self.fields = fields;
         self
     }
