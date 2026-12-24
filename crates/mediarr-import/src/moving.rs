@@ -214,6 +214,11 @@ impl<'a> FolderMove<'a> {
                 entries => entries?,
             };
             self.make_folder(&target).await?;
+            // A link or a second mount leads from one to the other: what is in there is in its
+            // place already, and there is only one of each file.
+            if self.fs.is_one_place(&source, &target).await {
+                continue;
+            }
             for entry in entries {
                 let to = target.join(&entry.file_name);
                 if entry.is_dir {
@@ -233,9 +238,9 @@ impl<'a> FolderMove<'a> {
             }
             return Ok(());
         }
-        let is_there = self.fs.symlink_metadata(&to).await.is_ok();
+        let there = self.fs.symlink_metadata(&to).await.ok();
         if entry.is_symlink {
-            if is_there {
+            if there.is_some() {
                 return Ok(());
             }
             return self.carry_link(entry.path, to, self.from).await;
@@ -244,8 +249,9 @@ impl<'a> FolderMove<'a> {
             return Ok(());
         }
         let Some(before) = self.look(&entry.path).await else { return Ok(()) };
-        if is_there {
-            if self.look(&to).await.is_some_and(|there| is_copy_of(there, before)) {
+        if let Some(there) = there {
+            // A link is no copy: it can lead to this very file.
+            if there.is_file() && is_copy_of((there.len(), there.modified().ok()), before) {
                 self.pieces.push(Piece { from: entry.path, to, state: State::Found(before) });
             }
             return Ok(());

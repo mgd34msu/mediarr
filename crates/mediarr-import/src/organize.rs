@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use mediarr_core::announce::{Body, DeleteReason, RenamedFile};
 use mediarr_core::files::{MediaFile, MediaFiles, relative_to};
-use mediarr_core::folders::Relation;
+use mediarr_core::folders::{Folders, Relation};
 use mediarr_core::history::{HistoryEventType, NewHistory};
 use mediarr_core::media::folders::FolderOfVersion;
 use mediarr_core::media::library::{Title, TitleDetail, Version, VersionChange};
@@ -362,13 +362,16 @@ impl Pipeline {
         if source == Path::new(destination) {
             return Ok(version);
         }
-        // The folder is kept for this version until the library has recorded it.
+        // The folder is kept for this version until the library has recorded it. Where the files
+        // are is looked up after that: another move of the version may have ended just before.
         let held = if move_files {
             library.hold_folder_apart(version_id, None, Some(destination)).await?
         } else {
             // The files are where the person says, so no other folder will do.
             library.hold_folder(version_id, None, Some(destination)).await?
         };
+        let (_, version) = library.version(version_id).await?;
+        let source = Path::new(&version.path);
         let target = Path::new(held.path());
         let settings = self.settings();
         let moving = if move_files && source != target && self.has_files_to_move(&version, target).await? {
@@ -404,10 +407,11 @@ impl Pipeline {
         if version.path.is_empty() {
             return Ok(false);
         }
-        if target.starts_with(source) {
+        let fs = self.core().fs();
+        // Going by the disk: a link can lead from the one into the other.
+        if Folders::new(fs.clone()).relation(target, source).await == Some(Relation::IsInside) {
             return Err(Error::invalid("a folder cannot be moved into itself"));
         }
-        let fs = self.core().fs();
         let files = self.core().files().of_version(version.id).await?;
         if !fs.exists(source).await {
             if !files.is_empty() {
