@@ -407,6 +407,12 @@ impl Copies {
         };
         match found {
             Ok(Some((body, fetched_at))) => Answer::Body { body, fetched_at, current: relied_on || kept_up },
+            Ok(None) if relied_on && provider == "tmdb" && !tmdb::holds(key) => {
+                Answer::Failed(Error::invalid(
+                    "TMDB is set to Local only, and a local copy holds only titles: lists, collections, people, \
+                     Discover pages and the like have to be read from TMDB, which Local first allows",
+                ))
+            }
             Ok(None) if relied_on => match self.unread(&store, provider, key).await {
                 Ok(false) => {
                     Answer::Missing(format!("{key} is not in the local copy of {}", source_name(provider)))

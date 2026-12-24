@@ -135,6 +135,22 @@ pub(super) fn details_of(key: &str) -> Option<(&'static str, String)> {
     (asked.key() == key).then_some((kind, id))
 }
 
+/// Whether a copy can hold an answer to the question at all: a title's details, seasons and
+/// identifiers elsewhere, and what the index answers. Lists, collections, people and the
+/// pages to browse are not copied.
+pub(super) fn holds(key: &str) -> bool {
+    let Some(rest) = key.strip_prefix(API) else { return false };
+    let path = rest.split('?').next().unwrap_or("").trim_start_matches('/');
+    matches!(
+        path.split('/').collect::<Vec<_>>().as_slice(),
+        ["configuration"]
+            | ["find", _]
+            | ["search", "movie" | "tv"]
+            | ["movie" | "tv", _, "external_ids"]
+            | ["tv", _, "season", _]
+    ) || details_of(key).is_some()
+}
+
 fn query_of(url: &Url, name: &str) -> Option<String> {
     url.query_pairs().find(|(k, _)| k == name).map(|(_, v)| v.into_owned())
 }
