@@ -467,8 +467,9 @@ impl MovieService {
                 None => return Err(Error::invalid("the movie has no TMDB or IMDb id to refresh it by")),
             },
         };
-        let movie = self.fetch_again(title_id, source, &id).await?;
+        let (movie, complete) = self.fetch_again(title_id, source, &id).await?;
         let mut new_data = data::title_data(&movie, &self.certification_country());
+        let mut links = data::links_of(&movie);
         let writing = TITLE_DATA.lock().await;
         // Read again: what was stored while the metadata was fetched, such as a name given by
         // hand, is kept.
@@ -482,6 +483,9 @@ impl MovieService {
                 }
             }
         }
+        if !complete {
+            data::keep_identifiers(&mut links, &current.links, &mut new_data, &current.data);
+        }
         new_data[data::LAST_SYNC] = data::synced_now();
         let (shown_title, shown_overview) = data::shown_in(&movie, &self.info_language());
         let change = TitleChange {
@@ -490,7 +494,7 @@ impl MovieService {
             year: Some(movie.year),
             overview: Some(shown_overview),
             data: Some(new_data),
-            links: Some(data::links_of(&movie)),
+            links: Some(links),
         };
         let title = self.core.library().update_title(title_id, change).await?;
         drop(writing);
@@ -531,9 +535,9 @@ impl MovieService {
         found.ok_or_else(|| Error::not_found(format!("title {title_id}")))
     }
 
-    /// The film as TMDB has it now. One TMDB no longer has is marked as deleted, as upstream
-    /// marks it, and the error is passed on.
-    async fn fetch_again(&self, title_id: i64, source: &str, id: &str) -> Result<Movie> {
+    /// The film as TMDB has it now, and whether every source asked has answered. One TMDB no
+    /// longer has is marked as deleted, as upstream marks it, and the error is passed on.
+    async fn fetch_again(&self, title_id: i64, source: &str, id: &str) -> Result<(Movie, bool)> {
         let found = self.gateway()?.title(MEDIA_TYPE, source, id, Mode::Refresh).await.map_err(meta_error);
         let gone = match found {
             Ok((found, freshness)) => {
@@ -541,7 +545,9 @@ impl MovieService {
                 let missing =
                     freshness.sources.iter().any(|r| r.provider == "tmdb" && r.outcome == Outcome::Missing);
                 match found {
-                    mediarr_metadata::gateway::Title::Movie(movie) if !missing => return Ok(*movie),
+                    mediarr_metadata::gateway::Title::Movie(movie) if !missing => {
+                        return Ok((*movie, data::all_answered(&freshness)));
+                    }
                     mediarr_metadata::gateway::Title::Movie(_) => format!("{source}:{id} at TMDB"),
                     _ => {
                         return Err(Error::Internal(

@@ -11,7 +11,7 @@ use mediarr_core::media::library::{Item, NewItem, Title, TitleDetail};
 use mediarr_db::sea_orm::sea_query::Expr;
 use mediarr_db::sea_orm::sea_query::extension::{postgres, sqlite};
 use mediarr_db::sea_orm::{ColumnTrait, DbBackend, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
-use mediarr_metadata::model::{CreditKind, Episode, ImageKind, Season, Series};
+use mediarr_metadata::model::{CreditKind, Episode, Freshness, ImageKind, Outcome, Season, Series};
 use mediarr_releases::naming::{NamingEpisode, NamingTitle, SeriesType as NamingSeriesType};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -269,6 +269,35 @@ pub const LAST_SYNC: &str = "lastInfoSync";
 /// The value of [`LAST_SYNC`] for what has just been read.
 pub fn synced_now() -> Value {
     json!(Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+}
+
+/// Whether no source failed to answer. One that was not asked, or does not know the series,
+/// has answered as far as it ever will.
+pub fn all_answered(freshness: &Freshness) -> bool {
+    !freshness
+        .sources
+        .iter()
+        .any(|r| matches!(r.outcome, Outcome::Unreachable | Outcome::RateLimited | Outcome::KeyRejected))
+}
+
+/// Keeps the identifiers the library had and an answer lacks because a source did not answer:
+/// without them media servers and requests no longer know the title until the next refresh.
+pub fn keep_identifiers(
+    links: &mut BTreeMap<String, String>,
+    old_links: &BTreeMap<String, String>,
+    data: &mut Value,
+    old_data: &Value,
+) {
+    for (scheme, id) in old_links {
+        links.entry(scheme.clone()).or_insert_with(|| id.clone());
+    }
+    for key in ["tvdbId", "tmdbId", "tvMazeId", "imdbId"] {
+        if data.get(key).is_none_or(Value::is_null)
+            && let Some(old) = old_data.get(key).filter(|v| !v.is_null())
+        {
+            data[key] = old.clone();
+        }
+    }
 }
 
 /// The identifiers a series is linked to its providers by.

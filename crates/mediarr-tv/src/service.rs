@@ -754,13 +754,17 @@ impl SeriesService {
                 }
             }
         }
+        let mut links = data::links_of(&series);
+        if !data::all_answered(&freshness) {
+            data::keep_identifiers(&mut links, &current.links, &mut new_data, &current.data);
+        }
         let change = TitleChange {
             name: Some(series.title.clone()),
             sort_name: None,
             year: Some(series.year),
             overview: Some(series.overview.clone()),
             data: Some(new_data),
-            links: Some(data::links_of(&series)),
+            links: Some(links),
         };
         self.core.library().update_title(title_id, change).await?;
         drop(writing);
