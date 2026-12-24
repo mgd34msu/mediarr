@@ -400,6 +400,11 @@ pub fn numbered(members: &[Member], episode: i32, forced: bool) -> Option<&Membe
     if forced && !says_forced(&first.name) {
         return fitting.find(|m| says_forced(&m.name)).or(Some(first));
     }
+/// The episode numbers a member's name states.
+pub(crate) fn episode_numbers(name: &str) -> Vec<i32> {
+    numbering(name).1
+}
+
     Some(first)
 }
 

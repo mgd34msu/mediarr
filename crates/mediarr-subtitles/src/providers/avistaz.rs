@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use serde_json::json;
 
-use super::util::{all, asked_as, attr, first, number_in, parse_html, re, text};
+use super::util::{all, asked_as, attr, first, number_in, parse_html, text};
 use super::{BOTH, Cx, Found, PResult, Provider, ProviderInfo, SubtitleProviderField as F};
 use crate::archive;
 use crate::error::ProviderErrorKind;
@@ -66,8 +66,9 @@ impl AvistazNetwork {
         cx.send_any(req).await
     }
 
-    /// The subtitle file for an episode in a season pack: by the season's episode count when
-    /// the pack has fewer files than episodes, else by `SxxEyy` or `.Exx.` in the name.
+    /// The subtitle file for an episode in a season pack: the one whose name has the episode's
+    /// number. A pack that numbers none of its files and holds fewer than the season has
+    /// episodes is taken to have one file for so many of them.
     fn pick_episode(
         members: &[archive::Member],
         episode: i32,
@@ -76,30 +77,18 @@ impl AvistazNetwork {
         let mut subs: Vec<&archive::Member> =
             members.iter().filter(|m| SUB_EXTS.iter().any(|e| m.name.to_lowercase().ends_with(e))).collect();
         subs.sort_by(|a, b| a.name.rsplit('/').next().cmp(&b.name.rsplit('/').next()));
-        if subs.is_empty() {
-            return None;
-        }
-        if let Some(total) = season_episodes
-            && total as usize > subs.len()
-        {
-            let ratio = total as f64 / subs.len() as f64;
-            let index = ((episode as f64 / ratio).ceil() as i64 - 1).clamp(0, subs.len() as i64 - 1) as usize;
-            return Some(subs[index].data.clone());
-        }
-        let sxxexx = re(r"[Ss](\d{1,2})[Ee](\d{1,3})");
-        if let Some(m) = subs.iter().find(|m| {
-            sxxexx.captures(&m.name).and_then(|c| c.get(2)).and_then(|e| e.as_str().parse::<i32>().ok())
-                == Some(episode)
-        }) {
+        let numbers: Vec<Vec<i32>> = subs.iter().map(|m| archive::episode_numbers(&m.name)).collect();
+        if let Some((m, _)) = subs.iter().zip(&numbers).find(|(_, n)| n.contains(&episode)) {
             return Some(m.data.clone());
         }
-        let exx = re(r"\.E(\d{1,3})\.");
-        subs.iter()
-            .find(|m| {
-                exx.captures(&m.name).and_then(|c| c.get(1)).and_then(|e| e.as_str().parse::<i32>().ok())
-                    == Some(episode)
-            })
-            .map(|m| m.data.clone())
+        // A numbered pack without this number is a part of the season that lacks the episode.
+        let total = usize::try_from(season_episodes?).ok()?;
+        if subs.is_empty() || total <= subs.len() || numbers.iter().any(|n| !n.is_empty()) {
+            return None;
+        }
+        let ratio = total as f64 / subs.len() as f64;
+        let index = ((episode as f64 / ratio).ceil() as i64 - 1).clamp(0, subs.len() as i64 - 1) as usize;
+        Some(subs[index].data.clone())
     }
 }
 
