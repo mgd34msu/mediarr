@@ -1482,12 +1482,18 @@ impl Indexers {
         let now = Utc::now();
         let cookies = status.and_then(|s| s.cookies.filter(|_| s.cookies_expire.is_none_or(|e| e > now)));
         let account = self.account(row, cookies.as_deref())?;
-        self.session_as(tags, &account, cookies).await
+        self.session_as(row, tags, &account, cookies).await
     }
 
     /// The session of an indexer with an account's client, through the proxies that apply to
     /// an indexer with these tags.
-    async fn session_as(&self, tags: &[i64], account: &Account, cookies: Option<String>) -> Result<Session> {
+    async fn session_as(
+        &self,
+        row: &indexer_row::Model,
+        tags: &[i64],
+        account: &Account,
+        cookies: Option<String>,
+    ) -> Result<Session> {
         let (solver, own) = self.proxies_for(tags).await?;
         let proxy = own.or_else(|| self.settings.get::<mediarr_core::proxy::ProxySettings>().outbound());
         let mut http = match &proxy {
@@ -1498,7 +1504,8 @@ impl Indexers {
             http = http.with_flaresolverr(FlareSolverr { proxy, ..solver });
         }
         Ok(Session {
-            http,
+            // Settings that are not saved yet have the id 0.
+            http: http.of_indexer(Some(row.id).filter(|id| *id > 0)),
             now: Utc::now(),
             cookies,
             timeout: Duration::from_secs(u64::from(self.settings().search_timeout_secs)),
@@ -2061,10 +2068,10 @@ impl Indexers {
         let answered = self.captcha_account(&row);
         // The proxies are those of the tags in the form, which may not be saved yet.
         let session = match (&answered, &saved) {
-            (Some(account), _) => self.session_as(&input.tags, account, None).await,
+            (Some(account), _) => self.session_as(&row, &input.tags, account, None).await,
             (None, Some(_)) => self.tagged_session(&row, &input.tags).await,
             (None, None) => match self.new_account(&row) {
-                Ok(account) => self.session_as(&input.tags, &account, None).await,
+                Ok(account) => self.session_as(&row, &input.tags, &account, None).await,
                 Err(e) => Err(e),
             },
         };
@@ -2145,7 +2152,7 @@ impl Indexers {
                     capabilities: None,
                 };
                 let account = self.new_account(&row)?;
-                let session = self.session_as(&input.tags, &account, None).await?;
+                let session = self.session_as(&row, &input.tags, &account, None).await?;
                 session.http.hold_next_page();
                 match built.captcha(&session).await {
                     Ok(Some((content_type, image))) => {
