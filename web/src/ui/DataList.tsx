@@ -166,10 +166,10 @@ export function DataList<Row>({ label, columns, rows, rowKey, actions, selection
               {actions ? <div className="-my-2 -me-2 flex shrink-0 gap-1">{actions(row)}</div> : null}
             </div>
             {details.length > 0 ? (
-              <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+              <dl className="mt-2 grid grid-cols-[fit-content(50%)_1fr] gap-x-4 gap-y-1 text-sm">
                 {details.map((column) => (
                   <div key={column.id} className="contents">
-                    <dt className="text-ink-muted">{column.header}</dt>
+                    <dt className="text-ink-muted wrap-anywhere">{column.header}</dt>
                     <dd className="min-w-0 text-end">{column.cell(row)}</dd>
                   </div>
                 ))}
