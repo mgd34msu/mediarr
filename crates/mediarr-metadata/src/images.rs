@@ -23,9 +23,11 @@
 //! the user allows, the originals of pictures that are shown as copies go first, then whole
 //! pictures, the least recently used first.
 
+use std::collections::HashMap;
 use std::io::Cursor;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
@@ -37,6 +39,7 @@ use mediarr_db::sea_orm::{
 use mediarr_http::{Request, StatusCode, Url};
 
 use crate::entity::image as image_row;
+use crate::cache::Class;
 use crate::error::{Error, Result};
 use crate::fetch::{Runtime, retry_after};
 use crate::gateway::Gateway;
@@ -57,6 +60,31 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 const LONGEST_REST: Duration = Duration::from_secs(3600);
 /// The file name extensions a resized copy can have.
 const COPIES: [&str; 2] = ["jpg", "png"];
+
+/// What is going on with pictures that are not stored.
+#[derive(Debug, Default)]
+pub(crate) struct Fetching {
+    /// Addresses whose host has no picture, and until when that is believed.
+    absent: Mutex<HashMap<String, Instant>>,
+}
+
+impl Fetching {
+    fn is_absent(&self, url: &str) -> bool {
+        let absent = self.absent.lock().unwrap_or_else(|e| e.into_inner());
+        absent.get(url).is_some_and(|until| *until > Instant::now())
+    }
+
+    fn note_absent(&self, url: &str) {
+        let mut absent = self.absent.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        absent.retain(|_, until| *until > now);
+        absent.insert(url.to_string(), now + Class::Artwork.lifetime_of_absence());
+    }
+
+    fn forget_absences(&self) {
+        self.absent.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+}
 
 /// A picture ready to be sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -208,7 +236,7 @@ impl Gateway {
             Some(row) if row.expires_at > now && self.stored(&row, below(&row, height)).await.is_some() => {
                 row
             }
-            known => match self.fetch_image(runtime, &parsed, &key, known.as_ref(), height).await {
+            known => match self.fetched(runtime, &parsed, &key, known.as_ref(), height).await {
                 Ok(row) => row,
                 Err(error) => {
                     let unanswered = matches!(
@@ -257,6 +285,21 @@ impl Gateway {
             .exec(self.shared.db.conn())
             .await?;
         Ok(Picture { content_type: content_type(copy.extension), bytes: copy.bytes, stale })
+    }
+
+    /// The picture as fetched now.
+    async fn fetched(
+        &self,
+        runtime: &std::sync::Arc<Runtime>,
+        url: &Url,
+        key: &str,
+        known: Option<&image_row::Model>,
+        height: Option<u32>,
+    ) -> Result<image_row::Model> {
+        if self.fetching.is_absent(key) {
+            return Err(Error::not_found(format!("the picture at {}", runtime.provider.info().name)));
+        }
+        self.fetch_image(runtime, url, key, known, height).await
     }
 
     /// Fetches a picture from its host and stores it in the form that `height` needs, or
@@ -314,6 +357,7 @@ impl Gateway {
             return Ok(image_row::Model { expires_at: later(now, LIFETIME), ..row.clone() });
         }
         if status == StatusCode::NOT_FOUND || status == StatusCode::GONE {
+            self.fetching.note_absent(key);
             return Err(Error::not_found(format!("the picture at {name}")));
         }
         if status == StatusCode::TOO_MANY_REQUESTS || status == StatusCode::SERVICE_UNAVAILABLE {
@@ -505,6 +549,7 @@ impl Gateway {
 
     /// Removes every stored picture, or those of one provider.
     pub(crate) async fn purge_images(&self, provider: Option<&str>) -> Result<u64> {
+        self.fetching.forget_absences();
         let mut removed = 0;
         loop {
             let mut query = image_row::Entity::find();

@@ -210,6 +210,7 @@ pub struct Gateway {
     /// The most megabytes of pictures that were allowed when pictures in use had to be removed
     /// for want of room. None since housekeeping last found enough.
     pub(crate) out_of_room: Mutex<Option<u32>>,
+    pub(crate) fetching: crate::images::Fetching,
 }
 
 impl std::fmt::Debug for Gateway {
@@ -341,6 +342,7 @@ impl Gateway {
             starved: Mutex::new(BTreeSet::new()),
             key_wanted: Mutex::new(BTreeSet::new()),
             out_of_room: Mutex::new(None),
+            fetching: Default::default(),
         };
         for media in &gateway.media {
             gateway.check_order(media, &SourceOrder::from(&media.needs)).map_err(|problem| {
