@@ -74,9 +74,11 @@ struct Remembered {
     handled: HashSet<String>,
 }
 
+/// What a run found: a download, by its entries in the queue (one for each version that waits
+/// for it), or a title.
 #[derive(Debug, Clone)]
 enum Target {
-    Download { queue_id: i64 },
+    Download { queue_ids: Vec<i64> },
     Title { title: Box<Title> },
 }
 
@@ -1046,7 +1048,7 @@ impl Maintenance {
             return Done { found, outcome: Outcome::WouldAct, actions: planned, note: None };
         }
         let actions = match &found.target {
-            Target::Download { queue_id } => self.act_on_download(input, *queue_id).await,
+            Target::Download { queue_ids } => self.act_on_download(input, queue_ids).await,
             Target::Title { title } => self.act_on_title(input, title).await,
         };
         let outcome = if actions.iter().all(|a| a.ok) { Outcome::Acted } else { Outcome::Failed };
@@ -1071,9 +1073,10 @@ impl Maintenance {
             page += 1;
         }
         // The queue also lists releases that wait to be grabbed. They have negative ids and no
-        // download yet, so there is nothing to look at.
+        // download yet, so there is nothing to look at. An entry can move from one page to the
+        // next between two readings.
         let mut seen = HashSet::new();
-        out.retain(|item| item.id >= 0 && !item.download_id.is_empty() && seen.insert(stalled::key_of(item)));
+        out.retain(|item| item.id >= 0 && !item.download_id.is_empty() && seen.insert(item.id));
         Ok(out)
     }
 
@@ -1105,8 +1108,7 @@ impl Maintenance {
                         download_watch::Entity::delete_by_id(row.id).exec(&*txn).await?;
                     }
                 }
-                for item in items {
-                    let key = stalled::key_of(item);
+                for (key, item) in stalled::by_key(items) {
                     match by_key.remove(&key) {
                         Some(row) => {
                             let previous = stalled::parse_samples(&row.samples);
@@ -1158,51 +1160,71 @@ impl Maintenance {
         let tag_names = self.tag_names().await?;
         let filters = &input.filters;
         let empty_files = Vec::new();
-        let mut out = Vec::new();
-        for item in &items {
+        let no_requests = Vec::new();
+        let title_filters = !filters.include_tags.is_empty()
+            || !filters.exclude_tags.is_empty()
+            || !filters.root_folders.is_empty()
+            || !filters.profiles.is_empty()
+            || filters.monitored.is_some();
+        // Why the rule matches an entry of the queue, when it does.
+        let reasons_of = |item: &QueueItem| {
             if !filters.media_types.is_empty()
                 && !item.media_type.as_ref().is_some_and(|m| filters.media_types.contains(m))
             {
-                continue;
+                return None;
             }
             if !filters.download_clients.is_empty()
                 && !filters.download_clients.contains(&item.download_client_id)
             {
-                continue;
+                return None;
             }
-            let title = item.title_id.and_then(|id| titles.get(&id));
-            let no_requests = Vec::new();
-            let title_requests = item.title_id.and_then(|id| requests.get(&id)).unwrap_or(&no_requests);
-            let title_filters = !filters.include_tags.is_empty()
-                || !filters.exclude_tags.is_empty()
-                || !filters.root_folders.is_empty()
-                || !filters.profiles.is_empty()
-                || filters.monitored.is_some();
             if title_filters {
-                let Some(title) = title else { continue };
-                let facts =
-                    TitleFacts { title, files: &empty_files, requests: title_requests, watches: None };
+                let title = item.title_id.and_then(|id| titles.get(&id))?;
+                let requests = requests.get(&title.id).unwrap_or(&no_requests);
+                let facts = TitleFacts { title, files: &empty_files, requests, watches: None };
                 if !cleanup::passes(filters, &facts) {
-                    continue;
+                    return None;
                 }
             }
+            let seen = samples.get(&stalled::key_of(item)).map(Vec::as_slice).unwrap_or(&[]);
+            stalled::matches(&input.stalled, input.combine, item, seen, now)
+        };
+        let mut out: Vec<Found> = Vec::new();
+        // Where each download is in `out`: several versions can wait for one.
+        let mut places: HashMap<String, usize> = HashMap::new();
+        // Downloads that a version waits for which the rule does not match.
+        let mut needed: HashSet<String> = HashSet::new();
+        for item in &items {
             let key = stalled::key_of(item);
-            let seen = samples.get(&key).map(Vec::as_slice).unwrap_or(&[]);
-            let Some(reasons) = stalled::matches(&input.stalled, input.combine, item, seen, now) else {
+            let Some(reasons) = reasons_of(item) else {
+                if !item.tracked_state.is_finished() {
+                    needed.insert(key);
+                }
                 continue;
             };
-            let excluded = match (item.title_id, title) {
-                (Some(id), Some(title)) => {
-                    let mut tags = title.tags.clone();
-                    title.versions.iter().for_each(|v| tags.extend(v.tags.iter().copied()));
-                    cleanup::excluded(&input.exclusions, id, &tags, title_requests, &tag_names, now)
+            let excluded = item.title_id.and_then(|id| titles.get(&id)).and_then(|title| {
+                let mut tags = title.tags.clone();
+                title.versions.iter().for_each(|v| tags.extend(v.tags.iter().copied()));
+                let requests = requests.get(&title.id).unwrap_or(&no_requests);
+                cleanup::excluded(&input.exclusions, title.id, &tags, requests, &tag_names, now)
+            });
+            if let Some(same) = places.get(&key).and_then(|place| out.get_mut(*place)) {
+                for reason in reasons {
+                    if !same.reasons.contains(&reason) {
+                        same.reasons.push(reason);
+                    }
                 }
-                _ => None,
-            };
+                same.excluded = same.excluded.take().or(excluded);
+                if let Target::Download { queue_ids } = &mut same.target {
+                    queue_ids.push(item.id);
+                }
+                continue;
+            }
             let name = match &item.title_name {
                 Some(title_name) => format!("{} ({title_name})", item.title),
                 None => item.title.clone(),
             };
+            places.insert(key.clone(), out.len());
             out.push(Found {
                 subject: "download",
                 key,
@@ -1211,13 +1233,42 @@ impl Maintenance {
                 reasons,
                 excluded,
                 newest_file: None,
-                target: Target::Download { queue_id: item.id },
+                target: Target::Download { queue_ids: vec![item.id] },
             });
+        }
+        // Out of the client, it is gone for every version.
+        if input.actions.contains(&Action::RemoveFromClient) {
+            for found in out.iter_mut().filter(|found| needed.contains(&found.key)) {
+                found.excluded.get_or_insert_with(|| {
+                    "another title or version that this rule does not match still waits for this download"
+                        .into()
+                });
+            }
         }
         Ok(out)
     }
 
-    async fn act_on_download(&self, input: &RuleInput, queue_id: i64) -> Vec<ActionResult> {
+    /// Acts on a download for each version that waits for it. The first removal from the
+    /// client is that of all, and each version has a search of its own.
+    async fn act_on_download(&self, input: &RuleInput, queue_ids: &[i64]) -> Vec<ActionResult> {
+        let mut out: Vec<ActionResult> = Vec::new();
+        for queue_id in queue_ids {
+            for result in self.act_on_queue_entry(input, *queue_id).await {
+                match out.iter_mut().find(|said| said.action == result.action) {
+                    Some(said) if said.ok => *said = result,
+                    Some(_) => {}
+                    None => out.push(result),
+                }
+            }
+            // Still in the client, and in the queue for each version: left for the next run.
+            if out.iter().any(|result| !result.ok && result.action == Action::RemoveFromClient) {
+                break;
+            }
+        }
+        out
+    }
+
+    async fn act_on_queue_entry(&self, input: &RuleInput, queue_id: i64) -> Vec<ActionResult> {
         let has = |a: Action| input.actions.contains(&a);
         let mut out = Vec::new();
         let downloads = match self.downloads() {

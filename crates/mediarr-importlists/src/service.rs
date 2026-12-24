@@ -414,7 +414,7 @@ impl ImportLists {
             )));
         }
         if let Some(id) = input.root_folder_id {
-            let folder = self.inner.root_folders.get(id).await?;
+            let folder = self.inner.root_folders.get_without_unmapped(id).await?;
             if folder.media_type != input.media_type {
                 return Err(Error::invalid(format!("root folder {id} is not one of {}", media.label)));
             }
