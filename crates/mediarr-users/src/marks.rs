@@ -9,6 +9,7 @@ use crate::entity::{media_status, request, request_item};
 use crate::error::{Error, Result};
 use crate::media::default_source;
 use crate::model::{MediaAvailability, MediaStatusInput, MediaStatusMark, MediaTitleRef};
+use crate::placement::{Named, library_titles};
 use crate::service::{Identity, Users};
 
 impl Users {
@@ -197,22 +198,24 @@ impl Users {
         Ok((requests.len() + marks.len()) as u64)
     }
 
-    /// The library title of a title of the request platform, for deleting its files.
+    /// The library title of a title of the request platform, for deleting its files. An id
+    /// that names several titles is refused: the files of the wrong one would go.
     pub async fn library_title_of(&self, target: &MediaTitleRef) -> Result<Option<i64>> {
-        use mediarr_core::entity::title;
         let kind = self.kind_of(&target.media_type)?;
         let source = target
             .source
             .clone()
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| default_source(kind).to_string());
-        let key = mediarr_core::text::id_key(&format!("{source}:{}", target.foreign_id.trim()));
-        Ok(title::Entity::find()
-            .filter(title::Column::MediaType.eq(target.media_type.clone()))
-            .filter(title::Column::ForeignKey.eq(key))
-            .one(self.conn())
-            .await?
-            .map(|row| row.id))
+        let id = target.foreign_id.trim().to_string();
+        let found = library_titles(self, &target.media_type, &source, std::slice::from_ref(&id)).await?;
+        match found.get(&id).map(Named::all).unwrap_or_default().as_slice() {
+            [] => Ok(None),
+            [one] => Ok(Some(*one)),
+            _ => Err(Error::conflict(
+                "several titles in the library have this id; delete the files of the right one in the library",
+            )),
+        }
     }
 
     /// The ratings of a title on IMDb, Rotten Tomatoes and Metacritic (upstream's

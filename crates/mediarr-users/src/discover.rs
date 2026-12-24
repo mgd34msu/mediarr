@@ -25,7 +25,7 @@ use crate::model::{
     DiscoverTitle, MediaAvailability, MediaRequestStatus,
 };
 use crate::permissions as p;
-use crate::placement::{followed_parts, library_title_by_ids, part_status, same_album};
+use crate::placement::{followed_parts, library_title_by_ids, library_titles, part_status, same_album};
 use crate::service::{Identity, Users};
 
 /// What is known of one title for its marks.
@@ -125,21 +125,10 @@ impl Users {
                 marks.title_id = row.title_id;
             }
         }
-        {
-            use mediarr_core::entity::title;
-            let keys: Vec<String> =
-                ids.iter().map(|id| mediarr_core::text::id_key(&format!("{scheme}:{id}"))).collect();
-            let rows = title::Entity::find()
-                .filter(title::Column::MediaType.eq(media_type.clone()))
-                .filter(title::Column::ForeignKey.is_in(keys))
-                .all(self.conn())
-                .await?;
-            for row in rows {
-                let Some((_, id)) = row.foreign_id.split_once(':') else { continue };
-                let marks = out.entry(id.to_string()).or_default();
-                marks.title_id = Some(row.id);
-                raise(&mut marks.standard, MediaAvailability::Processing);
-            }
+        for (id, named) in library_titles(self, &media_type, scheme, ids).await? {
+            let marks = out.entry(id).or_default();
+            marks.title_id = named.all().first().copied();
+            raise(&mut marks.standard, MediaAvailability::Processing);
         }
         if let Ok(servers) = self.servers() {
             let kind = match kind {

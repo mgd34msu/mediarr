@@ -1,14 +1,16 @@
 //! An approved request in the library: the title and version it targets, monitoring what was
 //! asked for, a search; and the request's status following what the media servers have.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use mediarr_core::Action;
 use mediarr_core::commands::{Priority, Trigger};
 use mediarr_core::entity::{item, title_version, version_item};
 use mediarr_core::media::library::{Item, ItemChange, NewVersion};
 use mediarr_db::sea_orm::ActiveValue::Set;
-use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QuerySelect};
+use mediarr_db::sea_orm::{
+    ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect,
+};
 use mediarr_mediaservers::model::{MediaServerLibraryKind, MediaServerPresence};
 use mediarr_mediaservers::service::TitleIds;
 use mediarr_metadata::Kind;
@@ -517,27 +519,82 @@ pub(crate) fn same_album(a: Option<&str>, b: Option<&str>) -> bool {
     matches!((a, b), (Some(a), Some(b)) if a.eq_ignore_ascii_case(b))
 }
 
-/// The library title with any of `ids`, by the foreign ids the library keeps titles by.
+/// The library titles one id at a provider names: the one kept by it, and those linked to
+/// it. A series is kept by its TheTVDB id, so its TMDB id is only a link.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct Named {
+    pub kept: Option<i64>,
+    pub linked: Vec<i64>,
+}
+
+impl Named {
+    /// Every title named, the one kept by the id first.
+    pub(crate) fn all(&self) -> Vec<i64> {
+        let others = self.linked.iter().copied().filter(|id| Some(*id) != self.kept);
+        self.kept.into_iter().chain(others).collect()
+    }
+}
+
+/// The library titles of a media type that some ids at one provider name, by id.
+pub(crate) async fn library_titles(
+    users: &Users,
+    media_type: &str,
+    scheme: &str,
+    ids: &[String],
+) -> Result<HashMap<String, Named>> {
+    use mediarr_core::entity::{title, title_link};
+    let scheme = scheme.trim().to_ascii_lowercase();
+    let mut out: HashMap<String, Named> = HashMap::new();
+    for some in ids.chunks(500) {
+        let keys: HashMap<String, &String> = some
+            .iter()
+            .map(|id| (mediarr_core::text::id_key(&format!("{scheme}:{}", id.trim())), id))
+            .collect();
+        let kept = title::Entity::find()
+            .filter(title::Column::MediaType.eq(media_type))
+            .filter(title::Column::ForeignKey.is_in(keys.keys().cloned()))
+            .all(users.conn())
+            .await?;
+        for row in kept {
+            if let Some(id) = row.foreign_key.as_ref().and_then(|key| keys.get(key)) {
+                out.entry((*id).clone()).or_default().kept = Some(row.id);
+            }
+        }
+        let values: HashMap<&str, &String> = some.iter().map(|id| (id.trim(), id)).collect();
+        let linked = title_link::Entity::find()
+            .filter(title_link::Column::MediaType.eq(media_type))
+            .filter(title_link::Column::Source.eq(scheme.clone()))
+            .filter(title_link::Column::Value.is_in(values.keys().copied()))
+            .order_by_asc(title_link::Column::TitleId)
+            .all(users.conn())
+            .await?;
+        for row in linked {
+            if let Some(id) = values.get(row.value.as_str()) {
+                out.entry((*id).clone()).or_default().linked.push(row.title_id);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The library title with any of `ids`: one kept by such an id before one linked to it.
 pub(crate) async fn library_title_by_ids(
     users: &Users,
     media_type: &str,
     kind: Kind,
     ids: &BTreeMap<String, String>,
 ) -> Result<Option<i64>> {
-    use mediarr_core::entity::title;
-    let keys: Vec<String> = preferred_schemes(kind)
-        .iter()
-        .filter_map(|scheme| ids.get(*scheme).map(|id| mediarr_core::text::id_key(&format!("{scheme}:{id}"))))
-        .collect();
-    if keys.is_empty() {
-        return Ok(None);
+    let mut linked = None;
+    for scheme in preferred_schemes(kind) {
+        let Some(id) = ids.get(*scheme) else { continue };
+        let found = library_titles(users, media_type, scheme, std::slice::from_ref(id)).await?;
+        let Some(named) = found.get(id) else { continue };
+        if named.kept.is_some() {
+            return Ok(named.kept);
+        }
+        linked = linked.or_else(|| named.linked.first().copied());
     }
-    Ok(title::Entity::find()
-        .filter(title::Column::MediaType.eq(media_type))
-        .filter(title::Column::ForeignKey.is_in(keys))
-        .one(users.conn())
-        .await?
-        .map(|row| row.id))
+    Ok(linked)
 }
 
 /// The seasons and albums the library follows of a title, each with the name of the version
