@@ -14,7 +14,7 @@ use mediarr_users::settings::UserQuotaLimit;
 use serde_json::{Map, Value, json};
 
 use super::basics::{root_at, root_folders_here};
-use crate::ctx::{Ctx, upsert};
+use crate::ctx::{Ctx, MapKey, touch, upsert};
 use crate::model::SourceApp;
 use crate::source::SourceData;
 use crate::value as v;
@@ -408,6 +408,9 @@ pub async fn users(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             .map(|u| u.id);
         let quotas = own_quotas(ctx, src, record, &username);
         if let Some(existing) = found {
+            if ctx.mapped(src, "user", &id) == Some(existing) {
+                update_user(ctx, src, &id, existing, record, &quotas).await?;
+            }
             // A user who was here before the import is limited too, unless they already are.
             if !ctx.dry_run
                 && !quotas.is_empty()
@@ -541,7 +544,210 @@ pub async fn users(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     Ok(())
 }
 
+/// Brings the permissions and limits of a user the import added up to what Seerr says now,
+/// unless they were changed in Mediarr since.
+async fn update_user(
+    ctx: &mut Ctx,
+    src: &SourceData,
+    id: &str,
+    target: i64,
+    record: &Value,
+    quotas: &[(&str, UserQuotaLimit)],
+) -> Result<()> {
+    let Some(row) = user::Entity::find_by_id(target).one(ctx.core.db().conn()).await? else {
+        return Ok(());
+    };
+    // Only an account the import made carries the date Seerr made it.
+    let added_by_import =
+        v::date(record, "createdAt").is_some_and(|created| (row.created_at - created).num_seconds() == 0);
+    if row.is_owner || !added_by_import {
+        return Ok(());
+    }
+    let permissions = v::i(record, "permissions").map_or(row.permissions, |p| p & !permissions::ADMIN);
+    let mut without = row.settings.clone();
+    if let Some(all) = without.get_mut("quotas").and_then(Value::as_object_mut) {
+        for (_, media_type) in QUOTAS {
+            all.remove(media_type);
+        }
+    }
+    let settings = with_quotas(&without, quotas).unwrap_or(without);
+    let has_quota =
+        |settings: &Value, media_type: &str| settings.get("quotas").and_then(|q| q.get(media_type)).cloned();
+    if permissions == row.permissions
+        && QUOTAS.iter().all(|(_, m)| has_quota(&settings, m) == has_quota(&row.settings, m))
+    {
+        return Ok(());
+    }
+    if !ctx.unchanged_since_import(src, "user", id, row.updated_at).await? {
+        ctx.tally.unmapped(
+            &src.key,
+            format!("user: {}", row.username),
+            "permissions",
+            None,
+            "the account was changed in Mediarr since it was imported, so its permissions and limits were left as they are",
+        );
+        return Ok(());
+    }
+    if ctx.dry_run {
+        return Ok(());
+    }
+    let changed = user::ActiveModel {
+        id: Set(target),
+        permissions: Set(permissions),
+        settings: Set(settings),
+        updated_at: Set(mediarr_db::now()),
+        ..Default::default()
+    };
+    let key = Ctx::key(src, "user", id);
+    let saved = ctx
+        .core
+        .db()
+        .write(|txn| {
+            let (changed, key) = (changed.clone(), key.clone());
+            async move {
+                changed.update(&*txn).await?;
+                touch(&txn, &key).await
+            }
+        })
+        .await;
+    if let Err(e) = saved {
+        ctx.tally.failed(&src.key, "user", &row.username, e.to_string());
+    }
+    Ok(())
+}
+
 // ----- requests ---------------------------------------------------------------------------------
+
+/// Why a change in Seerr was not applied.
+const CHANGED_HERE: &str = "it was changed in Mediarr since it was imported, so it was left as it is here";
+
+/// The seasons a request asks for, each with where it stands.
+fn seasons_of(record: &Value, status: &'static str) -> Vec<(i32, &'static str)> {
+    v::arr(record, "seasons")
+        .iter()
+        .filter_map(|s| {
+            let number = v::i32_of(s, "seasonNumber")?;
+            let status = match v::i(s, "status") {
+                Some(1) => "pending",
+                Some(3) => "declined",
+                Some(4) => "failed",
+                Some(5) => "available",
+                Some(_) => "approved",
+                None => status,
+            };
+            Some((number, status))
+        })
+        .collect()
+}
+
+fn season_item(request_id: i64, number: i32, status: &str) -> request_item::ActiveModel {
+    request_item::ActiveModel {
+        request_id: Set(request_id),
+        kind: Set("season".into()),
+        number: Set(Some(number)),
+        foreign_id: Set(None),
+        name: Set(if number == 0 { "Specials".into() } else { format!("Season {number}") }),
+        expected: Set(0),
+        status: Set(status.into()),
+        ..Default::default()
+    }
+}
+
+/// Brings a request imported before up to where it stands in Seerr now.
+async fn update_request(
+    ctx: &mut Ctx,
+    src: &SourceData,
+    id: &str,
+    target: i64,
+    record: &Value,
+    (media_type, tmdb, label): (&str, i64, &str),
+) -> Result<()> {
+    let conn = ctx.core.db().conn().clone();
+    // One that was deleted here stays deleted.
+    let Some(row) = request::Entity::find_by_id(target).one(&conn).await? else {
+        ctx.tally.merged(&src.key, "request");
+        return Ok(());
+    };
+    if row.media_type != media_type || row.foreign_id != tmdb.to_string() {
+        ctx.tally.skipped(&src.key, "request", label, "its number stands for another request here");
+        return Ok(());
+    }
+    let status = request_status(record);
+    let seasons = seasons_of(record, status);
+    let items = request_item::Entity::find()
+        .filter(request_item::Column::RequestId.eq(target))
+        .filter(request_item::Column::Kind.eq("season"))
+        .all(&conn)
+        .await?;
+    let added: Vec<(i32, &str)> = seasons
+        .iter()
+        .filter(|(number, _)| !items.iter().any(|i| i.number == Some(*number)))
+        .copied()
+        .collect();
+    let mut moved: Vec<(i64, &str)> = Vec::new();
+    let mut dropped: Vec<i64> = Vec::new();
+    for item in &items {
+        match seasons.iter().find(|(number, _)| item.number == Some(*number)) {
+            // Mediarr finds files by itself, and Seerr may not have seen them yet.
+            Some((_, new)) if item.status == "available" && matches!(*new, "pending" | "approved") => {}
+            Some((_, new)) if item.status != *new => moved.push((item.id, new)),
+            Some(_) => {}
+            None if !seasons.is_empty() && item.status != "available" => dropped.push(item.id),
+            None => {}
+        }
+    }
+    if row.status == status && added.is_empty() && moved.is_empty() && dropped.is_empty() {
+        ctx.tally.merged(&src.key, "request");
+        return Ok(());
+    }
+    if !ctx.unchanged_since_import(src, "request", id, row.updated_at).await? {
+        ctx.tally.skipped(&src.key, "request", label, CHANGED_HERE);
+        return Ok(());
+    }
+    ctx.tally.merged(&src.key, "request");
+    if ctx.dry_run {
+        return Ok(());
+    }
+    let now = mediarr_db::now();
+    let changed = request::ActiveModel {
+        id: Set(target),
+        status: Set(status.into()),
+        modified_by: Set(user_of(ctx, src, record, "modifiedBy").filter(|u| *u > 0).or(row.modified_by)),
+        updated_at: Set(v::date(record, "updatedAt").map_or(now, |at| at.min(now))),
+        ..Default::default()
+    };
+    let key = Ctx::key(src, "request", id);
+    let (added, moved, dropped) = (&added, &moved, &dropped);
+    let saved = ctx
+        .core
+        .db()
+        .write(|txn| {
+            let (changed, key) = (changed.clone(), key.clone());
+            async move {
+                changed.update(&*txn).await?;
+                for (number, status) in added {
+                    season_item(target, *number, status).insert(&*txn).await?;
+                }
+                for (item, status) in moved {
+                    let item = request_item::ActiveModel {
+                        id: Set(*item),
+                        status: Set((*status).into()),
+                        ..Default::default()
+                    };
+                    item.update(&*txn).await?;
+                }
+                for item in dropped {
+                    request_item::Entity::delete_by_id(*item).exec(&*txn).await?;
+                }
+                touch(&txn, &key).await
+            }
+        })
+        .await;
+    if let Err(e) = saved {
+        ctx.tally.failed(&src.key, "request", label, e.to_string());
+    }
+    Ok(())
+}
 
 fn request_status(record: &Value) -> &'static str {
     let media_status = v::at(record, &["media", if v::flag(record, "is4k") { "status4k" } else { "status" }])
@@ -609,8 +815,8 @@ pub async fn requests(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         };
         let library = find(&titles, media_type, &media);
         let label = library.map(|t| t.1.clone()).unwrap_or_else(|| format!("TMDB {tmdb}"));
-        if ctx.mapped(src, "request", &id).is_some() {
-            ctx.tally.merged(&src.key, "request");
+        if let Some(target) = ctx.mapped(src, "request", &id) {
+            update_request(ctx, src, &id, target, record, (media_type, tmdb, &label)).await?;
             continue;
         }
         let Some(requested_by) = user_of(ctx, src, record, "requestedBy") else {
@@ -623,21 +829,7 @@ pub async fn requests(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         }
         let four_k = v::flag(record, "is4k");
         let status = request_status(record);
-        let seasons: Vec<(i32, &'static str)> = v::arr(record, "seasons")
-            .iter()
-            .filter_map(|s| {
-                let number = v::i32_of(s, "seasonNumber")?;
-                let status = match v::i(s, "status") {
-                    Some(1) => "pending",
-                    Some(3) => "declined",
-                    Some(4) => "failed",
-                    Some(5) => "available",
-                    Some(_) => "approved",
-                    None => status,
-                };
-                Some((number, status))
-            })
-            .collect();
+        let seasons = seasons_of(record, status);
         let now = mediarr_db::now();
         let row = request::ActiveModel {
             media_type: Set(media_type.into()),
@@ -666,7 +858,7 @@ pub async fn requests(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             auto_requested: Set(v::flag(record, "isAutoRequest")),
             note: Set(None),
             created_at: Set(v::date(record, "createdAt").unwrap_or(now)),
-            updated_at: Set(v::date(record, "updatedAt").unwrap_or(now)),
+            updated_at: Set(v::date(record, "updatedAt").map_or(now, |at| at.min(now))),
             ..Default::default()
         };
         let key = Ctx::key(src, "request", &id);
@@ -679,22 +871,7 @@ pub async fn requests(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 async move {
                     let saved = row.insert(&*txn).await?;
                     for (number, status) in seasons {
-                        request_item::ActiveModel {
-                            request_id: Set(saved.id),
-                            kind: Set("season".into()),
-                            number: Set(Some(*number)),
-                            foreign_id: Set(None),
-                            name: Set(if *number == 0 {
-                                "Specials".into()
-                            } else {
-                                format!("Season {number}")
-                            }),
-                            expected: Set(0),
-                            status: Set((*status).into()),
-                            ..Default::default()
-                        }
-                        .insert(&*txn)
-                        .await?;
+                        season_item(saved.id, *number, status).insert(&*txn).await?;
                     }
                     upsert(&txn, &key, saved.id).await?;
                     Ok::<_, Error>(saved.id)
@@ -733,11 +910,8 @@ pub async fn issues(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         };
         let library = find(&titles, media_type, &media);
         let label = library.map(|t| t.1.clone()).unwrap_or_else(|| format!("TMDB {tmdb}"));
-        if ctx.mapped(src, "issue", &id).is_some() {
-            ctx.tally.merged(&src.key, "issue");
-            for _ in comments {
-                ctx.tally.merged(&src.key, "issueComment");
-            }
+        if let Some(target) = ctx.mapped(src, "issue", &id) {
+            update_issue(ctx, src, &id, target, record, (media_type, tmdb, &label)).await?;
             continue;
         }
         let Some(created_by) = user_of(ctx, src, record, "createdBy") else {
@@ -772,26 +946,22 @@ pub async fn issues(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             title: Set(label.chars().take(500).collect()),
             poster: Set(None),
             issue_type: Set(issue_type.into()),
-            status: Set(if v::i(record, "status") == Some(2) { "resolved".into() } else { "open".into() }),
+            status: Set(issue_status(record).into()),
             season: Set(v::i32_of(record, "problemSeason").filter(|s| *s > 0)),
             episode: Set(v::i32_of(record, "problemEpisode").filter(|e| *e > 0)),
             created_by: Set(created_by),
             modified_by: Set(user_of(ctx, src, record, "modifiedBy").filter(|u| *u > 0)),
             created_at: Set(v::date(record, "createdAt").unwrap_or(now)),
-            updated_at: Set(v::date(record, "updatedAt").unwrap_or(now)),
+            updated_at: Set(v::date(record, "updatedAt").map_or(now, |at| at.min(now))),
             ..Default::default()
         };
-        let comment_rows: Vec<(i64, String, chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)> =
-            kept.iter()
-                .map(|(user, c)| {
-                    (
-                        *user,
-                        v::text(c, "message"),
-                        v::date(c, "createdAt").unwrap_or(now),
-                        v::date(c, "updatedAt").unwrap_or(now),
-                    )
-                })
-                .collect();
+        let comment_rows: Vec<(Option<MapKey>, comment::ActiveModel)> = kept
+            .iter()
+            .map(|(user, c)| {
+                let key = v::source_id(c).map(|c| Ctx::key(src, "issueComment", &c));
+                (key, comment_of(c, *user))
+            })
+            .collect();
         let key = Ctx::key(src, "issue", &id);
         let comment_rows = &comment_rows;
         let saved = ctx
@@ -801,18 +971,171 @@ pub async fn issues(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 let (row, key) = (row.clone(), key.clone());
                 async move {
                     let saved = row.insert(&*txn).await?;
-                    for (user, message, created, updated) in comment_rows {
-                        comment::ActiveModel {
-                            issue_id: Set(saved.id),
-                            user_id: Set(*user),
-                            message: Set(message.clone()),
-                            created_at: Set(*created),
-                            updated_at: Set(*updated),
-                            ..Default::default()
+                    let mut comments = Vec::new();
+                    for (key, row) in comment_rows {
+                        let mut row = row.clone();
+                        row.issue_id = Set(saved.id);
+                        let comment = row.insert(&*txn).await?;
+                        if let Some(key) = key {
+                            upsert(&txn, key, comment.id).await?;
+                            comments.push((key.clone(), comment.id));
                         }
-                        .insert(&*txn)
-                        .await?;
                     }
+                    upsert(&txn, &key, saved.id).await?;
+                    Ok::<_, Error>((saved.id, comments))
+                }
+            })
+            .await;
+        match saved {
+            Ok((saved, comments)) => {
+                ctx.note_key(key, saved);
+                for (key, comment) in comments {
+                    ctx.note_key(key, comment);
+                }
+            }
+            Err(e) => ctx.tally.failed(&src.key, "issue", &label, e.to_string()),
+        }
+    }
+    Ok(())
+}
+
+fn issue_status(record: &Value) -> &'static str {
+    if v::i(record, "status") == Some(2) { "resolved" } else { "open" }
+}
+
+/// A comment of Seerr written by `user`, for the issue the caller names.
+fn comment_of(record: &Value, user: i64) -> comment::ActiveModel {
+    let now = mediarr_db::now();
+    comment::ActiveModel {
+        user_id: Set(user),
+        message: Set(v::text(record, "message")),
+        created_at: Set(v::date(record, "createdAt").unwrap_or(now)),
+        updated_at: Set(v::date(record, "updatedAt").map_or(now, |at| at.min(now))),
+        ..Default::default()
+    }
+}
+
+/// Brings an issue imported before up to Seerr: whether it is resolved, its new comments and
+/// the comments edited there.
+async fn update_issue(
+    ctx: &mut Ctx,
+    src: &SourceData,
+    id: &str,
+    target: i64,
+    record: &Value,
+    (media_type, tmdb, label): (&str, i64, &str),
+) -> Result<()> {
+    let conn = ctx.core.db().conn().clone();
+    let comments = v::arr(record, "comments");
+    let row = issue::Entity::find_by_id(target).one(&conn).await?;
+    // One that was deleted here stays deleted.
+    let Some(row) = row else {
+        ctx.tally.merged(&src.key, "issue");
+        for _ in comments {
+            ctx.tally.merged(&src.key, "issueComment");
+        }
+        return Ok(());
+    };
+    if row.media_type != media_type || row.foreign_id != tmdb.to_string() {
+        ctx.tally.skipped(&src.key, "issue", label, "its number stands for another issue here");
+        return Ok(());
+    }
+    let status = issue_status(record);
+    if row.status == status {
+        ctx.tally.merged(&src.key, "issue");
+    } else if !ctx.unchanged_since_import(src, "issue", id, row.updated_at).await? {
+        ctx.tally.skipped(&src.key, "issue", label, CHANGED_HERE);
+    } else {
+        ctx.tally.merged(&src.key, "issue");
+        if !ctx.dry_run {
+            let now = mediarr_db::now();
+            let changed = issue::ActiveModel {
+                id: Set(target),
+                status: Set(status.into()),
+                modified_by: Set(user_of(ctx, src, record, "modifiedBy")
+                    .filter(|u| *u > 0)
+                    .or(row.modified_by)),
+                updated_at: Set(v::date(record, "updatedAt").map_or(now, |at| at.min(now))),
+                ..Default::default()
+            };
+            let key = Ctx::key(src, "issue", id);
+            let saved = ctx
+                .core
+                .db()
+                .write(|txn| {
+                    let (changed, key) = (changed.clone(), key.clone());
+                    async move {
+                        changed.update(&*txn).await?;
+                        touch(&txn, &key).await
+                    }
+                })
+                .await;
+            if let Err(e) = saved {
+                ctx.tally.failed(&src.key, "issue", label, e.to_string());
+            }
+        }
+    }
+
+    let here = comment::Entity::find().filter(comment::Column::IssueId.eq(target)).all(&conn).await?;
+    for c in comments {
+        let Some(user) = user_of(ctx, src, c, "user") else {
+            ctx.tally.skipped(&src.key, "issueComment", label, "its writer was not imported");
+            continue;
+        };
+        let Some(comment_id) = v::source_id(c) else { continue };
+        let message = v::text(c, "message");
+        let key = Ctx::key(src, "issueComment", &comment_id);
+        if let Some(known) = ctx.mapped(src, "issueComment", &comment_id) {
+            ctx.tally.merged(&src.key, "issueComment");
+            let Some(old) = here.iter().find(|h| h.id == known) else { continue };
+            if old.message == message
+                || ctx.dry_run
+                || !ctx.unchanged_since_import(src, "issueComment", &comment_id, old.updated_at).await?
+            {
+                continue;
+            }
+            let mut changed = comment_of(c, user);
+            changed.id = Set(known);
+            let saved = ctx
+                .core
+                .db()
+                .write(|txn| {
+                    let (changed, key) = (changed.clone(), key.clone());
+                    async move {
+                        changed.update(&*txn).await?;
+                        touch(&txn, &key).await
+                    }
+                })
+                .await;
+            if let Err(e) = saved {
+                ctx.tally.failed(&src.key, "issueComment", label, e.to_string());
+            }
+            continue;
+        }
+        // One imported without its number being kept is known by writer, time and words.
+        let written = v::date(c, "createdAt");
+        if let Some(old) = here.iter().find(|h| {
+            h.user_id == user
+                && h.message == message
+                && written.is_some_and(|at| (h.created_at - at).num_seconds() == 0)
+        }) {
+            ctx.tally.merged(&src.key, "issueComment");
+            ctx.remember(src, "issueComment", &comment_id, old.id).await?;
+            continue;
+        }
+        ctx.tally.imported(&src.key, "issueComment");
+        if ctx.dry_run {
+            continue;
+        }
+        let mut new = comment_of(c, user);
+        new.issue_id = Set(target);
+        let saved = ctx
+            .core
+            .db()
+            .write(|txn| {
+                let (new, key) = (new.clone(), key.clone());
+                async move {
+                    let saved = new.insert(&*txn).await?;
                     upsert(&txn, &key, saved.id).await?;
                     Ok::<_, Error>(saved.id)
                 }
@@ -820,7 +1143,7 @@ pub async fn issues(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             .await;
         match saved {
             Ok(saved) => ctx.note_key(key, saved),
-            Err(e) => ctx.tally.failed(&src.key, "issue", &label, e.to_string()),
+            Err(e) => ctx.tally.failed(&src.key, "issueComment", label, e.to_string()),
         }
     }
     Ok(())

@@ -15,6 +15,7 @@ use mediarr_core::events::Action;
 use mediarr_core::media::library::{Item, Version};
 use mediarr_core::{Core, Error, Result};
 use mediarr_db::sea_orm::ActiveValue::Set;
+use mediarr_db::sea_orm::sea_query::Expr;
 use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseTransaction, EntityTrait, QueryFilter};
 
 use crate::entity::map;
@@ -112,6 +113,26 @@ impl Ctx {
     /// What a source record became, when it was imported before (or earlier in this run).
     pub fn mapped(&self, src: &SourceData, kind: &str, source_id: &str) -> Option<i64> {
         self.maps.get(&Self::key(src, kind, source_id)).copied()
+    }
+
+    /// Whether what a record became is as the import left it: `updated_at` of it is no later
+    /// than the last time the record was imported.
+    pub async fn unchanged_since_import(
+        &self,
+        src: &SourceData,
+        kind: &str,
+        source_id: &str,
+        updated_at: chrono::DateTime<chrono::Utc>,
+    ) -> Result<bool> {
+        let key = Self::key(src, kind, source_id);
+        let row = map::Entity::find()
+            .filter(map::Column::App.eq(key.app))
+            .filter(map::Column::Instance.eq(key.instance))
+            .filter(map::Column::Kind.eq(key.kind))
+            .filter(map::Column::SourceId.eq(key.source_id))
+            .one(self.core.db().conn())
+            .await?;
+        Ok(row.is_some_and(|row| updated_at <= row.updated_at))
     }
 
     /// The ids every record of one kind of one source became, by source id.
@@ -298,6 +319,19 @@ fn stage_label(stage: &str) -> &'static str {
         "importing" => "Importing",
         _ => "Done",
     }
+}
+
+/// Notes inside a transaction that what a record became was just brought up to date.
+pub async fn touch(txn: &DatabaseTransaction, key: &MapKey) -> Result<()> {
+    map::Entity::update_many()
+        .col_expr(map::Column::UpdatedAt, Expr::value(mediarr_db::now()))
+        .filter(map::Column::App.eq(key.app.clone()))
+        .filter(map::Column::Instance.eq(key.instance.clone()))
+        .filter(map::Column::Kind.eq(key.kind.clone()))
+        .filter(map::Column::SourceId.eq(key.source_id.clone()))
+        .exec(txn)
+        .await?;
+    Ok(())
 }
 
 /// Writes one remembered record inside a transaction.
