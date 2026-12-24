@@ -496,7 +496,7 @@ function MetadataTitle({ area, source, id }: { area: string; source: string; id:
           </Link>
         )}
       </div>
-      {adding && data && owned === undefined ? (
+      {adding && data ? (
         <AddToLibraryDialog type={type} source={source} id={id} name={data.movie?.title ?? data.series?.title ?? data.artist?.name ?? type.titleLabel} onClose={() => setAdding(false)} />
       ) : null}
       <QueryView query={answer} loading={t("Asking the providers about this {titleLabel}", { titleLabel: type.titleLabel.toLowerCase() })} failure={t("The {titleLabel} could not be loaded.", { titleLabel: type.titleLabel.toLowerCase() })}>
@@ -559,7 +559,7 @@ function MetadataAlbum({ area, source, id }: { area: string; source: string; id:
           </Button>
         ) : null}
       </div>
-      {adding && album && mbid !== undefined && !owned ? <AddAlbumDialog type={type} id={mbid} name={album.title} onClose={() => setAdding(false)} /> : null}
+      {adding && album && mbid !== undefined ? <AddAlbumDialog type={type} id={mbid} name={album.title} onClose={() => setAdding(false)} /> : null}
       <QueryView query={answer} loading={t("Asking the providers about this album")} failure={t("The album could not be loaded.")}>
         {(value) => <AlbumDetail album={value.album} type={type} freshness={value.freshness} />}
       </QueryView>
