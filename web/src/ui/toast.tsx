@@ -1,7 +1,9 @@
 import { createContext, type ReactNode, useCallback, useContext, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { IconButton } from "./Button";
 import { cn } from "./cn";
 import { Icon } from "./Icon";
+import { useTopDialog } from "./topDialog";
 import { t } from "@/lib/i18n";
 
 export type ToastTone = "ok" | "danger" | "info";
@@ -47,29 +49,40 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo(() => ({ show }), [show]);
 
+  // While a dialog is open the messages are part of it: outside it they would lie under it,
+  // where they can neither be seen nor dismissed nor read out. They are at the top then, as the
+  // buttons of a dialog are at the bottom.
+  const dialog = useTopDialog();
+  const region = (
+    <div
+      aria-live="polite"
+      className={cn(
+        "pointer-events-none fixed inset-x-0 z-50 flex flex-col items-center gap-2 px-4 lg:items-end lg:px-6",
+        // Else above the phone's bottom navigation, clear of the home indicator.
+        dialog ? "top-[max(0.5rem,env(safe-area-inset-top))] lg:top-6" : "bottom-[calc(5rem+env(safe-area-inset-bottom))] lg:bottom-6",
+      )}
+    >
+      {toasts.map((toast) => {
+        const look = tones[toast.tone];
+        return (
+          <div
+            key={toast.id}
+            role={toast.tone === "danger" ? "alert" : "status"}
+            className={cn("pointer-events-auto flex max-h-[40dvh] w-full max-w-sm items-center gap-3 overflow-y-auto rounded-xl border bg-surface-raised py-1 pe-1 ps-4 text-ink shadow-lg", look.box)}
+          >
+            <Icon name={look.icon} className={cn("size-5 shrink-0", look.iconColor)} />
+            <p className="min-w-0 flex-1 py-2 text-sm">{toast.message}</p>
+            <IconButton icon="close" label={t("Dismiss")} onClick={() => dismiss(toast.id)} />
+          </div>
+        );
+      })}
+    </div>
+  );
+
   return (
     <ToastContext.Provider value={value}>
       {children}
-      {/* Above the phone's bottom navigation, clear of the home indicator. */}
-      <div
-        aria-live="polite"
-        className="pointer-events-none fixed inset-x-0 bottom-[calc(5rem+env(safe-area-inset-bottom))] z-50 flex flex-col items-center gap-2 px-4 lg:bottom-6 lg:items-end lg:px-6"
-      >
-        {toasts.map((toast) => {
-          const look = tones[toast.tone];
-          return (
-            <div
-              key={toast.id}
-              role={toast.tone === "danger" ? "alert" : "status"}
-              className={cn("pointer-events-auto flex max-h-[40dvh] w-full max-w-sm items-center gap-3 overflow-y-auto rounded-xl border bg-surface-raised py-1 pe-1 ps-4 shadow-lg", look.box)}
-            >
-              <Icon name={look.icon} className={cn("size-5 shrink-0", look.iconColor)} />
-              <p className="min-w-0 flex-1 py-2 text-sm">{toast.message}</p>
-              <IconButton icon="close" label={t("Dismiss")} onClick={() => dismiss(toast.id)} />
-            </div>
-          );
-        })}
-      </div>
+      {dialog ? createPortal(region, dialog) : region}
     </ToastContext.Provider>
   );
 }

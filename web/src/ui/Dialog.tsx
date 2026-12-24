@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useId, useRef } from "react";
 import { Button, IconButton } from "./Button";
+import { dialogShown } from "./topDialog";
 import { t } from "@/lib/i18n";
 
 // What the keyboard can reach and use.
@@ -33,6 +34,7 @@ export function Dialog({ open, title, onClose, children, footer }: DialogProps) 
     if (!dialog || !open) return;
     const opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
     if (!dialog.open) dialog.showModal();
+    const gone = dialogShown(dialog);
     const first =
       dialog.querySelector<HTMLElement>(`[data-dialog-body] ${USABLE}`) ??
       dialog.querySelector<HTMLElement>(`[data-dialog-footer] ${USABLE}`) ??
@@ -40,6 +42,7 @@ export function Dialog({ open, title, onClose, children, footer }: DialogProps) 
     first?.focus();
     // Runs when the dialog closes and when it is taken off the page while open.
     return () => {
+      gone();
       if (dialog.open) dialog.close();
       const back = opener?.isConnected && !opener.matches(":disabled") ? opener : document.querySelector<HTMLElement>("main");
       back?.focus();
