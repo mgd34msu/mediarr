@@ -1113,7 +1113,7 @@ impl Subtitles {
     /// [`Self::search_media`], saying how far the search got. It only counts as a search of the
     /// wanted entries when a provider was asked.
     async fn search_missing(&self, media: &SubtitleMedia, on_import: bool) -> Result<(Vec<String>, Reached)> {
-        let _permit = self.inner.jobs.acquire().await.map_err(|e| Error::internal(e.to_string()))?;
+        let _slot = self.inner.jobs.take(self.settings().concurrent_jobs).await;
         let missing = self.index_media(media).await?;
         if missing.is_empty() {
             return Ok((Vec::new(), Reached::NothingMissing));
@@ -2379,7 +2379,7 @@ impl Subtitles {
         input: Option<&SubtitleSyncInput>,
         record: Option<SubLang>,
     ) -> Result<String> {
-        let _permit = self.inner.syncs.acquire().await.map_err(|e| Error::internal(e.to_string()))?;
+        let _slot = self.inner.syncs.take(self.settings().sync.concurrent_syncs).await;
         let mut settings = self.settings();
         if let Some(input) = input {
             if let Some(v) = input.max_offset_seconds {

@@ -15,6 +15,7 @@ use mediarr_db::sea_orm::{
     ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set,
 };
 use serde_json::{Map, Value};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::entity::{blacklist, file, history, profile, title_profile, wanted};
 use crate::error::{Error, Result};
@@ -50,9 +51,80 @@ pub(crate) struct Inner {
     pub files: Arc<dyn MediaFiles>,
     pub pool: Pool,
     pub kept: Mutex<HashMap<String, Kept>>,
-    pub jobs: tokio::sync::Semaphore,
-    pub syncs: tokio::sync::Semaphore,
+    /// "Media files searched at once".
+    pub jobs: Arc<Slots>,
+    /// "Syncs at once".
+    pub syncs: Arc<Slots>,
+    /// The media files that came or changed and are being looked at: as many as are searched.
+    pub probes: Arc<Slots>,
     pub anidb: tokio::sync::Mutex<crate::anidb::Cache>,
+}
+
+/// So many places for work that only so many may do at once. Their number is a setting, which
+/// can change while Mediarr runs.
+#[derive(Debug)]
+pub(crate) struct Slots {
+    free: Arc<Semaphore>,
+    size: Mutex<SlotCount>,
+}
+
+#[derive(Debug)]
+struct SlotCount {
+    places: usize,
+    /// Places in use that are no more: each goes when it is given back.
+    too_many: usize,
+}
+
+/// A place taken in [`Slots`], until it is dropped.
+#[derive(Debug)]
+pub(crate) struct Slot {
+    permit: Option<OwnedSemaphorePermit>,
+    slots: Arc<Slots>,
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let mut size = self.slots.size.lock().unwrap_or_else(|e| e.into_inner());
+        if size.too_many > 0
+            && let Some(permit) = self.permit.take()
+        {
+            size.too_many -= 1;
+            permit.forget();
+        }
+    }
+}
+
+impl Slots {
+    fn new(places: u32) -> Arc<Self> {
+        let places = places.max(1) as usize;
+        Arc::new(Self {
+            free: Arc::new(Semaphore::new(places)),
+            size: Mutex::new(SlotCount { places, too_many: 0 }),
+        })
+    }
+
+    pub(crate) fn resize(&self, places: u32) {
+        let places = places.max(1) as usize;
+        let mut size = self.size.lock().unwrap_or_else(|e| e.into_inner());
+        if places > size.places {
+            let more = places - size.places;
+            let stay = more.min(size.too_many);
+            size.too_many -= stay;
+            self.free.add_permits(more - stay);
+        } else {
+            let fewer = size.places - places;
+            size.too_many += fewer - self.free.forget_permits(fewer);
+        }
+        size.places = places;
+    }
+
+    /// Waits for a place, of as many as the setting says now.
+    pub(crate) async fn take(self: &Arc<Self>, places: u32) -> Slot {
+        self.resize(places);
+        // The semaphore is never closed, so there always is a permit in the end.
+        let permit = self.free.clone().acquire_owned().await.ok();
+        Slot { permit, slots: self.clone() }
+    }
 }
 
 /// What Plex names the film or episode it plays by.
@@ -122,8 +194,9 @@ impl Subtitles {
                 files: Arc::new(library),
                 pool: Pool::new(core.db().clone(), core.fs().clone(), core.http().clone()),
                 kept: Mutex::default(),
-                jobs: tokio::sync::Semaphore::new(settings.concurrent_jobs.max(1) as usize),
-                syncs: tokio::sync::Semaphore::new(settings.sync.concurrent_syncs.max(1) as usize),
+                jobs: Slots::new(settings.concurrent_jobs),
+                syncs: Slots::new(settings.sync.concurrent_syncs),
+                probes: Slots::new(settings.concurrent_jobs),
                 anidb: tokio::sync::Mutex::default(),
             }),
         }
@@ -180,6 +253,10 @@ impl Subtitles {
         self.inner.core.events().allow_change()?;
         let before = self.settings();
         self.inner.core.settings().set(&settings).await?;
+        // Whoever waits for a place gets one at once when there are more now.
+        self.inner.jobs.resize(settings.concurrent_jobs);
+        self.inner.syncs.resize(settings.sync.concurrent_syncs);
+        self.inner.probes.resize(settings.concurrent_jobs);
         if changes_missing(&before, &settings) {
             self.queue_index().await;
         }

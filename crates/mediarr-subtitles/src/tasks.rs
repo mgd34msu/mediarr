@@ -336,7 +336,7 @@ pub fn register(core: &Core, subtitles: &Subtitles) -> mediarr_core::Result<()> 
 
 /// Media files waiting for their subtitles to be looked at. A migration or a scan can announce
 /// thousands at once, and looking at one runs ffprobe on it: each waits here once, and only as
-/// many are looked at together as there are workers.
+/// many are looked at together as media files are searched at once.
 #[derive(Default)]
 struct Waiting {
     files: Mutex<Queued>,
@@ -387,32 +387,44 @@ impl Waiting {
     }
 }
 
-/// One worker of [`Waiting`].
+/// Looks at what waits in [`Waiting`], as many files at once as media files are searched at
+/// once.
 async fn index_waiting(subtitles: Subtitles, waiting: Arc<Waiting>) {
     loop {
+        let slot = subtitles.inner.probes.take(subtitles.settings().concurrent_jobs).await;
         let Some(id) = waiting.take() else {
+            drop(slot);
             waiting.more.notified().await;
             continue;
         };
-        let me = subtitles.clone();
-        // A task of its own, so that a crash over one file does not end the worker.
-        let looked = tokio::spawn(async move {
-            match me.require_files().file(id).await? {
-                Some(media) => me.index_media(&media).await.map(drop),
-                None => Ok(()),
+        let subtitles = subtitles.clone();
+        let waiting = waiting.clone();
+        tokio::spawn(async move {
+            let me = subtitles.clone();
+            // A task of its own, so that a crash over one file leaves it done all the same.
+            let looked = tokio::spawn(async move {
+                match me.require_files().file(id).await? {
+                    Some(media) => me.index_media(&media).await.map(drop),
+                    None => Ok(()),
+                }
+            });
+            match looked.await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => tracing::warn!(id, %error, "subtitles of a media file not indexed"),
+                Err(error) => {
+                    tracing::error!(id, %error, "indexing the subtitles of a media file stopped");
+                }
             }
+            // What was written of a file that is gone is taken away again.
+            if waiting.done(id)
+                && let Err(error) = subtitles.forget_media(id).await
+            {
+                tracing::warn!(id, %error, "subtitles of a removed media file not forgotten");
+            }
+            // It may have changed while it was looked at, and waits again.
+            waiting.more.notify_one();
+            drop(slot);
         });
-        match looked.await {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => tracing::warn!(id, %error, "subtitles of a media file not indexed"),
-            Err(error) => tracing::error!(id, %error, "indexing the subtitles of a media file stopped"),
-        }
-        // What was written of a file that is gone is taken away again.
-        if waiting.done(id)
-            && let Err(error) = subtitles.forget_media(id).await
-        {
-            tracing::warn!(id, %error, "subtitles of a removed media file not forgotten");
-        }
     }
 }
 
@@ -423,9 +435,7 @@ pub fn follow(core: &Core, subtitles: &Subtitles) {
     let mut events = core.events().subscribe();
     let me = subtitles.clone();
     let waiting = Arc::new(Waiting::default());
-    for _ in 0..subtitles.settings().concurrent_jobs.max(1) {
-        tokio::spawn(index_waiting(subtitles.clone(), waiting.clone()));
-    }
+    tokio::spawn(index_waiting(subtitles.clone(), waiting.clone()));
     tokio::spawn(async move {
         loop {
             match events.recv().await {
