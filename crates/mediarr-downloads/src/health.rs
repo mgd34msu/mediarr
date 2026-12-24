@@ -6,6 +6,7 @@
 //! The checks that need the clients' own answers share one round of questions, kept for a
 //! few minutes ([`Probe`]); only reading requests are sent.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -326,6 +327,40 @@ impl HealthCheck for CategoryCheck {
     }
 }
 
+/// Imported downloads their client would not give up. They have left the queue, so this is the
+/// only page that says it.
+#[derive(Debug)]
+pub struct RemovalCheck(pub Downloads);
+
+#[async_trait::async_trait]
+impl HealthCheck for RemovalCheck {
+    fn name(&self) -> &'static str {
+        "DownloadClientRemovalCheck"
+    }
+
+    fn triggers(&self) -> Vec<&'static str> {
+        TRIGGERS.to_vec()
+    }
+
+    async fn check(&self) -> Vec<HealthIssue> {
+        let mut clients: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+        for (client, download, why) in self.0.not_removed().await {
+            clients.entry(client).or_default().push((download, why));
+        }
+        clients
+            .into_iter()
+            .map(|(client, stuck)| {
+                let (download, why) = &stuck[0];
+                let message = format!(
+                    "Imported downloads that {client} did not let Mediarr remove: {}, for example {download}: {why}. It is tried again at every check.",
+                    stuck.len()
+                );
+                HealthIssue::new(Level::Warning, message)
+            })
+            .collect()
+    }
+}
+
 /// Completed download handling is off: nothing is imported by itself.
 #[derive(Debug)]
 pub struct ImportMechanismCheck(pub Downloads);
@@ -420,6 +455,7 @@ pub fn all(downloads: &Downloads) -> Vec<Arc<dyn HealthCheck>> {
         Arc::new(DownloadClientStatusCheck(downloads.clone())),
         Arc::new(RemovesCompletedDownloadsCheck(downloads.clone())),
         Arc::new(RootFolderCheck(downloads.clone())),
+        Arc::new(RemovalCheck(downloads.clone())),
         Arc::new(SortingCheck(downloads.clone())),
         Arc::new(CategoryCheck(downloads.clone())),
         Arc::new(ImportMechanismCheck(downloads.clone())),

@@ -54,6 +54,9 @@ use crate::store::Stored;
 /// moment to show what they were sent.
 const UNLISTED_SECONDS: i64 = 60;
 
+/// What is said of a download its client would not give up.
+const NOT_REMOVED: &str = "Could not be removed from the download client";
+
 /// How long a person's request waits for a download that is being worked on.
 const CLAIM_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -1112,6 +1115,8 @@ impl Downloads {
                 self.process_failed(&stored, &*client, &mut tracked, &grab, &message, false, true).await;
             }
             (Work::Remove, _) => {
+                // It is tried at every check: what the last one said is not news.
+                tracked.reset();
                 self.remove_from_client(&*client, &mut tracked, "it was imported and is done seeding").await;
             }
             (Work::Import | Work::Fail, None) => return Ok(()),
@@ -1351,7 +1356,7 @@ impl Downloads {
             }
             Err(error) => {
                 tracing::warn!(download = %tracked.item.title, %error, "a download could not be removed from its client");
-                tracked.warn("Could not be removed from the download client", vec![error.to_string()]);
+                tracked.warn(NOT_REMOVED, vec![error.to_string()]);
             }
         }
     }
@@ -1880,6 +1885,20 @@ impl Downloads {
         drop(claim);
         self.inner.events.publish("queue", Action::Updated, Some(queue_id), &item);
         Ok(item)
+    }
+
+    /// Imported downloads their client would not give up: the client, the download and why. The
+    /// queue no longer shows them.
+    pub(crate) async fn not_removed(&self) -> Vec<(String, String, String)> {
+        let tracker = self.inner.tracker.lock().await;
+        tracker
+            .all()
+            .filter(|t| t.state == TrackedState::Imported)
+            .filter_map(|t| {
+                let said = t.messages.iter().find(|m| m.title == NOT_REMOVED)?;
+                Some((t.client_name.clone(), t.item.title.clone(), said.messages.join("; ")))
+            })
+            .collect()
     }
 
     /// Problems with download folders found while following downloads, by client.
