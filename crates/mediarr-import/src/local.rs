@@ -92,6 +92,9 @@ pub struct LocalFile {
     pub custom_format_score: i32,
     /// Already in the title's folder: being added to the library, not moved into it.
     pub existing_file: bool,
+    /// The name it gets in the library, below its version's folder; none while that is not
+    /// known, and for a file that is there already.
+    pub library_name: Option<String>,
 }
 
 /// A rejection of a file, with whether trying again later could change it.
@@ -302,6 +305,7 @@ impl LocalFile {
             custom_format_names: Vec::new(),
             custom_format_score: 0,
             existing_file,
+            library_name: None,
         }
     }
 
@@ -376,8 +380,9 @@ impl LocalFile {
         }
     }
 
-    /// The custom formats the file matches and their score in the profile. Once the file is
-    /// recorded, [`FileFormats::of`] gives the same formats for it.
+    /// The custom formats the file matches and their score in the profile, by the name it gets
+    /// in the library too when that is known. Once the file is recorded under that name,
+    /// [`FileFormats::of`] gives the same formats for it.
     pub fn score(
         &mut self,
         kind: ReleaseKind,
@@ -389,8 +394,8 @@ impl LocalFile {
         let path = self.path.to_string_lossy();
         let known = KnownFile {
             scene_name: self.scene_name.as_deref(),
-            original_path: None,
-            path: &path,
+            original_path: self.library_name.as_ref().map(|_| &*path),
+            path: self.library_name.as_deref().unwrap_or(&path),
             quality: self.quality.quality,
             languages: &self.languages,
             release_group: self.release_group.as_deref(),

@@ -220,7 +220,7 @@ impl Pipeline {
                     }
                 };
                 item.version_id = Some(version.id);
-                let formats = self.score(&mut local, &detail, &version).await;
+                let formats = self.score_for_import(&mut local, &detail, &version, &items).await;
                 item.custom_formats = crate::pipeline::format_names(&formats, &local.custom_formats);
                 item.custom_format_score = local.custom_format_score;
                 let existing = self.core().files().of_version(version.id).await?;
@@ -286,7 +286,7 @@ impl Pipeline {
                     }
                 };
                 item.version_id = Some(version.id);
-                let formats = self.score(&mut member.local, &detail, version).await;
+                let formats = self.score_for_import(&mut member.local, &detail, version, &items).await;
                 item.custom_formats = crate::pipeline::format_names(&formats, &member.local.custom_formats);
                 item.custom_format_score = member.local.custom_format_score;
                 item.rejections = self.decide(&member.local, &detail, version, &items, &existing, true).await;
