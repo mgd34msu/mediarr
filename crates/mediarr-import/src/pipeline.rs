@@ -11,7 +11,7 @@ use mediarr_core::announce::{Body, DeleteReason, FileInfo, TitleInfo};
 use mediarr_core::files::{MediaFile, MediaFiles, NewMediaFile, join_path, relative_to};
 use mediarr_core::folders::{Folders, Relation};
 use mediarr_core::history::{HistoryEventType, NewHistory};
-use mediarr_core::media::library::{TitleDetail, Version};
+use mediarr_core::media::library::{Item, TitleDetail, Version};
 use mediarr_core::media_info::{MediaAnalyzer, MediaInfo};
 use mediarr_core::media_settings::MediaManagementSettings;
 use mediarr_core::{Core, Error, Result};
@@ -239,6 +239,34 @@ fn version_names<'a>(versions: impl IntoIterator<Item = &'a Version>) -> String 
 fn takes_the_place_of(kind: ReleaseKind, items: &[i64], file: &MediaFile) -> bool {
     kind == ReleaseKind::Movie || file.item_ids.iter().any(|item| items.contains(item))
 }
+
+/// The tracks of the releases that give way to `coming`: of each album of which every track of
+/// a release in `coming` has a file among `coming` and `filed`, those of the releases of which
+/// none comes.
+fn superseded_tracks(items: &[Item], coming: &[i64], filed: &HashSet<i64>) -> HashSet<i64> {
+    let parents: HashMap<i64, i64> = items.iter().filter_map(|i| Some((i.id, i.parent_id?))).collect();
+    // A track is of a release, which is of an album.
+    let release_of = |track: i64| {
+        let release = *parents.get(&track)?;
+        Some((*parents.get(&release)?, release))
+    };
+    let releases: HashSet<(i64, i64)> = coming.iter().filter_map(|&track| release_of(track)).collect();
+    let whole = |release: i64| {
+        let mut tracks = items.iter().filter(|i| i.parent_id == Some(release));
+        tracks.all(|t| coming.contains(&t.id) || filed.contains(&t.id))
+    };
+    let albums: HashSet<i64> =
+        releases.iter().filter(|(_, release)| whole(*release)).map(|(album, _)| *album).collect();
+    items
+        .iter()
+        .filter(|i| i.kind == "track")
+        .filter(|i| release_of(i.id).is_some_and(|of| albums.contains(&of.0) && !releases.contains(&of)))
+        .map(|i| i.id)
+        .collect()
+}
+
+/// The items and the quality of each file that comes into a version of an artist.
+type Coming = Vec<(Vec<i64>, i32)>;
 
 /// What is known of a file whose media type tells files apart in groups.
 struct InGroup {
@@ -968,6 +996,58 @@ impl Pipeline {
         });
     }
 
+    /// The files of a version that give way to another release of their album, once `coming` (the
+    /// tracks and the quality of each new file) is there: upstream Lidarr removes an album's files
+    /// before it imports a download of it, and both releases side by side would show the album
+    /// twice. Files of a better quality than what comes stay, unless a person chose the import.
+    async fn other_release_files(
+        &self,
+        detail: &TitleDetail,
+        version: &Version,
+        coming: &[(Vec<i64>, i32)],
+        manual: bool,
+    ) -> Result<Vec<MediaFile>> {
+        let mut files = self.core.files().of_version(version.id).await?;
+        let filed = files.iter().flat_map(|f| f.item_ids.iter().copied()).collect();
+        let tracks: Vec<i64> = coming.iter().flat_map(|(tracks, _)| tracks.iter().copied()).collect();
+        let superseded = superseded_tracks(&detail.items, &tracks, &filed);
+        files.retain(|f| !f.item_ids.is_empty() && f.item_ids.iter().all(|t| superseded.contains(t)));
+        if files.is_empty() || manual {
+            return Ok(files);
+        }
+        let Some(profile) = self.profile_of(&detail.title.media_type, version).await else {
+            return Ok(Vec::new());
+        };
+        let worst = coming.iter().map(|(_, quality)| *quality);
+        let Some(worst) = worst.min_by(|a, b| profile.compare_qualities(*a, *b, false)) else {
+            return Ok(Vec::new());
+        };
+        files.retain(|file| {
+            let quality = serde_json::from_value::<StoredQuality>(file.quality.clone())
+                .map_or(0, |q| q.resolve(ReleaseKind::Music).quality.id);
+            profile.compare_qualities(quality, worst, false) != std::cmp::Ordering::Greater
+        });
+        Ok(files)
+    }
+
+    /// The custom formats and score of files about to be replaced as they are now, which history
+    /// and announcements tell, not those noted when they were imported.
+    async fn score_as_now(
+        &self,
+        files: &mut [MediaFile],
+        detail: &TitleDetail,
+        version: &Version,
+        formats: &[CustomFormat],
+    ) {
+        let Ok(handler) = self.handler(&detail.title.media_type) else { return };
+        let current = FileFormats::new(handler.kind(), formats.iter().cloned());
+        let profile = self.profile_of(&detail.title.media_type, version).await;
+        for file in files {
+            file.custom_formats = current.ids(file, &detail.title);
+            file.custom_format_score = profile.as_ref().map_or(0, |p| p.format_score(&file.custom_formats));
+        }
+    }
+
     /// Imports the files of one title that `items` names; one result for each, in their order.
     /// The caller has the turn of the title.
     async fn import_of_title(
@@ -1010,6 +1090,24 @@ impl Pipeline {
             let first = detail.items.iter().position(|item| file.items.contains(&item.id));
             (first.unwrap_or(usize::MAX), std::cmp::Reverse(file.local.size))
         });
+        // What comes into each version of an artist, and which of its tracks give way to that.
+        let mut coming: HashMap<i64, (Version, Coming)> = HashMap::new();
+        if kind == ReleaseKind::Music {
+            for (_, file) in &ready {
+                let of_version = coming.entry(file.version.id);
+                let (_, files) = of_version.or_insert_with(|| (file.version.clone(), Vec::new()));
+                files.push((file.items.clone(), file.local.quality.quality.id));
+            }
+        }
+        let mut outdated: HashSet<i64> = HashSet::new();
+        for (version, files) in coming.values() {
+            match self.other_release_files(&detail, version, files, request.manual).await {
+                Ok(old) => outdated.extend(old.into_iter().flat_map(|f| f.item_ids)),
+                Err(error) => tracing::warn!(%error, "the files of an artist could not be read"),
+            }
+        }
+        // Those that did come in, from outside the library.
+        let mut arrived: HashMap<i64, Coming> = HashMap::new();
         let mut held: Vec<Held> = Vec::new();
         for (place, file) in ready {
             let item = items[place];
@@ -1018,10 +1116,19 @@ impl Pipeline {
                 continue;
             }
             let (version_id, held_items) = (file.version.id, file.items.clone());
-            let result = match self.import_one(request, item, &detail, handler.as_ref(), file).await {
+            let quality = file.local.quality.quality.id;
+            let from_outside = kind == ReleaseKind::Music
+                && !(request.manual
+                    && matches!(self.place_in(&file.version, Path::new(&item.path)).await, Ok(Some(_))));
+            let imported =
+                self.import_one(request, item, &detail, handler.as_ref(), file, &outdated).await;
+            let result = match imported {
                 Ok(result) => result,
                 Err(error) => failed(item, error),
             };
+            if result.imported && from_outside {
+                arrived.entry(version_id).or_default().push((held_items.clone(), quality));
+            }
             // A file that was turned down for good leaves its place to the next one.
             if result.imported
                 || !result.errors.is_empty()
@@ -1031,7 +1138,34 @@ impl Pipeline {
             }
             results[place] = Some(result);
         }
+        for (version_id, files) in arrived {
+            let Some((version, _)) = coming.get(&version_id) else { continue };
+            if let Err(error) = self.delete_other_releases(&detail, version, &files, request.manual).await {
+                tracing::warn!(
+                    title = %detail.title.name, %error,
+                    "the files of an album's other release could not be deleted"
+                );
+            }
+        }
         results.into_iter().flatten().collect()
+    }
+
+    /// Deletes what [`Pipeline::other_release_files`] finds, now that the new files are in place.
+    async fn delete_other_releases(
+        &self,
+        detail: &TitleDetail,
+        version: &Version,
+        coming: &[(Vec<i64>, i32)],
+        manual: bool,
+    ) -> Result<()> {
+        let mut old = self.other_release_files(detail, version, coming, manual).await?;
+        if old.is_empty() {
+            return Ok(());
+        }
+        let formats = self.releases.custom_formats(&detail.title.media_type).await.unwrap_or_default();
+        self.score_as_now(&mut old, detail, version, &formats).await;
+        let title = title_info(&self.core, &detail.title, Some(version)).await;
+        self.delete_replaced(detail, version, &title, &old, &formats).await.map(|_| ())
     }
 
     /// Gathers what is known of a file: where it goes and what it holds. `Err` is the answer for
@@ -1111,6 +1245,7 @@ impl Pipeline {
         detail: &TitleDetail,
         handler: &dyn MediaImport,
         file: Ready,
+        outdated: &HashSet<i64>,
     ) -> Result<ImportResult> {
         let source = PathBuf::from(&item.path);
         if request.manual
@@ -1136,14 +1271,18 @@ impl Pipeline {
         let destination = PathBuf::from(join_path(&version.path, &relative));
         let mut replaced: Vec<MediaFile> =
             existing.iter().filter(|f| takes_the_place_of(handler.kind(), &items, f)).cloned().collect();
-        // History and announcements tell the formats they were compared by, not those noted when
-        // they were imported.
-        let current = FileFormats::new(handler.kind(), formats.iter().cloned());
-        let profile = self.profile_of(&detail.title.media_type, &version).await;
-        for old in &mut replaced {
-            old.custom_formats = current.ids(old, &detail.title);
-            old.custom_format_score = profile.as_ref().map_or(0, |p| p.format_score(&old.custom_formats));
+        // A file of another release of the album can have the very name of the new one.
+        let named_alike = existing.iter().find(|f| {
+            Path::new(&f.path) == destination
+                && !f.item_ids.is_empty()
+                && f.item_ids.iter().all(|track| outdated.contains(track))
+        });
+        if let Some(old) = named_alike
+            && !replaced.iter().any(|f| f.id == old.id)
+        {
+            replaced.push(old.clone());
         }
+        self.score_as_now(&mut replaced, detail, &version, &formats).await;
         if self.core.fs().symlink_metadata(&destination).await.is_ok()
             && !replaced.iter().any(|f| Path::new(&f.path) == destination)
         {
