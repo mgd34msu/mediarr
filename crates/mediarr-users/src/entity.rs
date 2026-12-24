@@ -268,6 +268,8 @@ pub mod watchlist {
         pub foreign_id: String,
         pub title: String,
         pub created_at: DateTimeUtc,
+        /// When the watchlist sync asked for it, or found that it had been asked for.
+        pub requested_at: Option<DateTimeUtc>,
     }
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

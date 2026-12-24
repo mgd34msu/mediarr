@@ -14,6 +14,7 @@ pub fn all() -> Vec<Box<dyn MigrationTrait>> {
         Box::new(OidcSubject),
         Box::new(Accounts),
         Box::new(RuleSeriesType),
+        Box::new(WatchlistRequested),
     ]
 }
 
@@ -414,6 +415,29 @@ impl MigrationTrait for RuleSeriesType {
     async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
         m.alter_table(
             Table::alter().table("request_rule").add_column(string_len_null("series_type", 20)).to_owned(),
+        )
+        .await
+    }
+}
+
+/// Which titles of a watchlist were asked for already.
+#[derive(Debug)]
+pub struct WatchlistRequested;
+
+impl MigrationName for WatchlistRequested {
+    fn name(&self) -> &str {
+        "users_0008_watchlist_requested"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for WatchlistRequested {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.alter_table(
+            Table::alter()
+                .table("user_watchlist")
+                .add_column(timestamp_with_time_zone_null("requested_at"))
+                .to_owned(),
         )
         .await
     }
