@@ -10,10 +10,12 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc};
+use mediarr_core::entity::title;
 use mediarr_core::files::MediaFile;
 use mediarr_core::media::library::{Item, Title, TitleDetail, Version};
 use mediarr_core::media_settings::MediaManagementSettings;
 use mediarr_core::{Core, Error, Result};
+use mediarr_db::sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QuerySelect};
 use mediarr_downloads::Downloads;
 use mediarr_downloads::grab::{GrabRequest, GrabResult};
 use mediarr_downloads::model::GrabTarget;
@@ -331,7 +333,14 @@ impl TitleNames {
         let name = clean_title_for(kind, name);
         self.own.contains(&name) || self.other.contains(&name)
     }
+
+    fn shares_one_with(&self, title: &Self) -> bool {
+        self.own.iter().chain(&self.other).any(|name| title.own.contains(name) || title.other.contains(name))
+    }
 }
+
+/// The year and the names of another film with a name of the one that is looked at.
+type Namesake = (i32, Arc<TitleNames>);
 
 /// The names of titles already looked at. A film has a name in dozens of languages, and making
 /// them comparable takes seconds for a large library, which every pushed release would wait for.
@@ -444,17 +453,28 @@ impl TitleIndex {
         index
     }
 
+    /// The title of one of the names. Two films of one name can be of neighbouring years, so a
+    /// title from a year apart counts only when none is from the very year.
     fn by_names(&self, kind: ReleaseKind, names: &[String], year: Option<i32>) -> Option<i64> {
+        let year = year.filter(|y| *y > 0);
+        self.by_names_of(kind, names, |of| year.is_none() || of == year).or_else(|| {
+            self.by_names_of(kind, names, |of| of.zip(year).is_none_or(|(a, b)| (a - b).abs() <= 1))
+        })
+    }
+
+    /// The one title of one of the names whose year `fits`.
+    fn by_names_of(
+        &self,
+        kind: ReleaseKind,
+        names: &[String],
+        fits: impl Fn(Option<i32>) -> bool,
+    ) -> Option<i64> {
         for name in names {
             let Some(found) = self.by_name.get(&clean_title_for(kind, name)) else { continue };
             let fitting = |own: bool| -> Vec<i64> {
                 found
                     .iter()
-                    .filter(|named| named.own == own)
-                    .filter(|named| match (year, named.year) {
-                        (Some(a), Some(b)) if a > 0 => (a - b).abs() <= 1,
-                        _ => true,
-                    })
+                    .filter(|named| named.own == own && fits(named.year))
                     .map(|named| named.title_id)
                     .collect()
             };
@@ -475,18 +495,24 @@ impl TitleIndex {
         match kind {
             ReleaseKind::Movie => {
                 let movie = parsed.movie.as_ref();
+                let year = movie.and_then(|m| m.year).filter(|y| *y > 0);
                 let tmdb = self.by_tmdb.get(&release.tmdb_id).filter(|_| release.tmdb_id > 0);
                 let imdb = self.by_imdb.get(&release.imdb_id).filter(|_| release.imdb_id > 0);
                 // Indexers often give a sequel or a remake the first film's id, so the year has
                 // to fit as well.
-                let by_id = [tmdb, imdb].into_iter().flatten().find(|id| {
+                let by_id = [tmdb, imdb].into_iter().flatten().find_map(|id| {
                     self.years
                         .get(id)
-                        .is_some_and(|(year, name)| year_fits(movie.and_then(|m| m.year), *year, name))
+                        .filter(|(of, name)| year_fits(year, *of, name))
+                        .map(|(of, _)| (*id, *of))
                 });
                 match by_id {
-                    Some(id) => Some(*id),
-                    None => self.by_names(kind, &movie?.titles, movie?.year),
+                    // The id can be that of another film of the name, from a year apart.
+                    Some((id, of)) if year.is_some() && of != year => {
+                        self.by_names_of(kind, &movie?.titles, |of| of == year).or(Some(id))
+                    }
+                    Some((id, _)) => Some(id),
+                    None => self.by_names(kind, &movie?.titles, year),
                 }
             }
             ReleaseKind::Episode => {
@@ -1204,7 +1230,46 @@ impl ReleaseSearch {
         })
     }
 
-    /// Searches the indexers once for all of the versions and decides for each on its own.
+    /// The other films of the library with a name of this one, from the year before it or after
+    /// it. A release may name a year apart from its film's, but not when it is that of one of these.
+    async fn namesakes(
+        &self,
+        kind: ReleaseKind,
+        film: &Title,
+        releases: &[ReleaseResource],
+    ) -> Result<Vec<Namesake>> {
+        let (ReleaseKind::Movie, Some(year)) = (kind, film.year) else { return Ok(Vec::new()) };
+        let beside = [year - 1, year + 1];
+        let names_one = |title: &str| beside.iter().any(|y| title.contains(&y.to_string()));
+        if !releases.iter().filter_map(|r| r.release.title.as_deref()).any(names_one) {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<i64> = title::Entity::find()
+            .select_only()
+            .column(title::Column::Id)
+            .filter(title::Column::MediaType.eq(&film.media_type))
+            .filter(title::Column::Year.is_in(beside))
+            .into_tuple()
+            .all(self.core.db().conn())
+            .await?;
+        let films = self.core.library().titles(&ids).await?;
+        let (planner, names) = (self.planner(&film.media_type), self.names.clone());
+        let film = film.clone();
+        tokio::task::spawn_blocking(move || {
+            let own = names.of(kind, &film, planner.as_deref());
+            films
+                .iter()
+                .filter_map(|other| Some((other.year?, names.of(kind, other, planner.as_deref()))))
+                .filter(|(_, other)| other.shares_one_with(&own))
+                .collect()
+        })
+        .await
+        .map_err(|e| Error::Internal(format!("the names of the titles could not be read: {e}")))
+    }
+
+    /// Searches the indexers once for all of the versions and decides for each on its own. Fails
+    /// when no indexer that was to answer did: finding nothing would say that there are no
+    /// releases.
     async fn search(
         &self,
         request: &SearchRequest,
@@ -1304,6 +1369,7 @@ impl ReleaseSearch {
             indexers.for_use(&usage).await?.into_iter().map(|i| (i.id, i)).collect();
         let minimums = app_minimum_seeders(&indexers).await?;
         let names = self.names.of(kind, &detail.title, planner.as_deref());
+        let namesakes = self.namesakes(kind, &detail.title, &releases).await?;
         let mut decided = Vec::with_capacity(planned.len());
         for (ctx, scope, asked) in planned {
             let mut candidates = Vec::with_capacity(found);
@@ -1313,6 +1379,7 @@ impl ReleaseSearch {
                     &ctx,
                     detail,
                     &names,
+                    &namesakes,
                     &scope,
                     &asked,
                     resource,
@@ -1416,6 +1483,7 @@ impl ReleaseSearch {
         ctx: &DecisionContext,
         detail: &TitleDetail,
         names: &TitleNames,
+        namesakes: &[Namesake],
         scope: &SearchScope,
         asked: &[i64],
         resource: ReleaseResource,
@@ -1439,6 +1507,14 @@ impl ReleaseSearch {
             mapped = map_items(ctx.kind, detail, &ctx.target, names, scope, asked, &again, &resource)
                 .map(|items| (items, None));
             parsed = again;
+        }
+        if mapped.is_ok()
+            && let Some(movie) = &parsed.movie
+            && let Some((year, _)) = namesakes.iter().find(|(year, other)| {
+                movie.year == Some(*year) && movie.titles.iter().any(|name| other.has(ctx.kind, name))
+            })
+        {
+            mapped = Err(format!("This is the film of that name from {year}, which is in the library too"));
         }
         let candidate =
             Candidate::new(ctx, resource.release, indexer, resource.protocol, parsed, languages, Vec::new());
