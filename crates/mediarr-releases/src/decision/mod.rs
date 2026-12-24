@@ -348,6 +348,7 @@ impl Candidate {
         item_ids: Vec<i64>,
     ) -> Self {
         let mut candidate = Self {
+            container: release.container.clone(),
             release,
             indexer,
             protocol,
@@ -355,7 +356,6 @@ impl Candidate {
             languages_assumed: languages.iter().all(|l| *l == Language::UNKNOWN),
             languages: settled_languages(languages, ctx.target.original_language),
             item_ids,
-            container: None,
             scene_mapping: None,
             formats: Vec::new(),
             format_score: 0,

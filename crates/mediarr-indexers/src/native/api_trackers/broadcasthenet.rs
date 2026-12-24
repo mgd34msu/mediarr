@@ -341,6 +341,7 @@ impl Indexer for BroadcastheNet {
                 peers: Some(leechers + seeders),
                 publish_date: crate::dates::from_unix(int(torrent, "Time").unwrap_or(0)),
                 scene: Some(origin == "SCENE"),
+                container: text(torrent, "Container"),
                 download_volume_factor: Some(0.0),
                 upload_volume_factor: Some(1.0),
                 minimum_ratio: Some(1.0),
