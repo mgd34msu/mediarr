@@ -11,9 +11,13 @@ It needs nothing else to run; a few external programs add features when they are
 | `gpg` with `gpg-agent` (GnuPG) | Encrypting request email to a user's PGP key, and signing it | No mail goes to a user who entered a PGP key, and none from a mail connection with a signing key |
 
 The container image includes all of them. Elsewhere, install them from your system's packages;
-Mediarr finds them on the `PATH`, and the first three also at the paths set in its settings (the
-`ffprobe` path in the media management settings, the `fpcalc` path in the music settings,
-`ffmpeg` in the subtitle settings).
+Mediarr finds them on the `PATH`, and the first three also at the paths set in its settings:
+`ffprobe` in Settings › Media management, `fpcalc` in Settings › General under Music, `ffmpeg` in
+Settings › Subtitles.
+
+Subtitles can be set up to use three more, which the image does not hold: `mediainfo` to read the
+languages of subtitle tracks in place of `ffprobe`, and `ffsubsync` or `alass` to synchronise in
+place of Mediarr's own way.
 
 Mediarr sends nothing about you or your installation anywhere: no telemetry, no usage
 statistics, no crash reports, no update checks, no announcements fetched from a server. It
@@ -189,7 +193,7 @@ PostgreSQL server for Mediarr alone and points Mediarr at it. Put the database p
 
 ```sh
 echo "MEDIARR_DB_PASSWORD=$(openssl rand -hex 24)" > .env
-docker compose -f docker-compose.yml -f packaging/docker/docker-compose.postgres.yml up -d --build
+docker compose -f docker-compose.yml -f packaging/docker/docker-compose.postgres.yml up -d
 ```
 
 Behind Traefik, add `packaging/reverse-proxy/traefik-labels.yml` the same way. Other reverse
@@ -206,7 +210,7 @@ Release archives (`mediarr-<version>-x86_64-unknown-linux-gnu.tar.gz` and
 this documentation, the service files in `systemd/`, the reverse-proxy examples in
 `packaging/reverse-proxy/` and the licence texts of the third-party code
 (`THIRD-PARTY-LICENSES.txt`). The released binaries need glibc
-2.28 or newer (any distribution from 2018 on); the `-musl` builds need nothing.
+2.28 or newer (any distribution from 2018 on); a `-musl` archive you build yourself needs nothing.
 
 ```sh
 tar -xzf mediarr-0.1.0-x86_64-unknown-linux-gnu.tar.gz
@@ -222,7 +226,8 @@ sudo install -m 0644 systemd/mediarr.service /etc/systemd/system/mediarr.service
 ```
 
 Install FFmpeg and Chromaprint from your distribution (`apt install ffmpeg
-libchromaprint-tools`, `dnf install ffmpeg chromaprint-tools`, `pacman -S ffmpeg chromaprint`).
+libchromaprint-tools`, `dnf install ffmpeg-free chromaprint-tools`, `pacman -S ffmpeg
+chromaprint`).
 For PGP-protected request mail also GnuPG (`gnupg`, on Fedora `gnupg2`), which most systems have.
 
 ### Media folders
@@ -351,6 +356,10 @@ another account (to reach network shares, for example), add to the XML before in
 
 Environment variables (`MEDIARR_BIND`, `MEDIARR_URL_BASE` and the rest) go into the XML as
 `<env name="…" value="…"/>` lines, or into `config.toml` in the data directory.
+
+**Restart** in Mediarr, also after a restore or an update in place, goes through WinSW: Mediarr
+ends with the exit code 75, which WinSW writes to its log as a failure, and WinSW starts it again
+after 10 seconds, or after 60 when it is the second time within an hour (`onfailure` in the XML).
 
 Mediarr listens on `127.0.0.1`, so only this computer reaches it. To reach it from other
 machines, create the owner account first, then set `MEDIARR_BIND` to `0.0.0.0` (in the XML,
@@ -553,11 +562,12 @@ System › Updates can update Mediarr by itself, from one of three sources:
   tar.gz, tar.xz or tar.zst. If it holds a built `mediarr` program, that program is used. If
   it holds the source, the source is built. You can give the SHA-256 the archive must have.
 
-Building needs `git` (for a repository), [Bun](https://bun.sh) and a Rust toolchain (`cargo`)
-on the machine. Mediarr finds them on its `PATH`, in `~/.cargo/bin` and `~/.bun/bin`, or at
-the paths set under Updates › Source. The build runs at a low priority with half of the
-processors, so the server stays usable; its output shows live on the page. The build output is
-kept in `updates/target` in the data directory, so later builds are faster.
+Building needs `git` (for a repository), [Bun](https://bun.sh), a Rust toolchain (`cargo`) and a C
+compiler on the machine ([Requirements](#requirements)). Mediarr finds the first three on its
+`PATH`, in `~/.cargo/bin` and `~/.bun/bin`, or at the paths set under Updates › Source. The build
+runs at a low priority with half of the processors, so the server stays usable; its output shows
+live on the page. The build output is kept in `updates/target` in the data directory, so later
+builds are faster.
 
 When the new program is built, Mediarr starts it once to read its version and shows the
 version, its SHA-256 and where it came from. An older version than the one that runs is only
@@ -576,8 +586,8 @@ last update ended.
 
 The updater is off in three cases:
 
-- **Docker:** a program replaced inside a container would be undone by the next image. Update
-  the image instead.
+- **Docker and other containers:** a program replaced inside a container would be undone by the
+  next image. Update the image instead.
 - **Package managers:** a Mediarr installed by a package manager is updated with that package
   manager.
 - **Safe mode:** safe mode does not allow running programs or replacing files outside the data
