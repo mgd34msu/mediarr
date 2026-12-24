@@ -103,6 +103,11 @@ function expandedByDefault(ui: UiSettings, group: string): boolean {
   }
 }
 
+/** A group's name as its heading says it: the kind in the reader's words where there are any. */
+function groupHeading(group: string): string {
+  return group.replace(/^Album(?=$| \()/, t("Album")).replace(/^Other(?=$| \()/, t("Other"));
+}
+
 /** The albums of an artist, grouped by their kind, as covers to open (upstream Lidarr's artist details). */
 export function MusicAlbums({ title, type }: { title: TitleDetail; type: MediaTypeDescriptor }) {
   const [versionId, setVersionId] = useState(title.versions[0]?.id);
@@ -124,7 +129,8 @@ export function MusicAlbums({ title, type }: { title: TitleDetail; type: MediaTy
       const group = secondary ? `${kind} (${secondary})` : kind;
       map.set(group, [...(map.get(group) ?? []), album]);
     }
-    const order = [t("Album"), "EP", "Single", "Broadcast", "Other"];
+    // The kinds as the items name them, which is not translated.
+    const order = ["Album", "EP", "Single", "Broadcast", "Other"];
     return [...map.entries()].sort(([a], [b]) => {
       const rank = (name: string) => {
         const index = order.findIndex((kind) => name === kind || name.startsWith(`${kind} (`));
@@ -182,9 +188,9 @@ export function MusicAlbums({ title, type }: { title: TitleDetail; type: MediaTy
         <p className={`${card} p-4 text-sm text-ink-muted`}>{t("No {plural} are known for this yet. Refresh the artist to fetch them.", { plural: albumKind.plural.toLowerCase() })}</p>
       ) : (
         groups.map(([group, members]) => (
-          <details key={group} aria-label={group} className="mb-6" open={expandedByDefault(ui, group)}>
+          <details key={group} aria-label={groupHeading(group)} className="mb-6" open={expandedByDefault(ui, group)}>
             <summary className="mb-2 min-h-11 cursor-pointer font-semibold">
-              {group} <span className="text-sm font-normal text-ink-muted">({members.length})</span>
+              {groupHeading(group)} <span className="text-sm font-normal text-ink-muted">({members.length})</span>
             </summary>
             <ul className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
               {members.map((album) => (
