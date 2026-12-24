@@ -19,6 +19,7 @@ use mediarr_db::sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 use mediarr_downloads::Downloads;
 use mediarr_downloads::import::{ImportJob, ImportOutcome, ImportedFile, Importer};
 use mediarr_fs::{Fs, Program};
+use mediarr_mediaservers::model::MediaServerLibraryKind;
 use mediarr_releases::ReleaseKind;
 use mediarr_releases::custom_formats::{CustomFormat, FileFormats, original_language_of};
 use mediarr_releases::decision::DecisionSettings;
@@ -1137,10 +1138,11 @@ impl Pipeline {
 
     /// Asks the media servers set to scan after imports to look at the folders that gained
     /// files (upstream's `MediaServerUpdate` on `DownloadedEpisodesImportedEvent`): the
-    /// folder of each version a file went into, once.
+    /// folder of each version a file went into, once. A server that sees the files under another
+    /// path looks through its libraries of that kind instead.
     async fn scan_media_servers(&self, items: &[ImportItem], results: &[ImportResult]) {
         let Some(servers) = self.core.service::<mediarr_mediaservers::MediaServers>() else { return };
-        let mut folders: Vec<String> = Vec::new();
+        let mut folders: Vec<(MediaServerLibraryKind, Vec<String>)> = Vec::new();
         for (item, result) in items.iter().zip(results) {
             if !result.imported {
                 continue;
@@ -1149,16 +1151,26 @@ impl Pipeline {
             let Ok(file) = self.core.files().get(file_id).await else { continue };
             let Ok(detail) = self.core.library().get_title(item.title_id).await else { continue };
             let Ok(version) = pick_version(&detail, Some(file.version_id)) else { continue };
-            if !folders.contains(&version.path) {
-                folders.push(version.path);
+            let Ok(handler) = self.handler(&detail.title.media_type) else { continue };
+            let kind = match handler.kind() {
+                ReleaseKind::Movie => MediaServerLibraryKind::Movie,
+                ReleaseKind::Episode => MediaServerLibraryKind::Show,
+                ReleaseKind::Music => MediaServerLibraryKind::Artist,
+            };
+            match folders.iter_mut().find(|(of, _)| *of == kind) {
+                Some((_, of_kind)) if of_kind.contains(&version.path) => {}
+                Some((_, of_kind)) => of_kind.push(version.path),
+                None => folders.push((kind, vec![version.path])),
             }
         }
         if folders.is_empty() {
             return;
         }
         tokio::spawn(async move {
-            let result = servers.scan_paths(&folders).await;
-            tracing::debug!(?result, "media servers asked to scan after an import");
+            for (kind, folders) in folders {
+                let result = servers.scan_paths_for(&folders, Some(kind)).await;
+                tracing::debug!(?kind, ?result, "media servers asked to scan after an import");
+            }
         });
     }
 
