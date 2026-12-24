@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr};
+use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -26,6 +27,13 @@ use crate::fields::{Cfg, Field};
 use crate::model::{Ctx, Kind, Target};
 use crate::net::{self, built};
 use crate::request;
+
+/// How long one push service is waited for. Well under what a whole delivery may take: a
+/// browser whose service does not answer must not use up the time of the others.
+const PUSH_TIME: Duration = Duration::from_secs(15);
+
+/// The most push messages on their way at once.
+const AT_ONCE: usize = 32;
 
 /// The most a push message says, in bytes of JSON. A push service takes 4096 bytes, and the
 /// encryption puts 103 of its own around the message.
@@ -471,7 +479,8 @@ impl WebPush {
         )?
         // A push service takes the message where it was sent; one that points elsewhere
         // could point into the home network.
-        .without_redirects();
+        .without_redirects()
+        .timeout(PUSH_TIME);
         let answer = net::exchange(ctx, "the push service", request).await?;
         match answer.status.as_u16() {
             200..=299 => Ok(()),
@@ -492,21 +501,30 @@ impl WebPush {
 impl Target for WebPush {
     async fn send(&self, ctx: &Ctx, announcement: &Announcement) -> Result<()> {
         let Body::Request { notice } = &announcement.body else { return Ok(()) };
-        let mut failed = None;
         let mut by_user: BTreeMap<i64, bool> = BTreeMap::new();
         for recipient in notice.recipients.iter().filter(|r| r.wants("webpush")) {
             by_user.insert(recipient.user.id, recipient.role == RecipientRole::Manager);
         }
+        let mut due = Vec::new();
         for (user, admin) in by_user {
             let payload = self.payload(ctx, notice, admin);
             for subscription in subscriptions(&ctx.db, user).await? {
-                if let Err(error) = self.push_to(ctx, &subscription, &payload).await {
-                    tracing::warn!(%error, user, "a push message could not be delivered");
-                    failed = Some(error);
-                }
+                due.push((subscription, payload.clone()));
             }
         }
-        failed.map_or(Ok(()), Err)
+        let turns = tokio::sync::Semaphore::new(AT_ONCE);
+        let sent = due.iter().map(|(subscription, payload)| {
+            let turns = &turns;
+            async move {
+                // Never refused: nothing closes the semaphore.
+                let _turn = turns.acquire().await;
+                self.push_to(ctx, subscription, payload).await.inspect_err(|error| {
+                    tracing::warn!(%error, user = subscription.user_id, "a push message could not be delivered");
+                })
+            }
+        });
+        let outcomes = futures_util::future::join_all(sent).await;
+        outcomes.into_iter().find(Result::is_err).unwrap_or(Ok(()))
     }
 
     async fn test(&self, _ctx: &Ctx) -> Result<()> {
