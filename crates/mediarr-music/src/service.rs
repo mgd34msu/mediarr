@@ -16,8 +16,8 @@ use chrono::{DateTime, Duration, Utc};
 use mediarr_core::announce::{Body, DeleteReason};
 use mediarr_core::commands::{CommandContext, Priority, Trigger};
 use mediarr_core::media::library::{
-    AddFromSource, Item, ItemChange, NewTitle, NewVersion, Title, TitleAdder, TitleChange, TitleDetail,
-    VersionChange,
+    AddFromSource, Item, ItemChange, NewItem, NewTitle, NewVersion, Title, TitleAdder, TitleChange,
+    TitleDetail, VersionChange,
 };
 use mediarr_core::root_folders::RootFolder;
 use mediarr_core::{Core, Error, Result};
@@ -1368,9 +1368,13 @@ impl ArtistService {
             current.iter().filter_map(|r| r.foreign_id.clone().map(|f| (f, *r))).collect();
         let mut seen = HashSet::new();
         let mut new_releases = Vec::new();
+        let mut changes = ReleaseChanges::default();
         for release in kept {
             let Some(foreign) = data::foreign_of(&release.ids) else { continue };
-            seen.insert(foreign.clone());
+            // Listed twice, it would be changed twice.
+            if !seen.insert(foreign.clone()) {
+                continue;
+            }
             let item = match by_foreign.get(&foreign) {
                 Some(item) => Some(*item),
                 // MusicBrainz lists it here now and the library under another album: it comes
@@ -1394,11 +1398,19 @@ impl ArtistService {
                 }
             };
             match item {
-                Some(item) => {
-                    self.refresh_release(title_id, detail, item, release, &tracks_with_files).await?
-                }
+                Some(item) => changes.add_release(detail, item, release),
                 None => new_releases.push(data::new_release(release)),
             }
+        }
+        if !changes.gone.is_empty() {
+            if changes.gone.iter().any(|t| tracks_with_files.contains(t)) {
+                self.unlink_files(detail, &changes.gone).await?;
+            }
+            library.remove_items(title_id, &changes.gone).await?;
+        }
+        library.update_items(title_id, &changes.changed).await?;
+        for (release, tracks) in changes.added {
+            library.add_items(title_id, Some(release), tracks).await?;
         }
         // Releases gone: their files lose their tracks.
         let gone: Vec<&Item> = current
@@ -1435,82 +1447,6 @@ impl ArtistService {
         }
         self.settle(title_id, album_id, first_releases).await?;
         Ok(true)
-    }
-
-    /// A release known to the library brought in line with MusicBrainz, its tracks matched by
-    /// their id, else by their place.
-    async fn refresh_release(
-        &self,
-        title_id: i64,
-        detail: &TitleDetail,
-        item: &Item,
-        release: &Release,
-        tracks_with_files: &HashSet<i64>,
-    ) -> Result<()> {
-        let library = self.core.library();
-        library
-            .update_items(
-                title_id,
-                &[ItemChange {
-                    id: item.id,
-                    name: Some(release.title.clone()),
-                    data: Some(data::release_data(release)),
-                    ..Default::default()
-                }],
-            )
-            .await?;
-        let existing = data::tracks_of(detail, item.id);
-        let by_foreign: HashMap<String, usize> = existing
-            .iter()
-            .enumerate()
-            .filter_map(|(i, t)| t.foreign_id.as_ref().map(|f| (f.to_lowercase(), i)))
-            .collect();
-        let by_number: HashMap<i32, usize> =
-            existing.iter().enumerate().filter_map(|(i, t)| t.number.map(|n| (n, i))).collect();
-        let mut taken = HashSet::new();
-        let mut changes = Vec::new();
-        let mut added = Vec::new();
-        for (absolute, medium, track) in data::release_tracks(release) {
-            let foreign = data::foreign_of(&track.ids);
-            let found = foreign
-                .as_ref()
-                .and_then(|f| by_foreign.get(&f.to_lowercase()))
-                .copied()
-                .filter(|i| !taken.contains(i))
-                .or_else(|| by_number.get(&absolute).copied().filter(|i| !taken.contains(i)));
-            match found {
-                Some(index) => {
-                    taken.insert(index);
-                    let current = existing[index];
-                    changes.push(ItemChange {
-                        id: current.id,
-                        number: (current.number != Some(absolute)).then_some(Some(absolute)),
-                        name: Some(if track.title.trim().is_empty() {
-                            format!("Track {absolute}")
-                        } else {
-                            track.title.clone()
-                        }),
-                        foreign_id: (current.foreign_id != foreign).then(|| foreign.clone()),
-                        data: Some(data::track_data(track, medium, absolute)),
-                        ..Default::default()
-                    });
-                }
-                None => added.push(data::new_track(track, medium, absolute)),
-            }
-        }
-        let gone: Vec<i64> =
-            existing.iter().enumerate().filter(|(i, _)| !taken.contains(i)).map(|(_, t)| t.id).collect();
-        if !gone.is_empty() {
-            if gone.iter().any(|t| tracks_with_files.contains(t)) {
-                self.unlink_files(detail, &gone).await?;
-            }
-            library.remove_items(title_id, &gone).await?;
-        }
-        library.update_items(title_id, &changes).await?;
-        if !added.is_empty() {
-            library.add_items(title_id, Some(item.id), added).await?;
-        }
-        Ok(())
     }
 
     /// Makes one release of an album the wanted one in each version (upstream's
@@ -2164,6 +2100,72 @@ impl ArtistService {
             options,
         };
         self.add_artist(request).await
+    }
+}
+
+/// What a refresh changes of the releases of an album the library knows, gathered to be written
+/// at once: every write reads all items of the artist, who may have thousands.
+#[derive(Default)]
+struct ReleaseChanges {
+    changed: Vec<ItemChange>,
+    /// Tracks the releases no longer have.
+    gone: Vec<i64>,
+    /// Tracks that are new, by the release they are of.
+    added: Vec<(i64, Vec<NewItem>)>,
+}
+
+impl ReleaseChanges {
+    /// Brings a release known to the library in line with MusicBrainz, its tracks matched by
+    /// their id, else by their place.
+    fn add_release(&mut self, detail: &TitleDetail, item: &Item, release: &Release) {
+        self.changed.push(ItemChange {
+            id: item.id,
+            name: Some(release.title.clone()),
+            data: Some(data::release_data(release)),
+            ..Default::default()
+        });
+        let existing = data::tracks_of(detail, item.id);
+        let by_foreign: HashMap<String, usize> = existing
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| t.foreign_id.as_ref().map(|f| (f.to_lowercase(), i)))
+            .collect();
+        let by_number: HashMap<i32, usize> =
+            existing.iter().enumerate().filter_map(|(i, t)| t.number.map(|n| (n, i))).collect();
+        let mut taken = HashSet::new();
+        let mut added = Vec::new();
+        for (absolute, medium, track) in data::release_tracks(release) {
+            let foreign = data::foreign_of(&track.ids);
+            let found = foreign
+                .as_ref()
+                .and_then(|f| by_foreign.get(&f.to_lowercase()))
+                .copied()
+                .filter(|i| !taken.contains(i))
+                .or_else(|| by_number.get(&absolute).copied().filter(|i| !taken.contains(i)));
+            match found {
+                Some(index) => {
+                    taken.insert(index);
+                    let current = existing[index];
+                    self.changed.push(ItemChange {
+                        id: current.id,
+                        number: (current.number != Some(absolute)).then_some(Some(absolute)),
+                        name: Some(if track.title.trim().is_empty() {
+                            format!("Track {absolute}")
+                        } else {
+                            track.title.clone()
+                        }),
+                        foreign_id: (current.foreign_id != foreign).then(|| foreign.clone()),
+                        data: Some(data::track_data(track, medium, absolute)),
+                        ..Default::default()
+                    });
+                }
+                None => added.push(data::new_track(track, medium, absolute)),
+            }
+        }
+        self.gone.extend(existing.iter().enumerate().filter(|(i, _)| !taken.contains(i)).map(|(_, t)| t.id));
+        if !added.is_empty() {
+            self.added.push((item.id, added));
+        }
     }
 }
 
