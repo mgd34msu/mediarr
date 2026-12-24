@@ -11,7 +11,7 @@
 //! its row still says so, and a row that has an end keeps it.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -296,6 +296,10 @@ pub trait CommandHandler: Send + Sync + 'static {
 
     /// Whether the command usually runs for a long time. While one that does is running, a
     /// waiting command that must run alone is passed over instead of holding the queue.
+    ///
+    /// One of which any number may run as well ([`Exclusivity::None`]) goes on beside all others:
+    /// it takes no worker from them once it runs, and before a backup is restored it is asked to
+    /// stop instead of being waited for. Such a command has to take up its work again later.
     fn long_running(&self) -> bool {
         false
     }
@@ -376,10 +380,8 @@ fn validate_command(name: &str, body: &serde_json::Value) -> Result<()> {
 /// A command that is running here.
 #[derive(Debug)]
 struct Running {
-    name: String,
+    occupied: Occupied,
     titles: Vec<i64>,
-    exclusivity: Exclusivity,
-    long_running: bool,
     cancel: Arc<CancelState>,
 }
 
@@ -417,6 +419,55 @@ struct Inner {
     doubt: AtomicBool,
     started: AtomicBool,
     stopping: AtomicBool,
+    /// How many [`Pause`]s there are; while there is one, no waiting command starts.
+    pauses: AtomicUsize,
+}
+
+/// Keeps waiting commands from starting for as long as it lives. Commands can still be queued,
+/// and those that run go on. See [`CommandQueue::pause`].
+#[derive(Debug)]
+pub struct Pause {
+    queue: CommandQueue,
+}
+
+impl Pause {
+    /// Waits until no command runs any more, for `limit` at most; an error is the labels of those
+    /// that still do. One that goes on beside all others (see [`CommandHandler::long_running`])
+    /// is asked to stop once the others have ended, and has `limit` for that.
+    pub async fn until_idle(&self, limit: Duration) -> std::result::Result<(), Vec<String>> {
+        let inner = &self.queue.inner;
+        let mut give_up = tokio::time::Instant::now() + limit;
+        let mut asked = false;
+        loop {
+            let names: Vec<String> = {
+                let running = inner.running.lock().unwrap_or_else(|e| e.into_inner());
+                if running.is_empty() {
+                    return Ok(());
+                }
+                let waited_for: Vec<&Running> =
+                    running.values().filter(|run| asked || !run.occupied.beside_others()).collect();
+                if waited_for.is_empty() {
+                    for run in running.values() {
+                        run.cancel.request(StopCause::Shutdown);
+                    }
+                    asked = true;
+                    give_up = tokio::time::Instant::now() + limit;
+                }
+                waited_for.into_iter().map(|run| run.occupied.name.clone()).collect()
+            };
+            if tokio::time::Instant::now() >= give_up {
+                return Err(names.iter().map(|name| self.queue.label(name)).collect());
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+
+impl Drop for Pause {
+    fn drop(&mut self) {
+        self.queue.inner.pauses.fetch_sub(1, Ordering::SeqCst);
+        self.queue.inner.wake.notify_one();
+    }
 }
 
 #[derive(Clone)]
@@ -463,6 +514,7 @@ impl CommandQueue {
                 doubt: AtomicBool::new(false),
                 started: AtomicBool::new(false),
                 stopping: AtomicBool::new(false),
+                pauses: AtomicUsize::new(0),
             }),
         }
     }
@@ -490,8 +542,13 @@ impl CommandQueue {
         names
     }
 
+    /// What people are shown as the name of a command.
+    fn label(&self, name: &str) -> String {
+        self.handler(name).map(|h| h.label()).unwrap_or_else(|| split_words(name))
+    }
+
     fn view(&self, row: command::Model) -> Command {
-        let label = self.handler(&row.name).map(|h| h.label()).unwrap_or_else(|| split_words(&row.name));
+        let label = self.label(&row.name);
         let duration_ms = match (row.started_at, row.ended_at) {
             (Some(start), Some(end)) => Some(end.signed_duration_since(start).num_milliseconds().max(0)),
             _ => None,
@@ -815,6 +872,14 @@ impl CommandQueue {
         self.record_unrecorded().await;
     }
 
+    /// Lets no waiting command start until the answer is dropped. By the time it is given, no
+    /// start is half made: whatever was started before is running.
+    pub async fn pause(&self) -> Pause {
+        let _gate = self.inner.gate.lock().await;
+        self.inner.pauses.fetch_add(1, Ordering::SeqCst);
+        Pause { queue: self.clone() }
+    }
+
     /// Deletes finished commands that ended before `before`. Returns how many were removed.
     pub async fn trim_history(&self, before: DateTime<Utc>) -> Result<u64> {
         let result = command::Entity::delete_many()
@@ -901,11 +966,7 @@ impl CommandQueue {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .values()
-            .map(|r| Occupied {
-                name: r.name.clone(),
-                exclusivity: r.exclusivity,
-                long_running: r.long_running,
-            })
+            .map(|r| r.occupied.clone())
             .collect()
     }
 
@@ -915,7 +976,10 @@ impl CommandQueue {
     /// many commands at its head cannot start right now, one behind them that can is found.
     async fn start_runnable(&self) -> Result<bool> {
         let _gate = self.inner.gate.lock().await;
-        if self.inner.stopping.load(Ordering::SeqCst) || self.inner.events.standing() != Standing::Open {
+        if self.inner.stopping.load(Ordering::SeqCst)
+            || self.inner.pauses.load(Ordering::SeqCst) > 0
+            || self.inner.events.standing() != Standing::Open
+        {
             return Ok(false);
         }
         self.record_unrecorded().await;
@@ -988,10 +1052,12 @@ impl CommandQueue {
         self.inner.running.lock().unwrap_or_else(|e| e.into_inner()).insert(
             id,
             Running {
-                name: row.name.clone(),
+                occupied: Occupied {
+                    name: row.name.clone(),
+                    exclusivity: handler.exclusivity(),
+                    long_running: handler.long_running(),
+                },
                 titles: handler.titles(&row.body),
-                exclusivity: handler.exclusivity(),
-                long_running: handler.long_running(),
                 cancel: cancel.clone(),
             },
         );

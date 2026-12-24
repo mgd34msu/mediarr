@@ -352,9 +352,11 @@ impl Core {
         crate::host::apply_host_settings(&settings.get());
         mediarr_http::set_general_proxy(settings.get::<crate::proxy::ProxySettings>().outbound());
         mediarr_http::set_network_options(settings.get::<crate::proxy::NetworkSettings>().options());
+        let commands = CommandQueue::new(db.clone(), events.clone(), config.workers);
         let backups = {
             let (registry, extensions) = (registry.clone(), extensions.clone());
-            Backups::new(db.clone(), fs.clone(), settings.clone(), events.clone(), move || {
+            let (db, fs, settings, events) = (db.clone(), fs.clone(), settings.clone(), events.clone());
+            Backups::new(db, fs, settings, events, commands.clone(), move || {
                 // The same set was built, and found sound, when the database was opened. Should
                 // it not build now, an empty set makes every backup unfit to restore, which
                 // is the safe answer.
@@ -377,7 +379,6 @@ impl Core {
             registry.clone(),
             library.clone(),
         );
-        let commands = CommandQueue::new(db.clone(), events.clone(), config.workers);
         let scheduler = Scheduler::new(db.clone(), events.clone(), commands.clone());
         let health = Health::new(events.clone());
         let housekeeping = Housekeeping::default();

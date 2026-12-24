@@ -35,15 +35,13 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use chrono::{DateTime, NaiveDateTime, Utc};
-use mediarr_db::sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QuerySelect};
 use mediarr_db::{Backend, Contents, Db, DbConfig, Exported, Incoming, MigrationSet};
 use mediarr_fs::{Fs, FsError, ReadFile};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader, BufWriter};
 use tokio::sync::mpsc;
 
-use crate::commands::{CommandContext, CommandHandler, CommandQueue, Exclusivity, Status, split_words};
+use crate::commands::{CommandContext, CommandHandler, CommandQueue, Exclusivity};
 use crate::config::{CONFIG_FILE, DATABASE_FILE};
-use crate::entity::command;
 use crate::error::{Error, Result};
 use crate::events::{Action, EventBus};
 use crate::scheduler::{Scheduler, TaskDefinition};
@@ -67,7 +65,8 @@ pub const TABLES_SUFFIX: &str = ".jsonl";
 /// Appended to the database file's name for the copy kept of the database a restore replaced.
 pub const BEFORE_RESTORE_SUFFIX: &str = ".before-restore";
 
-/// How long a restore that replaces the data at once waits for running commands to end.
+/// How long a restore that replaces the data at once waits for running commands to end, and
+/// then for one that goes on for hours to stop.
 const COMMANDS_END_WITHIN: Duration = Duration::from_secs(30);
 /// Files being written carry this suffix until they are complete.
 const PARTIAL_SUFFIX: &str = ".partial";
@@ -365,6 +364,7 @@ struct Inner {
     fs: Fs,
     settings: SettingsStore,
     events: EventBus,
+    commands: CommandQueue,
     migrations: MigrationSource,
     /// Held while a backup is made and while a restore runs, so that neither overlaps another.
     exclusive: tokio::sync::Mutex<()>,
@@ -589,6 +589,7 @@ impl Backups {
         fs: Fs,
         settings: SettingsStore,
         events: EventBus,
+        commands: CommandQueue,
         migrations: impl Fn() -> MigrationSet + Send + Sync + 'static,
     ) -> Self {
         Self {
@@ -597,6 +598,7 @@ impl Backups {
                 fs,
                 settings,
                 events,
+                commands,
                 migrations: Arc::new(migrations),
                 exclusive: tokio::sync::Mutex::new(()),
                 in_progress: Mutex::new(HashSet::new()),
@@ -710,32 +712,6 @@ impl Backups {
                 folder.display()
             )
         })
-    }
-
-    /// Waits a moment for the running commands to end, and refuses if they do not. One that
-    /// ran on would write what it knows of the old data into the restored tables.
-    async fn no_command_running(&self) -> Result<()> {
-        let give_up = tokio::time::Instant::now() + COMMANDS_END_WITHIN;
-        loop {
-            let running: Vec<String> = command::Entity::find()
-                .select_only()
-                .column(command::Column::Name)
-                .filter(command::Column::Status.eq(Status::Started.as_str()))
-                .into_tuple()
-                .all(self.inner.db.conn())
-                .await?;
-            if running.is_empty() {
-                return Ok(());
-            }
-            if tokio::time::Instant::now() >= give_up {
-                let names: Vec<String> = running.iter().map(|name| split_words(name)).collect();
-                return Err(Error::conflict(format!(
-                    "Tasks are running ({}), and nothing was changed. Restore the backup when they are done, or after cancelling them.",
-                    names.join(", ")
-                )));
-            }
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
     }
 
     /// A file name in `dir` that nothing uses: `stem.zip`, or `stem_2.zip` and so on.
@@ -1267,10 +1243,20 @@ impl Backups {
                 )
             }
             Backend::Postgres => {
-                // Nothing else is changed while the tables are replaced, and no waiting
-                // command starts. If nothing was replaced after all, changes go on as before.
+                // A command that ran on would write what it knows of the old data into the
+                // restored tables. While the running ones end no other starts, but changes
+                // are still accepted: what these commands do meanwhile counts if the restore
+                // is refused because one takes too long.
+                let pause = self.inner.commands.pause().await;
+                pause.until_idle(COMMANDS_END_WITHIN).await.map_err(|names| {
+                    Error::conflict(format!(
+                        "Tasks are running ({}), and nothing was changed. Restore the backup when they are done, or after cancelling them.",
+                        names.join(", ")
+                    ))
+                })?;
+                // Nothing else is changed while the tables are replaced. If nothing was
+                // replaced after all, changes go on as before.
                 let hold = self.inner.events.hold_changes("a backup is being restored")?;
-                self.no_command_running().await?;
                 self.load_postgres(&mut archive, &path, &manifest).await?;
                 // The backup brought the command queue of its own moment with it. None of
                 // that is carried on, and none of it may answer for work asked for later.
