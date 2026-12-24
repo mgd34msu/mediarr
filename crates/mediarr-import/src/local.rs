@@ -12,7 +12,7 @@ use mediarr_releases::language::Language;
 use mediarr_releases::parser::model::{EpisodeReleaseType, ParsedRelease};
 use mediarr_releases::parser::{self};
 use mediarr_releases::quality::{
-    self, DetectionSource, Modifier, Quality, QualityModel, QualitySource, StoredQuality,
+    DetectionSource, QualityModel, StoredQuality, find_by_source_and_resolution,
 };
 use serde::Serialize;
 use utoipa::ToSchema;
@@ -172,7 +172,7 @@ fn aggregate_quality(kind: ReleaseKind, local: &LocalFile) -> QualityModel {
         if resolution > 0 && kind != ReleaseKind::Music {
             let current = chosen.quality;
             if current.id == 0 || chosen.resolution_detection != DetectionSource::Name {
-                let found = quality_at(kind, current.source, resolution, current.modifier);
+                let found = find_by_source_and_resolution(kind, current.source, resolution, current.modifier);
                 if found.id != 0 {
                     chosen.quality = found;
                     chosen.resolution_detection = DetectionSource::MediaInfo;
@@ -190,8 +190,8 @@ fn aggregate_quality(kind: ReleaseKind, local: &LocalFile) -> QualityModel {
         && !matches!(chosen.resolution_detection, DetectionSource::Name | DetectionSource::MediaInfo)
         && let Some(named) = named_resolution
     {
-        let found =
-            quality_at(kind, chosen.quality.source, named.quality.resolution, chosen.quality.modifier);
+        let (source, modifier) = (chosen.quality.source, chosen.quality.modifier);
+        let found = find_by_source_and_resolution(kind, source, named.quality.resolution, modifier);
         if found.id != 0 {
             chosen.quality = found;
             chosen.resolution_detection = DetectionSource::Name;
@@ -205,38 +205,6 @@ fn aggregate_quality(kind: ReleaseKind, local: &LocalFile) -> QualityModel {
         }
     }
     chosen
-}
-
-/// The quality of a source at the resolution found in the file (upstream's `QualityFinder`, of
-/// Radarr for films and of Sonarr for episodes).
-fn quality_at(kind: ReleaseKind, source: QualitySource, resolution: i32, modifier: Modifier) -> Quality {
-    let all = quality::catalog(kind);
-    let film = kind == ReleaseKind::Movie;
-    let fits = |q: &Quality| !film || q.modifier == modifier;
-    if let Some(found) = all.iter().find(|q| q.source == source && q.resolution == resolution && fits(q)) {
-        return *found;
-    }
-    if film {
-        // A film's DVD, camera and telesync copies are one quality whatever their size.
-        let any_size = all.iter().find(|q| q.source == source && q.resolution == 0 && fits(q) && q.id != 0);
-        if let Some(found) = any_size {
-            return *found;
-        }
-    } else if resolution < 720 {
-        // Television and web files of 576 lines are not Blu-ray.
-        match source {
-            QualitySource::Television => return quality::episode::SDTV,
-            QualitySource::Web => return quality::episode::WEBDL480P,
-            QualitySource::WebRip => return quality::episode::WEBRIP480P,
-            _ => {}
-        }
-    }
-    let order = |source: QualitySource| source.upstream_id(kind);
-    all.iter()
-        .filter(|q| q.resolution == resolution && fits(q) && order(q.source) >= order(source))
-        .min_by_key(|q| order(q.source))
-        .copied()
-        .unwrap_or_else(|| quality::unknown(kind))
 }
 
 /// Upstream's `AggregateLanguage`: the file name, else the folder, else the grabbed release,
