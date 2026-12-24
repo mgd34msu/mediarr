@@ -48,7 +48,6 @@ import { keepEnter } from "./inputs";
 const RATING_SOURCES = [
   { value: "tmdb", label: t("TMDb (films and series)") },
   { value: "tvmaze", label: t("TVmaze (series)") },
-  { value: "musicbrainz", label: t("MusicBrainz (music)") },
 ];
 
 const OUTCOME_TONE: Record<MaintenanceOutcome, Tone> = {
