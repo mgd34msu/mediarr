@@ -2190,9 +2190,14 @@ impl Indexers {
         ))
     }
 
-    async fn save_status(&self, status: indexer_status::Model) -> Result<()> {
+    /// Writes a status row. An existing one is changed only in the `changed` columns, so that
+    /// a failure noted by one job does not undo the session another stored.
+    async fn save_status<const N: usize>(
+        &self,
+        status: indexer_status::Model,
+        changed: [indexer_status::Column; N],
+    ) -> Result<()> {
         let id = status.indexer_id;
-        let exists = indexer_status::Entity::find_by_id(id).one(self.db.conn()).await?.is_some();
         let active = indexer_status::ActiveModel {
             indexer_id: Set(id),
             initial_failure: Set(status.initial_failure),
@@ -2203,11 +2208,12 @@ impl Indexers {
             cookies: Set(status.cookies.clone()),
             cookies_expire: Set(status.cookies_expire),
         };
-        if exists {
-            active.update(self.db.conn()).await?;
-        } else {
-            active.insert(self.db.conn()).await?;
-        }
+        indexer_status::Entity::insert(active)
+            .on_conflict(
+                OnConflict::column(indexer_status::Column::IndexerId).update_columns(changed).to_owned(),
+            )
+            .exec(self.db.conn())
+            .await?;
         self.events.publish("indexerStatus", Action::Updated, Some(id), &status_resource(status));
         Ok(())
     }
@@ -2217,7 +2223,7 @@ impl Indexers {
         let mut b = backoff(&status);
         if b.success() {
             apply_backoff(&mut status, &b);
-            self.save_status(status).await?;
+            self.save_status(status, FAILURE_COLUMNS).await?;
         }
         Ok(())
     }
@@ -2234,7 +2240,7 @@ impl Indexers {
         b.failure(Utc::now(), self.started, minimum, escalate);
         apply_backoff(&mut status, &b);
         status.last_failure_message = Some(text::fitted(message, 2000));
-        self.save_status(status).await
+        self.save_status(status, FAILURE_COLUMNS).await
     }
 
     async fn store_cookies(&self, id: i64, cookies: Option<String>) -> Result<()> {
@@ -2244,7 +2250,8 @@ impl Indexers {
         }
         status.cookies_expire = cookies.as_ref().map(|_| Utc::now() + chrono::Duration::days(30));
         status.cookies = cookies;
-        self.save_status(status).await
+        let changed = [indexer_status::Column::Cookies, indexer_status::Column::CookiesExpire];
+        self.save_status(status, changed).await
     }
 
     /// Keeps what the indexer said it can do. When that is new or changed, the history gets an
@@ -2479,21 +2486,37 @@ impl Indexers {
                 }
             };
             let timeout = Duration::from_secs(u64::from(self.settings().search_timeout_secs));
-            tasks.push(tokio::spawn(async move {
+            let (id, name) = (row.id, row.name.clone());
+            let task = tokio::spawn(async move {
                 let mut session = session;
                 let started = std::time::Instant::now();
                 let fetched =
                     indexer::fetch_within(built.as_ref(), &mut session, &query, library.as_ref(), timeout)
                         .await;
                 (row, built, session, fetched, started.elapsed())
-            }));
+            });
+            tasks.push((id, name, task));
         }
         let mut releases = Vec::new();
-        for task in tasks {
-            let Ok((row, built, session, fetched, elapsed)) = task.await else { continue };
+        for (id, name, task) in tasks {
+            let (row, built, session, fetched, elapsed) = match task.await {
+                Ok(done) => done,
+                Err(error) => {
+                    tracing::error!(indexer = %name, %error, "the search of an indexer stopped unexpectedly");
+                    outcomes.push(self.search_broke(id, name, &request.query, &source).await);
+                    continue;
+                }
+            };
             let elapsed_ms = i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX);
             let error = fetched.error.as_ref().map(indexer_error);
-            self.after_fetch(&row, built.as_ref(), &session, &fetched, &request, &source, elapsed_ms).await?;
+            // What was found stands when it cannot be written down, such as when the indexer
+            // was deleted while it was being asked.
+            if let Err(error) = self
+                .after_fetch(&row, built.as_ref(), &session, &fetched, &request, &source, elapsed_ms)
+                .await
+            {
+                tracing::warn!(indexer = %row.name, %error, "the outcome of a search could not be saved");
+            }
             // Sites may answer with more than the categories asked for, and an indexer none
             // of them maps to is asked without any.
             let mut found = fetched.releases;
@@ -2531,6 +2554,45 @@ impl Indexers {
         });
         outcomes.sort_by_key(|o| o.indexer_id);
         Ok(SearchResults { releases, indexers: outcomes })
+    }
+
+    /// Counts a search that did not come back (the code reading the answer panicked) as a
+    /// failure of the indexer, so that it is seen and backed off like any other.
+    async fn search_broke(&self, id: i64, name: String, q: &SearchQuery, source: &str) -> IndexerOutcome {
+        let message = "the indexer's answer could not be read".to_string();
+        if let Ok(mut live) = self.live.lock() {
+            live.remove(&id);
+        }
+        let kept = async {
+            self.record_failure(id, &message, chrono::Duration::zero(), true).await?;
+            self.add_history(indexer_history::ActiveModel {
+                indexer_id: Set(id),
+                date: Set(mediarr_db::now()),
+                event_type: Set(if q.is_rss() { "rss" } else { "query" }.into()),
+                successful: Set(false),
+                source: Set(source.to_string()),
+                query: Set(Some(text::fitted(&describe_query(q), 2000))),
+                query_type: Set(Some(q.kind.as_str().into())),
+                categories: Set(Some(described_categories(q))),
+                results: Set(Some(0)),
+                elapsed_ms: Set(None),
+                title: Set(None),
+                message: Set(Some(message.clone())),
+                ..Default::default()
+            })
+            .await
+        };
+        if let Err(error) = kept.await {
+            tracing::warn!(indexer = %name, %error, "the failed search could not be saved");
+        }
+        IndexerOutcome {
+            indexer_id: id,
+            indexer: name,
+            releases: 0,
+            elapsed_ms: 0,
+            error: Some(message),
+            skipped: None,
+        }
     }
 
     /// Whether an error is a request safe mode did not let out. It says nothing about how the
@@ -2626,7 +2688,7 @@ impl Indexers {
                 source: Set(source.to_string()),
                 query: Set(Some(text::fitted(&describe_query(q), 2000))),
                 query_type: Set(Some(q.kind.as_str().into())),
-                categories: Set(Some(q.categories.iter().map(u32::to_string).collect::<Vec<_>>().join(","))),
+                categories: Set(Some(described_categories(q))),
                 results: Set(Some(i32::try_from(sent.map_or(0, |s| s.releases)).unwrap_or(i32::MAX))),
                 elapsed_ms: Set(Some(elapsed)),
                 title: Set(None),
@@ -2877,7 +2939,10 @@ impl Indexers {
                 };
                 self.forget_after(row.id, &e);
                 if !matches!(e, IndexerError::ReleaseUnavailable) {
-                    self.record_failure(row.id, &e.to_string(), minimum, true).await?;
+                    // The caller is told what the fetch ran into, whether or not it is kept.
+                    if let Err(error) = self.record_failure(row.id, &e.to_string(), minimum, true).await {
+                        tracing::warn!(indexer = %row.name, %error, "the indexer's status could not be saved");
+                    }
                 }
                 Err(match e {
                     IndexerError::ReleaseUnavailable => Error::not_found("the release on the indexer"),
@@ -3604,6 +3669,15 @@ impl Indexers {
     }
 }
 
+/// What of an indexer's status says how it has been doing.
+const FAILURE_COLUMNS: [indexer_status::Column; 5] = [
+    indexer_status::Column::InitialFailure,
+    indexer_status::Column::MostRecentFailure,
+    indexer_status::Column::EscalationLevel,
+    indexer_status::Column::DisabledTill,
+    indexer_status::Column::LastFailureMessage,
+];
+
 /// The answer of a proxy test that could not try anything.
 fn nothing_to_test() -> TestResult {
     TestResult {
@@ -3830,6 +3904,11 @@ fn not_searched(row: &indexer_row::Model, why: String) -> IndexerOutcome {
         error: Some(why),
         skipped: None,
     }
+}
+
+/// The categories of a search as the history keeps them.
+fn described_categories(q: &SearchQuery) -> String {
+    text::fitted(&q.categories.iter().map(u32::to_string).collect::<Vec<_>>().join(","), 500)
 }
 
 fn describe_query(q: &SearchQuery) -> String {
