@@ -50,7 +50,7 @@ pub struct ImportItem {
     /// one whose quality profile allows the file.
     #[serde(default)]
     pub version_id: Option<i64>,
-    /// The items it holds; read from its name when left out.
+    /// The items it holds; read from its name when left out or empty.
     #[serde(default)]
     pub item_ids: Option<Vec<i64>>,
     /// The quality to record instead of the one read from its name.
@@ -227,6 +227,14 @@ pub(crate) fn version_said(
 
 fn version_names<'a>(versions: impl IntoIterator<Item = &'a Version>) -> String {
     versions.into_iter().map(|v| v.name.as_str()).collect::<Vec<_>>().join(", ")
+}
+
+/// Whether a recorded file of a version is one that a new file holding `items` takes the place
+/// of. A film has one file. Of a series or an artist only a file that holds one of the items is:
+/// one that is recorded without any, such as an episode the library did not know, is nobody's to
+/// replace.
+fn takes_the_place_of(kind: ReleaseKind, items: &[i64], file: &MediaFile) -> bool {
+    kind == ReleaseKind::Movie || file.item_ids.iter().any(|item| items.contains(item))
 }
 
 /// What is known of a file whose media type tells files apart in groups.
@@ -605,13 +613,9 @@ impl Pipeline {
         let settings = self.settings();
         let working_folders =
             self.core.service::<Downloads>().map(|d| d.handling().working_folders()).unwrap_or_default();
-        let mut overlapping: Vec<MediaFile> = existing
-            .iter()
-            .filter(|f| {
-                items.is_empty() || f.item_ids.is_empty() || f.item_ids.iter().any(|i| items.contains(i))
-            })
-            .cloned()
-            .collect();
+        let kind = handler.kind();
+        let mut overlapping: Vec<MediaFile> =
+            existing.iter().filter(|f| takes_the_place_of(kind, items, f)).cloned().collect();
         // What was noted of their formats is of the day they were imported; the new file is
         // scored with the formats there are now.
         if !overlapping.is_empty() {
@@ -630,7 +634,7 @@ impl Pipeline {
         }
         let folder = PathBuf::from(&version.path);
         let ctx = SpecContext {
-            kind: handler.kind(),
+            kind,
             fs: self.core.fs(),
             profile: profile.as_ref(),
             propers: decision.download_propers_and_repacks,
@@ -902,8 +906,10 @@ impl Pipeline {
             (Some(Err(reason)), _) => {
                 return Ok(Err(Box::new(ImportResult::unmatched(&item.path, reason.clone()))));
             }
-            (None, Some(ids)) => ids.clone(),
-            (None, None) => match handler.items_of(detail, &local) {
+            // Only a film's file holds nothing in particular. For the others an empty list says that
+            // whoever asks does not know, as the list of a manual import does.
+            (None, Some(ids)) if !ids.is_empty() || kind == ReleaseKind::Movie => ids.clone(),
+            (None, _) => match handler.items_of(detail, &local) {
                 Ok(ids) => ids,
                 Err(reason) => return Ok(Err(Box::new(ImportResult::unmatched(&item.path, reason)))),
             },
@@ -957,13 +963,8 @@ impl Pipeline {
             None => self.file_name_for(detail, &version, &items, &local, &formats).await?,
         };
         let destination = PathBuf::from(mediarr_core::files::join_path(&version.path, &relative));
-        let mut replaced: Vec<MediaFile> = existing
-            .iter()
-            .filter(|f| {
-                items.is_empty() || f.item_ids.is_empty() || f.item_ids.iter().any(|i| items.contains(i))
-            })
-            .cloned()
-            .collect();
+        let mut replaced: Vec<MediaFile> =
+            existing.iter().filter(|f| takes_the_place_of(handler.kind(), &items, f)).cloned().collect();
         // History and announcements tell the formats they were compared by, not those noted when
         // they were imported.
         let current = FileFormats::new(handler.kind(), formats.iter().cloned());
@@ -976,10 +977,13 @@ impl Pipeline {
             && !replaced.iter().any(|f| Path::new(&f.path) == destination)
             && destination != source
         {
-            return Ok(ImportResult::failed(
-                &item.path,
-                format!("{} already exists and is not a file of the library", destination.display()),
-            ));
+            let whose = if existing.iter().any(|f| Path::new(&f.path) == destination) {
+                "is recorded in the library as something else"
+            } else {
+                "is not a file of the library"
+            };
+            let message = format!("{} already exists and {whose}", destination.display());
+            return Ok(ImportResult::failed(&item.path, message));
         }
         let settings = self.settings();
         let title = title_info(&self.core, &detail.title, Some(&version)).await;
