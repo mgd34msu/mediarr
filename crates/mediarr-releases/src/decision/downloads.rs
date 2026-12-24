@@ -112,7 +112,11 @@ impl QueueLookup for DownloadsQueue {
                     quality: item.quality,
                     languages: item.languages,
                     indexer_flags: Vec::new(),
-                    failed_pending: item.tracked_state == TrackedState::FailedPending,
+                    // A failed one stays in the queue until its client has let go of it.
+                    failed_pending: matches!(
+                        item.tracked_state,
+                        TrackedState::FailedPending | TrackedState::Failed
+                    ),
                 });
             }
             if count == 0 || page.saturating_mul(MAX_PAGE_SIZE) >= found.total {
