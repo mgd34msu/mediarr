@@ -43,6 +43,7 @@ enum AttrOp {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Simple {
+    Tag(String),
     Id(String),
     Class(String),
     Attr { name: String, op: AttrOp, value: String, ci: bool },
@@ -161,7 +162,8 @@ impl<'a> Parser<'a> {
             self.pos += 1;
             match (quote, c) {
                 (Some(q), c) if c == q => quote = None,
-                (Some(_), '\\') => self.pos += 1,
+                // An escaped quote opens or closes nothing.
+                (_, '\\') => self.pos += 1,
                 (Some(_), _) => {}
                 (None, '"' | '\'') => quote = Some(c),
                 (None, '(') => depth += 1,
@@ -268,6 +270,9 @@ impl<'a> Parser<'a> {
                     }
                     compound.simple.push(self.pseudo()?);
                 }
+                // A name after other conditions, as in `a:not(.x)a:not(.y)`, is one more
+                // condition on the same element for the reader the definitions are written for.
+                Some(c) if is_ident_char(c) || c == '\\' => compound.simple.push(Simple::Tag(self.ident()?)),
                 _ => break,
             }
         }
@@ -325,7 +330,11 @@ impl<'a> Parser<'a> {
                     v.push(c);
                     self.pos += 1;
                 }
-                v
+                // Some definitions escape the quotes around a value although nothing encloses them.
+                match v.strip_prefix("\\\"").and_then(|v| v.strip_suffix("\\\"")) {
+                    Some(inner) => inner.to_string(),
+                    None => v,
+                }
             }
         };
         self.skip_ws();
@@ -461,6 +470,7 @@ impl Ctx<'_> {
     fn simple(&self, el: NodeId, s: &Simple) -> bool {
         let dom = self.dom;
         match s {
+            Simple::Tag(tag) => dom.name(el).is_some_and(|n| self.names_equal(n, tag)),
             Simple::Id(id) => dom.attr(el, "id") == Some(id.as_str()),
             Simple::Class(class) => {
                 dom.attr(el, "class").is_some_and(|c| c.split_whitespace().any(|x| x == class))
