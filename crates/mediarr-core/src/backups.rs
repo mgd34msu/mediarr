@@ -493,14 +493,14 @@ fn beside(path: &Path, suffix: &str) -> PathBuf {
 
 fn io_error(op: &'static str, path: &Path) -> impl FnOnce(std::io::Error) -> Error + use<> {
     let path = path.to_path_buf();
-    move |source| Error::Fs(FsError::Io { op, path, source })
+    move |source| Error::Fs(FsError::Io { op, path, to: None, source })
 }
 
 /// An error from the archive reader, as the service reports it.
 fn unusable(path: &Path) -> impl Fn(ZipError) -> Error + use<> {
     let path = path.to_path_buf();
     move |error| match error {
-        ZipError::Io(source) => Error::Fs(FsError::Io { op: "read", path: path.clone(), source }),
+        ZipError::Io(source) => Error::Fs(FsError::Io { op: "read", path: path.clone(), to: None, source }),
         ZipError::Invalid(reason) => Error::invalid(format!("this is not a usable backup archive: {reason}")),
     }
 }
@@ -508,7 +508,7 @@ fn unusable(path: &Path) -> impl Fn(ZipError) -> Error + use<> {
 fn written(path: &Path) -> impl Fn(ZipError) -> Error + use<> {
     let path = path.to_path_buf();
     move |error| match error {
-        ZipError::Io(source) => Error::Fs(FsError::Io { op: "write", path: path.clone(), source }),
+        ZipError::Io(source) => Error::Fs(FsError::Io { op: "write", path: path.clone(), to: None, source }),
         ZipError::Invalid(reason) => {
             Error::Internal(format!("the backup archive could not be written: {reason}"))
         }

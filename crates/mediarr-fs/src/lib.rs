@@ -121,10 +121,13 @@ impl Mutation {
 pub enum FsError {
     #[error("safe mode: refused {op:?} on {path}")]
     SafeMode { op: Mutation, path: PathBuf },
-    #[error("{op} {path}: {source}")]
+    #[error("{op} {path}{}: {source}", .to.as_ref().map(|to| format!(" to {}", to.display())).unwrap_or_default())]
     Io {
         op: &'static str,
         path: PathBuf,
+        /// Where the file was to go, when it was to be moved or copied: the fault can be there
+        /// as well, such as a full disk or a folder that may not be written to.
+        to: Option<PathBuf>,
         #[source]
         source: std::io::Error,
     },
@@ -141,13 +144,21 @@ impl FsError {
             FsError::SafeMode { .. } => None,
         }
     }
+
+    /// The error of an operation that was to bring a file to `target`.
+    fn on_the_way(mut self, target: &Path) -> Self {
+        if let FsError::Io { to, .. } = &mut self {
+            *to = Some(target.to_path_buf());
+        }
+        self
+    }
 }
 
 pub type Result<T> = std::result::Result<T, FsError>;
 
 fn io(op: &'static str, path: &Path) -> impl FnOnce(std::io::Error) -> FsError {
     let path = path.to_path_buf();
-    move |source| FsError::Io { op, path, source }
+    move |source| FsError::Io { op, path, to: None, source }
 }
 
 /// Name of the file in the data directory that keeps safe mode on, whatever anyone asks for.
@@ -988,10 +999,11 @@ impl Fs {
         let source = self.entry(Mutation::Rename, from)?;
         let target = self.entry(Mutation::Rename, to)?;
         let (Some(source), Some(target)) = (source, target) else {
-            return tokio::fs::rename(from, to).await.map_err(io("rename", from));
+            return tokio::fs::rename(from, to).await.map_err(|e| io("rename", from)(e).on_the_way(to));
         };
         self.sandboxed(Mutation::Rename, "rename", from, move |dir| sandbox::rename(dir, &source, &target))
             .await
+            .map_err(|e| e.on_the_way(to))
     }
 
     /// Copies a file: its contents, its permissions and the date it was last changed. Says how
@@ -1031,12 +1043,13 @@ impl Fs {
             })
             .await
             .unwrap_or_else(|e| Err(Stop::Io(std::io::Error::other(e.to_string()))))
-            .map_err(|stop| self.stopped(stop, Mutation::Copy, "copy", from));
+            .map_err(|stop| self.stopped(stop, Mutation::Copy, "copy", from).on_the_way(to));
         };
         self.sandboxed(Mutation::Copy, "copy", from, move |dir| {
             copy::copy(&copy::Inside(dir), &source, &at(&rel), &turn)
         })
         .await
+        .map_err(|e| e.on_the_way(to))
     }
 
     /// Deletes the file at `path` if it was left behind under a temporary name (see
