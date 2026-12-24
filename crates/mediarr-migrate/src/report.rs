@@ -137,6 +137,17 @@ impl Tally {
         });
     }
 
+    /// Where the settings reported so far end, for [`Tally::take_back`].
+    pub fn mark(&self) -> usize {
+        self.unmapped.len()
+    }
+
+    /// Takes back what was reported since `mark` about how a record is kept here, when it could
+    /// not be stored after all.
+    pub fn take_back(&mut self, mark: usize) {
+        self.unmapped.truncate(mark);
+    }
+
     pub fn masked(&mut self, source: &str, area: impl Into<String>, field: impl Into<String>) {
         let (area, field) = (area.into(), field.into());
         if self.masked.iter().any(|m| m.source == source && m.area == area && m.field == field) {
@@ -273,7 +284,8 @@ pub fn markdown(report: &Report) -> String {
         let _ = writeln!(out, "\n## Credentials to enter again\n");
         let _ = writeln!(
             out,
-            "The source's API shows these as `********`, so they were not imported. Enter them in Mediarr.\n"
+            "The source's API shows these as `********`, so they were not imported. Enter them in Mediarr. \
+             A download client or import list that does not work without one was saved switched off.\n"
         );
         let _ = writeln!(out, "| Source | Where | Field |");
         let _ = writeln!(out, "|---|---|---|");

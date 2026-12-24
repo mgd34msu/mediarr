@@ -11,11 +11,12 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::Utc;
+use futures_util::future::join_all;
 use mediarr_core::commands::{Priority, Trigger};
 use mediarr_core::{Core, Error, Result};
-use mediarr_db::SourceDb;
 use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::{ActiveModelTrait, EntityTrait, QueryOrder, QuerySelect};
+use mediarr_db::{DbConfig, SourceDb};
 use mediarr_http::{HttpClient, ImportSource};
 use serde_json::{Value, json};
 
@@ -153,20 +154,24 @@ impl Migrator {
         if input.sources.len() > 30 {
             return Err(Error::invalid("a plan takes at most 30 installs"));
         }
-        let mut sources: Vec<Source> = Vec::new();
+        let mut given_sources: Vec<Source> = Vec::new();
         for given in input.sources {
             let source = self.source_of(given).await?;
-            let source = self.with_scheme(source).await?;
-            if sources.iter().any(|s| s.key == source.key) {
+            if given_sources.iter().any(|s| s.key == source.key) {
                 return Err(Error::invalid(format!(
                     "{} is in the plan twice; give the second install of {} an instance name, such as 4k",
                     source.key,
                     source.app.label()
                 )));
             }
-            sources.push(source);
+            given_sources.push(source);
         }
         let folder_mappings = crate::paths::check(input.folder_mappings).map_err(Error::invalid)?;
+        // Asked at the same time, so that several machines that do not answer cost one wait.
+        let sources = join_all(given_sources.into_iter().map(|source| self.with_scheme(source)))
+            .await
+            .into_iter()
+            .collect::<Result<Vec<_>>>()?;
         let n = self.counter.fetch_add(1, Ordering::Relaxed);
         let id = format!("{:x}{n:x}", Utc::now().timestamp_micros());
         let plan = Plan {
@@ -247,7 +252,7 @@ impl Migrator {
             trial.url = Some(format!("{scheme}://{given}"));
             let answered = match self.client(std::slice::from_ref(&trial)) {
                 Ok(Some(client)) => match source::http::Api::new(client, &trial) {
-                    Ok(api) => api.status().await.map(|_| ()),
+                    Ok(api) => api.status(source::http::PROBE_LIMIT).await.map(|_| ()),
                     Err(e) => Err(e),
                 },
                 Ok(None) => Err("no address".to_string()),
@@ -304,33 +309,7 @@ impl Migrator {
         let stored = self.stored(plan_id)?;
         let client = self.client(&stored.sources)?;
         let reads_prowlarr = stored.sources.iter().any(|s| s.app == SourceApp::Prowlarr);
-        let mut out = Vec::new();
-        for src in &stored.sources {
-            let result = match (&src.sqlite, &client) {
-                (Some(path), _) => test_sqlite(src, path).await,
-                (None, Some(client)) => match source::http::Api::new(client.clone(), src) {
-                    Ok(api) => match api.status().await {
-                        Ok((name, version)) => ConnectionTest {
-                            source: src.key.clone(),
-                            ok: true,
-                            app_name: name,
-                            version,
-                            message: "the install answered".into(),
-                            prowlarr: if reads_prowlarr || src.app.media_type().is_none() {
-                                Vec::new()
-                            } else {
-                                prowlarr_of(&api).await
-                            },
-                        },
-                        Err(e) => failed_test(src, e),
-                    },
-                    Err(e) => failed_test(src, e),
-                },
-                (None, None) => failed_test(src, "no address".into()),
-            };
-            out.push(result);
-        }
-        Ok(out)
+        Ok(join_all(stored.sources.iter().map(|src| test_one(src, client.as_ref(), reads_prowlarr))).await)
     }
 
     /// Queues a run of the plan as a command.
@@ -401,25 +380,17 @@ impl Migrator {
             masked: Vec::new(),
         };
 
-        // A real import is only made into an instance that is in safe mode: the importer
-        // sets the mark that holds it there, and refuses when it does not hold.
+        // A real import is only made into an instance that is in safe mode. The mark is set
+        // once there is something to import, so that a run that reaches no install changes
+        // nothing. A database that safe mode cannot be turned on for is refused at once, so
+        // that nobody waits for a reading whose import is then refused.
         let live = stored.sources.iter().any(|s| s.access() == Access::Api);
-        if !dry_run {
-            let marked = self.core.mark_safe_mode().await;
-            if let Err(e) = marked.as_ref().map_err(ToString::to_string).and_then(|_| {
-                if self.core.fs().safe_mode() {
-                    Ok(())
-                } else {
-                    Err("the safe-mode mark does not hold".to_string())
-                }
-            }) {
-                report.status = "refused".into();
-                report.message = format!(
-                    "the import was refused: this instance could not be put into safe mode ({e}); an import {}is only made into an instance in safe mode",
-                    if live { "from a live install " } else { "" }
-                );
-                return self.finish(run_id, report, Tally::default()).await;
-            }
+        if !dry_run
+            && !self.database_fits_safe_mode()
+            && let Err(e) = self.hold_in_safe_mode().await
+        {
+            refused(&mut report, &e, live);
+            return self.finish(run_id, report, Tally::default()).await;
         }
 
         // Reading.
@@ -446,6 +417,8 @@ impl Migrator {
             }
         };
         let mut data: Vec<SourceData> = Vec::new();
+        // The installs nothing could be read of, each with why.
+        let mut unread: Vec<String> = Vec::new();
         for src in &stored.sources {
             tell(&src.key, "connection", 0, 0);
             let read = match (&src.sqlite, &client) {
@@ -483,11 +456,20 @@ impl Migrator {
             for (area, why) in &read.unreadable {
                 tally.unmapped(&src.key, area.clone(), "all", None, why.clone());
             }
+            // An install that answers may still give out nothing, as Seerr does with a wrong key.
+            let nothing = unreachable || read.lists.is_empty() && read.objects.is_empty();
+            if nothing {
+                let why = read.problems.iter().find(|(k, _)| k == "connection").or(read.problems.first());
+                unread.push(match why {
+                    Some((_, why)) => format!("{} ({why})", src.key),
+                    None => src.key.clone(),
+                });
+            }
             report.sources.push(SourceOutcome {
                 key: src.key.clone(),
                 app: src.app,
                 access: src.access(),
-                read: read.problems.is_empty(),
+                read: read.problems.is_empty() && read.incomplete.is_empty(),
                 version: read.version.clone(),
                 message: if unreachable {
                     read.problems
@@ -495,15 +477,27 @@ impl Migrator {
                         .find(|(k, _)| k == "connection")
                         .map(|(_, p)| p.clone())
                         .unwrap_or_default()
-                } else if read.problems.is_empty() {
-                    "read".into()
-                } else {
+                } else if !read.problems.is_empty() {
                     format!("read, but {} parts could not be", read.problems.len())
+                } else if !read.incomplete.is_empty() {
+                    format!("read, but {} of the titles could not be read completely", read.incomplete.len())
+                } else {
+                    "read".into()
                 },
             });
-            if !unreachable {
+            if !nothing {
                 data.push(read);
             }
+        }
+        let unread = unread.join("; ");
+        if data.is_empty() {
+            report.status = "failed".into();
+            report.message = format!("no install could be read, so nothing was imported: {unread}");
+            return self.finish(run_id, report, tally).await;
+        }
+        if !dry_run && let Err(e) = self.hold_in_safe_mode().await {
+            refused(&mut report, &e, live);
+            return self.finish(run_id, report, tally).await;
         }
 
         // Importing.
@@ -522,6 +516,7 @@ impl Migrator {
             }
         };
         ctx.tally = tally;
+        ctx.addresses = stored.sources.iter().filter_map(|s| Some((s.key.clone(), s.url.clone()?))).collect();
         let applied = apply::apply(&mut ctx, &data, prowlarr_hosts).await;
         let tally = std::mem::take(&mut ctx.tally);
         let (imported, merged, skipped, failed) = tally.totals();
@@ -532,6 +527,9 @@ impl Migrator {
                     "{}{imported} imported, {merged} merged, {skipped} skipped, {failed} failed",
                     if dry_run { "Dry run: " } else { "" }
                 );
+                if !unread.is_empty() {
+                    report.message.push_str(&format!("; nothing was read of {unread}"));
+                }
             }
             Err(e) => {
                 report.status = "failed".into();
@@ -540,6 +538,20 @@ impl Migrator {
         }
         ctx.progress("done", "", "", 1, 1);
         self.finish(run_id, report, tally).await
+    }
+
+    /// Whether safe mode can be turned on for the database there is.
+    fn database_fits_safe_mode(&self) -> bool {
+        match self.core.config().database.to_db_config() {
+            DbConfig::Sqlite { path } => self.core.fs().database_fits_safe_mode(&path).unwrap_or(true),
+            _ => true,
+        }
+    }
+
+    /// Sets the mark that holds this instance in safe mode, and says why when it does not hold.
+    async fn hold_in_safe_mode(&self) -> std::result::Result<(), String> {
+        self.core.mark_safe_mode().await.map_err(|e| e.to_string())?;
+        if self.core.fs().safe_mode() { Ok(()) } else { Err("the safe-mode mark does not hold".into()) }
     }
 
     async fn finish(&self, run_id: i64, mut report: Report, tally: Tally) -> Result<RunDetail> {
@@ -625,6 +637,43 @@ impl Migrator {
             active.update(self.core.db().conn()).await?;
         }
         Ok(())
+    }
+}
+
+/// Ends a report as that of an import that safe mode could not be turned on for.
+fn refused(report: &mut Report, why: &str, live: bool) {
+    report.status = "refused".into();
+    report.message = format!(
+        "the import was refused: this instance could not be put into safe mode ({why}); an import {}is only made into an instance in safe mode",
+        if live { "from a live install " } else { "" }
+    );
+}
+
+/// Asks one install of a plan what it is, or opens its database copy.
+async fn test_one(src: &Source, client: Option<&HttpClient>, reads_prowlarr: bool) -> ConnectionTest {
+    let api = match (&src.sqlite, client) {
+        (Some(path), _) => return test_sqlite(src, path).await,
+        (None, Some(client)) => source::http::Api::new(client.clone(), src),
+        (None, None) => Err("no address".into()),
+    };
+    let api = match api {
+        Ok(api) => api,
+        Err(e) => return failed_test(src, e),
+    };
+    match api.status(source::http::PROBE_LIMIT).await {
+        Ok((name, version)) => ConnectionTest {
+            source: src.key.clone(),
+            ok: true,
+            app_name: name,
+            version,
+            message: "the install answered".into(),
+            prowlarr: if reads_prowlarr || src.app.media_type().is_none() {
+                Vec::new()
+            } else {
+                prowlarr_of(&api).await
+            },
+        },
+        Err(e) => failed_test(src, e),
     }
 }
 

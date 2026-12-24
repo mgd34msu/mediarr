@@ -20,6 +20,8 @@ pub mod subtitles;
 
 use std::collections::HashSet;
 
+use serde_json::Value;
+
 use crate::ctx::Ctx;
 use crate::model::SourceApp;
 use crate::source::SourceData;
@@ -36,14 +38,106 @@ macro_rules! step {
     }};
 }
 
-/// The order installs are taken in: by application, the default install of each first.
+/// The place of an install among all: by application, the default install of each first.
+fn rank(app: SourceApp, instance: &str) -> (usize, bool, &str) {
+    let place = SourceApp::ALL.iter().position(|a| *a == app).unwrap_or(SourceApp::ALL.len());
+    (place, instance != crate::model::DEFAULT_INSTANCE, instance)
+}
+
+/// The installs in the order they are taken in.
 fn ordered(sources: &[SourceData]) -> Vec<&SourceData> {
     let mut out: Vec<&SourceData> = sources.iter().filter(|s| s.app.is_some()).collect();
-    out.sort_by_key(|s| {
-        let app = s.app.map(|a| SourceApp::ALL.iter().position(|x| *x == a).unwrap_or(99)).unwrap_or(99);
-        (app, s.instance != crate::model::DEFAULT_INSTANCE, s.key.clone())
-    });
+    out.sort_by(|a, b| a.app.map(|app| rank(app, &a.instance)).cmp(&b.app.map(|app| rank(app, &b.instance))));
     out
+}
+
+/// A name that is not taken: the record's own, else with the install's key added.
+fn free_name(taken: impl Fn(&str) -> bool, name: &str, key: &str) -> String {
+    if !taken(name) {
+        return name.to_string();
+    }
+    let first = format!("{name} ({key})");
+    if !taken(&first) {
+        return first;
+    }
+    (2..).map(|n| format!("{name} ({key} {n})")).find(|name| !taken(name)).unwrap_or(first)
+}
+
+/// Puts each change into a settings document when the section still takes it, so that one
+/// value it refuses does not take the others with it. What it refuses is tried again once the
+/// rest is in, as some settings need another beside them. Returns the refused ones, with why.
+fn one_by_one<T>(
+    doc: &mut Value,
+    mut changes: Vec<T>,
+    put: impl Fn(&mut Value, &T) -> Result<(), String>,
+) -> Vec<(T, String)> {
+    loop {
+        let count = changes.len();
+        let mut refused = Vec::new();
+        for change in changes {
+            let mut candidate = doc.clone();
+            match put(&mut candidate, &change) {
+                Ok(()) => *doc = candidate,
+                Err(why) => refused.push((change, why)),
+            }
+        }
+        if refused.is_empty() || refused.len() == count {
+            return refused;
+        }
+        changes = refused.into_iter().map(|(change, _)| change).collect();
+    }
+}
+
+/// The record already here that one of `src` is written to: the one it became before, else
+/// one of its name, else the copy made under its name with the install's key added. One that
+/// another install became too is written to only when both say the same, so that neither
+/// overwrites the other's.
+fn counterpart<'a, T>(
+    ctx: &Ctx,
+    src: &SourceData,
+    (kind, source_id): (&str, &str),
+    name: &str,
+    existing: &'a [T],
+    of: impl Fn(&T) -> (i64, &str),
+    same: impl Fn(&T) -> bool,
+) -> Option<&'a T> {
+    let fits = |t: &T| same(t) || ctx.other_owners(src, kind, of(t).0).is_empty();
+    let copy = format!("{name} ({}", src.key).to_lowercase();
+    ctx.mapped(src, kind, source_id)
+        .and_then(|b| existing.iter().find(|t| of(t).0 == b && fits(t)))
+        .or_else(|| existing.iter().find(|t| of(t).1.eq_ignore_ascii_case(name) && fits(t)))
+        .or_else(|| existing.iter().find(|t| of(t).1.to_lowercase().starts_with(&copy) && same(t)))
+}
+
+/// The name a record is written under: the one its counterpart has when that is this name or a
+/// copy of it, else the record's own, made free when another has it.
+fn name_for(current: Option<&str>, name: &str, key: &str, taken: impl Fn(&str) -> bool) -> String {
+    match current {
+        Some(current)
+            if current.eq_ignore_ascii_case(name)
+                || current.to_lowercase().starts_with(&format!("{name} (").to_lowercase()) =>
+        {
+            current.to_string()
+        }
+        _ => free_name(taken, name, key),
+    }
+}
+
+/// Why the settings of a record would not be stored, for a dry run. `check` holds them against
+/// the rules of their kind; those that need one of the secrets in `missing`, which the source
+/// kept back, are stored without it, so they are tried with something in its place.
+fn refusal(
+    settings: &Value,
+    missing: &[String],
+    check: impl Fn(&Value) -> Result<(), String>,
+) -> Option<String> {
+    let why = check(settings).err()?;
+    if missing.is_empty() {
+        return Some(why);
+    }
+    let mut filled = settings.clone();
+    v::put(&mut filled, missing, v::STAND_IN);
+    check(&filled).err()
 }
 
 fn is(src: &SourceData, apps: &[SourceApp]) -> bool {
@@ -94,7 +188,10 @@ pub async fn apply(
     }
 
     for src in all.iter().filter(|s| is(s, ARR) || is(s, &[SourceApp::Prowlarr])) {
-        step!(ctx, src, "downloadClient", downloads::clients(ctx, src));
+        step!(ctx, src, "downloadClient", downloads::clients(ctx, src, &all));
+    }
+    for src in all.iter().filter(|s| is(s, ARR) || is(s, &[SourceApp::Prowlarr])) {
+        step!(ctx, src, "indexer", indexers::download_clients(ctx, src));
     }
     for src in all.iter().filter(|s| is(s, ARR)) {
         step!(ctx, src, "remotePathMapping", downloads::mappings(ctx, src));
@@ -111,7 +208,7 @@ pub async fn apply(
     ctx.flush().await?;
 
     for src in all.iter().filter(|s| is(s, ARR)) {
-        step!(ctx, src, "title", library::library(ctx, src));
+        step!(ctx, src, "title", library::library(ctx, src, &all));
     }
     ctx.flush().await?;
     for src in all.iter().filter(|s| is(s, ARR)) {
@@ -127,12 +224,13 @@ pub async fn apply(
     }
 
     for src in all.iter().filter(|s| is(s, SEERR)) {
-        step!(ctx, src, "requestSettings", seerr::request_settings(ctx, src));
+        step!(ctx, src, "requestSettings", seerr::request_settings(ctx, src, &all));
         step!(ctx, src, "user", seerr::users(ctx, src));
         step!(ctx, src, "request", seerr::requests(ctx, src));
         step!(ctx, src, "issue", seerr::issues(ctx, src));
     }
-    for src in all.iter().filter(|s| is(s, SEERR) || is(s, ARR)) {
+    // Seerr's come first: it knows which kind of server it signs in to.
+    for src in all.iter().filter(|s| is(s, SEERR)).chain(all.iter().filter(|s| is(s, ARR))) {
         step!(ctx, src, "mediaServer", seerr::media_servers(ctx, src));
     }
     ctx.flush().await

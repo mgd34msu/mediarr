@@ -335,15 +335,23 @@ async fn read_lidarr(db: &SourceDb, data: &mut SourceData) -> Result<(), String>
     data.put("title", artists);
     let releases = table(db, "AlbumReleases").await?;
     let mut releases_of: HashMap<i64, Vec<Value>> = HashMap::new();
+    let mut album_of_release: HashMap<i64, i64> = HashMap::new();
     for release in releases {
         if let Some(album) = v::i(&release, "albumId") {
+            if let Some(id) = v::i(&release, "id") {
+                album_of_release.insert(id, album);
+            }
             releases_of.entry(album).or_default().push(release);
         }
     }
     let mut albums = table(db, "Albums").await?;
+    let mut artist_of_album: HashMap<i64, i64> = HashMap::new();
     for album in &mut albums {
         if let Some(artist) = v::i(album, "artistMetadataId").and_then(|m| artist_of_metadata.get(&m)) {
             set(album, "artistId", json!(artist));
+            if let Some(id) = v::i(album, "id") {
+                artist_of_album.insert(id, *artist);
+            }
         }
         let own = v::i(album, "id").and_then(|id| releases_of.remove(&id)).unwrap_or_default();
         set(album, "releases", Value::Array(own));
@@ -351,7 +359,12 @@ async fn read_lidarr(db: &SourceDb, data: &mut SourceData) -> Result<(), String>
     data.put("album", albums);
     let mut tracks = table(db, "Tracks").await?;
     for track in &mut tracks {
-        if let Some(artist) = v::i(track, "artistMetadataId").and_then(|m| artist_of_metadata.get(&m)) {
+        // A track says which release it is on, and no more; the artist it names itself is the
+        // one credited for it, who need not be the album's.
+        let album = v::i(track, "albumReleaseId").and_then(|r| album_of_release.get(&r)).copied();
+        let Some(album) = album.or_else(|| v::i(track, "albumId")) else { continue };
+        set(track, "albumId", json!(album));
+        if let Some(artist) = artist_of_album.get(&album) {
             set(track, "artistId", json!(artist));
         }
     }

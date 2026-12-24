@@ -1,19 +1,30 @@
 //! Download clients and remote path mappings.
 //!
-//! A client that Radarr, Sonarr and Lidarr each point at (the same kind, host and port) is one
-//! client in Mediarr, with a category for each media type: the clients are merged, and each
-//! install fills in the settings of its own media type.
+//! A client that Radarr, Sonarr and Lidarr each point at (the same kind, host and port, for
+//! titles with the same tags) is one client in Mediarr, with a category for each media type:
+//! the clients are merged, and each install fills in the settings of its own media type. The
+//! other settings are those of the first install; what of the others was not taken is
+//! reported. Two clients of one install stay two, also when both are the same program, and so
+//! do those of two installs for titles with different tags: when they are one client here, the
+//! first install keeps it.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
+use mediarr_core::events::Action;
 use mediarr_core::{Error, Result};
 use mediarr_downloads::Downloads;
-use mediarr_downloads::fields::{Field, FieldKind};
+use mediarr_downloads::fields::{Field, FieldKind, complete};
 use mediarr_downloads::mappings::RemotePathMappingInput;
-use mediarr_downloads::store::{DownloadClientInput, DownloadClientKind, DownloadClientView};
+use mediarr_downloads::paths::{self, RemotePathMapping};
+use mediarr_downloads::store::{
+    Checked, DownloadClientHealth, DownloadClientInput, DownloadClientKind, DownloadClientView, Store,
+};
 use serde_json::{Map, Value, json};
 
-use super::basics::{real, tags_of};
+use super::basics::tags_of;
+use super::fields::{Numbered, numbered};
+use super::{free_name, rank, refusal};
 use crate::ctx::Ctx;
 use crate::model::SourceApp;
 use crate::source::SourceData;
@@ -58,16 +69,20 @@ fn fits(field: &Field, value: &Value) -> bool {
     }
 }
 
-/// A source value made into one `field` takes, when it can be: upstream writes choices as
-/// numbers in the order Mediarr lists them, and lists as text separated by commas.
-fn converted(field: &Field, value: &Value) -> Option<Value> {
+/// A value of a client of the kind `kind` at an install of `app` made into one `field` takes,
+/// when it can be: upstream writes choices as numbers and lists as text separated by commas.
+fn converted(app: SourceApp, kind: &str, field: &Field, value: &Value) -> Option<Value> {
     if fits(field, value) {
         return Some(value.clone());
     }
     let out = match (&field.kind, value) {
         (FieldKind::Select { options }, Value::Number(n)) => {
-            let index = usize::try_from(n.as_i64()?).ok()?;
-            json!(options.get(index)?.value)
+            let number = n.as_i64()?;
+            match numbered(app, kind, &field.key, number) {
+                Numbered::InOrder => json!(options.get(usize::try_from(number).ok()?)?.value),
+                Numbered::Value(name) => json!(name),
+                Numbered::Unknown => return None,
+            }
         }
         (FieldKind::Select { options }, Value::String(text)) => {
             json!(
@@ -129,17 +144,243 @@ fn place(settings: &Value) -> (String, i64) {
     )
 }
 
-pub async fn clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
-    let records = src.list("downloadClient");
+fn same_tags(a: &[i64], b: &[i64]) -> bool {
+    a.len() == b.len() && a.iter().all(|t| b.contains(t))
+}
+
+/// The names of a record's tags at its install.
+fn labels_of(src: &SourceData, record: &Value) -> String {
+    let ids = v::ids(record, "tags");
+    let tags = src.list("tag").iter().filter(|t| v::i(t, "id").is_some_and(|id| ids.contains(&id)));
+    tags.map(|t| v::text(t, "label")).collect::<Vec<_>>().join(", ")
+}
+
+/// The records of the install besides the one with this id that became the client `target`.
+fn others_that_became<'a>(
+    ctx: &'a Ctx,
+    src: &'a SourceData,
+    records: &'a [&'a Value],
+    id: &'a str,
+    target: i64,
+) -> impl Iterator<Item = &'a Value> {
+    records.iter().copied().filter(move |r| {
+        v::source_id(r)
+            .is_some_and(|other| other != id && ctx.mapped(src, "downloadClient", &other) == Some(target))
+    })
+}
+
+/// A record of another install of the run that is the same client here.
+struct Sharer {
+    app: SourceApp,
+    instance: String,
+    tags: Vec<i64>,
+}
+
+impl Sharer {
+    fn is_of(&self, app: SourceApp, instance: &str) -> bool {
+        self.app == app && self.instance == instance
+    }
+}
+
+/// The records of the other installs of the run that became the client `target`.
+fn sharers(ctx: &Ctx, src: &SourceData, all: &[&SourceData], target: i64) -> Vec<Sharer> {
+    let behind = ctx.others_behind(src, "downloadClient", target).into_iter();
+    behind
+        .filter_map(|(app, instance, id)| {
+            let of = all.iter().find(|s| s.app == Some(app) && s.instance == instance)?;
+            let mut records = of.list("downloadClient").iter();
+            let record = records.find(|r| v::source_id(r).as_deref() == Some(id.as_str()))?;
+            Some(Sharer { app, instance, tags: tags_of(ctx, of, record) })
+        })
+        .collect()
+}
+
+/// The media type an application's settings of a client are for.
+fn scope_of(app: SourceApp) -> &'static str {
+    app.media_type().unwrap_or("other")
+}
+
+/// Puts what a client says for the media types `scopes` back to what is usual for its kind.
+fn as_usual(kind: &DownloadClientKind, settings: &mut Value, scopes: &[&str]) {
+    for field in kind.fields.iter().filter(|f| f.per_media) {
+        let Some(per) = settings.get_mut(&field.key).and_then(Value::as_object_mut) else { continue };
+        for scope in scopes {
+            match field.default.get(*scope) {
+                Some(usual) => per.insert((*scope).to_string(), usual.clone()),
+                None => per.remove(*scope),
+            };
+        }
+    }
+}
+
+/// Tags as the report shows them.
+fn shown_tags(labels: &str) -> &str {
+    if labels.is_empty() { "no tags" } else { labels }
+}
+
+fn priority_of(record: &Value) -> i32 {
+    v::i32_of(record, "priority").unwrap_or(1).clamp(1, 50)
+}
+
+/// Which settings of a client that is there already a record may change; the others it only
+/// fills in where they are empty.
+#[derive(Debug, Clone, Copy)]
+struct Say {
+    everything: bool,
+    /// Those of the install's own media type.
+    own_media: bool,
+    /// Only where the media type's setting is still the usual one of its kind.
+    usual_media: bool,
+}
+
+/// A setting that was not taken: its key, the record's value and the one that stays.
+type Left = (String, Value, Value);
+
+/// What is remembered of a record whose client was found by its name alone: it keeps the
+/// connection it has here, on every later run too.
+const BY_NAME: &str = "downloadClientByName";
+
+/// The settings of a client as it is with those of a record filled in. Mediarr keeps a secret
+/// it is sent masked.
+fn merged(
+    kind: &DownloadClientKind,
+    current: &Value,
+    mine: Map<String, Value>,
+    say: Say,
+    left: &mut Vec<Left>,
+) -> Map<String, Value> {
+    let mut out = current.as_object().cloned().unwrap_or_default();
+    let mut keep = |key: &str, value: Value, have: &Value| {
+        if *have != value && !v::is_masked(have) {
+            left.push((key.to_string(), value, have.clone()));
+        }
+    };
+    for (key, value) in mine {
+        match (out.get_mut(&key), value) {
+            (Some(Value::Object(per)), Value::Object(mine)) => {
+                let usual = kind.fields.iter().find(|f| f.key == key).map(|f| &f.default);
+                for (scope, value) in mine {
+                    let unset = say.usual_media && per.get(&scope) == usual.and_then(|u| u.get(&scope));
+                    match per.get(&scope) {
+                        Some(have) if !say.own_media && !unset => keep(&key, value, have),
+                        _ => {
+                            per.insert(scope, value);
+                        }
+                    }
+                }
+            }
+            (Some(have), value) if !say.everything && !have.is_null() && *have != json!("") => {
+                keep(&key, value, have);
+            }
+            (_, value) => {
+                out.insert(key, value);
+            }
+        }
+    }
+    out
+}
+
+/// Gives a second client for the same program what the record says for its own media type for
+/// every media type: with the usual categories for the others, both clients would list the
+/// same downloads.
+fn for_every_media(kind: &DownloadClientKind, scope: &str, settings: &mut Map<String, Value>) {
+    for field in kind.fields.iter().filter(|f| f.per_media) {
+        let Some(usual) = field.default.as_object() else { continue };
+        let own = settings.get(&field.key).and_then(|per| per.get(scope)).or_else(|| usual.get(scope));
+        if let Some(own) = own.cloned() {
+            let per: Map<String, Value> = usual.keys().map(|s| (s.clone(), own.clone())).collect();
+            settings.insert(field.key.clone(), Value::Object(per));
+        }
+    }
+}
+
+/// Stores a client that does not pass its checks without a secret the source kept back:
+/// checked with something in its place, stored without it and, when new, switched off.
+async fn save_unfinished(
+    ctx: &Ctx,
+    service: &Downloads,
+    target: Option<&DownloadClientView>,
+    mut input: DownloadClientInput,
+    missing: &[String],
+) -> mediarr_downloads::Result<DownloadClientView> {
+    input.enable = target.is_some_and(|c| c.enable);
+    let mut checked = input.clone();
+    v::put(&mut checked.settings, missing, v::STAND_IN);
+    let client = match target {
+        Some(c) => service.update_client(c.id, checked).await?,
+        None => service.create_client(checked).await?,
+    };
+    let store = Store::new(ctx.core.db().clone());
+    let mut settings = store.get(client.id).await?.row.settings;
+    v::put(&mut settings, missing, "");
+    input.name = client.name.clone();
+    store.update(client.id, &input, Checked { name: client.name, settings }).await?;
+    let view = service.client(client.id).await?;
+    ctx.core.events().publish("downloadClient", Action::Updated, Some(view.id), &view);
+    Ok(view)
+}
+
+/// The client a dry run would have stored, as it would be given out: every setting at its
+/// value or its default, passwords masked.
+fn would_be(kind: &DownloadClientKind, id: i64, input: DownloadClientInput) -> DownloadClientView {
+    let mut settings: Map<String, Value> =
+        kind.fields.iter().map(|f| (f.key.clone(), f.default.clone())).collect();
+    if let Value::Object(given) = input.settings {
+        settings.extend(given);
+    }
+    for field in kind.fields.iter().filter(|f| matches!(f.kind, FieldKind::Password)) {
+        if let Some(value) = settings.get_mut(&field.key)
+            && value.as_str().is_some_and(|s| !s.is_empty())
+        {
+            *value = json!("********");
+        }
+    }
+    let now = mediarr_db::now();
+    DownloadClientView {
+        id,
+        name: input.name,
+        implementation: input.implementation,
+        implementation_name: kind.name.clone(),
+        protocol: kind.protocol,
+        enable: input.enable,
+        priority: input.priority,
+        remove_completed_downloads: input.remove_completed_downloads,
+        remove_failed_downloads: input.remove_failed_downloads,
+        settings: Value::Object(settings),
+        tags: input.tags,
+        health: DownloadClientHealth {
+            failing_since: None,
+            last_failure: None,
+            disabled_till: None,
+            last_error: None,
+        },
+        created_at: now,
+        updated_at: now,
+    }
+}
+
+/// Brings over the download clients of an install. `all` are the installs of the run.
+pub async fn clients(ctx: &mut Ctx, src: &SourceData, all: &[&SourceData]) -> Result<()> {
+    let mut records: Vec<&Value> = src.list("downloadClient").iter().collect();
     ctx.tally.found(&src.key, "downloadClient", records.len());
     if records.is_empty() {
         return Ok(());
     }
+    // Those without tags first: of several for one program, the one for every title is the one
+    // other installs join.
+    records.sort_by_key(|r| !v::ids(r, "tags").is_empty());
+    let records = &records;
     let Some(app) = src.app else { return Ok(()) };
-    let scope = app.media_type().unwrap_or("other");
+    let scope = scope_of(app);
     let service = downloads(ctx)?;
     let kinds = service.kinds();
-    let mut existing: Vec<DownloadClientView> = service.clients().await?;
+    let mut existing: Vec<DownloadClientView> = match ctx.planned("downloadClient") {
+        Some(clients) => clients,
+        None => service.clients().await?,
+    };
+    let tag_labels = ctx.core.tags().list().await?;
+    // The clients records of this install became in this run.
+    let mut given: HashSet<i64> = HashSet::new();
     for record in records {
         let Some(id) = v::source_id(record) else { continue };
         let name = v::name_of(record);
@@ -156,6 +397,7 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         let source = v::settings_of(record);
         let mut settings = Map::new();
         let mut used: Vec<String> = Vec::new();
+        let mut hidden: Vec<String> = Vec::new();
         for field in &kind.fields {
             if field.per_media {
                 let names = source_names(&field.key, scope_words(app));
@@ -166,7 +408,7 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     ctx.tally.masked(&src.key, format!("download client: {name}"), source_key.clone());
                     continue;
                 }
-                match converted(field, value) {
+                match converted(app, &kind.id, field, value) {
                     Some(value) => {
                         let mut per = Map::new();
                         per.insert(scope.to_string(), value);
@@ -189,9 +431,10 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 used.push(source_key.clone());
                 if v::is_masked(value) {
                     ctx.tally.masked(&src.key, format!("download client: {name}"), source_key.clone());
+                    hidden.push(source_key.clone());
                     continue;
                 }
-                match converted(field, value) {
+                match converted(app, &kind.id, field, value) {
                     Some(value) => {
                         settings.insert(field.key.clone(), value);
                     }
@@ -218,18 +461,46 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             }
         }
         let wanted_place = place(&Value::Object(settings.clone()));
-        let mut by_name_only = false;
-        let target = ctx
+        let tags = tags_of(ctx, src, record);
+        // What this record became before, unless an earlier record of the install has it.
+        let before = ctx
             .mapped(src, "downloadClient", &id)
-            .filter(|t| existing.iter().any(|c| c.id == *t))
+            .filter(|t| !given.contains(t) && existing.iter().any(|c| c.id == *t));
+        // One client cannot do for two installs whose titles have different tags. The install that
+        // comes first keeps it, and the others leave it for one of their own.
+        let mut sharing = before.map(|t| sharers(ctx, src, all, t)).unwrap_or_default();
+        sharing.sort_by(|a, b| rank(a.app, &a.instance).cmp(&rank(b.app, &b.instance)));
+        let first = sharing.first().map(|s| (s.app, s.instance.clone()));
+        let first = first.filter(|(a, instance)| rank(*a, instance) < rank(app, &src.instance));
+        let stays = first
+            .as_ref()
+            .is_none_or(|(a, i)| sharing.iter().any(|s| s.is_of(*a, i) && same_tags(&s.tags, &tags)));
+        if !stays {
+            sharing.clear();
+        }
+        let before = before.filter(|_| stays);
+        let leaving: Vec<&Sharer> =
+            sharing.iter().filter(|s| first.is_none() && !same_tags(&s.tags, &tags)).collect();
+        // A client with other tags is offered to other titles, and a client another record of
+        // this install became is the other one's: neither can stand for this record.
+        let fits_here = |c: &DownloadClientView| {
+            c.implementation == kind.id
+                && same_tags(&c.tags, &tags)
+                && !given.contains(&c.id)
+                && others_that_became(ctx, src, records, &id, c.id).next().is_none()
+        };
+        let mut found_by_name = false;
+        let target = before
             .or_else(|| {
+                // Of several for one program the one of the same name, else the oldest.
                 existing
                     .iter()
-                    .find(|c| {
-                        c.implementation == kind.id
+                    .filter(|c| {
+                        fits_here(c)
                             && ((!wanted_place.0.is_empty() && place(&c.settings) == wanted_place)
                                 || (wanted_place.0.is_empty() && c.name.eq_ignore_ascii_case(&name)))
                     })
+                    .min_by_key(|c| (!c.name.eq_ignore_ascii_case(&name), c.id))
                     .map(|c| c.id)
             })
             .or_else(|| {
@@ -237,29 +508,177 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 // here by hand, or reached through another name): the same client.
                 let found = existing
                     .iter()
-                    .find(|c| c.implementation == kind.id && c.name.eq_ignore_ascii_case(&name))
+                    .find(|c| fits_here(c) && c.name.eq_ignore_ascii_case(&name))
                     .map(|c| c.id);
-                by_name_only = found.is_some();
+                found_by_name = found.is_some();
                 found
             });
-        // A client of another kind may already have the name.
-        let free_name = if target.is_none() && existing.iter().any(|c| c.name.eq_ignore_ascii_case(&name)) {
-            format!("{name} ({})", src.key)
-        } else {
-            name.clone()
+        let by_name =
+            found_by_name || target.is_some() && ctx.mapped(src, BY_NAME, &id) == target && before == target;
+        let mark = ctx.tally.mark();
+        let area = format!("download client: {name}");
+        let current = target.and_then(|t| existing.iter().find(|c| c.id == t));
+        let input = match current {
+            Some(current) => {
+                let mut owners = ctx.other_owners(src, "downloadClient", current.id);
+                owners.retain(|(a, i)| {
+                    !leaving.iter().any(|s| s.is_of(*a, i))
+                        || sharing.iter().any(|s| s.is_of(*a, i) && same_tags(&s.tags, &tags))
+                });
+                // Of the installs with this client, the first one's settings count.
+                let comes_first =
+                    |(a, instance): &&(SourceApp, String)| rank(app, &src.instance) < rank(*a, instance);
+                let mut rivals = owners.iter().filter(|(a, _)| a.media_type() == app.media_type());
+                // Another install of the same media type has a say in its settings too.
+                let unrivalled = rivals.all(|o| before.is_some() && comes_first(&o));
+                let say = Say {
+                    everything: before.is_some() && !by_name && owners.iter().all(|o| comes_first(&o)),
+                    own_media: !by_name && unrivalled,
+                    usual_media: by_name && unrivalled,
+                };
+                let mut left = Vec::new();
+                // What the installs that leave the client said for their media types goes with them:
+                // else it would list the downloads of their own clients too.
+                let mut freed: Vec<&str> = leaving.iter().map(|s| scope_of(s.app)).collect();
+                freed.retain(|s| *s != scope && owners.iter().all(|(a, _)| scope_of(*a) != *s));
+                let mut here = current.settings.clone();
+                as_usual(kind, &mut here, &freed);
+                let settings = merged(kind, &here, settings, say, &mut left);
+                let priority = priority_of(record);
+                if !say.everything && priority != current.priority {
+                    left.push(("priority".into(), json!(priority), json!(current.priority)));
+                }
+                let shared = !owners.is_empty() || before.is_none();
+                // Taking downloads out of the client also deletes their files, so an install
+                // that leaves them there decides for all.
+                let mut both = |key: &str, have: bool| {
+                    let Some(mine) = v::b(record, key) else { return have };
+                    if mine && !have {
+                        left.push((key.into(), json!(true), json!(false)));
+                    } else if have && !mine && shared {
+                        ctx.tally.unmapped(
+                            &src.key,
+                            area.clone(),
+                            key,
+                            Some("false".into()),
+                            format!(
+                                "it was merged into {}, which now leaves all its downloads in the client",
+                                current.name
+                            ),
+                        );
+                    }
+                    have && mine
+                };
+                let remove_completed_downloads =
+                    both("removeCompletedDownloads", current.remove_completed_downloads);
+                let remove_failed_downloads = both("removeFailedDownloads", current.remove_failed_downloads);
+                let enabled = v::b(record, "enable").unwrap_or(true);
+                if (shared || !leaving.is_empty()) && current.enable && !enabled {
+                    left.push(("enable".into(), json!(false), json!(true)));
+                }
+                // Tags of a record that shared the client and gets one of its own, here or at
+                // another install.
+                let others: Vec<i64> = others_that_became(ctx, src, records, &id, current.id)
+                    .flat_map(|r| tags_of(ctx, src, r))
+                    .chain(leaving.iter().flat_map(|s| s.tags.iter().copied()))
+                    .collect();
+                let mut all_tags = current.tags.clone();
+                all_tags.retain(|t| !others.contains(t) || tags.contains(t));
+                if owners.is_empty() || !leaving.is_empty() {
+                    all_tags.extend(ctx.kept_tags(tags.clone()));
+                    all_tags.sort_unstable();
+                    all_tags.dedup();
+                }
+                if !owners.is_empty() && !same_tags(&all_tags, &tags) {
+                    // An install that is not in this run may be why.
+                    let away: Vec<String> = owners
+                        .iter()
+                        .filter(|(a, i)| !sharing.iter().any(|s| s.is_of(*a, i)))
+                        .map(|(a, i)| crate::source::key_of(*a, i))
+                        .collect();
+                    let labels: Vec<&str> = tag_labels
+                        .iter()
+                        .filter(|t| all_tags.contains(&t.id))
+                        .map(|t| t.label.as_str())
+                        .collect();
+                    let mut why = format!(
+                        "it was merged into {}, which keeps {}",
+                        current.name,
+                        shown_tags(&labels.join(", "))
+                    );
+                    if !away.is_empty() {
+                        let away = away.join(" and ");
+                        why.push_str(&format!(
+                            ", the tags of {away} or those given to it here; import {away} in the same run for \
+                             each to get a client of its own, or change the tags"
+                        ));
+                    }
+                    let mine = shown_tags(&labels_of(src, record)).to_string();
+                    ctx.tally.unmapped(&src.key, area.clone(), "tags", Some(mine), why);
+                }
+                for (key, value, kept) in left {
+                    ctx.tally.unmapped(
+                        &src.key,
+                        area.clone(),
+                        key.clone(),
+                        v::shown(&key, &value),
+                        format!(
+                            "it was merged into {}, which keeps {}",
+                            current.name,
+                            v::shown(&key, &kept).filter(|k| !k.is_empty()).unwrap_or("its own".into())
+                        ),
+                    );
+                }
+                DownloadClientInput {
+                    name: current.name.clone(),
+                    implementation: kind.id.clone(),
+                    enable: current.enable || enabled,
+                    priority: if say.everything { priority } else { current.priority },
+                    remove_completed_downloads,
+                    remove_failed_downloads,
+                    settings: Value::Object(settings),
+                    tags: all_tags,
+                }
+            }
+            None => {
+                if !wanted_place.0.is_empty()
+                    && existing
+                        .iter()
+                        .any(|c| c.implementation == kind.id && place(&c.settings) == wanted_place)
+                {
+                    for_every_media(kind, scope, &mut settings);
+                }
+                DownloadClientInput {
+                    name: free_name(
+                        |name| existing.iter().any(|c| c.name.eq_ignore_ascii_case(name)),
+                        &name,
+                        &src.key,
+                    ),
+                    implementation: kind.id.clone(),
+                    enable: v::b(record, "enable").unwrap_or(true),
+                    priority: priority_of(record),
+                    remove_completed_downloads: v::b(record, "removeCompletedDownloads").unwrap_or(true),
+                    remove_failed_downloads: v::b(record, "removeFailedDownloads").unwrap_or(true),
+                    settings: Value::Object(settings),
+                    tags: ctx.kept_tags(tags.clone()),
+                }
+            }
         };
-        let input_of = |settings: Map<String, Value>, tags: Vec<i64>| DownloadClientInput {
-            name: free_name.clone(),
-            implementation: kind.id.clone(),
-            enable: v::b(record, "enable").unwrap_or(true),
-            priority: v::i32_of(record, "priority").unwrap_or(1).max(1),
-            remove_completed_downloads: v::b(record, "removeCompletedDownloads").unwrap_or(true),
-            remove_failed_downloads: v::b(record, "removeFailedDownloads").unwrap_or(true),
-            settings: Value::Object(settings),
-            tags,
+        let missing = match input.settings.as_object() {
+            Some(settings) => v::unfilled(kind.fields.iter().map(|f| f.key.as_str()), &hidden, settings),
+            None => Vec::new(),
         };
-        let tags = real(tags_of(ctx, src, record));
         if ctx.dry_run {
+            let stored = current.map(|c| &c.settings);
+            let check = |settings: &Value| match complete(&kind.fields, settings, stored) {
+                Ok(_) => Ok(()),
+                Err(problems) => Err(format!("the settings were not accepted: {problems}")),
+            };
+            if let Some(why) = refusal(&input.settings, &missing, check) {
+                ctx.tally.take_back(mark);
+                ctx.tally.failed(&src.key, "downloadClient", &name, why);
+                continue;
+            }
             let stand_in = match target {
                 Some(t) => {
                     ctx.tally.merged(&src.key, "downloadClient");
@@ -270,56 +689,59 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     ctx.placeholder()
                 }
             };
+            given.insert(stand_in);
             ctx.remember(src, "downloadClient", &id, stand_in).await?;
+            if by_name {
+                ctx.remember(src, BY_NAME, &id, stand_in).await?;
+            }
+            existing.retain(|c| c.id != stand_in);
+            existing.push(would_be(kind, stand_in, input));
             continue;
         }
-        let outcome = match target.and_then(|t| existing.iter().find(|c| c.id == t)) {
-            Some(current) => {
-                // The settings of the client as it is, with this install's media type and the
-                // secrets it gave filled in; Mediarr keeps a secret it is sent masked.
-                // One matched by its name alone keeps how it is reached and what it was given
-                // here; it only gains what it does not have, such as this media type's category.
-                let mut merged = current.settings.as_object().cloned().unwrap_or_default();
-                for (key, value) in settings {
-                    match (merged.get_mut(&key), value) {
-                        (Some(Value::Object(per)), Value::Object(mine)) => {
-                            for (scope, value) in mine {
-                                if !by_name_only || !per.contains_key(&scope) {
-                                    per.insert(scope, value);
-                                }
-                            }
-                        }
-                        (Some(have), _) if by_name_only && !have.is_null() && have != &json!("") => {}
-                        (_, value) => {
-                            merged.insert(key, value);
-                        }
-                    }
-                }
-                let mut all_tags = current.tags.clone();
-                all_tags.extend(tags);
-                all_tags.sort_unstable();
-                all_tags.dedup();
-                let mut input = input_of(merged, all_tags);
-                input.name = current.name.clone();
-                input.enable = current.enable || input.enable;
-                service.update_client(current.id, input).await.map(|c| (c, false))
-            }
-            None => service.create_client(input_of(settings, tags)).await.map(|c| (c, true)),
+        let mut unfinished = false;
+        let mut outcome = match target {
+            Some(t) => service.update_client(t, input.clone()).await,
+            None => service.create_client(input.clone()).await,
         };
+        if outcome.is_err() && !missing.is_empty() {
+            let current = target.and_then(|t| existing.iter().find(|c| c.id == t));
+            outcome = save_unfinished(ctx, &service, current, input, &missing).await;
+            unfinished = true;
+        }
         match outcome {
-            Ok((client, created)) => {
-                if created {
+            Ok(client) => {
+                if target.is_none() {
                     ctx.tally.imported(&src.key, "downloadClient");
                 } else {
                     ctx.tally.merged(&src.key, "downloadClient");
                 }
+                if unfinished && !client.enable {
+                    for key in &missing {
+                        ctx.tally.unmapped(
+                            &src.key,
+                            format!("download client: {name}"),
+                            key.clone(),
+                            None,
+                            "the source kept it back, so the client was saved switched off; enter it and \
+                             switch the client on",
+                        );
+                    }
+                }
                 existing.retain(|c| c.id != client.id);
+                given.insert(client.id);
                 ctx.remember(src, "downloadClient", &id, client.id).await?;
+                if by_name {
+                    ctx.remember(src, BY_NAME, &id, client.id).await?;
+                }
                 existing.push(client);
             }
-            Err(e) => ctx.tally.failed(&src.key, "downloadClient", &name, e.to_string()),
+            Err(e) => {
+                ctx.tally.take_back(mark);
+                ctx.tally.failed(&src.key, "downloadClient", &name, e.to_string());
+            }
         }
     }
+    ctx.plan("downloadClient", existing);
     Ok(())
 }
 
@@ -330,18 +752,37 @@ pub async fn mappings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         return Ok(());
     }
     let service = downloads(ctx)?;
-    let existing = service.mappings().await?;
+    let mut existing: Vec<RemotePathMapping> = match ctx.planned("remotePathMapping") {
+        Some(here) => here,
+        None => service.mappings().await?,
+    };
+    let same_folder = |a: &str, b: &str| {
+        paths::same(a, b) || a.trim_end_matches(['/', '\\']) == b.trim_end_matches(['/', '\\'])
+    };
     for record in records {
         let Some(id) = v::source_id(record) else { continue };
         let host = v::text(record, "host");
         let remote = v::text(record, "remotePath");
         let local = v::text(record, "localPath");
         let label = format!("{host}: {remote} → {local}");
-        let same = existing.iter().find(|m| {
-            m.host.eq_ignore_ascii_case(&host)
-                && m.remote_path.trim_end_matches(['/', '\\']) == remote.trim_end_matches(['/', '\\'])
-        });
+        let same = existing
+            .iter()
+            .find(|m| m.host.eq_ignore_ascii_case(&host) && same_folder(&m.remote_path, &remote));
         if let Some(found) = same {
+            // A client's folder is in one place here, so the second place cannot be kept.
+            if !same_folder(&found.local_path, &local) {
+                ctx.tally.unmapped(
+                    &src.key,
+                    format!("remote path mapping: {host}: {remote}"),
+                    "localPath",
+                    Some(local),
+                    format!(
+                        "another mapping of this folder says it is {} here, which was kept; downloads of this \
+                         install are looked for there",
+                        found.local_path
+                    ),
+                );
+            }
             ctx.tally.merged(&src.key, "remotePathMapping");
             ctx.remember(src, "remotePathMapping", &id, found.id).await?;
             continue;
@@ -352,6 +793,12 @@ pub async fn mappings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     ctx.tally.imported(&src.key, "remotePathMapping");
                     let stand_in = ctx.placeholder();
                     ctx.remember(src, "remotePathMapping", &id, stand_in).await?;
+                    existing.push(RemotePathMapping {
+                        id: stand_in,
+                        host,
+                        remote_path: remote,
+                        local_path: local,
+                    });
                 }
                 _ => ctx.tally.skipped(
                     &src.key,
@@ -369,9 +816,11 @@ pub async fn mappings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             Ok(mapping) => {
                 ctx.tally.imported(&src.key, "remotePathMapping");
                 ctx.remember(src, "remotePathMapping", &id, mapping.id).await?;
+                existing.push(mapping);
             }
             Err(e) => ctx.tally.skipped(&src.key, "remotePathMapping", &label, e.to_string()),
         }
     }
+    ctx.plan("remotePathMapping", existing);
     Ok(())
 }

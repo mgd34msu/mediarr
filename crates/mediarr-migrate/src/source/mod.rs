@@ -77,6 +77,9 @@ pub struct SourceData {
     pub problems: Vec<(String, String)>,
     /// Settings that exist at the install but cannot be read the way it was read.
     pub unreadable: Vec<(String, String)>,
+    /// The titles, by id, whose episodes, albums, tracks or files could not be read, and why.
+    /// Nothing of these is in `lists` but the title itself.
+    pub incomplete: BTreeMap<i64, String>,
 }
 
 impl SourceData {

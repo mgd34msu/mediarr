@@ -1,17 +1,21 @@
 //! Jellyseerr and Overseerr: request settings, users with their permissions, requests,
 //! issues with their comments; and the media servers they and the other installs know.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use mediarr_core::{Error, Result};
 use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter};
 use mediarr_mediaservers::entity::server as server_row;
+use mediarr_releases::profiles::QualityProfile;
 use mediarr_users::entity::{comment, issue, request, request_item, user};
 use mediarr_users::permissions;
+use mediarr_users::settings::UserQuotaLimit;
 use serde_json::{Map, Value, json};
 
-use crate::ctx::{Ctx, upsert};
+use super::basics::{root_at, root_folders_here};
+use super::library::version_name;
+use crate::ctx::{Ctx, MapKey, touch, upsert};
 use crate::model::SourceApp;
 use crate::source::SourceData;
 use crate::value as v;
@@ -32,6 +36,19 @@ struct Known {
 
 async fn known(ctx: &Ctx) -> Result<Known> {
     let mut out = Known { by_tmdb: HashMap::new(), by_tvdb: HashMap::new() };
+    // Those a dry run would have added.
+    for ((media_type, link), title) in &ctx.planned_titles {
+        let named = (title.id, title.name.clone(), title.year);
+        match media_type.as_str() {
+            "movie" => {
+                out.by_tmdb.insert((media_type.clone(), link.clone()), named);
+            }
+            "series" => {
+                out.by_tvdb.insert(link.clone(), named);
+            }
+            _ => {}
+        }
+    }
     for media_type in ["movie", "series"] {
         if ctx.core.library().registry().get(media_type).is_none() {
             continue;
@@ -69,9 +86,255 @@ fn ids_of(media: &Value) -> Map<String, Value> {
     ids
 }
 
+// ----- request limits ---------------------------------------------------------------------------
+
+/// Seerr's two kinds of limit, and the media type each is of.
+const QUOTAS: [(&str, &str); 2] = [("movie", "movie"), ("tv", "series")];
+
+/// The limit of Seerr as Mediarr can hold it, and what of it had to be changed for that: which
+/// of Seerr's two numbers, what it was and why.
+fn quota_of(limit: i64, days: i64) -> (UserQuotaLimit, Option<(&'static str, i64, &'static str)>) {
+    let kept = limit.clamp(0, 10_000);
+    let (period, why) = match days {
+        _ if kept == 0 => (days.clamp(0, 365), None),
+        1..=365 => (days, None),
+        ..=0 => (365, Some("a limit without a period counts over 365 days here, the longest there is")),
+        _ => (365, Some("the longest period here is 365 days")),
+    };
+    let changed = why
+        .map(|why| ("Days", days, why))
+        .or_else(|| (kept != limit).then_some(("Limit", limit, "a limit here is between 0 and 10000")));
+    (UserQuotaLimit { limit: kept as u32, days: period as u32 }, changed)
+}
+
+fn default_quota(main: Option<&Value>, seerr: &str, field: &str) -> Option<i64> {
+    v::at(main?, &["defaultQuotas", seerr, field]).and_then(v::as_i64)
+}
+
+/// The limits a user of Seerr has of their own, by media type. What they leave open is taken
+/// from the limits everybody has, as Seerr does.
+fn own_quotas(
+    ctx: &mut Ctx,
+    src: &SourceData,
+    record: &Value,
+    name: &str,
+) -> Vec<(&'static str, UserQuotaLimit)> {
+    let main = src.object("settingsMain");
+    let mut out = Vec::new();
+    for (seerr, media_type) in QUOTAS {
+        let limit = v::i(record, &format!("{seerr}QuotaLimit"));
+        let days = v::i(record, &format!("{seerr}QuotaDays"));
+        if limit.is_none() && days.is_none() {
+            continue;
+        }
+        let limit_in_force = limit.or_else(|| default_quota(main, seerr, "quotaLimit")).unwrap_or(0);
+        if limit.is_none() && limit_in_force == 0 {
+            continue;
+        }
+        let days = days.or_else(|| default_quota(main, seerr, "quotaDays")).unwrap_or(0);
+        let (quota, changed) = quota_of(limit_in_force, days);
+        if let Some((number, was, why)) = changed {
+            ctx.tally.unmapped(
+                &src.key,
+                format!("user: {name}"),
+                format!("{seerr}Quota{number}"),
+                Some(was.to_string()),
+                why,
+            );
+        }
+        out.push((media_type, quota));
+    }
+    out
+}
+
+/// A user's settings with the limits added for the media types that have none of their own.
+/// `None` when there is nothing to add.
+fn with_quotas(settings: &Value, quotas: &[(&str, UserQuotaLimit)]) -> Option<Value> {
+    let mut settings = settings.as_object().cloned().unwrap_or_default();
+    let mut all = settings.get("quotas").and_then(Value::as_object).cloned().unwrap_or_default();
+    let before = all.len();
+    for (media_type, quota) in quotas {
+        all.entry((*media_type).to_string()).or_insert_with(|| json!(quota));
+    }
+    (all.len() != before).then(|| {
+        settings.insert("quotas".into(), Value::Object(all));
+        Value::Object(settings)
+    })
+}
+
 // ----- request settings ------------------------------------------------------------------------
 
-pub async fn request_settings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
+/// Seerr's settings for Discover and the blocklist that hold text: the name there (the older
+/// one second), the name here and what a value has to be like.
+const TEXTS: &[(&[&str], &str, Text)] = &[
+    (&["discoverRegion", "region"], "discoverRegion", Text::Region),
+    (&["streamingRegion"], "streamingRegion", Text::Region),
+    (&["originalLanguage"], "originalLanguage", Text::Languages),
+    (&["locale"], "discoverLanguage", Text::Locale),
+    (&["youtubeUrl"], "youtubeUrl", Text::Address),
+    (&["blocklistRegion", "blacklistRegion"], "blocklistRegion", Text::Region),
+    (&["blocklistLanguage", "blacklistLanguage"], "blocklistLanguage", Text::Language),
+];
+
+#[derive(Debug, Clone, Copy)]
+enum Text {
+    Region,
+    Locale,
+    Language,
+    Languages,
+    Address,
+}
+
+impl Text {
+    /// Why Mediarr's setting does not take `value`.
+    fn refusal(self, value: &str) -> Option<&'static str> {
+        let (takes, why) = match self {
+            Text::Region => (value.len() <= 2, "Mediarr takes one region of two letters"),
+            Text::Locale => (value.len() <= 10, "Mediarr takes a language code"),
+            Text::Language => (value.len() <= 10 && !value.contains('|'), "Mediarr takes one language here"),
+            Text::Languages => (value.len() <= 100, "the list of languages is too long"),
+            Text::Address => (
+                value.len() <= 500
+                    && (value.starts_with("http://") || value.starts_with("https://"))
+                    && !value.contains(char::is_whitespace),
+                "Mediarr takes an http or https address",
+            ),
+        };
+        (!takes).then_some(why)
+    }
+}
+
+/// The settings of Seerr that are taken over, or used for something else than these.
+const TAKEN: &[&str] = &[
+    "partialRequestsEnabled",
+    "enableSpecialEpisodes",
+    "hideAvailable",
+    "hideBlacklisted",
+    "hideBlocklisted",
+    "hideRequested",
+    "blacklistedTags",
+    "blocklistedTags",
+    "blacklistedTagsLimit",
+    "blocklistedTagsLimit",
+    "defaultQuotas",
+    "defaultPermissions",
+    "localLogin",
+    "newPlexLogin",
+    "mediaServerLogin",
+    "mediaServerType",
+];
+
+/// Puts Seerr's main settings for Discover, requests and the blocklist into Mediarr's.
+fn main_settings(ctx: &mut Ctx, src: &SourceData, main: &Value, requests: &mut Map<String, Value>) {
+    for (from, to) in [
+        ("partialRequestsEnabled", "partialRequests"),
+        ("enableSpecialEpisodes", "allowSpecials"),
+        ("hideAvailable", "hideAvailable"),
+        ("hideRequested", "hideRequested"),
+        ("hideBlacklisted", "hideBlocklisted"),
+        ("hideBlocklisted", "hideBlocklisted"),
+    ] {
+        if let Some(b) = v::b(main, from) {
+            requests.insert(to.into(), json!(b));
+        }
+    }
+    for (names, to, kind) in TEXTS {
+        let Some((from, value)) = names.iter().find_map(|name| Some((*name, v::s(main, name)?))) else {
+            continue;
+        };
+        match kind.refusal(&value) {
+            None => {
+                requests.insert((*to).into(), json!(value));
+            }
+            Some(why) => ctx.tally.unmapped(&src.key, "request settings", from, Some(value), why),
+        }
+    }
+    // Keywords whose titles are put on the blocklist, by their TMDB ids.
+    let tags = v::s(main, "blocklistedTags").or_else(|| v::s(main, "blacklistedTags"));
+    if let Some(tags) = tags {
+        let ids: Vec<i64> =
+            tags.split(',').filter_map(|t| t.trim().parse().ok()).filter(|id| *id > 0).collect();
+        if ids.len() > 200 {
+            ctx.tally.unmapped(
+                &src.key,
+                "request settings",
+                "blocklistedTags",
+                Some(tags),
+                "Mediarr takes at most 200 keywords; the first 200 were kept",
+            );
+        }
+        requests.insert("blocklistedKeywords".into(), json!(ids.iter().take(200).collect::<Vec<_>>()));
+        if let Some(pages) = v::i(main, "blocklistedTagsLimit").or_else(|| v::i(main, "blacklistedTagsLimit"))
+        {
+            requests.insert("blocklistedKeywordPages".into(), json!(pages.clamp(1, 250)));
+        }
+    }
+    let used = |key: &str| TAKEN.contains(&key) || TEXTS.iter().any(|(names, _, _)| names.contains(&key));
+    for (key, value) in main.as_object().into_iter().flatten() {
+        if used(key) || value.is_null() || value.as_str() == Some("") {
+            continue;
+        }
+        ctx.tally.unmapped(
+            &src.key,
+            "request settings",
+            key.clone(),
+            v::shown(key, value),
+            "Mediarr has this elsewhere or not at all",
+        );
+    }
+}
+
+/// The install of this run that a Radarr or Sonarr server of Seerr is: the one at its address,
+/// else the only one that has both its folder and its profile.
+fn install_of<'a>(
+    ctx: &Ctx,
+    installs: &[&'a SourceData],
+    app: SourceApp,
+    server: &Value,
+) -> Option<&'a SourceData> {
+    let of_app: Vec<&SourceData> = installs.iter().copied().filter(|s| s.app == Some(app)).collect();
+    let (host, port) = (v::text(server, "hostname"), v::i(server, "port"));
+    let base = v::text(server, "baseUrl");
+    let at_address: Vec<&SourceData> = of_app
+        .iter()
+        .copied()
+        .filter(|s| {
+            ctx.addresses.get(&s.key).and_then(|a| url::Url::parse(a).ok()).is_some_and(|url| {
+                url.host_str().is_some_and(|h| h.eq_ignore_ascii_case(&host))
+                    && url.port_or_known_default().map(i64::from) == port
+                    && url.path().trim_matches('/').eq_ignore_ascii_case(base.trim_matches('/'))
+            })
+        })
+        .collect();
+    if let [only] = at_address[..] {
+        return Some(only);
+    }
+    let folder = v::text(server, "activeDirectory");
+    let profile = v::text(server, "activeProfileName");
+    let number = v::i(server, "activeProfileId");
+    let folder = folder.trim_end_matches(['/', '\\']);
+    let has_folder = |s: &SourceData| {
+        s.list("rootFolder").iter().any(|r| v::text(r, "path").trim_end_matches(['/', '\\']) == folder)
+    };
+    let has_profile = |s: &SourceData, number: Option<i64>| {
+        s.list("qualityProfile").iter().any(|p| {
+            v::name_of(p).eq_ignore_ascii_case(&profile) && number.is_none_or(|n| v::i(p, "id") == Some(n))
+        })
+    };
+    let holding: Vec<&SourceData> =
+        of_app.iter().copied().filter(|s| has_folder(s) && has_profile(s, None)).collect();
+    if let [only] = holding[..] {
+        return Some(only);
+    }
+    // Installs that share folder and profile name may still number the profile differently.
+    let numbered: Vec<&SourceData> = holding.into_iter().filter(|s| has_profile(s, number)).collect();
+    match numbered[..] {
+        [only] => Some(only),
+        _ => None,
+    }
+}
+
+pub async fn request_settings(ctx: &mut Ctx, src: &SourceData, installs: &[&SourceData]) -> Result<()> {
     let Some(main) = src.object("settingsMain") else { return Ok(()) };
     ctx.tally.found(&src.key, "requestSettings", 1);
     let Ok(mut requests) = ctx.core.settings().get_named("requests") else {
@@ -80,37 +343,25 @@ pub async fn request_settings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     };
     let Ok(mut auth) = ctx.core.settings().get_named("auth") else { return Ok(()) };
     if let Some(obj) = requests.as_object_mut() {
-        for (from, to) in [
-            ("partialRequestsEnabled", "partialRequests"),
-            ("enableSpecialEpisodes", "allowSpecials"),
-            ("hideAvailable", "hideAvailable"),
-            ("hideBlacklisted", "hideBlocklisted"),
-            ("hideBlocklisted", "hideBlocklisted"),
-        ] {
-            if let Some(b) = v::b(main, from) {
-                obj.insert(to.into(), json!(b));
-            }
-        }
-        for (from, to) in [
-            ("region", "discoverRegion"),
-            ("originalLanguage", "originalLanguage"),
-            ("locale", "discoverLanguage"),
-        ] {
-            if let Some(s) = v::s(main, from) {
-                obj.insert(to.into(), json!(s));
-            }
-        }
+        main_settings(ctx, src, main, obj);
         // The Radarr and Sonarr servers Seerr sends requests to: their folders and profiles
         // become the request defaults of each media type, a 4K server the 4K defaults.
-        let roots = ctx.core.root_folders().list(None).await?;
+        let roots = root_folders_here(ctx).await?;
         let releases = ctx.core.service::<mediarr_releases::service::Releases>();
         for (kind, media_type) in [("seerrRadarr", "movie"), ("seerrSonarr", "series")] {
             let Some(media) = obj.get_mut("media").and_then(Value::as_object_mut) else { break };
             let Some(defaults) = media.get_mut(media_type).and_then(Value::as_object_mut) else { continue };
-            let profiles = match &releases {
-                Some(r) => r.quality_profiles(media_type).await.unwrap_or_default(),
-                None => Vec::new(),
+            let planned = ctx.planned::<QualityProfile>(&format!("qualityProfile:{media_type}"));
+            let profiles = match (planned, &releases) {
+                (Some(planned), _) => planned,
+                (None, Some(r)) => r.quality_profiles(media_type).await.unwrap_or_default(),
+                (None, None) => Vec::new(),
             };
+            let app = if kind == "seerrRadarr" { SourceApp::Radarr } else { SourceApp::Sonarr };
+            // The version the media type's default install makes.
+            let usual = ctx.core.library().registry().get(media_type).map(|d| d.default_version_name.clone());
+            let names_before =
+                (defaults.get("versionName").cloned(), defaults.get("fourKVersionName").cloned());
             for server in src.list(kind) {
                 let four_k = v::flag(server, "is4k");
                 if !four_k && !v::flag(server, "isDefault") {
@@ -125,10 +376,8 @@ pub async fn request_settings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     }
                 };
                 if let Some(dir) = v::s(server, "activeDirectory") {
-                    match roots.iter().find(|r| {
-                        r.media_type == media_type
-                            && r.path.trim_end_matches('/') == dir.trim_end_matches('/')
-                    }) {
+                    let root = root_at(ctx, &roots, media_type, &dir).await;
+                    match root.filter(|r| r.media_type == media_type) {
                         Some(root) => {
                             defaults.insert(key("rootFolderId"), json!(root.id));
                         }
@@ -158,6 +407,25 @@ pub async fn request_settings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 if four_k {
                     defaults.insert("fourKEnabled".into(), json!(true));
                 }
+                // Approved requests find or make their version by this name, so it has to be
+                // the one the files of this server were imported under.
+                match install_of(ctx, installs, app, server).zip(usual.as_deref()) {
+                    Some((install, usual)) => {
+                        defaults.insert(key("versionName"), json!(version_name(install, usual)));
+                    }
+                    None if four_k => ctx.tally.unmapped(
+                        &src.key,
+                        format!("request server: {}", v::name_of(server)),
+                        "is4k",
+                        Some("true".into()),
+                        format!(
+                            "no install of this run is this server, so 4K requests use the version {}; \
+                             if your 4K files are in a version of another name, enter it in the request settings",
+                            v::text(&Value::Object(defaults.clone()), "fourKVersionName")
+                        ),
+                    ),
+                    None => {}
+                }
                 if v::get(server, "apiKey").is_some() {
                     ctx.tally.unmapped(
                         &src.key,
@@ -168,6 +436,43 @@ pub async fn request_settings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     );
                 }
             }
+            let name = |key: &str| defaults.get(key).and_then(Value::as_str).unwrap_or_default().trim();
+            // The two versions need names of their own, or none of the request settings is taken.
+            if name("versionName").eq_ignore_ascii_case(name("fourKVersionName")) {
+                for (key, before) in [("versionName", names_before.0), ("fourKVersionName", names_before.1)] {
+                    if let Some(before) = before {
+                        defaults.insert(key.into(), before);
+                    }
+                }
+                ctx.tally.unmapped(
+                    &src.key,
+                    "request settings",
+                    format!("{media_type} versions"),
+                    None,
+                    "Seerr's standard and 4K servers are one install here, so the version names were left as \
+                     they were",
+                );
+            }
+        }
+    }
+    for (seerr, media_type) in QUOTAS {
+        let Some(limit) = default_quota(Some(main), seerr, "quotaLimit") else { continue };
+        let days = default_quota(Some(main), seerr, "quotaDays").unwrap_or(0);
+        let Some(defaults) =
+            requests.get_mut("media").and_then(|m| m.get_mut(media_type)).and_then(Value::as_object_mut)
+        else {
+            continue;
+        };
+        let (quota, changed) = quota_of(limit, days);
+        defaults.insert("quota".into(), json!(quota));
+        if let Some((number, was, why)) = changed {
+            ctx.tally.unmapped(
+                &src.key,
+                "request settings",
+                format!("defaultQuotas.{seerr}.quota{number}"),
+                Some(was.to_string()),
+                why,
+            );
         }
     }
     if let (Some(obj), Some(permissions)) = (auth.as_object_mut(), v::i(main, "defaultPermissions")) {
@@ -182,19 +487,6 @@ pub async fn request_settings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             if let Some(b) = v::b(main, from) {
                 obj.insert(to.into(), json!(b));
             }
-        }
-    }
-    for key in
-        ["applicationTitle", "applicationUrl", "csrfProtection", "trustProxy", "defaultQuotas", "cacheImages"]
-    {
-        if let Some(value) = v::get(main, key).filter(|v| !v.is_null()) {
-            ctx.tally.unmapped(
-                &src.key,
-                "request settings",
-                key,
-                v::shown(key, value),
-                "Mediarr has this elsewhere or not at all",
-            );
         }
     }
     if ctx.dry_run {
@@ -212,6 +504,13 @@ pub async fn request_settings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
 
 // ----- users ------------------------------------------------------------------------------------
 
+/// What a user of Seerr may do in Mediarr. An import makes nobody but the owner an
+/// administrator. Another one of Seerr, whose permissions often say nothing but that, gets
+/// every other permission.
+fn permissions_of(raw: i64) -> i64 {
+    if raw & permissions::ADMIN != 0 { permissions::ALL & !permissions::ADMIN } else { raw }
+}
+
 fn user_type_of(record: &Value) -> (&'static str, Option<&'static str>) {
     match v::i(record, "userType") {
         Some(1) => ("plex", Some("plex")),
@@ -221,6 +520,35 @@ fn user_type_of(record: &Value) -> (&'static str, Option<&'static str>) {
     }
 }
 
+/// What of a user of Mediarr tells who a user of Seerr is.
+#[derive(Debug, Clone)]
+struct Account {
+    id: i64,
+    is_owner: bool,
+    username_key: String,
+    email_key: Option<String>,
+    plex_id: Option<String>,
+    server_user: Option<String>,
+}
+
+impl From<user::Model> for Account {
+    fn from(row: user::Model) -> Self {
+        Account {
+            id: row.id,
+            is_owner: row.is_owner,
+            username_key: row.username_key,
+            email_key: row.email_key,
+            plex_id: row.plex_id,
+            server_user: row.media_server_user_id,
+        }
+    }
+}
+
+/// Whether both say something, and not the same.
+fn differs(a: &Option<String>, b: &Option<String>) -> bool {
+    a.is_some() && b.is_some() && a != b
+}
+
 pub async fn users(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     let records = src.list("user");
     ctx.tally.found(&src.key, "user", records.len());
@@ -228,7 +556,12 @@ pub async fn users(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         return Ok(());
     }
     let conn = ctx.core.db().conn().clone();
-    let all = user::Entity::find().all(&conn).await?;
+    let mut all: Vec<Account> = match ctx.planned("user") {
+        Some(accounts) => accounts,
+        None => user::Entity::find().all(&conn).await?.into_iter().map(Account::from).collect(),
+    };
+    // The users records of this install are already.
+    let mut claimed: HashSet<i64> = ctx.mapped_all(src, "user").into_values().collect();
     let mut warned_passwords = false;
     for record in records {
         let Some(id) = v::source_id(record) else { continue };
@@ -252,14 +585,42 @@ pub async fn users(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             .or_else(|| email_key.as_ref().and_then(|k| all.iter().find(|u| u.email_key.as_ref() == Some(k))))
             .or_else(|| plex_id.as_ref().and_then(|p| all.iter().find(|u| u.plex_id.as_ref() == Some(p))))
             .or_else(|| {
-                server_user
-                    .as_ref()
-                    .and_then(|s| all.iter().find(|u| u.media_server_user_id.as_ref() == Some(s)))
+                server_user.as_ref().and_then(|s| all.iter().find(|u| u.server_user.as_ref() == Some(s)))
             })
-            .or_else(|| all.iter().find(|u| u.username_key == username_key));
+            .or_else(|| {
+                // A name alone says little: not the user another record of this install is, nor
+                // one with another address, Plex account or media server account.
+                all.iter().find(|u| {
+                    u.username_key == username_key
+                        && !claimed.contains(&u.id)
+                        && !differs(&u.email_key, &email_key)
+                        && !differs(&u.plex_id, &plex_id)
+                        && !differs(&u.server_user, &server_user)
+                })
+            })
+            .map(|u| u.id);
+        let quotas = own_quotas(ctx, src, record, &username);
         if let Some(existing) = found {
+            if ctx.mapped(src, "user", &id) == Some(existing) {
+                update_user(ctx, src, &id, existing, record, &quotas).await?;
+            }
+            // A user who was here before the import is limited too, unless they already are.
+            if !ctx.dry_run
+                && !quotas.is_empty()
+                && ctx.mapped(src, "user", &id).is_none()
+                && let Some(row) = user::Entity::find_by_id(existing).one(&conn).await?
+                && !row.is_owner
+                && let Some(settings) = with_quotas(&row.settings, &quotas)
+            {
+                let limited =
+                    user::ActiveModel { id: Set(existing), settings: Set(settings), ..Default::default() };
+                if let Err(e) = limited.update(&conn).await {
+                    ctx.tally.failed(&src.key, "user", &username, e.to_string());
+                }
+            }
             ctx.tally.merged(&src.key, "user");
-            ctx.remember(src, "user", &id, existing.id).await?;
+            ctx.remember(src, "user", &id, existing).await?;
+            claimed.insert(existing);
             continue;
         }
         let raw_permissions = v::i(record, "permissions").unwrap_or(0);
@@ -270,7 +631,8 @@ pub async fn users(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 format!("user: {username}"),
                 "permissions",
                 Some("Admin".into()),
-                "only the owner is an administrator in Mediarr; the user's other permissions were kept",
+                "only the owner is made an administrator by the import; the user was given every other \
+                 permission, and can be made an administrator in the user settings",
             );
         }
         let (user_type, server_kind) = user_type_of(record);
@@ -284,19 +646,46 @@ pub async fn users(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 "passwords are not imported (they are stored in a form Mediarr does not use); local users set a new password",
             );
         }
+        // A user name another user of Mediarr has gets the install's key added.
+        let base: String = username.chars().take(150).collect();
+        let username = std::iter::once(base.clone())
+            .chain(std::iter::once(format!("{base}-{}", src.key)))
+            .chain((2..).map(|n| format!("{base}-{}-{n}", src.key)))
+            .find(|name| {
+                let key = mediarr_core::text::id_key(name);
+                !all.iter().any(|u| u.username_key == key)
+            })
+            .unwrap_or_else(|| base.clone());
+        let mark = ctx.tally.mark();
+        if username != base {
+            ctx.tally.unmapped(
+                &src.key,
+                format!("user: {}", email.as_deref().unwrap_or(&base)),
+                "username",
+                Some(username.clone()),
+                "another user has this name, so this one was added under another",
+            );
+        }
+        let mut account = Account {
+            id: 0,
+            is_owner: make_owner,
+            username_key: mediarr_core::text::id_key(&username),
+            email_key: email_key.clone(),
+            plex_id: plex_id.clone(),
+            server_user: server_user.clone(),
+        };
         if ctx.dry_run {
             ctx.tally.imported(&src.key, "user");
-            let stand_in = ctx.placeholder();
-            ctx.remember(src, "user", &id, stand_in).await?;
+            account.id = ctx.placeholder();
+            ctx.remember(src, "user", &id, account.id).await?;
+            claimed.insert(account.id);
+            all.push(account);
             continue;
         }
-        // A user name another user of Mediarr has gets the install's key added.
-        let taken = all.iter().any(|u| u.username_key == username_key);
-        let username = if taken { format!("{username}-{}", src.key) } else { username };
         let now = mediarr_db::now();
         let row = user::ActiveModel {
-            username_key: Set(mediarr_core::text::id_key(&username)),
-            username: Set(username.chars().take(200).collect()),
+            username_key: Set(account.username_key.clone()),
+            username: Set(username.clone()),
             email_key: Set(email_key.clone()),
             email: Set(email.clone()),
             display_name: Set(v::s(record, "displayName").filter(|d| !d.is_empty())),
@@ -309,14 +698,10 @@ pub async fn users(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             media_server_kind: Set(server_kind.filter(|k| *k != "plex").map(str::to_string)),
             media_server_user_id: Set(server_user.clone()),
             media_server_username: Set(v::s(record, "jellyfinUsername")),
-            permissions: Set(if make_owner {
-                permissions::ADMIN
-            } else {
-                raw_permissions & !permissions::ADMIN
-            }),
+            permissions: Set(if make_owner { permissions::ADMIN } else { permissions_of(raw_permissions) }),
             is_owner: Set(make_owner),
             disabled: Set(false),
-            settings: Set(json!({})),
+            settings: Set(with_quotas(&json!({}), &quotas).unwrap_or_else(|| json!({}))),
             created_at: Set(v::date(record, "createdAt").unwrap_or(now)),
             updated_at: Set(now),
             last_login_at: Set(None),
@@ -339,14 +724,242 @@ pub async fn users(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             Ok(saved) => {
                 ctx.tally.imported(&src.key, "user");
                 ctx.note_key(key, saved.id);
+                account.id = saved.id;
+                claimed.insert(saved.id);
+                all.push(account);
             }
-            Err(e) => ctx.tally.failed(&src.key, "user", &username, e.to_string()),
+            Err(e) => {
+                ctx.tally.take_back(mark);
+                ctx.tally.failed(&src.key, "user", &username, e.to_string());
+            }
         }
+    }
+    ctx.plan("user", all);
+    Ok(())
+}
+
+/// Brings the permissions and limits of a user the import added up to what Seerr says now,
+/// unless they were changed in Mediarr since.
+async fn update_user(
+    ctx: &mut Ctx,
+    src: &SourceData,
+    id: &str,
+    target: i64,
+    record: &Value,
+    quotas: &[(&str, UserQuotaLimit)],
+) -> Result<()> {
+    let Some(row) = user::Entity::find_by_id(target).one(ctx.core.db().conn()).await? else {
+        return Ok(());
+    };
+    // Only an account the import made carries the date Seerr made it.
+    let added_by_import =
+        v::date(record, "createdAt").is_some_and(|created| (row.created_at - created).num_seconds() == 0);
+    if row.is_owner || !added_by_import {
+        return Ok(());
+    }
+    let permissions = v::i(record, "permissions").map_or(row.permissions, permissions_of);
+    let mut without = row.settings.clone();
+    if let Some(all) = without.get_mut("quotas").and_then(Value::as_object_mut) {
+        for (_, media_type) in QUOTAS {
+            all.remove(media_type);
+        }
+    }
+    let settings = with_quotas(&without, quotas).unwrap_or(without);
+    let has_quota =
+        |settings: &Value, media_type: &str| settings.get("quotas").and_then(|q| q.get(media_type)).cloned();
+    if permissions == row.permissions
+        && QUOTAS.iter().all(|(_, m)| has_quota(&settings, m) == has_quota(&row.settings, m))
+    {
+        return Ok(());
+    }
+    if !ctx.unchanged_since_import(src, "user", id, row.updated_at).await? {
+        ctx.tally.unmapped(
+            &src.key,
+            format!("user: {}", row.username),
+            "permissions",
+            None,
+            "the account was changed in Mediarr since it was imported, so its permissions and limits were left as they are",
+        );
+        return Ok(());
+    }
+    if ctx.dry_run {
+        return Ok(());
+    }
+    let changed = user::ActiveModel {
+        id: Set(target),
+        permissions: Set(permissions),
+        settings: Set(settings),
+        updated_at: Set(mediarr_db::now()),
+        ..Default::default()
+    };
+    let key = Ctx::key(src, "user", id);
+    let saved = ctx
+        .core
+        .db()
+        .write(|txn| {
+            let (changed, key) = (changed.clone(), key.clone());
+            async move {
+                changed.update(&*txn).await?;
+                touch(&txn, &key).await
+            }
+        })
+        .await;
+    if let Err(e) = saved {
+        ctx.tally.failed(&src.key, "user", &row.username, e.to_string());
     }
     Ok(())
 }
 
 // ----- requests ---------------------------------------------------------------------------------
+
+/// Why a change in Seerr was not applied.
+const CHANGED_HERE: &str = "it was changed in Mediarr since it was imported, so it was left as it is here";
+
+/// The seasons a request asks for, each with where it stands.
+fn seasons_of(record: &Value, status: &'static str) -> Vec<(i32, &'static str)> {
+    v::arr(record, "seasons")
+        .iter()
+        .filter_map(|s| {
+            let number = v::i32_of(s, "seasonNumber")?;
+            let status = match v::i(s, "status") {
+                Some(1) => "pending",
+                Some(3) => "declined",
+                Some(4) => "failed",
+                Some(5) => "available",
+                Some(_) => "approved",
+                None => status,
+            };
+            Some((number, status))
+        })
+        .collect()
+}
+
+/// How many episodes each season of a library title has. A season that is asked for is
+/// available once the media servers have that many.
+async fn episodes_of(ctx: &Ctx, title_id: i64) -> Result<HashMap<i32, i32>> {
+    let items = ctx.core.library().get_title(title_id).await?.items;
+    let seasons: HashMap<i64, i32> =
+        items.iter().filter(|i| i.kind == "season").filter_map(|i| Some((i.id, i.number?))).collect();
+    let mut out = HashMap::new();
+    for season in items.iter().filter_map(|i| seasons.get(&i.parent_id?)) {
+        *out.entry(*season).or_insert(0) += 1;
+    }
+    Ok(out)
+}
+
+fn season_item(request_id: i64, number: i32, status: &str, expected: i32) -> request_item::ActiveModel {
+    request_item::ActiveModel {
+        request_id: Set(request_id),
+        kind: Set("season".into()),
+        number: Set(Some(number)),
+        foreign_id: Set(None),
+        name: Set(if number == 0 { "Specials".into() } else { format!("Season {number}") }),
+        expected: Set(expected),
+        status: Set(status.into()),
+        ..Default::default()
+    }
+}
+
+/// Brings a request imported before up to where it stands in Seerr now.
+async fn update_request(
+    ctx: &mut Ctx,
+    src: &SourceData,
+    id: &str,
+    target: i64,
+    record: &Value,
+    (media_type, tmdb, label): (&str, i64, &str),
+) -> Result<()> {
+    let conn = ctx.core.db().conn().clone();
+    // One that was deleted here stays deleted.
+    let Some(row) = request::Entity::find_by_id(target).one(&conn).await? else {
+        ctx.tally.merged(&src.key, "request");
+        return Ok(());
+    };
+    if row.media_type != media_type || row.foreign_id != tmdb.to_string() {
+        ctx.tally.skipped(&src.key, "request", label, "its number stands for another request here");
+        return Ok(());
+    }
+    let status = request_status(record);
+    let seasons = seasons_of(record, status);
+    let items = request_item::Entity::find()
+        .filter(request_item::Column::RequestId.eq(target))
+        .filter(request_item::Column::Kind.eq("season"))
+        .all(&conn)
+        .await?;
+    let added: Vec<(i32, &str)> = seasons
+        .iter()
+        .filter(|(number, _)| !items.iter().any(|i| i.number == Some(*number)))
+        .copied()
+        .collect();
+    let mut moved: Vec<(i64, &str)> = Vec::new();
+    let mut dropped: Vec<i64> = Vec::new();
+    for item in &items {
+        match seasons.iter().find(|(number, _)| item.number == Some(*number)) {
+            // Mediarr finds files by itself, and Seerr may not have seen them yet.
+            Some((_, new)) if item.status == "available" && matches!(*new, "pending" | "approved") => {}
+            Some((_, new)) if item.status != *new => moved.push((item.id, new)),
+            Some(_) => {}
+            None if !seasons.is_empty() && item.status != "available" => dropped.push(item.id),
+            None => {}
+        }
+    }
+    if row.status == status && added.is_empty() && moved.is_empty() && dropped.is_empty() {
+        ctx.tally.merged(&src.key, "request");
+        return Ok(());
+    }
+    if !ctx.unchanged_since_import(src, "request", id, row.updated_at).await? {
+        ctx.tally.skipped(&src.key, "request", label, CHANGED_HERE);
+        return Ok(());
+    }
+    ctx.tally.merged(&src.key, "request");
+    if ctx.dry_run {
+        return Ok(());
+    }
+    let episodes = match row.title_id {
+        Some(title) if !added.is_empty() => episodes_of(ctx, title).await.unwrap_or_default(),
+        _ => HashMap::new(),
+    };
+    let now = mediarr_db::now();
+    let changed = request::ActiveModel {
+        id: Set(target),
+        status: Set(status.into()),
+        modified_by: Set(user_of(ctx, src, record, "modifiedBy").filter(|u| *u > 0).or(row.modified_by)),
+        updated_at: Set(v::date(record, "updatedAt").map_or(now, |at| at.min(now))),
+        ..Default::default()
+    };
+    let key = Ctx::key(src, "request", id);
+    let (added, moved, dropped, episodes) = (&added, &moved, &dropped, &episodes);
+    let saved = ctx
+        .core
+        .db()
+        .write(|txn| {
+            let (changed, key) = (changed.clone(), key.clone());
+            async move {
+                changed.update(&*txn).await?;
+                for (number, status) in added {
+                    let expected = episodes.get(number).copied().unwrap_or(0);
+                    season_item(target, *number, status, expected).insert(&*txn).await?;
+                }
+                for (item, status) in moved {
+                    let item = request_item::ActiveModel {
+                        id: Set(*item),
+                        status: Set((*status).into()),
+                        ..Default::default()
+                    };
+                    item.update(&*txn).await?;
+                }
+                for item in dropped {
+                    request_item::Entity::delete_by_id(*item).exec(&*txn).await?;
+                }
+                touch(&txn, &key).await
+            }
+        })
+        .await;
+    if let Err(e) = saved {
+        ctx.tally.failed(&src.key, "request", label, e.to_string());
+    }
+    Ok(())
+}
 
 fn request_status(record: &Value) -> &'static str {
     let media_status = v::at(record, &["media", if v::flag(record, "is4k") { "status4k" } else { "status" }])
@@ -355,6 +968,8 @@ fn request_status(record: &Value) -> &'static str {
         Some(1) => "pending",
         Some(3) => "declined",
         Some(4) => "failed",
+        // Completed is over with, also when the title has been deleted since.
+        Some(5) => "available",
         _ => match media_status {
             Some(5) => "available",
             Some(4) => "partiallyAvailable",
@@ -414,8 +1029,8 @@ pub async fn requests(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         };
         let library = find(&titles, media_type, &media);
         let label = library.map(|t| t.1.clone()).unwrap_or_else(|| format!("TMDB {tmdb}"));
-        if ctx.mapped(src, "request", &id).is_some() {
-            ctx.tally.merged(&src.key, "request");
+        if let Some(target) = ctx.mapped(src, "request", &id) {
+            update_request(ctx, src, &id, target, record, (media_type, tmdb, &label)).await?;
             continue;
         }
         let Some(requested_by) = user_of(ctx, src, record, "requestedBy") else {
@@ -428,21 +1043,12 @@ pub async fn requests(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         }
         let four_k = v::flag(record, "is4k");
         let status = request_status(record);
-        let seasons: Vec<(i32, &'static str)> = v::arr(record, "seasons")
-            .iter()
-            .filter_map(|s| {
-                let number = v::i32_of(s, "seasonNumber")?;
-                let status = match v::i(s, "status") {
-                    Some(1) => "pending",
-                    Some(3) => "declined",
-                    Some(4) => "failed",
-                    Some(5) => "available",
-                    Some(_) => "approved",
-                    None => status,
-                };
-                Some((number, status))
-            })
-            .collect();
+        let seasons = seasons_of(record, status);
+        // A title that is not in the library leaves the numbers open.
+        let episodes = match library {
+            Some((title, _, _)) if !seasons.is_empty() => episodes_of(ctx, *title).await.unwrap_or_default(),
+            _ => HashMap::new(),
+        };
         let now = mediarr_db::now();
         let row = request::ActiveModel {
             media_type: Set(media_type.into()),
@@ -471,11 +1077,11 @@ pub async fn requests(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             auto_requested: Set(v::flag(record, "isAutoRequest")),
             note: Set(None),
             created_at: Set(v::date(record, "createdAt").unwrap_or(now)),
-            updated_at: Set(v::date(record, "updatedAt").unwrap_or(now)),
+            updated_at: Set(v::date(record, "updatedAt").map_or(now, |at| at.min(now))),
             ..Default::default()
         };
         let key = Ctx::key(src, "request", &id);
-        let seasons = &seasons;
+        let (seasons, episodes) = (&seasons, &episodes);
         let saved = ctx
             .core
             .db()
@@ -484,22 +1090,8 @@ pub async fn requests(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 async move {
                     let saved = row.insert(&*txn).await?;
                     for (number, status) in seasons {
-                        request_item::ActiveModel {
-                            request_id: Set(saved.id),
-                            kind: Set("season".into()),
-                            number: Set(Some(*number)),
-                            foreign_id: Set(None),
-                            name: Set(if *number == 0 {
-                                "Specials".into()
-                            } else {
-                                format!("Season {number}")
-                            }),
-                            expected: Set(0),
-                            status: Set((*status).into()),
-                            ..Default::default()
-                        }
-                        .insert(&*txn)
-                        .await?;
+                        let expected = episodes.get(number).copied().unwrap_or(0);
+                        season_item(saved.id, *number, status, expected).insert(&*txn).await?;
                     }
                     upsert(&txn, &key, saved.id).await?;
                     Ok::<_, Error>(saved.id)
@@ -538,11 +1130,8 @@ pub async fn issues(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         };
         let library = find(&titles, media_type, &media);
         let label = library.map(|t| t.1.clone()).unwrap_or_else(|| format!("TMDB {tmdb}"));
-        if ctx.mapped(src, "issue", &id).is_some() {
-            ctx.tally.merged(&src.key, "issue");
-            for _ in comments {
-                ctx.tally.merged(&src.key, "issueComment");
-            }
+        if let Some(target) = ctx.mapped(src, "issue", &id) {
+            update_issue(ctx, src, &id, target, record, (media_type, tmdb, &label)).await?;
             continue;
         }
         let Some(created_by) = user_of(ctx, src, record, "createdBy") else {
@@ -556,11 +1145,11 @@ pub async fn issues(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 None => ctx.tally.skipped(&src.key, "issueComment", &label, "its writer was not imported"),
             }
         }
-        ctx.tally.imported(&src.key, "issue");
-        for _ in &kept {
-            ctx.tally.imported(&src.key, "issueComment");
-        }
         if ctx.dry_run {
+            ctx.tally.imported(&src.key, "issue");
+            for _ in &kept {
+                ctx.tally.imported(&src.key, "issueComment");
+            }
             continue;
         }
         let now = mediarr_db::now();
@@ -577,26 +1166,24 @@ pub async fn issues(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             title: Set(label.chars().take(500).collect()),
             poster: Set(None),
             issue_type: Set(issue_type.into()),
-            status: Set(if v::i(record, "status") == Some(2) { "resolved".into() } else { "open".into() }),
+            status: Set(issue_status(record).into()),
             season: Set(v::i32_of(record, "problemSeason").filter(|s| *s > 0)),
             episode: Set(v::i32_of(record, "problemEpisode").filter(|e| *e > 0)),
+            // Seerr does not say of an issue whether it is about the 4K copy.
+            is_4k: Set(false),
             created_by: Set(created_by),
             modified_by: Set(user_of(ctx, src, record, "modifiedBy").filter(|u| *u > 0)),
             created_at: Set(v::date(record, "createdAt").unwrap_or(now)),
-            updated_at: Set(v::date(record, "updatedAt").unwrap_or(now)),
+            updated_at: Set(v::date(record, "updatedAt").map_or(now, |at| at.min(now))),
             ..Default::default()
         };
-        let comment_rows: Vec<(i64, String, chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)> =
-            kept.iter()
-                .map(|(user, c)| {
-                    (
-                        *user,
-                        v::text(c, "message"),
-                        v::date(c, "createdAt").unwrap_or(now),
-                        v::date(c, "updatedAt").unwrap_or(now),
-                    )
-                })
-                .collect();
+        let comment_rows: Vec<(Option<MapKey>, comment::ActiveModel)> = kept
+            .iter()
+            .map(|(user, c)| {
+                let key = v::source_id(c).map(|c| Ctx::key(src, "issueComment", &c));
+                (key, comment_of(c, *user))
+            })
+            .collect();
         let key = Ctx::key(src, "issue", &id);
         let comment_rows = &comment_rows;
         let saved = ctx
@@ -606,18 +1193,175 @@ pub async fn issues(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 let (row, key) = (row.clone(), key.clone());
                 async move {
                     let saved = row.insert(&*txn).await?;
-                    for (user, message, created, updated) in comment_rows {
-                        comment::ActiveModel {
-                            issue_id: Set(saved.id),
-                            user_id: Set(*user),
-                            message: Set(message.clone()),
-                            created_at: Set(*created),
-                            updated_at: Set(*updated),
-                            ..Default::default()
+                    let mut comments = Vec::new();
+                    for (key, row) in comment_rows {
+                        let mut row = row.clone();
+                        row.issue_id = Set(saved.id);
+                        let comment = row.insert(&*txn).await?;
+                        if let Some(key) = key {
+                            upsert(&txn, key, comment.id).await?;
+                            comments.push((key.clone(), comment.id));
                         }
-                        .insert(&*txn)
-                        .await?;
                     }
+                    upsert(&txn, &key, saved.id).await?;
+                    Ok::<_, Error>((saved.id, comments))
+                }
+            })
+            .await;
+        match saved {
+            Ok((saved, comments)) => {
+                ctx.tally.imported(&src.key, "issue");
+                for _ in &kept {
+                    ctx.tally.imported(&src.key, "issueComment");
+                }
+                ctx.note_key(key, saved);
+                for (key, comment) in comments {
+                    ctx.note_key(key, comment);
+                }
+            }
+            Err(e) => ctx.tally.failed(&src.key, "issue", &label, e.to_string()),
+        }
+    }
+    Ok(())
+}
+
+fn issue_status(record: &Value) -> &'static str {
+    if v::i(record, "status") == Some(2) { "resolved" } else { "open" }
+}
+
+/// A comment of Seerr written by `user`, for the issue the caller names.
+fn comment_of(record: &Value, user: i64) -> comment::ActiveModel {
+    let now = mediarr_db::now();
+    comment::ActiveModel {
+        user_id: Set(user),
+        message: Set(v::text(record, "message")),
+        created_at: Set(v::date(record, "createdAt").unwrap_or(now)),
+        updated_at: Set(v::date(record, "updatedAt").map_or(now, |at| at.min(now))),
+        ..Default::default()
+    }
+}
+
+/// Brings an issue imported before up to Seerr: whether it is resolved, its new comments and
+/// the comments edited there.
+async fn update_issue(
+    ctx: &mut Ctx,
+    src: &SourceData,
+    id: &str,
+    target: i64,
+    record: &Value,
+    (media_type, tmdb, label): (&str, i64, &str),
+) -> Result<()> {
+    let conn = ctx.core.db().conn().clone();
+    let comments = v::arr(record, "comments");
+    let row = issue::Entity::find_by_id(target).one(&conn).await?;
+    // One that was deleted here stays deleted.
+    let Some(row) = row else {
+        ctx.tally.merged(&src.key, "issue");
+        for _ in comments {
+            ctx.tally.merged(&src.key, "issueComment");
+        }
+        return Ok(());
+    };
+    if row.media_type != media_type || row.foreign_id != tmdb.to_string() {
+        ctx.tally.skipped(&src.key, "issue", label, "its number stands for another issue here");
+        return Ok(());
+    }
+    let status = issue_status(record);
+    if row.status == status {
+        ctx.tally.merged(&src.key, "issue");
+    } else if !ctx.unchanged_since_import(src, "issue", id, row.updated_at).await? {
+        ctx.tally.skipped(&src.key, "issue", label, CHANGED_HERE);
+    } else {
+        ctx.tally.merged(&src.key, "issue");
+        if !ctx.dry_run {
+            let now = mediarr_db::now();
+            let changed = issue::ActiveModel {
+                id: Set(target),
+                status: Set(status.into()),
+                modified_by: Set(user_of(ctx, src, record, "modifiedBy")
+                    .filter(|u| *u > 0)
+                    .or(row.modified_by)),
+                updated_at: Set(v::date(record, "updatedAt").map_or(now, |at| at.min(now))),
+                ..Default::default()
+            };
+            let key = Ctx::key(src, "issue", id);
+            let saved = ctx
+                .core
+                .db()
+                .write(|txn| {
+                    let (changed, key) = (changed.clone(), key.clone());
+                    async move {
+                        changed.update(&*txn).await?;
+                        touch(&txn, &key).await
+                    }
+                })
+                .await;
+            if let Err(e) = saved {
+                ctx.tally.failed(&src.key, "issue", label, e.to_string());
+            }
+        }
+    }
+
+    let here = comment::Entity::find().filter(comment::Column::IssueId.eq(target)).all(&conn).await?;
+    for c in comments {
+        let Some(user) = user_of(ctx, src, c, "user") else {
+            ctx.tally.skipped(&src.key, "issueComment", label, "its writer was not imported");
+            continue;
+        };
+        let Some(comment_id) = v::source_id(c) else { continue };
+        let message = v::text(c, "message");
+        let key = Ctx::key(src, "issueComment", &comment_id);
+        if let Some(known) = ctx.mapped(src, "issueComment", &comment_id) {
+            ctx.tally.merged(&src.key, "issueComment");
+            let Some(old) = here.iter().find(|h| h.id == known) else { continue };
+            if old.message == message
+                || ctx.dry_run
+                || !ctx.unchanged_since_import(src, "issueComment", &comment_id, old.updated_at).await?
+            {
+                continue;
+            }
+            let mut changed = comment_of(c, user);
+            changed.id = Set(known);
+            let saved = ctx
+                .core
+                .db()
+                .write(|txn| {
+                    let (changed, key) = (changed.clone(), key.clone());
+                    async move {
+                        changed.update(&*txn).await?;
+                        touch(&txn, &key).await
+                    }
+                })
+                .await;
+            if let Err(e) = saved {
+                ctx.tally.failed(&src.key, "issueComment", label, e.to_string());
+            }
+            continue;
+        }
+        // One imported without its number being kept is known by writer, time and words.
+        let written = v::date(c, "createdAt");
+        if let Some(old) = here.iter().find(|h| {
+            h.user_id == user
+                && h.message == message
+                && written.is_some_and(|at| (h.created_at - at).num_seconds() == 0)
+        }) {
+            ctx.tally.merged(&src.key, "issueComment");
+            ctx.remember(src, "issueComment", &comment_id, old.id).await?;
+            continue;
+        }
+        ctx.tally.imported(&src.key, "issueComment");
+        if ctx.dry_run {
+            continue;
+        }
+        let mut new = comment_of(c, user);
+        new.issue_id = Set(target);
+        let saved = ctx
+            .core
+            .db()
+            .write(|txn| {
+                let (new, key) = (new.clone(), key.clone());
+                async move {
+                    let saved = new.insert(&*txn).await?;
                     upsert(&txn, &key, saved.id).await?;
                     Ok::<_, Error>(saved.id)
                 }
@@ -625,7 +1369,7 @@ pub async fn issues(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             .await;
         match saved {
             Ok(saved) => ctx.note_key(key, saved),
-            Err(e) => ctx.tally.failed(&src.key, "issue", &label, e.to_string()),
+            Err(e) => ctx.tally.failed(&src.key, "issueComment", label, e.to_string()),
         }
     }
     Ok(())
@@ -639,6 +1383,8 @@ struct Found {
     source_id: String,
     name: String,
     kind: &'static str,
+    /// Whether the install says what the server is, rather than its kind being a guess.
+    kind_known: bool,
     host: String,
     port: i32,
     use_ssl: bool,
@@ -677,6 +1423,7 @@ fn found_servers(ctx: &mut Ctx, src: &SourceData) -> Vec<Found> {
             source_id: "plex".into(),
             name: v::s(plex, "name").filter(|n| !n.is_empty()).unwrap_or_else(|| "Plex".into()),
             kind: "plex",
+            kind_known: true,
             host,
             port: v::i32_of(plex, "port").unwrap_or(32400),
             use_ssl: v::flag(plex, "useSsl"),
@@ -689,17 +1436,23 @@ fn found_servers(ctx: &mut Ctx, src: &SourceData) -> Vec<Found> {
     if let Some(jf) = src.object("settingsJellyfin")
         && let Some(host) = v::s(jf, "ip").or_else(|| v::s(jf, "hostname")).filter(|h| !h.is_empty())
     {
-        let kind = if src.app == Some(SourceApp::Jellyseerr)
-            && v::s(jf, "name").is_some_and(|n| n.to_lowercase().contains("emby"))
-        {
-            "emby"
-        } else {
-            "jellyfin"
-        };
+        // Seerr says which of the two it signs in to; the server's name is all there is when
+        // that was not read.
+        let said = src.object("settingsMain").and_then(|main| match v::i(main, "mediaServerType") {
+            Some(2) => Some("jellyfin"),
+            Some(3) => Some("emby"),
+            _ => None,
+        });
+        let kind = said.unwrap_or_else(|| {
+            let emby = src.app == Some(SourceApp::Jellyseerr)
+                && v::s(jf, "name").is_some_and(|n| n.to_lowercase().contains("emby"));
+            if emby { "emby" } else { "jellyfin" }
+        });
         out.push(Found {
             source_id: "jellyfin".into(),
             name: v::s(jf, "name").filter(|n| !n.is_empty()).unwrap_or_else(|| "Jellyfin".into()),
             kind,
+            kind_known: said.is_some(),
             host,
             port: v::i32_of(jf, "port").unwrap_or(8096),
             use_ssl: v::flag(jf, "useSsl"),
@@ -733,6 +1486,7 @@ fn found_servers(ctx: &mut Ctx, src: &SourceData) -> Vec<Found> {
             source_id: format!("notification:{id}"),
             name: v::name_of(n),
             kind,
+            kind_known: kind == "plex",
             host,
             port: field("port")
                 .and_then(|p| v::as_i64(&p))
@@ -757,20 +1511,51 @@ pub async fn media_servers(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     let conn = ctx.core.db().conn().clone();
     let mut existing = server_row::Entity::find().all(&conn).await?;
     for server in found {
-        let same = existing.iter().find(|s| {
-            s.kind == server.kind && s.host.eq_ignore_ascii_case(&server.host) && s.port == server.port
+        // Jellyfin and Emby cannot both answer at one address, and the notifications of the
+        // other applications do not tell them apart.
+        let plex = server.kind == "plex";
+        let same = existing.iter().position(|s| {
+            (s.kind == "plex") == plex && s.host.eq_ignore_ascii_case(&server.host) && s.port == server.port
         });
-        if let Some(same) = same {
+        let address = format!("{plex}|{}|{}", server.host, server.port);
+        if let Some(planned) = ctx.planned_named("mediaServer", &address) {
             ctx.tally.merged(&src.key, "mediaServer");
+            ctx.remember(src, "mediaServer", &server.source_id, planned).await?;
+            continue;
+        }
+        if let Some(n) = same {
+            ctx.tally.merged(&src.key, "mediaServer");
+            let same = &mut existing[n];
+            let mut kind = None;
+            if server.kind_known && same.kind != server.kind {
+                // One Mediarr has talked to already stays as the owner set it up.
+                if same.server_id.is_none() && same.last_sync_at.is_none() {
+                    kind = Some(server.kind.to_string());
+                } else {
+                    ctx.tally.unmapped(
+                        &src.key,
+                        format!("media server: {}", same.name),
+                        "mediaServerType",
+                        Some(server.kind.into()),
+                        format!(
+                            "Mediarr has this server as {}; if that is wrong, remove it and add it again",
+                            same.kind
+                        ),
+                    );
+                }
+            }
             // A token the server lacked is filled in.
-            if !ctx.dry_run
-                && same.token.is_empty()
-                && let Some(token) = &server.token
-            {
+            let token = server.token.as_ref().filter(|_| same.token.is_empty());
+            if !ctx.dry_run && (kind.is_some() || token.is_some()) {
                 let mut active: server_row::ActiveModel = same.clone().into();
-                active.token = Set(ctx.core.tokens().seal(token).await?);
+                if let Some(kind) = kind {
+                    active.kind = Set(kind);
+                }
+                if let Some(token) = token {
+                    active.token = Set(ctx.core.tokens().seal(token).await?);
+                }
                 active.updated_at = Set(mediarr_db::now());
-                active.update(&conn).await?;
+                *same = active.update(&conn).await?;
             }
             ctx.remember(src, "mediaServer", &server.source_id, same.id).await?;
             continue;
@@ -786,6 +1571,8 @@ pub async fn media_servers(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         };
         if ctx.dry_run {
             ctx.tally.imported(&src.key, "mediaServer");
+            let stand_in = ctx.placeholder();
+            ctx.plan_name("mediaServer", &address, stand_in);
             continue;
         }
         let taken = server_row::Entity::find()

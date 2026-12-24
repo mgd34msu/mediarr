@@ -3,17 +3,20 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use chrono::{DateTime, NaiveDateTime, Utc};
+use mediarr_core::settings::Section;
 use mediarr_core::{Error, Result};
 use mediarr_db::sea_orm::ActiveModelTrait;
 use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_subtitles::Subtitles;
 use mediarr_subtitles::entity::history as history_row;
 use mediarr_subtitles::model::SubtitleProviderInput;
-use mediarr_subtitles::profiles::{HiMode, SubtitleProfileInput, SubtitleProfileItem};
+use mediarr_subtitles::profiles::{ANY_CUTOFF, HiMode, SubtitleProfileInput, SubtitleProfileItem};
 use mediarr_subtitles::providers::FieldKind;
 use mediarr_subtitles::settings::SubtitleSettings;
 use serde_json::{Map, Value, json};
 
+use super::one_by_one;
 use crate::ctx::{Ctx, MapKey, upsert};
 use crate::source::SourceData;
 use crate::value as v;
@@ -38,11 +41,75 @@ const RENAMED: &[(&str, &str)] = &[
     ("embedded_subtitles_parser", "embeddedParser"),
     ("use_postprocessing", "postProcessing.enabled"),
     ("postprocessing_cmd", "postProcessing.command"),
-    ("postprocessing_threshold", "postProcessing.threshold"),
-    ("use_postprocessing_threshold", "postProcessing.useThreshold"),
+    ("postprocessing_threshold", "postProcessing.thresholdEpisode"),
+    ("use_postprocessing_threshold", "postProcessing.useThresholdEpisode"),
     ("postprocessing_threshold_movie", "postProcessing.thresholdMovie"),
     ("use_postprocessing_threshold_movie", "postProcessing.useThresholdMovie"),
+    ("use_external_webhook", "externalWebhook.enabled"),
+    ("external_webhook_url", "externalWebhook.url"),
+    ("external_webhook_username", "externalWebhook.username"),
+    ("use_whisper_fallback", "whisperFallback.movies"),
+    ("use_whisper_fallback_series", "whisperFallback.episodes"),
+    ("use_whisper_fallback_on_import", "whisperFallback.onImport"),
+    ("anti_captcha_provider", "captcha"),
+    ("disable_all_providers_ssl_verify", "disableSslVerify"),
 ];
+
+/// The settings of Bazarr's other sections that Mediarr has, as section, name and place.
+const SECTIONS: &[(&str, &str, &str)] = &[
+    ("subsync", "use_subsync", "sync.enabled"),
+    ("subsync", "engine", "sync.engine"),
+    ("subsync", "lapse_path", "sync.lapsePath"),
+    ("subsync", "lapse_url", "sync.lapseUrl"),
+    ("subsync", "use_subsync_threshold", "sync.useThresholdEpisode"),
+    ("subsync", "subsync_threshold", "sync.thresholdEpisode"),
+    ("subsync", "use_subsync_movie_threshold", "sync.useThresholdMovie"),
+    ("subsync", "subsync_movie_threshold", "sync.thresholdMovie"),
+    ("subsync", "debug", "sync.debug"),
+    ("subsync", "force_audio", "sync.forceAudio"),
+    ("subsync", "use_original_language", "sync.useOriginalLanguage"),
+    ("subsync", "auto_use_original_language", "sync.autoUseOriginalLanguage"),
+    ("subsync", "no_fix_framerate", "sync.noFixFramerate"),
+    ("subsync", "gss", "sync.gss"),
+    ("subsync", "max_offset_seconds", "sync.maxOffsetSeconds"),
+    ("subsync", "quality_min_score", "sync.qualityMinScore"),
+    ("subsync", "quality_max_offset_seconds", "sync.qualityMaxOffsetSeconds"),
+    ("subsync", "quality_max_framerate_deviation", "sync.qualityMaxFramerateDeviation"),
+    ("subsync", "concurrent_syncs", "sync.concurrentSyncs"),
+    ("translator", "translator_type", "translation.translator"),
+    ("translator", "default_score", "translation.defaultScore"),
+    ("translator", "translator_info", "translation.translatorInfo"),
+    ("translator", "gemini_model", "translation.geminiModel"),
+    ("translator", "gemini_batch_size", "translation.geminiBatchSize"),
+    ("translator", "lingarr_url", "translation.lingarrUrl"),
+    ("translator", "lingarr_timeout", "translation.lingarrTimeout"),
+    ("translator", "openai_base_url", "translation.openaiBaseUrl"),
+    ("translator", "openai_model", "translation.openaiModel"),
+    ("translator", "openai_batch_size", "translation.openaiBatchSize"),
+    ("translator", "openai_timeout", "translation.openaiTimeout"),
+    ("translator", "translate_fallback_enabled", "translation.fallbackEnabled"),
+    ("translator", "translate_fallback_source_language", "translation.fallbackSourceLanguage"),
+    ("anidb", "api_client", "anidb.client"),
+    ("anidb", "api_client_ver", "anidb.clientVersion"),
+    ("plex", "set_movie_added", "plexSetMovieAdded"),
+    ("plex", "set_episode_added", "plexSetEpisodeAdded"),
+];
+
+/// The secrets Mediarr keeps beside the subtitle settings, as section, name and field.
+const SECRETS: &[(&str, &str, &str)] = &[
+    ("translator", "gemini_keys", "geminiKeys"),
+    ("translator", "openai_api_key", "openaiApiKey"),
+    ("translator", "lingarr_token", "lingarrToken"),
+    ("anticaptcha", "anti_captcha_key", "antiCaptchaKey"),
+    ("deathbycaptcha", "username", "deathByCaptchaUsername"),
+    ("deathbycaptcha", "password", "deathByCaptchaPassword"),
+    ("captchaai", "captchaai_key", "captchaaiKey"),
+    ("general", "external_webhook_password", "externalWebhookPassword"),
+];
+
+/// Sections that are about Bazarr itself, or about the programs it is connected to.
+const OWN_SECTIONS: &[&str] =
+    &["auth", "cors", "log", "backup", "analytics", "postgresql", "sonarr", "radarr"];
 
 /// Settings of Bazarr that are about Bazarr itself, or that Mediarr does elsewhere.
 const NOT_HERE: &[&str] = &[
@@ -54,12 +121,17 @@ const NOT_HERE: &[&str] = &[
     "debug",
     "branch",
     "auto_update",
-    "single_language",
     "page_size",
     "theme",
     "use_sonarr",
     "use_radarr",
     "enabled_providers",
+    "enabled_integrations",
+    "external_webhook_password",
+    "use_plex",
+    "use_jellyfin",
+    "allowed_hosts",
+    "trusted_proxy",
     "flask_secret_key",
     "serie_default_enabled",
     "serie_default_profile",
@@ -115,6 +187,273 @@ fn set_path(doc: &mut Value, path: &str, value: Value) -> bool {
     false
 }
 
+/// One setting of Bazarr's that is to be put into Mediarr's.
+struct Change {
+    /// The name it has in Bazarr, as the report gives it.
+    name: String,
+    /// Where it goes in Mediarr's subtitle settings.
+    target: String,
+    value: Value,
+    shown: Option<String>,
+}
+
+fn change(name: impl Into<String>, target: impl Into<String>, value: Value) -> Change {
+    let (name, target) = (name.into(), target.into());
+    let shown = v::shown(&name, &value);
+    Change { name, target, value, shown }
+}
+
+fn on(doc: &Value, section: &str, key: &str) -> bool {
+    truthy(v::at(doc, &[section, key]))
+}
+
+/// A setting's value as Mediarr writes it.
+fn translated(doc: &Value, section: &str, key: &str, raw: &Value) -> Value {
+    let text = raw.as_str().unwrap_or_default();
+    match (section, key) {
+        ("general", "anti_captcha_provider") => match text {
+            "anti-captcha" => json!("antiCaptcha"),
+            "death-by-captcha" => json!("deathByCaptcha"),
+            "captchaai" => json!("captchaAi"),
+            _ => raw.clone(),
+        },
+        // Whisper's other switches in Bazarr count only while the first is on.
+        ("general", "use_whisper_fallback_series" | "use_whisper_fallback_on_import") => {
+            json!(on(doc, "general", "use_whisper_fallback") && truthy(Some(raw)))
+        }
+        // What the ffsubsync Bazarr carries does, Mediarr's own aligner does; another program
+        // has to be told of.
+        ("subsync", "engine") => {
+            let reachable = ["lapse_url", "lapse_path"]
+                .iter()
+                .any(|k| v::at(doc, &["subsync", k]).and_then(Value::as_str).is_some_and(|p| !p.is_empty()));
+            match text {
+                "ffsubsync" => json!("builtin"),
+                "lapse" if !reachable => json!("builtin"),
+                _ => raw.clone(),
+            }
+        }
+        ("translator", "translator_type") => json!(camel(text)),
+        ("anidb", "api_client_ver") => match raw {
+            Value::Number(n) => json!(n.to_string()),
+            _ => raw.clone(),
+        },
+        _ => loose(raw),
+    }
+}
+
+/// What of Bazarr's sections goes into Mediarr's subtitle settings. What has no place there is
+/// reported.
+fn changes(ctx: &mut Ctx, src: &SourceData, doc: &Value, current: &SubtitleSettings) -> Vec<Change> {
+    let providers: Vec<String> = ctx
+        .core
+        .service::<Subtitles>()
+        .map(|s| s.providers().into_iter().map(|p| p.key).collect())
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    let empty = Map::new();
+    for (section, content) in doc.as_object().unwrap_or(&empty) {
+        let Some(content) = content.as_object() else { continue };
+        let section = section.as_str();
+        for (key, raw) in content {
+            if raw.is_null() {
+                continue;
+            }
+            let target = if section == "general" {
+                if NOT_HERE.contains(&key.as_str()) {
+                    continue;
+                }
+                Some(
+                    RENAMED
+                        .iter()
+                        .find(|(from, _)| from == key)
+                        .map(|(_, to)| (*to).to_string())
+                        .unwrap_or_else(|| camel(key)),
+                )
+            } else {
+                SECTIONS
+                    .iter()
+                    .find(|(s, k, _)| *s == section && k == key)
+                    .map(|(_, _, to)| (*to).to_string())
+            };
+            let name = if section == "general" { key.clone() } else { format!("{section}.{key}") };
+            if let Some(target) = target {
+                let value = translated(doc, section, key, raw);
+                // Bazarr's name for no captcha service is nothing at all.
+                if target == "captcha" && value.as_str().is_some_and(|v| v.is_empty() || v == "None") {
+                    continue;
+                }
+                if (section, key.as_str(), raw.as_str(), value.as_str())
+                    == ("subsync", "engine", Some("lapse"), Some("builtin"))
+                {
+                    ctx.tally.unmapped(
+                        &src.key,
+                        "subtitle settings",
+                        name.clone(),
+                        Some("lapse".into()),
+                        "Bazarr's own copy of lapse cannot be used from here, so Mediarr's aligner is; \
+                         give the path or address of a lapse in the subtitle settings",
+                    );
+                }
+                out.push(change(name, target, value));
+            } else if matches!(section, "subsync" | "translator" | "anidb")
+                && !SECRETS.iter().any(|(s, k, _)| *s == section && k == key)
+                && !(section == "subsync" && key == "checker")
+            {
+                ctx.tally.unmapped(
+                    &src.key,
+                    "subtitle settings",
+                    name,
+                    v::shown(key, raw),
+                    "Mediarr has no such subtitle setting",
+                );
+            }
+        }
+        let used = |switch: &str| on(doc, "general", switch);
+        let why = match section {
+            "plex" if used("use_plex") => Some("Mediarr's media servers are set up in its own settings"),
+            "jellyfin" if used("use_jellyfin") => {
+                Some("Mediarr's media servers are set up in its own settings")
+            }
+            "proxy"
+                if content
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| !t.is_empty() && t != "None") =>
+            {
+                Some("set the proxy in Mediarr's general settings")
+            }
+            "notifications"
+                if content
+                    .get("providers")
+                    .and_then(Value::as_array)
+                    .is_some_and(|list| list.iter().any(|p| v::flag(p, "enabled"))) =>
+            {
+                Some("Bazarr's notifications are not imported; add them in Mediarr's notification settings")
+            }
+            "general" | "subsync" | "translator" | "anidb" | "plex" | "jellyfin" | "proxy"
+            | "notifications" | "anticaptcha" | "deathbycaptcha" | "captchaai" | "series_scores"
+            | "movie_scores" => None,
+            _ if OWN_SECTIONS.contains(&section)
+                || providers.iter().any(|p| p.eq_ignore_ascii_case(section)) =>
+            {
+                None
+            }
+            // A section nothing was ever entered in says nothing.
+            _ => content
+                .values()
+                .any(|v| v.as_str().is_some_and(|s| !s.is_empty()) || v.as_bool() == Some(true))
+                .then_some("Mediarr has nothing that these settings are for"),
+        };
+        if let Some(why) = why {
+            ctx.tally.unmapped(&src.key, "subtitle settings", format!("section {section}"), None, why);
+        }
+    }
+
+    // Whose subtitles are never synced.
+    for (key, target) in [
+        ("blacklisted_providers", "sync.blacklistedProviders"),
+        ("blacklisted_languages", "sync.blacklistedLanguages"),
+    ] {
+        if let Some(list) = v::at(doc, &["subsync", "checker", key]).filter(|l| l.is_array()) {
+            out.push(change(format!("subsync.checker.{key}"), target, list.clone()));
+        }
+    }
+    if let Some(integrations) = v::at(doc, &["general", "enabled_integrations"]).and_then(Value::as_array) {
+        let anidb = integrations.iter().any(|i| i.as_str() == Some("anidb"));
+        out.push(change("enabled_integrations", "anidb.enabled", json!(anidb)));
+    }
+
+    // What Bazarr leaves out of its searches it says for series and for movies apart.
+    let sides: Vec<&str> = [("sonarr", "use_sonarr"), ("radarr", "use_radarr")]
+        .into_iter()
+        .filter(|(side, switch)| {
+            v::get(doc, side).is_some() && v::at(doc, &["general", switch]).is_none_or(|v| truthy(Some(v)))
+        })
+        .map(|(side, _)| side)
+        .collect();
+    let mut tags: Vec<Value> = Vec::new();
+    for side in &sides {
+        for tag in v::at(doc, &[side, "excluded_tags"]).and_then(Value::as_array).into_iter().flatten() {
+            if !tags.contains(tag) {
+                tags.push(tag.clone());
+            }
+        }
+    }
+    if !sides.is_empty() {
+        out.push(change("excluded_tags", "excludedTags", Value::Array(tags)));
+        let monitored = sides.iter().filter(|side| on(doc, side, "only_monitored")).count();
+        out.push(change("only_monitored", "onlyMonitored", json!(monitored == sides.len())));
+        if monitored > 0 && monitored < sides.len() {
+            ctx.tally.unmapped(
+                &src.key,
+                "subtitle settings",
+                "only_monitored",
+                None,
+                "Bazarr had it on for series or for movies only; Mediarr has one switch, which was left off",
+            );
+        }
+    }
+    if let Some(types) = v::at(doc, &["sonarr", "excluded_series_types"]).filter(|t| t.is_array()) {
+        out.push(change("sonarr.excluded_series_types", "excludedSeriesTypes", types.clone()));
+    }
+    if let Some(specials) = v::at(doc, &["sonarr", "exclude_season_zero"]) {
+        out.push(change("sonarr.exclude_season_zero", "excludeSpecials", loose(specials)));
+    }
+
+    // Points a person gave in Bazarr's file for single matches.
+    for (section, table, had) in [
+        ("series_scores", "episode", &current.scores.episode),
+        ("movie_scores", "movie", &current.scores.movie),
+    ] {
+        let Some(given) = v::get(doc, section).and_then(Value::as_object).filter(|g| !g.is_empty()) else {
+            continue;
+        };
+        let mut points = had.clone();
+        for (key, value) in given {
+            if let Some(n) = v::as_i64(value).and_then(|n| i32::try_from(n).ok()) {
+                points.insert(key.clone(), n);
+            }
+        }
+        // The hash is worth one less than all the others together.
+        if !given.contains_key("hash") {
+            let rest: i32 = points.iter().filter(|(k, _)| *k != "hash").map(|(_, v)| *v).sum();
+            points.insert("hash".into(), rest - 1);
+        }
+        out.push(change(section, format!("scores.{table}"), json!(points)));
+    }
+    out
+}
+
+/// Takes over the keys and passwords Bazarr gives out with its settings.
+async fn secrets(ctx: &mut Ctx, src: &SourceData, service: &Subtitles, doc: &Value) -> Result<()> {
+    let mut given = Map::new();
+    for (section, key, field) in SECRETS {
+        let Some(value) = v::at(doc, &[section, key]) else { continue };
+        let filled = match value {
+            Value::String(s) => !s.trim().is_empty(),
+            Value::Array(a) => a.iter().any(|k| k.as_str().is_some_and(|k| !k.is_empty())),
+            _ => false,
+        };
+        if !filled {
+            continue;
+        }
+        if v::is_masked(value) {
+            ctx.tally.masked(&src.key, "subtitle settings", format!("{section}.{key}"));
+            continue;
+        }
+        given.insert((*field).to_string(), value.clone());
+    }
+    if given.is_empty() || ctx.dry_run {
+        return Ok(());
+    }
+    let change = serde_json::from_value(Value::Object(given)).map_err(ext)?;
+    if let Err(e) = service.save_secrets(change).await {
+        ctx.tally.failed(&src.key, "subtitleSettings", "keys and passwords", e.to_string());
+    }
+    Ok(())
+}
+
 pub async fn settings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     let Some(doc) = src.object("subtitleSettings") else { return Ok(()) };
     ctx.tally.found(&src.key, "subtitleSettings", 1);
@@ -122,33 +461,19 @@ pub async fn settings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     let current = service.settings();
     let mut out = serde_json::to_value(&current).map_err(ext)?;
     let general = v::get(doc, "general").cloned().unwrap_or(Value::Null);
-    if let Value::Object(general) = &general {
-        for (key, raw) in general {
-            if NOT_HERE.contains(&key.as_str()) || raw.is_null() {
-                continue;
-            }
-            let target = RENAMED
-                .iter()
-                .find(|(from, _)| from == key)
-                .map(|(_, to)| (*to).to_string())
-                .unwrap_or_else(|| camel(key));
-            let value = loose(raw);
-            let mut candidate = out.clone();
-            let placed = set_path(&mut candidate, &target, value.clone())
-                && serde_json::from_value::<SubtitleSettings>(candidate.clone()).is_ok();
-            if placed {
-                out = candidate;
-            } else {
-                ctx.tally.unmapped(
-                    &src.key,
-                    "subtitle settings",
-                    key.clone(),
-                    v::shown(key, raw),
-                    "Mediarr has no such subtitle setting, or not with this value",
-                );
-            }
+    let wanted = changes(ctx, src, doc, &current);
+    let refused = one_by_one(&mut out, wanted, |candidate, change| {
+        if !set_path(candidate, &change.target, change.value.clone()) {
+            return Err("Mediarr has no such subtitle setting".into());
         }
+        serde_json::from_value::<SubtitleSettings>(candidate.clone())
+            .map_err(|_| "Mediarr's setting does not take this value".to_string())?
+            .validate()
+    });
+    for (change, why) in refused {
+        ctx.tally.unmapped(&src.key, "subtitle settings", change.name, change.shown, why);
     }
+    secrets(ctx, src, &service, doc).await?;
     let mut settings: SubtitleSettings = serde_json::from_value(out).map_err(ext)?;
     // The default profiles, by the ids the profiles get in Mediarr.
     for (media_type, enabled, profile) in [
@@ -190,8 +515,13 @@ pub async fn settings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     Ok(())
 }
 
+/// Yes, as Bazarr writes it: a boolean, its text, or a number in a database column.
 fn truthy(value: Option<&Value>) -> bool {
-    matches!(value.map(loose), Some(Value::Bool(true)))
+    match value.map(loose) {
+        Some(Value::Bool(b)) => b,
+        Some(Value::Number(n)) => n.as_f64().is_some_and(|n| n != 0.0),
+        _ => false,
+    }
 }
 
 pub async fn profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
@@ -236,7 +566,17 @@ pub async fn profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 _ => Vec::new(),
             }
         };
-        let cutoff = v::i32_of(record, "cutoff").filter(|c| *c > 0 && items.iter().any(|i| i.id == *c));
+        let asked = v::i32_of(record, "cutoff").filter(|c| *c > 0);
+        let cutoff = asked.filter(|c| *c == ANY_CUTOFF || items.iter().any(|i| i.id == *c));
+        if let Some(asked) = asked.filter(|_| cutoff.is_none()) {
+            ctx.tally.unmapped(
+                &src.key,
+                format!("subtitle profile: {name}"),
+                "cutoff",
+                Some(asked.to_string()),
+                "none of its languages has this number, so it was imported without a cutoff",
+            );
+        }
         let input = SubtitleProfileInput {
             name: name.clone(),
             profile_type: Default::default(),
@@ -255,7 +595,8 @@ pub async fn profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         let target = ctx
             .mapped(src, "subtitleProfile", &id)
             .filter(|t| existing.iter().any(|p| p.id == *t))
-            .or_else(|| existing.iter().find(|p| p.name.eq_ignore_ascii_case(&name)).map(|p| p.id));
+            .or_else(|| existing.iter().find(|p| p.name.eq_ignore_ascii_case(&name)).map(|p| p.id))
+            .or_else(|| ctx.planned_named("subtitleProfile", &name));
         if ctx.dry_run {
             let stand_in = match target {
                 Some(t) => {
@@ -268,6 +609,7 @@ pub async fn profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 }
             };
             ctx.remember(src, "subtitleProfile", &id, stand_in).await?;
+            ctx.plan_name("subtitleProfile", &name, stand_in);
             continue;
         }
         let outcome = match target {
@@ -354,16 +696,21 @@ pub async fn providers(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         }
         let on = enabled.contains(&provider.key);
         let input = SubtitleProviderInput { enabled: on, priority: i32::try_from(n).unwrap_or(0), values };
-        if ctx.dry_run {
-            if provider.enabled || !provider.values.is_empty() {
+        // One that was set up here already is written over, not added.
+        let set_up = provider.enabled || !provider.values.is_empty();
+        let tallied = |ctx: &mut Ctx| {
+            if set_up {
                 ctx.tally.merged(&src.key, "subtitleProvider");
             } else {
                 ctx.tally.imported(&src.key, "subtitleProvider");
             }
+        };
+        if ctx.dry_run {
+            tallied(ctx);
             continue;
         }
         match service.save_provider(&provider.key, input.clone()).await {
-            Ok(_) => ctx.tally.imported(&src.key, "subtitleProvider"),
+            Ok(_) => tallied(ctx),
             Err(e) if on => {
                 // Saved switched off, so that its settings are kept for when the rest is filled in.
                 let mut off = input;
@@ -397,6 +744,83 @@ fn action_of(value: Option<&Value>) -> &'static str {
     }
 }
 
+/// What Bazarr's history counts a score out of when a line does not say.
+const BAZARR_SCORES: (f64, f64) = (360.0, 120.0);
+
+/// A line's score in percent: the API gives it so, the database as points out of a number.
+fn percent_of(record: &Value, movie: bool) -> Option<f64> {
+    let score = v::s(record, "score")?;
+    match score.strip_suffix('%') {
+        Some(percent) => percent.trim().parse().ok(),
+        None => {
+            let out_of = v::f(record, "score_out_of").filter(|o| *o > 0.0).unwrap_or(if movie {
+                BAZARR_SCORES.1
+            } else {
+                BAZARR_SCORES.0
+            });
+            Some(score.trim().parse::<f64>().ok()? * 100.0 / out_of)
+        }
+    }
+}
+
+/// When a line happened. The database has the moment; the API says it as `%x %X` of Python's
+/// plain locale, beside words such as "2 days ago".
+fn when(record: &Value) -> Option<DateTime<Utc>> {
+    v::date(record, "timestamp").or_else(|| {
+        let written = v::s(record, "parsed_timestamp")?;
+        v::parse_date(&written).or_else(|| {
+            NaiveDateTime::parse_from_str(&written, "%m/%d/%y %H:%M:%S").ok().map(|t| t.and_utc())
+        })
+    })
+}
+
+/// A line's language as `en`, `en:hi` or `en:forced`.
+fn language_key(record: &Value) -> Option<String> {
+    match v::get(record, "language")? {
+        language @ Value::Object(_) => {
+            let code = v::s(language, "code2")?;
+            Some(if v::flag(language, "forced") {
+                format!("{code}:forced")
+            } else if v::flag(language, "hi") {
+                format!("{code}:hi")
+            } else {
+                code
+            })
+        }
+        Value::String(s) if !s.is_empty() && s != "None" => Some(s.clone()),
+        _ => None,
+    }
+}
+
+/// What tells a line from the others. The API gives a line no number of its own.
+fn line_id(record: &Value) -> String {
+    if let Some(id) = v::source_id(record) {
+        return id;
+    }
+    let of = v::i(record, "radarrId").or_else(|| v::i(record, "sonarrEpisodeId")).unwrap_or_default();
+    format!(
+        "{of}@{}:{}:{}",
+        v::text(record, "parsed_timestamp"),
+        v::text(record, "action"),
+        language_key(record).unwrap_or_default()
+    )
+}
+
+/// A list of words, as JSON, as Python writes one, or separated by commas.
+fn word_list(value: Option<&Value>) -> Value {
+    match value {
+        Some(Value::Array(a)) => Value::Array(a.clone()),
+        Some(Value::String(s)) => json!(
+            s.trim_matches(['[', ']', '{', '}'])
+                .split(',')
+                .map(|w| w.trim().trim_matches(['\'', '"']))
+                .filter(|w| !w.is_empty())
+                .collect::<Vec<_>>()
+        ),
+        _ => json!([]),
+    }
+}
+
 fn path_key(path: &str) -> String {
     path.trim().trim_end_matches(['/', '\\']).to_string()
 }
@@ -417,23 +841,31 @@ pub async fn history(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             }
         }
     }
-    let by_path: HashMap<String, (i64, i64)> =
+    let mut by_path: HashMap<String, (i64, i64)> =
         files.iter().map(|f| (path_key(&f.path), (f.id, f.title_id))).collect();
+    // The files a dry run would have recorded.
+    for path in &ctx.planned_files {
+        by_path.entry(path_key(path)).or_insert((0, 0));
+    }
+    let tables = ctx.core.service::<Subtitles>().map(|s| s.settings().scores).unwrap_or_default();
     let mut batch: Vec<(MapKey, history_row::ActiveModel)> = Vec::new();
-    for (n, record) in records.iter().enumerate() {
+    for record in records {
         let of = v::text(record, "_of");
-        let id = v::source_id(record).unwrap_or_else(|| format!("n{n}"));
-        let id = format!("{of}:{id}");
+        let movie = of == "movie";
+        let id = format!("{of}:{}", line_id(record));
         let video = v::s(record, "video_path").or_else(|| v::s(record, "path")).unwrap_or_default();
         if ctx.mapped(src, "subtitleHistory", &id).is_some() {
             ctx.tally.merged(&src.key, "subtitleHistory");
             continue;
         }
+        let label = v::s(record, "seriesTitle")
+            .or_else(|| v::s(record, "title"))
+            .unwrap_or_else(|| video.rsplit(['/', '\\']).next().unwrap_or("").to_string());
         let Some((file_id, title_id)) = by_path.get(&path_key(&video)).copied() else {
             ctx.tally.skipped(
                 &src.key,
                 "subtitleHistory",
-                &video,
+                if video.is_empty() { &label } else { &video },
                 "no media file of the library is at this path; import the Radarr or Sonarr install first",
             );
             continue;
@@ -445,55 +877,36 @@ pub async fn history(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         let media_type = titles
             .get(&title_id)
             .cloned()
-            .unwrap_or_else(|| if of == "movie" { "movie".into() } else { "series".into() });
-        let list = |key: &str| -> Value {
-            match v::get(record, key) {
-                Some(Value::Array(a)) => Value::Array(a.clone()),
-                Some(Value::String(s)) => {
-                    serde_json::from_str::<Value>(s).ok().filter(Value::is_array).unwrap_or_else(|| {
-                        json!(s.split(',').map(str::trim).filter(|w| !w.is_empty()).collect::<Vec<_>>())
-                    })
-                }
-                _ => json!([]),
-            }
-        };
-        let score_text = v::s(record, "score");
-        let (score, out_of) = match score_text.as_deref().and_then(|s| s.split_once('/')) {
-            Some((a, b)) => (a.trim().parse().ok(), b.trim().parse().ok()),
-            None => (v::i32_of(record, "score"), None),
-        };
-        let language = match v::get(record, "language") {
-            Some(Value::Object(_)) => {
-                v::at(record, &["language", "code2"]).and_then(|c| c.as_str().map(str::to_string))
-            }
-            Some(Value::String(s)) => Some(s.clone()),
-            _ => None,
-        };
+            .unwrap_or_else(|| if movie { "movie".into() } else { "series".into() });
+        // In the points Mediarr counts, so that what is found later compares with it.
+        let out_of = tables.max_score(movie);
+        let score =
+            percent_of(record, movie).map(|percent| (percent * f64::from(out_of) / 100.0).round() as i32);
         let row = history_row::ActiveModel {
             action: Set(action_of(v::get(record, "action")).to_string()),
             media_file_id: Set(Some(file_id)),
             title_id: Set(title_id),
             media_type: Set(media_type),
-            kind: Set(if of == "movie" { "movie".into() } else { "episode".into() }),
-            language: Set(language),
+            kind: Set(if movie { "movie".into() } else { "episode".into() }),
+            language: Set(language_key(record)),
             provider: Set(v::s(record, "provider").filter(|p| !p.is_empty())),
             subtitle_id: Set(v::s(record, "subs_id")
                 .or_else(|| v::s(record, "subsId"))
                 .filter(|s| !s.is_empty())),
             score: Set(score),
-            score_out_of: Set(out_of),
+            score_out_of: Set(score.map(|_| out_of)),
             description: Set(v::text(record, "description")),
             subtitles_path: Set(v::s(record, "subtitles_path").filter(|s| !s.is_empty())),
             video_path: Set(Some(video.clone())),
-            matched: Set(list("matches")),
-            not_matched: Set(list("dont_matches")),
+            matched: Set(word_list(v::get(record, "matches").or_else(|| v::get(record, "matched")))),
+            not_matched: Set(word_list(
+                v::get(record, "dont_matches").or_else(|| v::get(record, "not_matched")),
+            )),
             upgraded_from: Set(None),
-            label: Set(v::s(record, "seriesTitle")
-                .or_else(|| v::s(record, "title"))
-                .unwrap_or_else(|| video.rsplit(['/', '\\']).next().unwrap_or("").to_string())),
-            created_at: Set(v::date(record, "timestamp")
-                .or_else(|| v::date(record, "parsed_timestamp"))
-                .unwrap_or_else(mediarr_db::now)),
+            label: Set(label),
+            // A line whose moment cannot be read counts as old, not as of now: what is recent
+            // is searched for something better.
+            created_at: Set(when(record).unwrap_or_default()),
             ..Default::default()
         };
         batch.push((Ctx::key(src, "subtitleHistory", &id), row));

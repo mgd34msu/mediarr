@@ -11,7 +11,20 @@ use crate::model::FolderMapping;
 use crate::source::SourceData;
 
 /// The fields of the records read that hold a path on the install's machine.
-const PATH_FIELDS: &[&str] = &["path", "localPath", "rootFolderPath", "folderPath", "video_path"];
+const PATH_FIELDS: &[&str] = &[
+    "path",
+    "localPath",
+    "rootFolderPath",
+    "folderPath",
+    "video_path",
+    "subtitles_path",
+    "activeDirectory",
+    "activeAnimeDirectory",
+];
+
+/// The settings in single documents that hold one, without regard to case, as the database of
+/// an install writes their names in lower case.
+const PATH_SETTINGS: &[&str] = &["recycleBin", "scriptImportPath", "subfolder_custom"];
 
 /// At most this many mappings in a plan.
 pub const MAPPINGS_MAX: usize = 100;
@@ -59,6 +72,24 @@ pub fn apply(data: &mut SourceData, mappings: &[FolderMapping]) {
             map_record(record, mappings);
         }
     }
+    for document in data.objects.values_mut() {
+        map_settings(document, mappings);
+    }
+}
+
+fn map_settings(document: &mut Value, mappings: &[FolderMapping]) {
+    let Some(object) = document.as_object_mut() else { return };
+    for (key, value) in object {
+        match value {
+            Value::String(path) if PATH_SETTINGS.iter().any(|s| s.eq_ignore_ascii_case(key)) => {
+                if let Some(mapped) = map(path, mappings) {
+                    *path = mapped;
+                }
+            }
+            Value::Object(_) => map_settings(value, mappings),
+            _ => {}
+        }
+    }
 }
 
 fn map_record(record: &mut Value, mappings: &[FolderMapping]) {
@@ -76,35 +107,53 @@ fn map_record(record: &mut Value, mappings: &[FolderMapping]) {
 pub fn map(path: &str, mappings: &[FolderMapping]) -> Option<String> {
     for m in mappings {
         let Some(rest) = below(&m.from, path) else { continue };
-        let rest = rest.trim_start_matches(['/', '\\']).replace('\\', "/");
-        return Some(if rest.is_empty() { m.to.clone() } else { format!("{}/{rest}", m.to) });
+        let rest = rest.trim_start_matches(slashes(&m.from));
+        // On a Windows path a backslash separates folders; elsewhere it is part of a name.
+        let rest = if windows(&m.from) { rest.replace('\\', "/") } else { rest.to_string() };
+        return Some(if rest.is_empty() {
+            m.to.clone()
+        } else {
+            format!("{}/{rest}", m.to.trim_end_matches(['/', '\\']))
+        });
     }
     None
+}
+
+fn windows(folder: &str) -> bool {
+    folder.contains('\\') || folder.as_bytes().get(1) == Some(&b':')
+}
+
+/// What separates the folders of a path of the same system as `folder`.
+fn slashes(folder: &str) -> &'static [char] {
+    if windows(folder) { &['/', '\\'] } else { &['/'] }
 }
 
 /// What is left of `path` after `folder`, when `path` is `folder` or lies inside it. Windows
 /// paths are told apart without regard to case and with either slash.
 fn below<'a>(folder: &str, path: &'a str) -> Option<&'a str> {
-    let windows = folder.contains('\\') || folder.as_bytes().get(1) == Some(&b':');
-    let head = path.get(..folder.len())?;
-    let matches = if windows {
-        head.replace('\\', "/").eq_ignore_ascii_case(&folder.replace('\\', "/"))
+    let slashes = slashes(folder);
+    // `/` and `D:\` end in a slash already: it is left out here and asked of what follows.
+    let stem = folder.trim_end_matches(slashes);
+    let head = path.get(..stem.len())?;
+    let matches = if windows(folder) {
+        head.replace('\\', "/").eq_ignore_ascii_case(&stem.replace('\\', "/"))
     } else {
-        head == folder
+        head == stem
     };
     if !matches {
         return None;
     }
-    let rest = &path[folder.len()..];
-    (rest.is_empty() || rest.starts_with(['/', '\\'])).then_some(rest)
+    let rest = &path[stem.len()..];
+    (rest.starts_with(slashes) || rest.is_empty() && !stem.is_empty()).then_some(rest)
 }
 
 fn same(a: &str, b: &str) -> bool {
     a.replace('\\', "/").eq_ignore_ascii_case(&b.replace('\\', "/"))
 }
 
-/// A folder without the slashes at its end; `/` stays `/`.
+/// A folder without the slashes at its end; `/` and `D:\` keep theirs.
 fn trimmed(path: &str) -> &str {
     let t = path.trim_end_matches(['/', '\\']);
-    if t.is_empty() && !path.is_empty() { &path[..1] } else { t }
+    let root = t.is_empty() || t.len() == 2 && t.ends_with(':');
+    if root && path.len() > t.len() { &path[..t.len() + 1] } else { t }
 }

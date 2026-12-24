@@ -165,12 +165,54 @@ pub fn is_masked(v: &Value) -> bool {
     matches!(v, Value::String(s) if s == MASK || (s.len() >= 4 && s.chars().all(|c| c == '*')))
 }
 
+/// A setting's value in one form, for telling whether two are the same: without regard to
+/// spaces around it, a closing slash or the order of a list.
+pub fn comparable(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::String(s) => s.trim().trim_end_matches('/').to_string(),
+        Value::Array(items) => {
+            let mut items: Vec<String> = items.iter().map(comparable).collect();
+            items.sort();
+            items.join(",")
+        }
+        other => other.to_string(),
+    }
+}
+
+/// Stands in for a secret the source would not give out while a record is checked.
+pub const STAND_IN: &str = "x";
+
+/// Of the secrets the source kept back, those `settings` has nothing for, under the names the
+/// kind's `fields` have.
+pub fn unfilled<'a>(
+    fields: impl Iterator<Item = &'a str>,
+    masked: &[String],
+    settings: &Map<String, Value>,
+) -> Vec<String> {
+    fields
+        .filter(|field| masked.iter().any(|m| m.eq_ignore_ascii_case(field)))
+        .filter(|field| settings.get(*field).map(comparable).unwrap_or_default().is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Sets each of `keys` to `value`.
+pub fn put(settings: &mut Value, keys: &[String], value: &str) {
+    if let Some(map) = settings.as_object_mut() {
+        for key in keys {
+            map.insert(key.clone(), Value::from(value));
+        }
+    }
+}
+
 /// Whether a settings key names a secret.
 pub fn is_secret_key(key: &str) -> bool {
     let k = key.to_ascii_lowercase();
-    ["password", "apikey", "api_key", "token", "secret", "passkey", "cookie", "authkey", "accesstoken"]
-        .iter()
-        .any(|word| k.contains(word))
+    k.ends_with("key")
+        || ["password", "apikey", "api_key", "token", "secret", "passkey", "cookie", "webhook"]
+            .iter()
+            .any(|word| k.contains(word))
 }
 
 /// A value as it may appear in the report.

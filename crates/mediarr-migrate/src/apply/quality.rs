@@ -6,15 +6,23 @@
 //! own (one of its defaults) or came from another install with the same content; when it came
 //! from another install with other content, the source's record is imported beside it under
 //! its name with the install's key added, so that each version keeps the profile it had.
+//! Release profiles are kept apart the same way. Of the delay profiles a title has one, so
+//! where two installs differ that of the first stays and the difference is reported.
 
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
 use mediarr_core::{Error, Result};
 use mediarr_indexers::model::Protocol;
 use mediarr_releases::ReleaseKind;
 use mediarr_releases::custom_formats::import::import_json;
+use mediarr_releases::custom_formats::{CustomFormat, validate};
+use mediarr_releases::decision::terms::check_term;
 use mediarr_releases::language::Language;
-use mediarr_releases::profiles::{PreferredTerm, ProfileItem, QualityProfile};
+use mediarr_releases::profiles::{
+    DelayProfile, FormatScore, PreferredTerm, ProfileItem, QualityProfile, ReleaseProfile,
+};
+use mediarr_releases::quality;
 use mediarr_releases::service::{
     CustomFormatInput, DelayProfileInput, FormatScoreInput, QualityDefinitionInput, QualityProfileInput,
     ReleaseProfileInput, Releases,
@@ -22,6 +30,7 @@ use mediarr_releases::service::{
 use serde_json::Value;
 
 use super::basics::{real, tags_of};
+use super::{counterpart, name_for, rank};
 use crate::ctx::Ctx;
 use crate::source::SourceData;
 use crate::value as v;
@@ -56,9 +65,12 @@ pub async fn definitions(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         return Ok(());
     }
     let releases = releases(ctx)?;
-    let current = releases.definitions(media_type).await?;
     let mark = format!("qualityDefinition:{media_type}");
-    let first = ctx.marks.insert(mark);
+    let mut current = match ctx.planned(&mark) {
+        Some(definitions) => definitions,
+        None => releases.definitions(media_type).await?,
+    };
+    let first = ctx.marks.insert(mark.clone());
     let mut changes = Vec::new();
     for record in records {
         let Some(quality) = quality_id(record) else {
@@ -104,7 +116,17 @@ pub async fn definitions(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         ctx.tally.merged(&src.key, "qualityDefinition");
         changes.push(input);
     }
-    if !ctx.dry_run && !changes.is_empty() {
+    if ctx.dry_run {
+        for change in &changes {
+            if let Some(here) = current.iter_mut().find(|d| d.quality == change.quality) {
+                here.title.clone_from(&change.title);
+                here.min_size = change.min_size;
+                here.max_size = change.max_size;
+                here.preferred_size = change.preferred_size;
+            }
+        }
+        ctx.plan(mark, current);
+    } else if !changes.is_empty() {
         let count = changes.len();
         if let Err(e) = releases.update_definitions(media_type, changes).await {
             ctx.tally.failed(&src.key, "qualityDefinition", format!("{count} definitions"), e.to_string());
@@ -121,7 +143,12 @@ pub async fn custom_formats(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         return Ok(());
     }
     let releases = releases(ctx)?;
-    let mut existing = releases.custom_formats(media_type).await?;
+    let kind = releases.kind_of(media_type)?;
+    let sort = format!("customFormat:{media_type}");
+    let mut existing = match ctx.planned(&sort) {
+        Some(formats) => formats,
+        None => releases.custom_formats(media_type).await?,
+    };
     for record in records {
         let Some(id) = v::source_id(record) else { continue };
         let name = v::name_of(record);
@@ -158,7 +185,18 @@ pub async fn custom_formats(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 },
             };
         if ctx.dry_run {
-            let stand_in = match target {
+            let mut planned = CustomFormat {
+                id: 0,
+                media_type: media_type.to_string(),
+                name: input.name,
+                include_custom_format_when_renaming: input.include_custom_format_when_renaming,
+                specifications: input.specifications,
+            };
+            if let Err(why) = validate(&planned, kind) {
+                ctx.tally.failed(&src.key, "customFormat", &name, why);
+                continue;
+            }
+            planned.id = match target {
                 Some(t) => {
                     ctx.tally.merged(&src.key, "customFormat");
                     t
@@ -168,7 +206,9 @@ pub async fn custom_formats(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     ctx.placeholder()
                 }
             };
-            ctx.remember(src, "customFormat", &id, stand_in).await?;
+            ctx.remember(src, "customFormat", &id, planned.id).await?;
+            existing.retain(|f| f.id != planned.id);
+            existing.push(planned);
             continue;
         }
         let outcome = match target {
@@ -188,7 +228,28 @@ pub async fn custom_formats(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             Err(e) => ctx.tally.failed(&src.key, "customFormat", &name, e.to_string()),
         }
     }
+    ctx.plan(sort, existing);
     Ok(())
+}
+
+/// An install of an older version knows fewer qualities, and a profile has to list every one.
+/// Those it does not name are put in as not wanted, below the first that ranks higher.
+fn add_missing(kind: ReleaseKind, items: &mut Vec<ProfileItem>) {
+    if items.is_empty() {
+        return;
+    }
+    let catalog = quality::catalog(kind);
+    for (rank, missing) in catalog.iter().enumerate() {
+        if items.iter().any(|i| i.qualities().contains(&missing.id)) {
+            continue;
+        }
+        let higher = &catalog[rank + 1..];
+        let at = items
+            .iter()
+            .position(|i| i.qualities().iter().any(|id| higher.iter().any(|q| q.id == *id)))
+            .unwrap_or(items.len());
+        items.insert(at, ProfileItem::quality(missing.id, false));
+    }
 }
 
 /// A profile item of the source in Mediarr's form.
@@ -232,11 +293,30 @@ pub async fn quality_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     }
     let releases = releases(ctx)?;
     let kind = releases.kind_of(media_type)?;
-    let mut existing = releases.quality_profiles(media_type).await?;
+    let sort = format!("qualityProfile:{media_type}");
+    let mut existing: Vec<QualityProfile> = match ctx.planned(&sort) {
+        Some(profiles) => profiles,
+        None => releases.quality_profiles(media_type).await?,
+    };
+    // A stored profile is read with a score for every custom format, so also for those a dry
+    // run would have added.
+    if let Some(formats) = ctx.planned::<CustomFormat>(&format!("customFormat:{media_type}")) {
+        for profile in &mut existing {
+            profile.format_items = formats
+                .iter()
+                .map(|f| FormatScore {
+                    format: f.id,
+                    name: f.name.clone(),
+                    score: profile.format_items.iter().find(|s| s.format == f.id).map_or(0, |s| s.score),
+                })
+                .collect();
+        }
+    }
     for record in records {
         let Some(id) = v::source_id(record) else { continue };
         let name = v::name_of(record);
-        let items: Vec<ProfileItem> = v::arr(record, "items").iter().filter_map(profile_item).collect();
+        let mut items: Vec<ProfileItem> = v::arr(record, "items").iter().filter_map(profile_item).collect();
+        add_missing(kind, &mut items);
         let mut dropped_formats = 0;
         let format_items: Vec<FormatScoreInput> = v::arr(record, "formatItems")
             .iter()
@@ -329,6 +409,13 @@ pub async fn quality_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 }
             };
             ctx.remember(src, "qualityProfile", &id, stand_in).await?;
+            let format_items = input
+                .format_items
+                .iter()
+                .map(|f| FormatScore { format: f.format, name: String::new(), score: f.score })
+                .collect();
+            existing.retain(|p| p.id != stand_in);
+            existing.push(QualityProfile { id: stand_in, name: input.name, format_items, ..candidate });
             continue;
         }
         let outcome = match target {
@@ -348,14 +435,61 @@ pub async fn quality_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             Err(e) => ctx.tally.failed(&src.key, "qualityProfile", &name, e.to_string()),
         }
     }
+    ctx.plan(sort, existing);
     Ok(())
 }
 
-fn protocol_of(record: &Value) -> Protocol {
-    match v::get(record, "preferredProtocol") {
-        Some(Value::String(s)) if s.eq_ignore_ascii_case("torrent") => Protocol::Torrent,
-        Some(other) if v::as_i64(other) == Some(2) => Protocol::Torrent,
-        _ => Protocol::Usenet,
+/// What a delay profile says about usenet and torrents.
+struct Protocols {
+    enable_usenet: bool,
+    enable_torrent: bool,
+    preferred: Protocol,
+    usenet_delay: i32,
+    torrent_delay: i32,
+}
+
+/// The protocol a name (`torrent`, `UsenetDownloadProtocol`) or Radarr's number stands for.
+fn protocol_of(value: &Value) -> Option<Protocol> {
+    match value {
+        Value::String(s) if s.to_ascii_lowercase().contains("torrent") => Some(Protocol::Torrent),
+        Value::String(s) if s.to_ascii_lowercase().contains("usenet") => Some(Protocol::Usenet),
+        other => match v::as_i64(other)? {
+            1 => Some(Protocol::Usenet),
+            2 => Some(Protocol::Torrent),
+            _ => None,
+        },
+    }
+}
+
+fn protocols_of(record: &Value) -> Protocols {
+    // Lidarr lists the protocols in the order it prefers them, each with whether it is allowed
+    // and its delay.
+    let items = v::arr(record, "items");
+    if !items.is_empty() {
+        let item = |wanted: Protocol| {
+            items.iter().find(|i| v::get(i, "protocol").and_then(protocol_of) == Some(wanted))
+        };
+        let (usenet, torrent) = (item(Protocol::Usenet), item(Protocol::Torrent));
+        let allowed = |i: Option<&Value>| i.is_some_and(|i| v::flag(i, "allowed"));
+        let delay = |i: Option<&Value>| i.and_then(|i| v::i32_of(i, "delay")).unwrap_or(0);
+        return Protocols {
+            enable_usenet: allowed(usenet),
+            enable_torrent: allowed(torrent),
+            preferred: items
+                .iter()
+                .filter(|i| v::flag(i, "allowed"))
+                .find_map(|i| v::get(i, "protocol").and_then(protocol_of))
+                .unwrap_or(Protocol::Usenet),
+            usenet_delay: delay(usenet),
+            torrent_delay: delay(torrent),
+        };
+    }
+    Protocols {
+        enable_usenet: v::b(record, "enableUsenet").unwrap_or(true),
+        enable_torrent: v::b(record, "enableTorrent").unwrap_or(true),
+        preferred: v::get(record, "preferredProtocol").and_then(protocol_of).unwrap_or(Protocol::Usenet),
+        usenet_delay: v::i32_of(record, "usenetDelay").unwrap_or(0),
+        torrent_delay: v::i32_of(record, "torrentDelay").unwrap_or(0),
     }
 }
 
@@ -367,7 +501,13 @@ pub async fn delay_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         return Ok(());
     }
     let releases = releases(ctx)?;
-    let existing = releases.delay_profiles(media_type).await?;
+    let sort = format!("delayProfile:{media_type}");
+    let mut existing: Vec<DelayProfile> = match ctx.planned(&sort) {
+        Some(profiles) => profiles,
+        None => releases.delay_profiles(media_type).await?,
+    };
+    // The profiles records of this install are written to in this run.
+    let mut given: HashSet<i64> = HashSet::new();
     let mut ordered: Vec<&Value> = records.iter().collect();
     ordered.sort_by_key(|r| v::i(r, "order").unwrap_or(i64::MAX));
     for record in ordered {
@@ -380,37 +520,86 @@ pub async fn delay_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             ctx.tally.skipped(&src.key, "delayProfile", &name, "none of its tags was imported");
             continue;
         }
+        let protocols = protocols_of(record);
         let input = DelayProfileInput {
-            enable_usenet: v::b(record, "enableUsenet").unwrap_or(true),
-            enable_torrent: v::b(record, "enableTorrent").unwrap_or(true),
-            preferred_protocol: protocol_of(record),
-            usenet_delay: v::i32_of(record, "usenetDelay").unwrap_or(0),
-            torrent_delay: v::i32_of(record, "torrentDelay").unwrap_or(0),
+            enable_usenet: protocols.enable_usenet,
+            enable_torrent: protocols.enable_torrent,
+            preferred_protocol: protocols.preferred,
+            usenet_delay: protocols.usenet_delay,
+            torrent_delay: protocols.torrent_delay,
             bypass_if_highest_quality: v::flag(record, "bypassIfHighestQuality"),
             bypass_if_above_custom_format_score: v::flag(record, "bypassIfAboveCustomFormatScore"),
             minimum_custom_format_score: v::i32_of(record, "minimumCustomFormatScore").unwrap_or(0),
             tags: real(tags.clone()),
         };
+        let mut wanted = ctx.kept_tags(tags.clone());
+        wanted.sort_unstable();
         let target = ctx
             .mapped(src, "delayProfile", &id)
             .filter(|t| existing.iter().any(|p| p.id == *t))
             .or_else(|| {
-                if source_tags.is_empty() {
-                    existing.iter().find(|p| p.is_default()).map(|p| p.id)
-                } else {
-                    let mut wanted = tags.clone();
-                    wanted.sort_unstable();
-                    existing
-                        .iter()
-                        .find(|p| {
-                            let mut have = p.tags.clone();
-                            have.sort_unstable();
-                            !p.is_default() && have == wanted
-                        })
-                        .map(|p| p.id)
-                }
+                existing
+                    .iter()
+                    .find(|p| {
+                        let mut have = p.tags.clone();
+                        have.sort_unstable();
+                        !given.contains(&p.id)
+                            && p.is_default() == source_tags.is_empty()
+                            && (source_tags.is_empty() || have == wanted)
+                    })
+                    .map(|p| p.id)
             });
+        let planned = DelayProfile {
+            id: 0,
+            media_type: media_type.to_string(),
+            enable_usenet: input.enable_usenet,
+            enable_torrent: input.enable_torrent,
+            preferred_protocol: input.preferred_protocol,
+            usenet_delay: input.usenet_delay,
+            torrent_delay: input.torrent_delay,
+            order: if source_tags.is_empty() { DelayProfile::DEFAULT_ORDER } else { 0 },
+            bypass_if_highest_quality: input.bypass_if_highest_quality,
+            bypass_if_above_custom_format_score: input.bypass_if_above_custom_format_score,
+            minimum_custom_format_score: input.minimum_custom_format_score,
+            tags: wanted,
+        };
+        // One delay profile applies to a title, so there is no keeping two side by side: the
+        // one of the install that comes first stays.
+        if let Some(current) = existing.iter().find(|p| Some(p.id) == target) {
+            let mine = ctx.mapped(src, "delayProfile", &id) == Some(current.id);
+            let earlier = src.app.map(|app| rank(app, &src.instance));
+            let theirs = ctx
+                .other_owners(src, "delayProfile", current.id)
+                .iter()
+                .any(|(app, instance)| !mine || Some(rank(*app, instance)) < earlier);
+            if theirs {
+                given.insert(current.id);
+                let differences = differences(current, &planned);
+                if differences.is_empty() {
+                    ctx.tally.merged(&src.key, "delayProfile");
+                } else {
+                    ctx.tally.skipped(
+                        &src.key,
+                        "delayProfile",
+                        &name,
+                        "another install of the same media type set this delay profile; its values were kept",
+                    );
+                    ctx.tally.unmapped(
+                        &src.key,
+                        "delay profiles",
+                        name.clone(),
+                        Some(differences.join(", ")),
+                        "a title has one delay profile; that of the install imported first was kept",
+                    );
+                }
+                continue;
+            }
+        }
         if ctx.dry_run {
+            if let Err(why) = planned.validate() {
+                ctx.tally.failed(&src.key, "delayProfile", &name, why);
+                continue;
+            }
             let stand_in = match target {
                 Some(t) => {
                     ctx.tally.merged(&src.key, "delayProfile");
@@ -421,7 +610,10 @@ pub async fn delay_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     ctx.placeholder()
                 }
             };
+            given.insert(stand_in);
             ctx.remember(src, "delayProfile", &id, stand_in).await?;
+            existing.retain(|p| p.id != stand_in);
+            existing.push(DelayProfile { id: stand_in, ..planned });
             continue;
         }
         let outcome = match target {
@@ -435,12 +627,47 @@ pub async fn delay_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 } else {
                     ctx.tally.merged(&src.key, "delayProfile");
                 }
+                given.insert(profile.id);
                 ctx.remember(src, "delayProfile", &id, profile.id).await?;
+                existing.retain(|p| p.id != profile.id);
+                existing.push(profile);
             }
             Err(e) => ctx.tally.failed(&src.key, "delayProfile", &name, e.to_string()),
         }
     }
+    ctx.plan(sort, existing);
     Ok(())
+}
+
+/// What `new` says otherwise than the delay profile `kept`, as its settings and values.
+fn differences(kept: &DelayProfile, new: &DelayProfile) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut say = |differs: bool, what: String| {
+        if differs {
+            out.push(what);
+        }
+    };
+    say(kept.enable_usenet != new.enable_usenet, format!("usenet allowed: {}", new.enable_usenet));
+    say(kept.enable_torrent != new.enable_torrent, format!("torrents allowed: {}", new.enable_torrent));
+    say(
+        kept.preferred_protocol != new.preferred_protocol,
+        format!("preferred protocol: {:?}", new.preferred_protocol),
+    );
+    say(kept.usenet_delay != new.usenet_delay, format!("usenet delay: {}", new.usenet_delay));
+    say(kept.torrent_delay != new.torrent_delay, format!("torrent delay: {}", new.torrent_delay));
+    say(
+        kept.bypass_if_highest_quality != new.bypass_if_highest_quality,
+        format!("bypass if highest quality: {}", new.bypass_if_highest_quality),
+    );
+    say(
+        kept.bypass_if_above_custom_format_score != new.bypass_if_above_custom_format_score
+            || kept.minimum_custom_format_score != new.minimum_custom_format_score,
+        format!(
+            "bypass above a custom format score: {} ({})",
+            new.bypass_if_above_custom_format_score, new.minimum_custom_format_score
+        ),
+    );
+    out
 }
 
 /// Terms of a release profile: a list, or text separated by commas.
@@ -466,7 +693,12 @@ pub async fn release_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         return Ok(());
     }
     let releases = releases(ctx)?;
-    let existing = releases.release_profiles(media_type).await?;
+    let sort = format!("releaseProfile:{media_type}");
+    let mut existing: Vec<ReleaseProfile> = match ctx.planned(&sort) {
+        Some(profiles) => profiles,
+        None => releases.release_profiles(media_type).await?,
+    };
+    let mut given: HashSet<i64> = HashSet::new();
     for (n, record) in records.iter().enumerate() {
         let id = v::source_id(record).unwrap_or_else(|| format!("n{n}"));
         let name = v::s(record, "name").unwrap_or_else(|| format!("Release profile {}", n + 1));
@@ -480,47 +712,105 @@ pub async fn release_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 })
             })
             .collect();
-        let indexer = match v::i(record, "indexerId").filter(|i| *i > 0) {
-            Some(source_indexer) => match ctx.mapped(src, "indexer", &source_indexer.to_string()) {
-                Some(target) if target > 0 => Some(target),
-                Some(_) => None,
-                None => {
-                    ctx.tally.unmapped(
-                        &src.key,
-                        format!("release profile: {name}"),
-                        "indexerId",
-                        Some(source_indexer.to_string()),
-                        "its indexer was not imported, so it applies to every indexer",
-                    );
-                    None
-                }
-            },
-            None => None,
-        };
-        let input = ReleaseProfileInput {
+        // The database has a list of indexers, the API the first of them.
+        let mut limited_to = v::ids(record, "indexerIds");
+        limited_to.extend(v::i(record, "indexerId"));
+        limited_to.retain(|i| *i > 0);
+        limited_to.dedup();
+        let mut indexer = limited_to.iter().find_map(|i| ctx.mapped(src, "indexer", &i.to_string()));
+        let mut enabled = v::b(record, "enabled").unwrap_or(true);
+        // For an indexer that is not here, it was not meant for any that is: it starts switched
+        // off, and what was chosen for it here since then stays.
+        let unresolved = indexer.is_none() && !limited_to.is_empty();
+        if unresolved {
+            let before = ctx.mapped(src, "releaseProfile", &id);
+            let chosen = existing.iter().find(|p| Some(p.id) == before);
+            indexer = chosen.and_then(|p| p.indexer_id);
+            enabled = chosen.is_some_and(|p| p.enabled);
+        }
+        let mark = ctx.tally.mark();
+        if unresolved && indexer.is_none() && !enabled {
+            ctx.tally.unmapped(
+                &src.key,
+                format!("release profile: {name}"),
+                "indexerId",
+                Some(listed(&limited_to)),
+                "the indexer it is limited to was not imported, so it was saved switched off; choose its \
+                 indexer and switch it on",
+            );
+        } else if limited_to.len() > 1 && !unresolved {
+            ctx.tally.unmapped(
+                &src.key,
+                format!("release profile: {name}"),
+                "indexerIds",
+                Some(listed(&limited_to)),
+                "a release profile is limited to one indexer here; it was limited to the first of these, \
+                 so add a copy for each of the others",
+            );
+        }
+        unsupported_restrictions(ctx, src, record, &name);
+        let mut input = ReleaseProfileInput {
             name: name.clone(),
-            enabled: v::b(record, "enabled").unwrap_or(true),
+            enabled,
             required: terms(record, "required"),
             ignored: terms(record, "ignored"),
             preferred,
             include_preferred_when_renaming: v::flag(record, "includePreferredWhenRenaming"),
             indexer_id: indexer,
-            tags: real(tags_of(ctx, src, record)),
+            tags: ctx.kept_tags(tags_of(ctx, src, record)),
         };
         if input.required.is_empty() && input.ignored.is_empty() && input.preferred.is_empty() {
+            ctx.tally.take_back(mark);
             ctx.tally.skipped(&src.key, "releaseProfile", &name, "it has no terms");
             continue;
         }
-        let target = ctx
-            .mapped(src, "releaseProfile", &id)
-            .filter(|t| existing.iter().any(|p| p.id == *t))
-            .or_else(|| {
-                existing
-                    .iter()
-                    .find(|p| !p.name.is_empty() && p.name.eq_ignore_ascii_case(&name))
-                    .map(|p| p.id)
-            });
+        let current = counterpart(
+            ctx,
+            src,
+            ("releaseProfile", &id),
+            &name,
+            &existing,
+            |p| (p.id, p.name.as_str()),
+            |p| says_the_same(p, &input),
+        )
+        .filter(|p| !given.contains(&p.id));
+        let target = current.map(|p| p.id);
+        // One without a name at the source keeps the one it was given here.
+        input.name = match current {
+            Some(current) if v::s(record, "name").is_none() => current.name.clone(),
+            _ => name_for(current.map(|p| p.name.as_str()), &name, &src.key, |wanted| {
+                existing.iter().any(|p| p.name.eq_ignore_ascii_case(wanted))
+            }),
+        };
+        if current.is_none() && input.name != name {
+            ctx.tally.unmapped(
+                &src.key,
+                format!("release profile: {name}"),
+                "name",
+                Some(input.name.clone()),
+                "there is another release profile of that name, so this one was added under this name",
+            );
+        }
+        let planned = ReleaseProfile {
+            id: 0,
+            media_type: media_type.to_string(),
+            name: input.name.clone(),
+            enabled: input.enabled,
+            required: input.required.clone(),
+            ignored: input.ignored.clone(),
+            preferred: input.preferred.clone(),
+            include_preferred_when_renaming: input.include_preferred_when_renaming,
+            indexer_id: input.indexer_id,
+            tags: input.tags.clone(),
+        };
         if ctx.dry_run {
+            let preferred = planned.preferred.iter().map(|p| &p.term);
+            let mut terms = planned.required.iter().chain(&planned.ignored).chain(preferred);
+            if let Some(why) = terms.find_map(|term| check_term(term).err()) {
+                ctx.tally.take_back(mark);
+                ctx.tally.failed(&src.key, "releaseProfile", &name, why);
+                continue;
+            }
             let stand_in = match target {
                 Some(t) => {
                     ctx.tally.merged(&src.key, "releaseProfile");
@@ -531,7 +821,10 @@ pub async fn release_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     ctx.placeholder()
                 }
             };
+            given.insert(stand_in);
             ctx.remember(src, "releaseProfile", &id, stand_in).await?;
+            existing.retain(|p| p.id != stand_in);
+            existing.push(ReleaseProfile { id: stand_in, ..planned });
             continue;
         }
         let outcome = match target {
@@ -545,12 +838,83 @@ pub async fn release_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 } else {
                     ctx.tally.merged(&src.key, "releaseProfile");
                 }
+                given.insert(profile.id);
                 ctx.remember(src, "releaseProfile", &id, profile.id).await?;
+                existing.retain(|p| p.id != profile.id);
+                existing.push(profile);
             }
-            Err(e) => ctx.tally.failed(&src.key, "releaseProfile", &name, e.to_string()),
+            Err(e) => {
+                ctx.tally.take_back(mark);
+                ctx.tally.failed(&src.key, "releaseProfile", &name, e.to_string());
+            }
         }
     }
+    ctx.plan(sort, existing);
     Ok(())
+}
+
+/// Source ids as the report shows them.
+fn listed(ids: &[i64]) -> String {
+    ids.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
+}
+
+/// Reports what a release profile of Sonarr is restricted by that one here cannot be.
+fn unsupported_restrictions(ctx: &mut Ctx, src: &SourceData, record: &Value, name: &str) {
+    let area = format!("release profile: {name}");
+    let excluded = v::ids(record, "excludedTags");
+    if !excluded.is_empty() {
+        let labels: Vec<String> = excluded
+            .iter()
+            .map(|id| {
+                src.list("tag")
+                    .iter()
+                    .find(|t| v::i(t, "id") == Some(*id))
+                    .and_then(|t| v::s(t, "label"))
+                    .unwrap_or_else(|| format!("#{id}"))
+            })
+            .collect();
+        ctx.tally.unmapped(
+            &src.key,
+            area.clone(),
+            "excludedTags",
+            Some(labels.join(", ")),
+            "a release profile cannot leave tagged titles out here, so it applies to these as well",
+        );
+    }
+    if v::flag(record, "airDateRestriction") {
+        ctx.tally.unmapped(
+            &src.key,
+            area.clone(),
+            "airDateRestriction",
+            v::i(record, "airDateGracePeriod").map(|days| format!("grace period {days}")),
+            "Mediarr does not hold releases to the air date of an episode",
+        );
+    }
+    if v::flag(record, "allowSeasonPackWithoutAllEpisodesAired") {
+        ctx.tally.unmapped(
+            &src.key,
+            area,
+            "allowSeasonPackWithoutAllEpisodesAired",
+            Some("true".into()),
+            "Mediarr has no such setting in a release profile",
+        );
+    }
+}
+
+/// Whether a release profile here and one to be written do the same.
+fn says_the_same(here: &ReleaseProfile, input: &ReleaseProfileInput) -> bool {
+    let terms = |list: &[String]| -> BTreeSet<String> { list.iter().map(|t| t.trim().to_string()).collect() };
+    let preferred = |list: &[PreferredTerm]| -> BTreeSet<(String, i32)> {
+        list.iter().map(|p| (p.term.trim().to_string(), p.score)).collect()
+    };
+    let tags = |list: &[i64]| -> BTreeSet<i64> { list.iter().copied().collect() };
+    here.enabled == input.enabled
+        && terms(&here.required) == terms(&input.required)
+        && terms(&here.ignored) == terms(&input.ignored)
+        && preferred(&here.preferred) == preferred(&input.preferred)
+        && here.include_preferred_when_renaming == input.include_preferred_when_renaming
+        && here.indexer_id == input.indexer_id
+        && tags(&here.tags) == tags(&input.tags)
 }
 
 /// Sonarr 3's language profiles: Mediarr has none; languages are custom formats and the

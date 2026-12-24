@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use mediarr_core::Result;
-use mediarr_core::root_folders::NewRootFolder;
+use mediarr_core::root_folders::{NewRootFolder, RootFolder};
 use serde_json::Value;
 
 use crate::ctx::Ctx;
@@ -40,14 +40,16 @@ pub async fn tags(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 ctx.tally.merged(&src.key, "tag");
                 found.id
             }
-            (None, true) => match ctx.mapped(src, "tag", &id) {
+            (None, true) => match ctx.mapped(src, "tag", &id).or_else(|| ctx.planned_named("tag", &label)) {
                 Some(stand_in) => {
                     ctx.tally.merged(&src.key, "tag");
                     stand_in
                 }
                 None => {
                     ctx.tally.imported(&src.key, "tag");
-                    ctx.placeholder()
+                    let stand_in = ctx.placeholder();
+                    ctx.plan_name("tag", &label, stand_in);
+                    stand_in
                 }
             },
             (None, false) => match ctx.core.tags().ensure(&label).await {
@@ -75,25 +77,53 @@ pub fn tags_of(ctx: &Ctx, src: &SourceData, record: &Value) -> Vec<i64> {
     out
 }
 
+/// The root folders there are, and in a dry run those it would have added.
+pub async fn root_folders_here(ctx: &Ctx) -> Result<Vec<RootFolder>> {
+    Ok(match ctx.planned("rootFolder") {
+        Some(roots) => roots,
+        None => ctx.core.root_folders().list(None).await?,
+    })
+}
+
 /// Real tags only: what may be written to the database.
 pub fn real(ids: Vec<i64>) -> Vec<i64> {
     ids.into_iter().filter(|id| *id > 0).collect()
+}
+
+/// The root folder an install means by `path`: the one of that name, else the one that leads
+/// to the same folder, as a root folder is kept at the place a link leads to. Of several, one
+/// of the media type asked for.
+pub async fn root_at<'a>(
+    ctx: &Ctx,
+    roots: &'a [RootFolder],
+    media_type: &str,
+    path: &str,
+) -> Option<&'a RootFolder> {
+    let trimmed = |p: &str| p.trim_end_matches(['/', '\\']).to_string();
+    let wanted = trimmed(path);
+    let mut found: Vec<&RootFolder> = roots.iter().filter(|f| trimmed(&f.path) == wanted).collect();
+    if found.is_empty() && Path::new(path).is_absolute() {
+        for root in roots {
+            if ctx.core.fs().is_one_place(Path::new(&root.path), Path::new(path)).await {
+                found.push(root);
+            }
+        }
+    }
+    found.iter().find(|f| f.media_type == media_type).or_else(|| found.first()).copied()
 }
 
 pub async fn root_folders(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     let Some(media_type) = src.app.and_then(|a| a.media_type()) else { return Ok(()) };
     let records = src.list("rootFolder");
     ctx.tally.found(&src.key, "rootFolder", records.len());
-    let existing = ctx.core.root_folders().list(None).await?;
+    let mut existing = root_folders_here(ctx).await?;
     for folder in records {
         let Some(id) = v::source_id(folder) else { continue };
         let Some(path) = v::s(folder, "path") else {
             ctx.tally.skipped(&src.key, "rootFolder", format!("#{id}"), "it has no path");
             continue;
         };
-        let wanted = path.trim_end_matches(['/', '\\']).to_string();
-        let same = existing.iter().find(|f| f.path.trim_end_matches(['/', '\\']) == wanted);
-        match same {
+        match root_at(ctx, &existing, media_type, &path).await {
             Some(found) if found.media_type == media_type => {
                 ctx.tally.merged(&src.key, "rootFolder");
                 ctx.remember(src, "rootFolder", &id, found.id).await?;
@@ -110,26 +140,42 @@ pub async fn root_folders(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             }
             None => {}
         }
-        if ctx.dry_run {
-            match ctx.core.fs().metadata(Path::new(&path)).await {
-                Ok(meta) if meta.is_dir() => {
-                    let stand_in = ctx.mapped(src, "rootFolder", &id).unwrap_or_else(|| ctx.placeholder());
-                    ctx.tally.imported(&src.key, "rootFolder");
-                    ctx.remember(src, "rootFolder", &id, stand_in).await?;
-                }
-                Ok(_) => {
-                    ctx.tally.skipped(&src.key, "rootFolder", &path, "it is not a directory on this machine")
-                }
-                Err(e) => ctx.tally.skipped(
+        // Looked at before anything is stored, so that a dry run says the same as the import.
+        match ctx.core.fs().metadata(Path::new(&path)).await {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => {
+                ctx.tally.skipped(&src.key, "rootFolder", &path, "it is not a directory on this machine");
+                continue;
+            }
+            Err(e) => {
+                ctx.tally.skipped(
                     &src.key,
                     "rootFolder",
                     &path,
                     format!(
-                        "it cannot be reached from this machine ({e}); its titles come over without a root folder \
-                         and are attached when it is added, or map it to a folder of this machine"
+                        "it cannot be reached from this machine ({e}); its titles come over without a root \
+                         folder and are attached when it is added, or map it to a folder of this machine"
                     ),
-                ),
+                );
+                continue;
             }
+        }
+        if ctx.dry_run {
+            let stand_in = ctx.mapped(src, "rootFolder", &id).unwrap_or_else(|| ctx.placeholder());
+            ctx.tally.imported(&src.key, "rootFolder");
+            ctx.remember(src, "rootFolder", &id, stand_in).await?;
+            let real = ctx.core.fs().real_path(Path::new(&path)).await.to_string_lossy().into_owned();
+            existing.push(RootFolder {
+                id: stand_in,
+                media_type: media_type.to_string(),
+                name: real.clone(),
+                path: real,
+                created_at: mediarr_db::now(),
+                accessible: true,
+                free_space: None,
+                total_space: None,
+                unmapped_folders: Vec::new(),
+            });
             continue;
         }
         let added = ctx
@@ -141,6 +187,7 @@ pub async fn root_folders(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             Ok(folder) => {
                 ctx.tally.imported(&src.key, "rootFolder");
                 ctx.remember(src, "rootFolder", &id, folder.id).await?;
+                existing.push(folder);
             }
             Err(e) => ctx.tally.skipped(
                 &src.key,
@@ -150,5 +197,6 @@ pub async fn root_folders(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             ),
         }
     }
+    ctx.plan("rootFolder", existing);
     Ok(())
 }
