@@ -461,12 +461,12 @@ impl QBittorrent {
         if !category.is_empty() {
             form = form.text("category", category);
         }
-        // Started torrents are left to qBittorrent's own default; force start is set after adding.
+        // Said either way: qBittorrent has a setting of its own for what is not said. Force start
+        // is set after adding.
         let stopped = if version >= Version(2, 11, 0) { "stopped" } else { "paused" };
         match self.settings.initial_state.as_str() {
             "stop" => form = form.text(stopped, "true"),
-            "forceStart" => form = form.text(stopped, "false"),
-            _ => {}
+            _ => form = form.text(stopped, "false"),
         }
         if self.settings.sequential_order {
             form = form.text("sequentialDownload", "true");
