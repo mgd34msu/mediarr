@@ -59,7 +59,9 @@ The usual path is: [prepare](#before-you-start), [dry run](#the-dry-run),
 
 A database copy (`sonarr.db`, `radarr.db`, `lidarr.db`, `prowlarr.db`, `bazarr.db`, `db.sqlite3`)
 is useful when an install is no longer running. Copy the file while the install is stopped;
-Mediarr opens the copy read-only.
+Mediarr opens the copy read-only. An install that stopped cleanly leaves no `-wal` file beside
+its database. When one is there, the newest records are in it and not in the database file
+alone: start the install and stop it again before copying.
 
 Over an API, installs do not give out their secrets: download client passwords, indexer API
 keys and notification tokens come back masked. Those records are imported without the secret
