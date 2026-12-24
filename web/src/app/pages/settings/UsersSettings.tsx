@@ -491,6 +491,12 @@ const EMPTY_RULE: RuleForm = {
   autoApprove: false,
 };
 
+const SERIES_TYPES: [NonNullable<RuleForm["seriesType"]>, string][] = [
+  ["standard", t("Standard")],
+  ["daily", t("Daily")],
+  ["anime", t("Anime")],
+];
+
 /** A stored rule as the form holds it. Field by field: the server takes no field it does not name, so not the rule's id. */
 function formOf(rule: MediaRequestRule): RuleForm {
   return {
@@ -584,7 +590,7 @@ function RuleDialog({ rule, onClose }: { rule: MediaRequestRule | null; onClose:
     >
       <div className="flex flex-col gap-4">
         <TextField label={t("Name")} value={draft.name} onChange={(event) => set({ name: event.target.value })} />
-        <SelectField label={t("For")} value={draft.mediaType} onChange={(event) => set({ mediaType: event.target.value, rootFolderId: null, profileId: null })}>
+        <SelectField label={t("For")} value={draft.mediaType} onChange={(event) => set({ mediaType: event.target.value, rootFolderId: null, profileId: null, seriesType: null })}>
           {(mediaTypes.data ?? []).map((type) => (
             <option key={type.id} value={type.id}>
               {type.plural}
@@ -609,6 +615,16 @@ function RuleDialog({ rule, onClose }: { rule: MediaRequestRule | null; onClose:
             ))}
         </SelectField>
         <ProfileSelect mediaType={draft.mediaType} label={t("Quality profile")} unset={t("Unchanged")} value={draft.profileId} onChange={(profileId) => set({ profileId })} />
+        {draft.mediaType === "series" ? (
+          <SelectField label={t("Series type")} value={draft.seriesType ?? ""} onChange={(event) => set({ seriesType: SERIES_TYPES.find(([type]) => type === event.target.value)?.[0] ?? null })}>
+            <option value="">{t("Unchanged")}</option>
+            {SERIES_TYPES.map(([type, label]) => (
+              <option key={type} value={type}>
+                {label}
+              </option>
+            ))}
+          </SelectField>
+        ) : null}
         <TagPicker value={draft.tags} onChange={(tags) => set({ tags })} />
         <Switch label={t("Approve by itself")} checked={draft.autoApprove} onChange={(autoApprove) => set({ autoApprove })} />
       </div>
