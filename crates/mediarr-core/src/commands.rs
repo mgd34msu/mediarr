@@ -300,6 +300,14 @@ pub trait CommandHandler: Send + Sync + 'static {
         false
     }
 
+    /// The titles whose files the command changes or needs to stay as they are, when its body
+    /// names them. While something else is done to each of them, by a command or by anything
+    /// [`CommandQueue::ask_about_titles`] knows of, the command keeps its place in the queue and
+    /// those behind it may start: waiting there, it takes no worker.
+    fn titles(&self, _body: &serde_json::Value) -> Vec<i64> {
+        Vec::new()
+    }
+
     /// Rejects a body the command cannot work with, before it is queued.
     fn validate(&self, _body: &serde_json::Value) -> std::result::Result<(), String> {
         Ok(())
@@ -369,6 +377,7 @@ fn validate_command(name: &str, body: &serde_json::Value) -> Result<()> {
 #[derive(Debug)]
 struct Running {
     name: String,
+    titles: Vec<i64>,
     exclusivity: Exclusivity,
     long_running: bool,
     cancel: Arc<CancelState>,
@@ -383,7 +392,12 @@ struct Ending {
     ended_at: DateTime<Utc>,
 }
 
+/// Says whether something other than a command works on the files of a title.
+type TitleBusy = Box<dyn Fn(i64) -> bool + Send + Sync>;
+
 struct Inner {
+    /// See [`CommandQueue::ask_about_titles`].
+    title_busy: std::sync::OnceLock<TitleBusy>,
     db: Db,
     events: EventBus,
     handlers: RwLock<HashMap<&'static str, Arc<dyn CommandHandler>>>,
@@ -436,6 +450,7 @@ impl CommandQueue {
     pub fn new(db: Db, events: EventBus, workers: usize) -> Self {
         Self {
             inner: Arc::new(Inner {
+                title_busy: std::sync::OnceLock::new(),
                 db,
                 events,
                 handlers: RwLock::new(HashMap::new()),
@@ -864,6 +879,22 @@ impl CommandQueue {
         }
     }
 
+    /// Sets who is asked whether files of a title are being worked on, besides the commands
+    /// that are running. Only the first call counts.
+    pub fn ask_about_titles(&self, busy: impl Fn(i64) -> bool + Send + Sync + 'static) {
+        let _ = self.inner.title_busy.set(Box::new(busy));
+    }
+
+    /// Whether every one of these titles is being worked on; no for none.
+    fn all_busy(&self, titles: &[i64]) -> bool {
+        let running = self.inner.running.lock().unwrap_or_else(|e| e.into_inner());
+        let asked = self.inner.title_busy.get();
+        !titles.is_empty()
+            && titles.iter().all(|id| {
+                running.values().any(|r| r.titles.contains(id)) || asked.is_some_and(|busy| busy(*id))
+            })
+    }
+
     fn running_now(&self) -> Vec<Occupied> {
         self.inner
             .running
@@ -932,6 +963,9 @@ impl CommandQueue {
                     Decision::Skip => continue,
                     Decision::Run => {}
                 }
+                if self.all_busy(&handler.titles(&row.body)) {
+                    continue;
+                }
                 if self.claim(row, handler).await? {
                     return Ok(true);
                 }
@@ -955,6 +989,7 @@ impl CommandQueue {
             id,
             Running {
                 name: row.name.clone(),
+                titles: handler.titles(&row.body),
                 exclusivity: handler.exclusivity(),
                 long_running: handler.long_running(),
                 cancel: cancel.clone(),
