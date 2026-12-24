@@ -69,6 +69,27 @@ pub(crate) fn username_key(name: &str) -> String {
     mediarr_core::text::id_key(name)
 }
 
+/// One `X-Forwarded-For` entry as an address, accepting the forms proxies write: a bare IPv4
+/// or IPv6 address, `ipv4:port`, and `[ipv6]` or `[ipv6]:port`. Anything else (an obscured
+/// address such as `unknown`, or garbage) is read as no address at all.
+fn parse_forwarded_address(entry: &str) -> Option<IpAddr> {
+    let entry = entry.trim();
+    if let Some(rest) = entry.strip_prefix('[') {
+        let (address, after) = rest.split_once(']')?;
+        if !(after.is_empty() || after.strip_prefix(':').is_some_and(|p| p.parse::<u16>().is_ok())) {
+            return None;
+        }
+        return address.parse().ok();
+    }
+    if let Ok(address) = entry.parse::<IpAddr>() {
+        return Some(address);
+    }
+    match entry.rsplit_once(':') {
+        Some((host, port)) if port.parse::<u16>().is_ok() => host.parse().ok(),
+        _ => None,
+    }
+}
+
 impl Users {
     /// Whether `address` is one of the trusted proxies.
     pub fn trusted_proxy(&self, address: Option<IpAddr>) -> bool {
@@ -82,13 +103,30 @@ impl Users {
 
     /// The address of the client: the connection's, or, when that is a trusted proxy, the
     /// last address the proxies name that is not one of them.
+    ///
+    /// The chain is read from the proxy nearest to us backwards. An entry we cannot read means
+    /// the client's address is unknown: we stop there rather than reach past it to an address
+    /// the client could have forged, and rather than fall back to the proxy's own address,
+    /// which would make an outside visitor look local.
     pub fn client_address(&self, peer: Option<IpAddr>, forwarded_for: Option<&str>) -> Option<IpAddr> {
         if !self.trusted_proxy(peer) {
             return peer;
         }
         let Some(forwarded) = forwarded_for else { return peer };
-        let chain: Vec<IpAddr> = forwarded.split(',').filter_map(|part| part.trim().parse().ok()).collect();
-        chain.iter().rev().find(|address| !self.trusted_proxy(Some(**address))).copied().or(peer)
+        for part in forwarded.rsplit(',') {
+            let part = part.trim();
+            if part.is_empty() {
+                continue;
+            }
+            // An entry we cannot read yields None, ending the search here.
+            let address = parse_forwarded_address(part)?;
+            if !self.trusted_proxy(Some(address)) {
+                return Some(address);
+            }
+        }
+        // Every named address is a trusted proxy: the request came through them only, so the
+        // nearest peer is as close to a client as there is.
+        peer
     }
 
     /// Who sends a request, if anyone the server knows. Credentials that are given but not
