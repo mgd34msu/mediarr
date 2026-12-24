@@ -10,12 +10,14 @@ use std::time::Duration;
 use mediarr_core::announce::{Body, DeleteReason};
 use mediarr_core::entity::root_folder;
 use mediarr_core::files::{MediaFile, MediaFiles, NewMediaFile, relative_to};
+use mediarr_core::history::{HistoryEventType, NewHistory};
 use mediarr_core::media::library::{Item, TitleDetail, Version, VersionChange};
 use mediarr_core::media_info::SCHEMA_REVISION;
 use mediarr_core::{Error, Result};
 use mediarr_db::sea_orm::{EntityTrait, QuerySelect};
 use mediarr_fs::Fs;
 use mediarr_releases::ReleaseKind;
+use mediarr_releases::custom_formats::FileFormats;
 use mediarr_releases::quality::StoredQuality;
 use serde::Serialize;
 use utoipa::ToSchema;
@@ -24,6 +26,7 @@ use crate::announce::{file_info, item_infos, title_info};
 use crate::film::plain;
 use crate::group::{GroupContext, Identified, disc_folder, groups, source_folder_name};
 use crate::local::LocalFile;
+use crate::organize::with_formats_now;
 use crate::pipeline::{Pipeline, can_hold_media, is_skipped_file, pick_version, record_of};
 use crate::turns::Work;
 
@@ -1041,6 +1044,7 @@ impl Pipeline {
     /// settings say so.
     async fn forget_missing(&self, detail: &TitleDetail, version: &Version, file: &MediaFile) -> Result<()> {
         self.core().files().remove(file.id).await?;
+        self.note_missing(detail, version, file).await;
         let title = title_info(self.core(), &detail.title, Some(version)).await;
         self.core().events().announce(Body::FileDelete {
             title,
@@ -1065,6 +1069,40 @@ impl Pipeline {
             }
         }
         Ok(())
+    }
+
+    /// Puts it in the history that a file is no longer on disk. Its record is gone, and nobody
+    /// would say so later, but that is no reason to stop the scan.
+    async fn note_missing(&self, detail: &TitleDetail, version: &Version, file: &MediaFile) {
+        let title = &detail.title;
+        let (file, custom_formats) = match FileFormats::load(self.core(), &title.media_type).await {
+            Ok(formats) => {
+                let profile = self.profile_of(&title.media_type, version).await;
+                with_formats_now(file.clone(), title, &formats, profile.as_ref())
+            }
+            Err(error) => {
+                tracing::debug!(%error, "the custom formats of a missing file are not known");
+                (file.clone(), Vec::new())
+            }
+        };
+        let row = NewHistory {
+            media_type: title.media_type.clone(),
+            title_id: Some(title.id),
+            version_id: Some(version.id),
+            item_ids: file.item_ids,
+            event_type: Some(HistoryEventType::FileDeleted),
+            source_title: file.relative_path,
+            quality: Some(file.quality),
+            quality_name: Some(file.quality_name),
+            languages: file.languages,
+            custom_formats,
+            custom_format_score: file.custom_format_score,
+            download_id: None,
+            data: [("reason".to_string(), format!("{:?}", DeleteReason::MissingFromDisk))].into(),
+        };
+        if let Err(error) = self.core().history().record(row).await {
+            tracing::warn!(%error, "a file that is no longer on disk could not be put in the history");
+        }
     }
 
     /// The version of a title a request names, or its first.
