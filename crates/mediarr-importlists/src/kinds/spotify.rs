@@ -11,6 +11,7 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use mediarr_http::StatusCode;
 use serde_json::{Map, Value, json};
 
 use super::signin::{self, Renewal, tokens_of};
@@ -76,7 +77,7 @@ fn fields(variant: Variant) -> Vec<Field> {
         out.push(Field::multi_from_action(
             "playlistIds",
             "Playlists",
-            "The playlists whose artists and albums are read.",
+            "The playlists whose artists and albums are read. Spotify gives the contents only of playlists you own or collaborate on.",
             "getPlaylists",
         ));
     }
@@ -151,23 +152,67 @@ impl Renewal for SignIn {
     }
 }
 
-/// The pages of a Spotify list: `items` at `list` (dotted), the next page at `next`. With
-/// whether there were more pages than are read.
-async fn pages(cx: &Context, token: &str, first: String, list: &str) -> Result<(Vec<Value>, bool)> {
+/// What is wrong with the application the user registered at Spotify, as far as it shows.
+fn application_problems(s: &Value) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (key, what) in [("clientId", "the client id"), ("clientSecret", "the client secret")] {
+        if text(s, key).is_empty() {
+            out.push((key.into(), format!("must be {what} of your Spotify application")));
+        }
+    }
+    if let Err(error) = util::web_address("redirectUri", text(s, "redirectUri")) {
+        out.push(error);
+    } else if !text(s, "redirectUri").trim_end_matches('/').ends_with("/importlist/callback") {
+        out.push(("redirectUri".into(), "must end with /api/v1/importlist/callback".into()));
+    }
+    out
+}
+
+/// Asks Spotify for `address`, answered with the status and the body, whatever the status.
+async fn ask(cx: &Context, token: &str, address: &str) -> Result<(StatusCode, Value)> {
     let bearer = format!("Bearer {token}");
-    let headers = [("authorization", bearer.as_str()), ("accept", "application/json")];
+    cx.get_json_status(address, &[("authorization", bearer.as_str()), ("accept", "application/json")]).await
+}
+
+fn refused() -> Error {
+    Error::fetch("Spotify refused the request: sign in to Spotify again")
+}
+
+/// Why Spotify did not give a playlist. It refuses the contents of one the user has no part
+/// in, or says that it is not there.
+async fn withheld(cx: &Context, token: &str, id: &str) -> Error {
+    let named = ask(cx, token, &format!("{API}/playlists/{id}?fields=name")).await;
+    let name = named.map(|(_, playlist)| string(&playlist["name"])).unwrap_or_default();
+    let name = if name.is_empty() { id.to_string() } else { name };
+    Error::fetch(format!(
+        "Spotify does not give the contents of the playlist \"{name}\": it gives only those of playlists you own or collaborate on. Leave the playlist out of this list, or copy its tracks into one of your own"
+    ))
+}
+
+/// The pages of a Spotify list: `items` at `list` (dotted), the next page at `next`. With
+/// whether there were more pages than are read. Nothing when
+/// Spotify does not give the list to this user.
+async fn pages(cx: &Context, token: &str, first: String, list: &str) -> Result<Option<(Vec<Value>, bool)>> {
     let mut out = Vec::new();
     let mut next = Some(first);
     let mut read = 0;
     while let Some(address) = next.take() {
         if read == PAGES || out.len() >= MAX_ITEMS * 4 {
-            return Ok((out, true));
+            return Ok(Some((out, true)));
         }
         read += 1;
         if !address.starts_with(API) {
             return Err(Error::fetch("Spotify sent a next page outside its API"));
         }
-        let answer = cx.json(&address, &headers).await?;
+        let (status, answer) = ask(cx, token, &address).await?;
+        if matches!(status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND) {
+            return Ok(None);
+        }
+        if !status.is_success() {
+            let said = string(&answer["error"]["message"]);
+            let said = if said.is_empty() { said } else { format!(": {said}") };
+            return Err(Error::fetch(format!("Spotify answered with {status}{said}")));
+        }
         let mut page = &answer;
         for part in list.split('.').filter(|p| !p.is_empty()) {
             page = &page[part];
@@ -175,7 +220,7 @@ async fn pages(cx: &Context, token: &str, first: String, list: &str) -> Result<(
         out.extend(util::entries("Spotify", page, &["items"])?.iter().cloned());
         next = page["next"].as_str().map(str::to_string);
     }
-    Ok((out, false))
+    Ok(Some((out, false)))
 }
 
 /// The MusicBrainz artist a Spotify artist page is linked to, through the gateway.
@@ -214,16 +259,12 @@ fn album_item(album: &Value, fallback_artist: Option<&Value>) -> Option<ListItem
 #[async_trait::async_trait]
 impl Source for Spotify {
     fn validate(&self, s: &Value) -> Vec<(String, String)> {
-        let mut out = Vec::new();
-        for (key, what) in [("clientId", "the client id"), ("clientSecret", "the client secret")] {
-            if text(s, key).is_empty() {
-                out.push((key.into(), format!("must be {what} of your Spotify application")));
-            }
-        }
-        if let Err(error) = util::web_address("redirectUri", text(s, "redirectUri")) {
-            out.push(error);
-        } else if !text(s, "redirectUri").trim_end_matches('/').ends_with("/importlist/callback") {
-            out.push(("redirectUri".into(), "must end with /api/v1/importlist/callback".into()));
+        let mut out = application_problems(s);
+        let chosen = texts(s, "playlistIds");
+        if self.0 == Variant::Playlist
+            && (chosen.is_empty() || !chosen.iter().all(|id| id.chars().all(|c| c.is_ascii_alphanumeric())))
+        {
+            out.push(("playlistIds".into(), "must be at least one of your playlists".into()));
         }
         out
     }
@@ -238,18 +279,21 @@ impl Source for Spotify {
         let mut more = false;
         match self.0 {
             Variant::Playlist => {
-                for id in texts(s, "playlistIds") {
-                    if !id.chars().all(|c| c.is_ascii_alphanumeric()) {
-                        continue;
-                    }
+                let chosen = texts(s, "playlistIds");
+                if chosen.is_empty() {
+                    return Err(Error::fetch("no playlist is chosen"));
+                }
+                for id in chosen.iter().filter(|id| id.chars().all(|c| c.is_ascii_alphanumeric())) {
                     let first = format!(
-                        "{API}/playlists/{id}/tracks?limit=100&fields=next,items(track(name,artists(id,name),album(id,name,release_date,artists(id,name))))"
+                        "{API}/playlists/{id}/items?limit=100&fields=next,items(item(name,artists(id,name),album(id,name,release_date,artists(id,name))))"
                     );
-                    let (entries, longer) = pages(cx, &token, first, "").await?;
+                    let Some((entries, longer)) = pages(cx, &token, first, "").await? else {
+                        return Err(withheld(cx, &token, id).await);
+                    };
                     more |= longer;
                     for entry in entries {
                         // A track can be gone from Spotify, and then is null.
-                        let track = &entry["track"];
+                        let track = &entry["item"];
                         let fallback = track["artists"].as_array().and_then(|a| a.first());
                         if let Some(item) = album_item(&track["album"], fallback) {
                             items.push(item);
@@ -259,7 +303,7 @@ impl Source for Spotify {
             }
             Variant::FollowedArtists => {
                 let first = format!("{API}/me/following?type=artist&limit=50");
-                let (artists, longer) = pages(cx, &token, first, "artists").await?;
+                let (artists, longer) = pages(cx, &token, first, "artists").await?.ok_or_else(refused)?;
                 more = longer;
                 for artist in artists {
                     let name = string(&artist["name"]);
@@ -271,7 +315,7 @@ impl Source for Spotify {
             }
             Variant::SavedAlbums => {
                 let first = format!("{API}/me/albums?limit=50");
-                let (albums, longer) = pages(cx, &token, first, "").await?;
+                let (albums, longer) = pages(cx, &token, first, "").await?.ok_or_else(refused)?;
                 more = longer;
                 for saved in albums {
                     if let Some(item) = album_item(&saved["album"], None) {
@@ -304,7 +348,7 @@ impl Source for Spotify {
     async fn action(&self, cx: &Context, name: &str, s: &Value, query: &Value) -> Result<ActionOutcome> {
         match name {
             "startAuth" => {
-                if !self.validate(s).is_empty() {
+                if !application_problems(s).is_empty() {
                     return Err(Error::invalid(
                         "enter the client id, client secret and redirect URI of your Spotify application first",
                     ));
@@ -372,10 +416,18 @@ impl Source for Spotify {
                 }
                 let (s, unsaved) = &signin::current(cx, s, SignIn).await?;
                 let token = text(s, "accessToken").to_string();
-                let (lists, _) = pages(cx, &token, format!("{API}/me/playlists?limit=50"), "").await?;
+                let first = format!("{API}/me/playlists?limit=50");
+                let (lists, _) = pages(cx, &token, first, "").await?.ok_or_else(refused)?;
                 let mut options: Vec<(String, String)> = lists
                     .iter()
-                    .map(|p| (string(&p["id"]), string(&p["name"])))
+                    .map(|p| {
+                        let name = string(&p["name"]);
+                        // One whose contents Spotify does not give says nothing of them.
+                        let given = p["items"].is_object() || p["tracks"].is_object();
+                        let name =
+                            if given { name } else { format!("{name} (contents not given by Spotify)") };
+                        (string(&p["id"]), name)
+                    })
                     .filter(|(id, _)| !id.is_empty())
                     .collect();
                 options.sort_by_key(|(_, n)| n.to_lowercase());
