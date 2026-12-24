@@ -361,16 +361,4 @@ impl History {
         }
         Ok(removed)
     }
-
-    /// Removes the records older than a moment.
-    pub async fn remove_before(&self, before: DateTime<Utc>) -> Result<u64> {
-        let removed = history::Entity::delete_many()
-            .filter(history::Column::Date.lt(before))
-            .exec(self.db.conn())
-            .await?;
-        if removed.rows_affected > 0 {
-            self.events.publish(HISTORY_RESOURCE, Action::Sync, None, &serde_json::Value::Null);
-        }
-        Ok(removed.rows_affected)
-    }
 }
