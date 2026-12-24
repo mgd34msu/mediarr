@@ -305,12 +305,13 @@ pub async fn users(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             })
             .or_else(|| {
                 // A name alone says little: not the user another record of this install is, nor
-                // one with another address or Plex account.
+                // one with another address, Plex account or media server account.
                 all.iter().find(|u| {
                     u.username_key == username_key
                         && !claimed.contains(&u.id)
                         && !differs(&u.email_key, &email_key)
                         && !differs(&u.plex_id, &plex_id)
+                        && !differs(&u.server_user, &server_user)
                 })
             })
             .map(|u| u.id);
