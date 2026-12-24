@@ -1229,6 +1229,11 @@ impl Pipeline {
             .get(&detail.title.media_type)
             .map(|d| d.title_label.replace(' ', "_"))
             .unwrap_or_else(|| "Title".into());
+        // Upstream collects the variables in a .NET `StringDictionary`, which keeps every name in
+        // lower case, and scripts read them that way: `radarr_sourcepath`.
+        let name = |rest: &str| format!("{prefix}_{rest}").to_lowercase();
+        let file_name = |rest: &str| format!("{prefix}_{label}File_{rest}").to_lowercase();
+        let title_name = |rest: &str| format!("{prefix}_{label}_{rest}").to_lowercase();
         let title = &detail.title;
         let mode = match (request.mode, request.source_must_stay) {
             (ImportMode::Copy, _) | (ImportMode::Auto, true) => {
@@ -1243,14 +1248,14 @@ impl Pipeline {
         let mut program = Program::new()
             .arg(source.display().to_string())
             .arg(destination.display().to_string())
-            .env(format!("{prefix}_SourcePath"), source.display().to_string())
-            .env(format!("{prefix}_DestinationPath"), destination.display().to_string())
-            .env(format!("{prefix}_InstanceName"), "Mediarr")
-            .env(format!("{prefix}_TransferMode"), mode)
-            .env(format!("{prefix}_{label}_Id"), title.id.to_string())
-            .env(format!("{prefix}_{label}_Title"), title.name.clone())
-            .env(format!("{prefix}_{label}_Year"), title.year.map(|y| y.to_string()).unwrap_or_default())
-            .env(format!("{prefix}_{label}_Path"), version.path.clone());
+            .env(name("SourcePath"), source.display().to_string())
+            .env(name("DestinationPath"), destination.display().to_string())
+            .env(name("InstanceName"), "Mediarr")
+            .env(name("TransferMode"), mode)
+            .env(title_name("Id"), title.id.to_string())
+            .env(title_name("Title"), title.name.clone())
+            .env(title_name("Year"), title.year.map(|y| y.to_string()).unwrap_or_default())
+            .env(title_name("Path"), version.path.clone());
         for (source_name, value) in &title.links {
             let key = match source_name.as_str() {
                 "tmdb" => "TmdbId",
@@ -1259,20 +1264,17 @@ impl Pipeline {
                 "tvmaze" => "TvMazeId",
                 _ => continue,
             };
-            program = program.env(format!("{prefix}_{label}_{key}"), value.clone());
+            program = program.env(title_name(key), value.clone());
         }
         program = program
-            .env(format!("{prefix}_{label}File_Quality"), local.quality.quality.name.to_string())
-            .env(format!("{prefix}_{label}File_QualityVersion"), local.quality.revision.version.to_string())
-            .env(
-                format!("{prefix}_{label}File_ReleaseGroup"),
-                local.release_group.clone().unwrap_or_default(),
-            )
-            .env(format!("{prefix}_{label}File_SceneName"), local.scene_name.clone().unwrap_or_default());
+            .env(file_name("Quality"), local.quality.quality.name.to_string())
+            .env(file_name("QualityVersion"), local.quality.revision.version.to_string())
+            .env(file_name("ReleaseGroup"), local.release_group.clone().unwrap_or_default())
+            .env(file_name("SceneName"), local.scene_name.clone().unwrap_or_default());
         if let Some(grab) = &local.grab {
             program = program
-                .env(format!("{prefix}_Download_Client"), grab.client.clone().unwrap_or_default())
-                .env(format!("{prefix}_Download_Id"), grab.download_id.clone().unwrap_or_default());
+                .env(name("Download_Client"), grab.client.clone().unwrap_or_default())
+                .env(name("Download_Id"), grab.download_id.clone().unwrap_or_default());
         }
         let script = PathBuf::from(settings.script_import_path.trim());
         let output = self.core.fs().run_program(&script, program).await?;
