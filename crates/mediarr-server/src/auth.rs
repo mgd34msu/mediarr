@@ -40,12 +40,41 @@ const LIBRARY_READ: Rule = Rule::Any(&[p::MANAGE_SETTINGS, p::MANAGE_REQUESTS]);
 const CHOICES: Rule = Rule::Any(&[p::MANAGE_SETTINGS, p::MANAGE_REQUESTS, p::REQUEST_ADVANCED]);
 const USERS: Rule = Rule::Any(&[p::MANAGE_USERS]);
 
+/// Percent-decodes one path segment the way the router does before it matches a handler, so a
+/// rule cannot be slipped past by writing a letter of a segment as `%xx`: without this
+/// `settings/%75pdates` would miss the administrator-only rule for `settings/updates` and fall
+/// to the weaker default. Only `%xx` is decoded, and `+` is left as is, exactly as in a path;
+/// bytes that are not valid UTF-8 become the replacement character, which matches no keyword.
+fn decode_segment(segment: &str) -> std::borrow::Cow<'_, str> {
+    if !segment.contains('%') {
+        return std::borrow::Cow::Borrowed(segment);
+    }
+    let bytes = segment.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    let hex = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 3 <= bytes.len()
+            && let (Some(h), Some(l)) = (hex(bytes[i + 1]), hex(bytes[i + 2]))
+        {
+            out.push(h << 4 | l);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    std::borrow::Cow::Owned(String::from_utf8_lossy(&out).into_owned())
+}
+
 /// What an address below `/api/v1` needs, by method and path.
 pub fn rule_for(method: &Method, path: &str) -> Rule {
     let reads = matches!(*method, Method::GET | Method::HEAD);
-    let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
-    let first = segments.first().copied().unwrap_or_default();
-    let second = segments.get(1).copied().unwrap_or_default();
+    let segments: Vec<std::borrow::Cow<'_, str>> =
+        path.trim_matches('/').split('/').map(decode_segment).collect();
+    let first = segments.first().map(|s| s.as_ref()).unwrap_or_default();
+    let second = segments.get(1).map(|s| s.as_ref()).unwrap_or_default();
     match first {
         "ping" | "openapi.json" => Rule::Open,
         // The words of the interface are those of the web pages, which anyone may load.
@@ -57,13 +86,19 @@ pub fn rule_for(method: &Method, path: &str) -> Rule {
         },
         "me" | "discover" | "request" | "issue" | "events" | "avatarproxy" => Rule::SignedIn,
         "media" => Rule::Any(&[p::MANAGE_REQUESTS]),
+        // A backup holds the whole database, password hashes and the configuration file's
+        // secrets included, and restoring one replaces every account. Only an administrator may
+        // read, create or restore one.
+        "backup" => Rule::Any(&[p::ADMIN]),
         "user" => match second {
             "permissions" | "roles" => Rule::SignedIn,
             _ => USERS,
         },
         // Those who manage users import them from the servers: they see the list of servers
         // (never their tokens) and their accounts.
-        "mediaserver" if reads && (second.is_empty() || segments.get(2) == Some(&"accounts")) => {
+        "mediaserver"
+            if reads && (second.is_empty() || segments.get(2).map(|s| s.as_ref()) == Some("accounts")) =>
+        {
             Rule::Any(&[p::MANAGE_SETTINGS, p::MANAGE_USERS])
         }
         "mediaserver" => SETTINGS,
@@ -72,11 +107,16 @@ pub fn rule_for(method: &Method, path: &str) -> Rule {
         // comes from decides what code runs. Both are for administrators.
         "system" if second == "update" => Rule::Any(&[p::ADMIN]),
         "settings" if second == "updates" => Rule::Any(&[p::ADMIN]),
+        // The sign-in settings decide who reaches the server and as whom: the method, whether
+        // sign-in is waived, the trusted proxies, and the single sign-on secret. Turning
+        // sign-in off, or editing these, crosses into owning the instance, so only an
+        // administrator may read or change them.
+        "settings" if matches!(second, "auth" | "authSecrets") => Rule::Any(&[p::ADMIN]),
         // How dates and lists are shown is read by every page.
         "settings" if reads && second == "ui" => Rule::SignedIn,
         "mediatype" => Rule::SignedIn,
         "metadata" => {
-            let third = segments.get(2).copied().unwrap_or_default();
+            let third = segments.get(2).map(|s| s.as_ref()).unwrap_or_default();
             let lookup = matches!(third, "search" | "lookup" | "title" | "album" | "credits" | "artwork");
             if reads && (second == "image" || second == "mediatype" || lookup) {
                 Rule::SignedIn
@@ -150,6 +190,22 @@ fn header_text(headers: &HeaderMap, name: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Every line of a forwarding header, joined in the order it arrives into one comma-separated
+/// value. A proxy that adds its own line (HAProxy's `X-Forwarded-For`, used by pfSense and
+/// OPNsense) leaves any line the visitor sent in place; reading only the first line would let
+/// the visitor's forged line win, so each line is kept and the whole chain is weighed.
+pub(crate) fn forwarded_header(headers: &HeaderMap, name: &str) -> Option<String> {
+    let joined = headers
+        .get_all(name)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .collect::<Vec<_>>()
+        .join(", ");
+    (!joined.is_empty()).then_some(joined)
+}
+
 /// The value of one cookie.
 pub fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
     headers
@@ -186,7 +242,10 @@ fn basic(headers: &HeaderMap) -> Option<(String, String)> {
     Some((name.to_string(), password.to_string()))
 }
 
-fn peer(request: &Request) -> Option<IpAddr> {
+/// The address a request came in on, whichever socket carried it: the plain HTTP port gives
+/// a `ConnectInfo<SocketAddr>`, the HTTPS port a `ConnectInfo<TlsPeer>`. Both are checked, so
+/// code that decides trust by the peer address works the same over HTTP and HTTPS.
+pub(crate) fn peer(request: &Request) -> Option<IpAddr> {
     request.extensions().get::<ConnectInfo<SocketAddr>>().map(|ConnectInfo(address)| address.ip()).or_else(
         || {
             request
@@ -211,7 +270,7 @@ pub async fn authenticate(State(core): State<Core>, mut request: Request, next: 
     let headers = request.headers();
     let settings = users.auth_settings();
     let peer = peer(&request);
-    let forwarded_for = header_text(headers, "x-forwarded-for");
+    let forwarded_for = forwarded_header(headers, "x-forwarded-for");
     let credentials = Credentials {
         api_key: header_text(headers, "x-api-key").or_else(|| query_value(request.uri().query(), "apikey")),
         session: cookie(headers, SESSION_COOKIE),
@@ -239,6 +298,12 @@ pub async fn authenticate(State(core): State<Core>, mut request: Request, next: 
         }
         Err(error) => return challenge(ApiError::from(error), settings.method),
     };
+    // Across origins, under CORS, only a real API key may act. A page of another site can set
+    // the key header only after the browser's preflight, and cannot make the browser attach
+    // the session cookie for a read; a waiver or the cookie must never stand in for a key here.
+    let cross_site = request.extensions().get::<crate::guard::CrossSite>().is_some();
+    let identity = identity.filter(|identity| !cross_site || identity.via == "apiKey");
+    let key_authorised = cross_site && identity.is_some();
     match (rule, &identity) {
         (Rule::Open, _) => {}
         (_, None) => {
@@ -263,7 +328,16 @@ pub async fn authenticate(State(core): State<Core>, mut request: Request, next: 
     }
     request.extensions_mut().insert(MaybeCaller(identity));
     request.extensions_mut().insert(client);
-    next.run(request).await
+    // Kept for the realtime channel, which outlives this request: it re-resolves who holds the
+    // socket from these so that a sign-out, a disabled account or lowered permissions take
+    // effect on a connection that is already open (see `crate::api::events`).
+    request.extensions_mut().insert(credentials);
+    let mut response = next.run(request).await;
+    // Let the guard send the cross-origin headers for this answer: a valid key authorised it.
+    if key_authorised {
+        response.extensions_mut().insert(crate::guard::ApiKeyCors);
+    }
+    response
 }
 
 /// The Newznab and Torznab addresses: a program with an API key of a user who manages the
@@ -277,7 +351,7 @@ pub async fn authenticate_feed(State(core): State<Core>, request: Request, next:
             .or_else(|| query_value(request.uri().query(), "apikey")),
         session: cookie(request.headers(), SESSION_COOKIE),
         peer: peer(&request),
-        forwarded_for: header_text(request.headers(), "x-forwarded-for"),
+        forwarded_for: forwarded_header(request.headers(), "x-forwarded-for"),
         ..Credentials::default()
     };
     match users.authenticate(&credentials).await {
@@ -345,13 +419,41 @@ pub fn visible(event: &mediarr_core::Event, identity: &Identity) -> bool {
                 || identity.has_any(&[p::MANAGE_ISSUES, p::VIEW_ISSUES])
                 || id_at(&["createdBy", "id"]) == Some(identity.id())
         }
-        "notification" => body
-            .get("recipients")
-            .and_then(|r| r.as_array())
-            .is_some_and(|r| r.iter().any(|id| id.as_i64() == Some(identity.id()))),
+        // Two different things share this name. A personal notice to one or more users carries
+        // a `recipients` list and goes only to those it names. The settings of a notification
+        // (its configuration and its health) carry none; they are a settings resource and
+        // follow the same rule their routes do, so a change reaches those who manage the
+        // settings and nobody else, instead of being dropped for everyone for lack of a list.
+        "notification" => match body.get("recipients").and_then(|r| r.as_array()) {
+            Some(recipients) => recipients.iter().any(|id| id.as_i64() == Some(identity.id())),
+            None => identity.has(p::MANAGE_SETTINGS),
+        },
         "user" => identity.has(p::MANAGE_USERS) || event.id == Some(identity.id()),
-        "userWatchlist" | "discoverSlider" | "mediaRequestBlock" | "mediaRequestRule" => true,
+        // The Discover sliders are the same for everyone, and every signed-in page reads them.
+        "discoverSlider" => true,
+        // A watchlist belongs to one user: its owner hears of changes to it, and anyone else
+        // needs the permission to see the watchlists of others, exactly as the read route does.
+        // The owner is read from the event's `userId`; a bulk sync carries no owner (and names
+        // other users in its result), so it goes only to holders of that permission.
+        "userWatchlist" => {
+            identity.has(p::WATCHLIST_VIEW)
+                || body.get("userId").and_then(|v| v.as_i64()) == Some(identity.id())
+        }
+        // The request blocklist and the request rules are read through routes that need these
+        // permissions; the bodies carried here (the reason a title was blocked and by whom, a
+        // rule's users, genres and profile) must not reach anyone those routes would refuse.
+        "mediaRequestBlock" => identity.has_any(&[p::MANAGE_BLOCKLIST, p::VIEW_BLOCKLIST]),
+        "mediaRequestRule" => identity.has_any(&[p::MANAGE_SETTINGS, p::MANAGE_REQUESTS]),
         "mediaServer" | "mediaServerItem" => identity.has_any(&[p::MANAGE_SETTINGS, p::MANAGE_REQUESTS]),
-        _ => identity.has_any(&[p::MANAGE_SETTINGS, p::MANAGE_REQUESTS]),
+        // The library and what is available: delivered to whoever manages requests, as the
+        // matching read routes allow them (see [`rule_for`]).
+        "title" | "mediaStatusMark" => identity.has_any(&[p::MANAGE_SETTINGS, p::MANAGE_REQUESTS]),
+        "tag" | "rootFolder" => {
+            identity.has_any(&[p::MANAGE_SETTINGS, p::MANAGE_REQUESTS, p::REQUEST_ADVANCED])
+        }
+        // Everything else, the settings sections among it, is for those who manage the
+        // settings. A request manager must not receive it: the matching routes need
+        // MANAGE_SETTINGS, and some sections carry stored passwords and keys.
+        _ => identity.has(p::MANAGE_SETTINGS),
     }
 }

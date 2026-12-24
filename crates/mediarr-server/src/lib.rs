@@ -52,6 +52,11 @@ pub enum StartError {
     Serve(std::io::Error),
 }
 
+/// How long open connections have to finish after stopping begins, before they are dropped so
+/// the process can go on stopping. A stalled upload or a half-sent request must not hold a
+/// stop, a restart or an in-place update open for ever.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
+
 /// The media types this application serves.
 pub fn media_modules() -> Vec<Arc<dyn MediaModule>> {
     vec![Arc::new(mediarr_movies::Movies), Arc::new(mediarr_tv::Tv), Arc::new(mediarr_music::Music)]
@@ -205,24 +210,47 @@ pub async fn lift_safe_mode(overrides: &Overrides) -> Result<Lifted, StartError>
         }
         Err(e) => return Err(e.into()),
     };
-    let db_lock = match mediarr_db::lock_instance(&database, &fs).await {
+    // Take the mark off the data directory now, while its lock is held. Safe mode refuses to
+    // open a database that lives outside the data directory, so the database must be reached by
+    // a gate that is no longer in safe mode; lifting the data directory's own mark first is what
+    // lets such a gate be built. The data directory is the application's own, so this needs no
+    // gate of its own.
+    let data_dir = match mediarr_fs::lift_safe_mode_mark(fs.app_data()) {
+        Ok(lifted) => lifted,
+        Err(e) => {
+            drop(held);
+            return Err(StartError::DataDir(e));
+        }
+    };
+    // A second gate, not in safe mode, for the database and the mark beside it: the data
+    // directory no longer forces safe mode now its mark is gone, but the database file itself
+    // may live outside the data directory, where the first gate would still refuse it.
+    #[allow(clippy::disallowed_methods)] // A gate held by nothing, only to reach the database while lifting.
+    let open_fs = Fs::new(mediarr_fs::FsConfig { safe_mode: false, app_data: fs.app_data().to_path_buf() });
+    let db_lock = match mediarr_db::lock_instance(&database, &open_fs).await {
         Ok(held) => held,
         Err(mediarr_db::Error::InUse(who)) => {
+            drop(held);
             return Err(StartError::Core(mediarr_core::Error::AlreadyRunning(format!(
                 "{who}; stop it first"
             ))));
         }
-        Err(e) => return Err(StartError::Core(e.into())),
+        Err(e) => {
+            drop(held);
+            return Err(StartError::Core(e.into()));
+        }
     };
     let lifted = async {
         // A database that is not there carries no mark, and is not made just to look.
         let exists = match &database {
-            mediarr_db::DbConfig::Sqlite { path } => fs.exists(&fs.database_file(path)?).await,
+            mediarr_db::DbConfig::Sqlite { path } => open_fs.exists(&open_fs.database_file(path)?).await,
             mediarr_db::DbConfig::Postgres { .. } => true,
         };
+        // If this fails the database keeps its mark, so the command can simply be run again.
         let in_database = match exists {
             true => {
-                let db = mediarr_db::Db::connect(&database, &fs).await.map_err(mediarr_core::Error::from)?;
+                let db =
+                    mediarr_db::Db::connect(&database, &open_fs).await.map_err(mediarr_core::Error::from)?;
                 let lifted = db.lift_safe_mode_mark().await.map_err(mediarr_core::Error::from);
                 if let Err(e) = db.close().await {
                     tracing::warn!(error = %e, "the database did not close cleanly");
@@ -231,12 +259,11 @@ pub async fn lift_safe_mode(overrides: &Overrides) -> Result<Lifted, StartError>
             }
             false => false,
         };
-        let data_dir = mediarr_fs::lift_safe_mode_mark(fs.app_data())?;
         // The mark beside a SQLite database that lives in a directory of its own.
         let beside_database = match &database {
-            mediarr_db::DbConfig::Sqlite { path } => match fs.database_file(path)?.parent() {
+            mediarr_db::DbConfig::Sqlite { path } => match open_fs.database_file(path)?.parent() {
                 Some(folder)
-                    if mediarr_fs::resolve(folder).ok() != mediarr_fs::resolve(fs.app_data()).ok() =>
+                    if mediarr_fs::resolve(folder).ok() != mediarr_fs::resolve(open_fs.app_data()).ok() =>
                 {
                     mediarr_fs::lift_safe_mode_mark(folder)?
                 }
@@ -331,6 +358,10 @@ pub fn router(core: Core) -> Router {
     // While changes are not accepted (a backup being loaded, and after that until the
     // restart), every request that would change something is refused, whichever it is.
     let api = api::router()
+        // Closest to the handler: once a change is allowed and who asks is known, run it to the
+        // end even if the caller's connection drops, so a long move or import is never left
+        // half done.
+        .layer(axum::middleware::from_fn(api::finish_changes))
         .layer(axum::middleware::from_fn_with_state(
             core.clone(),
             api::system::refuse_changes_when_none_are_accepted,
@@ -537,6 +568,20 @@ async fn serve_opened(
     let until_ended = |mut ended: tokio::sync::watch::Receiver<bool>| async move {
         let _ = ended.wait_for(|ended| *ended).await;
     };
+    // Once stopping has begun, a second stop signal (another Ctrl-C, or another termination
+    // signal) ends the process at once, so an operator is never left waiting on a connection
+    // that will not close. The listener for it is set up only after stopping begins, so the
+    // first signal does not trip it.
+    {
+        let begun = until_ended(ended.clone());
+        tokio::spawn(async move {
+            begun.await;
+            stop_signal().await;
+            tracing::warn!("a second stop signal arrived; ending now without waiting for open connections");
+            finish_logging().await;
+            std::process::exit(0);
+        });
+    }
     follow_console_level(&core);
     let host: mediarr_core::host::HostSettings = core.settings().get();
     let https =
@@ -549,13 +594,37 @@ async fn serve_opened(
             }
         });
     }
-    let served =
+    // Open connections are given a fixed time to finish after stopping begins; without it a
+    // stalled upload or a half-sent request (which needs no account) would hold a stop, a
+    // restart or an in-place update open with no limit, leaving Mediarr neither answering nor
+    // coming back. When the grace runs out the remaining connections are dropped and stopping
+    // goes on, so a service manager's own time-out does not have to force the process down.
+    let grace = {
+        let begun = until_ended(ended.clone());
+        async move {
+            begun.await;
+            tokio::time::sleep(SHUTDOWN_GRACE).await;
+        }
+    };
+    let http =
         axum::serve(listener, router(core.clone()).into_make_service_with_connect_info::<SocketAddr>())
-            .with_graceful_shutdown(until_ended(ended))
-            .await;
-    if let Some(https) = https {
-        let _ = https.await;
-    }
+            .with_graceful_shutdown(until_ended(ended));
+    let served = tokio::select! {
+        result = async {
+            let result = http.await;
+            if let Some(https) = https {
+                let _ = https.await;
+            }
+            result
+        } => result,
+        () = grace => {
+            tracing::warn!("open connections did not finish within the shutdown grace period; closing them");
+            Ok(())
+        }
+    };
+    // Changes that outlived their request (a move or import whose caller left) run against a
+    // live core; give them a moment to finish before it is stopped.
+    api::wait_for_finishing_changes(Duration::from_secs(20)).await;
     core.stop(Duration::from_secs(20)).await;
     // The last things this run reports, said while the stored log still takes them: closing
     // the core is what writes them out and ends the stored log.

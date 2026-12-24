@@ -63,6 +63,7 @@ pub enum EventFrame<'a> {
 pub async fn connect(
     State(core): State<Core>,
     crate::auth::Caller(identity): crate::auth::Caller,
+    axum::Extension(credentials): axum::Extension<mediarr_users::auth::Credentials>,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
     // Subscribed before the upgrade completes, so nothing published in between is missed.
@@ -70,7 +71,8 @@ pub async fn connect(
     let hello = EventFrame::Hello { version: env!("CARGO_PKG_VERSION"), safe_mode: core.fs().safe_mode() };
     let hello = serde_json::to_string(&hello).map_err(|e| mediarr_core::Error::Internal(e.to_string()))?;
     let every = core.events().heartbeat();
-    Ok(upgrade.on_upgrade(move |socket| serve(socket, subscription, hello, every, identity)))
+    Ok(upgrade
+        .on_upgrade(move |socket| serve(socket, subscription, hello, every, core, identity, credentials)))
 }
 
 async fn serve(
@@ -78,7 +80,9 @@ async fn serve(
     mut events: Subscription,
     hello: String,
     every: std::time::Duration,
-    identity: mediarr_users::Identity,
+    core: Core,
+    mut identity: mediarr_users::Identity,
+    credentials: mediarr_users::auth::Credentials,
 ) {
     if socket.send(Message::Text(hello.into())).await.is_err() {
         return;
@@ -89,6 +93,16 @@ async fn serve(
     loop {
         let text = tokio::select! {
             received = events.recv() => match received {
+                // A change to the holder's own account may have disabled it, removed it or
+                // lowered its permissions: resolve who holds the socket again, and close if the
+                // account is gone, before anything more is sent.
+                Received::Event(event)
+                    if event.resource == "user"
+                        && event.id == Some(identity.id())
+                        && !reresolve(&core, &credentials, &mut identity).await =>
+                {
+                    break;
+                }
                 // Each user sees only what they may: their own requests and issues, what they
                 // are told about, and the rest by their permissions.
                 Received::Event(event) if !crate::auth::visible(&event, &identity) => continue,
@@ -97,6 +111,12 @@ async fn serve(
                 Received::Closed => break,
             },
             _ = ping.tick() => {
+                // Every ping is also when the session and permissions are checked again, so a
+                // sign-out, a disabled account or lowered permissions end a connection that is
+                // already open within one interval, even when nothing is published.
+                if !reresolve(&core, &credentials, &mut identity).await {
+                    break;
+                }
                 // The protocol's ping keeps proxies from closing the connection and finds dead
                 // clients; the text one is what a page script can see.
                 if socket.send(Message::Ping(Vec::new().into())).await.is_err() {
@@ -116,4 +136,27 @@ async fn serve(
         }
     }
     let _ = socket.send(Message::Close(None)).await;
+}
+
+/// Resolves who holds the socket again from the credentials the connection was opened with.
+/// Returns false when the identity no longer resolves — the session was ended, the account
+/// disabled or removed, the key deleted — so the caller closes the socket. On success the
+/// identity is replaced, so a change in permissions takes effect on the open connection.
+async fn reresolve(
+    core: &Core,
+    credentials: &mediarr_users::auth::Credentials,
+    identity: &mut mediarr_users::Identity,
+) -> bool {
+    let Some(users) = core.service::<mediarr_users::Users>() else {
+        // The users service is gone only as the process shuts down; the event bus closes the
+        // loop in a moment either way, so the connection is left to end on its own.
+        return true;
+    };
+    match users.authenticate(credentials).await {
+        Ok(Some(fresh)) => {
+            *identity = fresh;
+            true
+        }
+        Ok(None) | Err(_) => false,
+    }
 }

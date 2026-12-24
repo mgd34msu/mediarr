@@ -404,6 +404,18 @@ pub struct Updater {
     preparing: AtomicBool,
 }
 
+/// Holds the "an update is being prepared" flag up for as long as it is held, and puts it down
+/// on drop. Because the drop runs whether preparing returns, is cancelled (its future dropped)
+/// or unwinds on a panic, the flag can never be left stuck, which would otherwise refuse every
+/// later prepare, install and discard until the process restarted.
+struct PreparingGuard<'a>(&'a AtomicBool);
+
+impl Drop for PreparingGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 impl Updater {
     fn fs(&self) -> &Fs {
         self.core.fs()
@@ -542,6 +554,8 @@ impl Updater {
         if self.preparing.swap(true, Ordering::SeqCst) {
             return Err("an update is being prepared already".into());
         }
+        // From here the flag is lowered on every way out, including a panic or a cancel.
+        let _preparing = PreparingGuard(&self.preparing);
         self.log.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.run.fetch_add(1, Ordering::Relaxed);
         let result = self.prepare_from(ctx, &request).await;
@@ -551,7 +565,6 @@ impl Updater {
         }
         let text = self.log.lock().unwrap_or_else(|e| e.into_inner()).join("\n");
         let _ = self.fs().write_atomic(&self.paths.log(), text).await;
-        self.preparing.store(false, Ordering::SeqCst);
         result
     }
 
@@ -1065,9 +1078,31 @@ async fn is_new_program(fs: &Fs, pending: &Pending) -> bool {
 pub async fn on_failed_start(fs: &Fs, config: &Config, error: &str) {
     let paths = Paths::new(&config.data_dir);
     let Some(pending) = read_json::<Pending>(fs, &paths.pending()).await else { return };
-    if is_new_program(fs, &pending).await {
-        rollback(fs, config, pending, format!("version {RUNNING} did not start: {error}")).await;
+    if !is_new_program(fs, &pending).await {
+        return;
     }
+    // A failure to start can mean the port is in use because another Mediarr already took over
+    // on the new version and is coming up or serving. Putting the old program and database back
+    // then would copy the stale database over the one that process is using. So the rollback is
+    // done only while this process can take the data directory for itself: if another process
+    // holds it, the update is left in place for that process to finish or roll back.
+    let lock = fs.app_data().join(mediarr_fs::INSTANCE_LOCK);
+    let _held = match fs.lock_exclusive(&lock).await {
+        Ok(held) => Some(held),
+        Err(e) if e.io_kind() == Some(std::io::ErrorKind::WouldBlock) => {
+            tracing::warn!(
+                "the start failed but another process holds the data directory; leaving the update in place for it"
+            );
+            return;
+        }
+        // The lock could not be judged (not because someone holds it); fall back to the old
+        // behaviour and put the previous version back, so a genuine failure still recovers.
+        Err(error) => {
+            tracing::warn!(%error, "could not take the data directory lock before rolling back; rolling back anyway");
+            None
+        }
+    };
+    rollback(fs, config, pending, format!("version {RUNNING} did not start: {error}")).await;
 }
 
 /// Once the application is serving: a new program has come up, and the update is complete.
@@ -1205,16 +1240,10 @@ async fn swap(fs: &Fs, config: &Config, paths: &Paths, plan: &Plan) -> Result<Pe
     if fs.exists(&previous).await {
         fs.remove_file(&previous).await.map_err(|e| e.to_string())?;
     }
-    if let Err(error) = fs.rename(&target, &previous).await {
-        let _ = fs.remove_file(&fresh).await;
-        return Err(format!("the old program could not be set aside: {error}"));
-    }
-    if let Err(error) = fs.rename(&fresh, &target).await {
-        let _ = fs.rename(&previous, &target).await;
-        return Err(format!("the new program could not be put in place: {error}"));
-    }
-    let _ = fs.remove_dir_all(&paths.staged_dir()).await;
-    let _ = fs.remove_file(&paths.staged_file()).await;
+    // The record the old version is put back from is written before the programs are
+    // exchanged, not after: otherwise a stop or crash in the moment after the new program is
+    // in place but before the record was written would leave the new version running with no
+    // way back. If the exchange itself fails, the record is removed again.
     let pending = Pending {
         install_path: target,
         previous_path: previous,
@@ -1229,6 +1258,18 @@ async fn swap(fs: &Fs, config: &Config, paths: &Paths, plan: &Plan) -> Result<Pe
         started_at: Utc::now(),
     };
     write_json(fs, &paths.pending(), &pending).await?;
+    if let Err(error) = fs.rename(&pending.install_path, &pending.previous_path).await {
+        let _ = fs.remove_file(&fresh).await;
+        let _ = fs.remove_file(&paths.pending()).await;
+        return Err(format!("the old program could not be set aside: {error}"));
+    }
+    if let Err(error) = fs.rename(&fresh, &pending.install_path).await {
+        let _ = fs.rename(&pending.previous_path, &pending.install_path).await;
+        let _ = fs.remove_file(&paths.pending()).await;
+        return Err(format!("the new program could not be put in place: {error}"));
+    }
+    let _ = fs.remove_dir_all(&paths.staged_dir()).await;
+    let _ = fs.remove_file(&paths.staged_file()).await;
     Ok(pending)
 }
 
@@ -1266,15 +1307,39 @@ async fn rollback(fs: &Fs, config: &Config, pending: Pending, reason: String) {
         match &pending.database {
             Some(copy) => {
                 let put_back = async {
+                    // The saved database is restored by copying it to a temporary name beside
+                    // the live file and then renaming it into place. A rename within one
+                    // directory is atomic, so a copy that fails partway (a full disk, which is
+                    // just what a failed new version can cause) leaves the live database whole
+                    // rather than cut short. The saved copy stays until this succeeds, so the
+                    // data is never without a home.
+                    let main_tmp = with_suffix(&copy.live, ".restoring");
+                    let wal_tmp = with_suffix(&copy.live, "-wal.restoring");
+                    for stale in [&main_tmp, &wal_tmp] {
+                        if fs.exists(stale).await {
+                            fs.remove_file(stale).await?;
+                        }
+                    }
+                    fs.copy(&copy.copy, &main_tmp).await?;
+                    if copy.wal {
+                        fs.copy(&with_suffix(&copy.copy, "-wal"), &wal_tmp).await?;
+                    }
+                    // The write-ahead log and shared-memory file go with the main file: the
+                    // live ones are removed first, then the saved main file is put in place,
+                    // and only then its log. The main file is renamed before its log so that
+                    // an interruption between the two renames leaves a whole main file with no
+                    // log, which opens as a consistent, slightly older database; the other
+                    // order would leave the main file paired with a log from the saved database
+                    // and replay those pages onto it, mixing two databases into corruption.
                     for suffix in ["-wal", "-shm"] {
                         let file = with_suffix(&copy.live, suffix);
                         if fs.exists(&file).await {
                             fs.remove_file(&file).await?;
                         }
                     }
-                    fs.copy(&copy.copy, &copy.live).await?;
+                    fs.rename(&main_tmp, &copy.live).await?;
                     if copy.wal {
-                        fs.copy(&with_suffix(&copy.copy, "-wal"), &with_suffix(&copy.live, "-wal")).await?;
+                        fs.rename(&wal_tmp, &with_suffix(&copy.live, "-wal")).await?;
                     }
                     Ok::<(), mediarr_fs::FsError>(())
                 };

@@ -41,6 +41,7 @@ pub mod tv;
 pub mod users;
 
 use std::sync::LazyLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
 use axum::extract::{FromRequest, FromRequestParts};
@@ -548,6 +549,80 @@ impl IntoResponse for ApiError {
 }
 
 pub type ApiResult<T> = Result<Json<T>, ApiError>;
+
+/// Changes that outlived the request that started them: a move, delete or import still
+/// running after the caller went away. Counted so a shutdown can wait for them.
+static CHANGES_IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+
+/// Counts one running change-task for as long as it is held.
+struct ChangeInFlight;
+
+impl ChangeInFlight {
+    fn start() -> Self {
+        CHANGES_IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for ChangeInFlight {
+    fn drop(&mut self) {
+        CHANGES_IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Runs a request that changes something to its end even if the caller goes away: the browser
+/// tab is closed, a phone sleeps, or a reverse proxy gives up (the shipped nginx and Caddy
+/// files give up after 300 seconds). Without this a bulk move, bulk delete, manual import or
+/// maintenance run is dropped mid-way when the connection closes, leaving a title split between
+/// two folders or a file replaced but not recorded.
+///
+/// Reads (`GET`, `HEAD`, `OPTIONS`) are passed straight through. Every other request runs in a
+/// task of its own, so dropping the connection does not drop the work; the task is counted so
+/// the shutdown can wait for it, and a panic in it is raised again here, so the same answer and
+/// log follow as for any other request.
+pub async fn finish_changes(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    use axum::http::Method;
+    if matches!(*request.method(), Method::GET | Method::HEAD | Method::OPTIONS) {
+        return next.run(request).await;
+    }
+    // Counted before the task is spawned, so the count never lags behind a task that is already
+    // scheduled; the guard moves into the task and releases the count when the work ends.
+    let counted = ChangeInFlight::start();
+    let handle = tokio::spawn(async move {
+        let _counted = counted;
+        next.run(request).await
+    });
+    match handle.await {
+        Ok(response) => response,
+        Err(joined) if joined.is_panic() => std::panic::resume_unwind(joined.into_panic()),
+        // The task cannot be cancelled: its handle is dropped only when the caller leaves, and
+        // then the task runs on undisturbed. A join error that is not a panic is unreachable.
+        Err(_) => ApiError {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            code: "internal",
+            message: "Something went wrong on the server; the log has the details".to_string(),
+        }
+        .into_response(),
+    }
+}
+
+/// Waits until no change-task started by [`finish_changes`] is still running, or until `within`
+/// passes. Run as the server stops, before the core is closed, so a change that outlived its
+/// request still finishes against a live core.
+pub async fn wait_for_finishing_changes(within: std::time::Duration) {
+    let start = std::time::Instant::now();
+    loop {
+        let remaining = CHANGES_IN_FLIGHT.load(Ordering::SeqCst);
+        if remaining == 0 {
+            return;
+        }
+        if start.elapsed() >= within {
+            tracing::warn!(remaining, "some background changes did not finish before shutting down");
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
 
 /// Answers a request whose handling panicked. Without this the connection would be closed
 /// with no answer at all; with it the caller gets the same `internal` error as for any other

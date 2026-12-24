@@ -14,9 +14,9 @@
 //! (and `X-Forwarded-Port`). Those headers are believed only from a trusted proxy; from anyone
 //! else they are ignored and the `Host` header counts.
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
 
-use axum::extract::{ConnectInfo, Request, State};
+use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -98,17 +98,21 @@ fn port_of(request: &Request) -> Option<u16> {
 /// `X-Forwarded-Port`. With a chain of proxies the first entry is the browser's.
 fn forwarded_authority(core: &Core, request: &Request) -> Option<(String, Option<u16>)> {
     let headers = request.headers();
-    let raw = headers.get("x-forwarded-host")?.to_str().ok()?.split(',').next()?.trim().to_string();
-    let peer = request.extensions().get::<ConnectInfo<SocketAddr>>().map(|ConnectInfo(address)| address.ip());
+    // Every line is joined before the first entry is taken, so a line a proxy adds cannot be
+    // slipped past by a visitor sending a line of their own (see `crate::auth::forwarded_header`).
+    let forwarded_host = crate::auth::forwarded_header(headers, "x-forwarded-host")?;
+    let raw = forwarded_host.split(',').next()?.trim().to_string();
+    // The peer address of either socket: on the HTTPS port the connection carries a
+    // `ConnectInfo<TlsPeer>`, not a `ConnectInfo<SocketAddr>`, so looking only for the latter
+    // would make a trusted proxy go unrecognised over HTTPS and its forwarded host be ignored.
+    let peer = crate::auth::peer(request);
     if !core.service::<Users>().is_some_and(|users| users.trusted_proxy(peer)) {
         return None;
     }
     let host = host_name(&raw)?;
     let port = raw.rsplit_once(':').and_then(|(_, p)| p.parse::<u16>().ok()).or_else(|| {
-        headers
-            .get("x-forwarded-port")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.split(',').next())
+        crate::auth::forwarded_header(headers, "x-forwarded-port")
+            .and_then(|v| v.split(',').next().map(str::to_string))
             .and_then(|v| v.trim().parse().ok())
     });
     Some((host, port))
@@ -118,7 +122,23 @@ fn refuse(status: StatusCode, message: String) -> Response {
     ApiError { status, code: "refused", message }.into_response()
 }
 
-pub async fn check(State(core): State<Core>, request: Request, next: Next) -> Response {
+/// The trimmed `X-Api-Key` header, empty when it is absent or blank.
+fn api_key(headers: &HeaderMap) -> &str {
+    headers.get("x-api-key").and_then(|v| v.to_str().ok()).map(str::trim).unwrap_or_default()
+}
+
+/// Marks a request the guard judged to come from another origin while cross-origin calls are
+/// allowed. [`crate::auth::authenticate`] reads it: across origins only a real API key may act.
+#[derive(Debug, Clone, Copy)]
+pub struct CrossSite;
+
+/// Marks an answer a real API key authorised. The guard sends the cross-origin headers only
+/// for these answers and for preflights, so a page of another site can read an answer only
+/// when it presented a valid key, never by riding a sign-in waiver or the session cookie.
+#[derive(Debug, Clone, Copy)]
+pub struct ApiKeyCors;
+
+pub async fn check(State(core): State<Core>, mut request: Request, next: Next) -> Response {
     let (host, port) = match forwarded_authority(&core, &request) {
         Some(forwarded) => forwarded,
         None => match request_host(&request) {
@@ -146,8 +166,9 @@ pub async fn check(State(core): State<Core>, request: Request, next: Next) -> Re
     let cross_site = !same_origin(request.headers(), &host, port);
     // With cross-origin requests allowed, another site's page may call the API with an API key
     // in a header: a header a page can only send after the browser asked first, and that no
-    // page can make the browser add by itself, unlike the sign-in cookie.
-    let keyed = host_settings.cors_enabled && request.headers().contains_key("x-api-key");
+    // page can make the browser add by itself, unlike the sign-in cookie. An empty header does
+    // not count: it is not a key, and `authenticate` must not fall back to a waiver for it.
+    let keyed = host_settings.cors_enabled && !api_key(request.headers()).is_empty();
     let preflight = host_settings.cors_enabled
         && cross_site
         && request.method() == Method::OPTIONS
@@ -160,9 +181,17 @@ pub async fn check(State(core): State<Core>, request: Request, next: Next) -> Re
     if (!reads || upgrades) && cross_site && !(keyed && !upgrades) {
         return refuse(StatusCode::FORBIDDEN, "requests from other sites are not accepted".into());
     }
-    let mut response = next.run(request).await;
-    let headers = response.headers_mut();
+    // Tell `authenticate` this is a cross-origin request under CORS, so it grants access only
+    // to a real API key and never to the waived, session, Basic or proxy identity.
     if host_settings.cors_enabled && cross_site {
+        request.extensions_mut().insert(CrossSite);
+    }
+    let mut response = next.run(request).await;
+    // A cross-origin answer is readable by the calling page only when a real key authorised
+    // it: `authenticate` marks those, and only then are the cross-origin headers sent.
+    let key_authorised = response.extensions().get::<ApiKeyCors>().is_some();
+    let headers = response.headers_mut();
+    if host_settings.cors_enabled && cross_site && key_authorised {
         cors_headers(headers);
     }
     headers.entry(header::X_CONTENT_TYPE_OPTIONS).or_insert(HeaderValue::from_static("nosniff"));
