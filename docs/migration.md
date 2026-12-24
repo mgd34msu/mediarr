@@ -65,6 +65,17 @@ Over an API, installs do not give out their secrets: download client passwords, 
 keys and notification tokens come back masked. Those records are imported without the secret
 and listed in the report, so that you can fill them in.
 
+### What is not brought over
+
+These are not read at all, and the report does not list them. Set them up again in Mediarr:
+
+- the auto-tagging rules of Sonarr, Radarr and Lidarr (Settings › Tags; the tags that titles
+  already have do come along);
+- saved custom filters, and the settings for metadata files such as Kodi's `.nfo` files;
+- the custom Discover rows, override rules and blocklisted titles of Jellyseerr and Overseerr
+  (Settings › Users: Discover rows, Request rules and Request blocklist);
+- each application's own sign-in, address and interface settings.
+
 ## Several installs of one application
 
 Two Radarr installs (one for 1080p, one for 4K) or two Sonarr installs (TV and anime) become
