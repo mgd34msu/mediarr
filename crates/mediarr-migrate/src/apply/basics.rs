@@ -27,6 +27,8 @@ fn label_of(raw: &str) -> String {
 pub async fn tags(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     let records = src.list("tag");
     ctx.tally.found(&src.key, "tag", records.len());
+    let present = ctx.core.tags().list().await?;
+    let here: Vec<(i64, &str)> = present.iter().map(|t| (t.id, t.label.as_str())).collect();
     for tag in records {
         let Some(id) = v::source_id(tag) else { continue };
         let raw = v::text(tag, "label");
@@ -37,15 +39,9 @@ pub async fn tags(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         }
         let existing = ctx.core.tags().find_by_label(&label).await?;
         let print = print::of(&json!(label));
-        // One that was removed and made again under its name is here.
-        match ctx.since(src, "tag", &id, &label, &print, |_| existing.is_some()) {
+        match ctx.since_named(src, "tag", &id, &label, &print, &here) {
             Since::Take => {}
-            Since::Same(_) => {
-                if let Some(found) = existing {
-                    ctx.remember(src, "tag", &id, found.id).await?;
-                }
-                continue;
-            }
+            Since::Same(_) => continue,
             Since::Removed => {
                 ctx.removed_tags.insert(Ctx::key(src, "tag", &id), label);
                 continue;
@@ -56,7 +52,7 @@ pub async fn tags(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 ctx.tally.merged(&src.key, "tag");
                 found.id
             }
-            (None, true) => match ctx.mapped(src, "tag", &id).or_else(|| ctx.planned_named("tag", &label)) {
+            (None, true) => match ctx.planned_named("tag", &label) {
                 Some(stand_in) => {
                     ctx.tally.merged(&src.key, "tag");
                     stand_in
