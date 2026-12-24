@@ -59,15 +59,10 @@ impl Error {
     }
 
     /// Whether the target itself is the trouble: it could not be reached, refused the
-    /// credentials, or answered with an error. Such failures count against the target.
+    /// credentials, or answered with an error. Such failures count against the target; what
+    /// safe mode or a guard refused was never sent to it.
     pub fn is_target_failure(&self) -> bool {
-        matches!(
-            self,
-            Error::Unreachable { .. }
-                | Error::Authentication { .. }
-                | Error::Service { .. }
-                | Error::Refused(_)
-        )
+        matches!(self, Error::Unreachable { .. } | Error::Authentication { .. } | Error::Service { .. })
     }
 }
 

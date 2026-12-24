@@ -139,7 +139,18 @@ pub fn absolute(ctx: &Ctx, path: &str) -> String {
 
 /// The poster of the notice, at an address a service can fetch.
 pub fn image(ctx: &Ctx, notice: &RequestNotice) -> Option<String> {
-    notice.image.as_deref().filter(|i| !i.is_empty()).map(|i| absolute(ctx, i))
+    let image = notice.image.as_deref().filter(|i| !i.is_empty())?;
+    let path = image.trim_start_matches('/');
+    let path = path.strip_prefix("api/v1/").unwrap_or(path);
+    // The application's own copy is served to signed-in users only, which a service is not:
+    // it is given the address of the provider, which the address of the copy names.
+    match path.strip_prefix("metadata/image?") {
+        Some(query) => url::form_urlencoded::parse(query.as_bytes())
+            .find(|(key, _)| key == "url")
+            .map(|(_, url)| url.into_owned())
+            .filter(|url| url.starts_with("http://") || url.starts_with("https://")),
+        None => Some(absolute(ctx, image)),
+    }
 }
 
 /// The page of the notice in the interface.
@@ -252,27 +263,56 @@ pub fn discord_payload(ctx: &Ctx, cfg: &crate::fields::Cfg, notice: &RequestNoti
     payload
 }
 
+/// Text as Slack takes it: `&`, `<` and `>` are its own marks, and `<!channel>` in what a user
+/// wrote would call everyone in the channel.
+pub fn slack_escape(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+/// [`slack_escape`]d and cut to `max` characters of what is sent, which is what Slack counts:
+/// it refuses the whole message over one text that is too long.
+fn slack_block(text: &str, max: usize) -> String {
+    let whole = slack_escape(text);
+    if whole.chars().count() <= max {
+        return whole;
+    }
+    let mut out = String::new();
+    let mut left = max.saturating_sub(1);
+    for c in text.chars() {
+        let escaped = slack_escape(c.encode_utf8(&mut [0; 4]));
+        let Some(rest) = left.checked_sub(escaped.chars().count()) else { break };
+        left = rest;
+        out.push_str(&escaped);
+    }
+    out.push('…');
+    out
+}
+
 /// A Slack message for a notice, in blocks (upstream Seerr's layout).
 pub fn slack_payload(ctx: &Ctx, cfg: &crate::fields::Cfg, notice: &RequestNotice) -> Value {
     let mut blocks: Vec<Value> = Vec::new();
     let mut section = json!({
         "type": "section",
-        "text": { "type": "mrkdwn", "text": format!("*{}*\n{}", notice.subject, notice.message) },
+        "text": { "type": "mrkdwn", "text": slack_block(&format!("*{}*\n{}", notice.subject, notice.message), 3000) },
     });
     if cfg.flag("embedPoster")
         && let Some(url) = image(ctx, notice)
     {
-        section["accessory"] = json!({ "type": "image", "image_url": url, "alt_text": notice.subject });
+        let alt = crate::targets::cut_text(&notice.subject, 2000);
+        section["accessory"] = json!({ "type": "image", "image_url": url, "alt_text": alt });
     }
     blocks.push(json!({ "type": "header", "text": { "type": "plain_text", "text": notice.event.label() } }));
     blocks.push(section);
     let mut fields: Vec<Value> = notice
         .extra
         .iter()
-        .map(|f| json!({ "type": "mrkdwn", "text": format!("*{}*\n{}", f.name, f.value) }))
+        .map(
+            |f| json!({ "type": "mrkdwn", "text": slack_block(&format!("*{}*\n{}", f.name, f.value), 2000) }),
+        )
         .collect();
     if let Some(comment) = &notice.comment {
-        fields.push(json!({ "type": "mrkdwn", "text": format!("*Comment from {}*\n{}", comment.user.display_name, comment.message) }));
+        let text = format!("*Comment from {}*\n{}", comment.user.display_name, comment.message);
+        fields.push(json!({ "type": "mrkdwn", "text": slack_block(&text, 2000) }));
     }
     for chunk in fields.chunks(10) {
         blocks.push(json!({ "type": "section", "fields": chunk }));
@@ -286,7 +326,7 @@ pub fn slack_payload(ctx: &Ctx, cfg: &crate::fields::Cfg, notice: &RequestNotice
             "text": { "type": "plain_text", "text": format!("View in {}", ctx.app_title()) },
         }],
     }));
-    let mut payload = json!({ "text": notice.subject, "blocks": blocks });
+    let mut payload = json!({ "text": slack_escape(&notice.subject), "blocks": blocks });
     if !cfg.text("username").is_empty() {
         payload["username"] = cfg.text("username").into();
     }
@@ -404,8 +444,11 @@ fn upper_status(status: &str) -> String {
 pub fn variable(ctx: &Ctx, notice: &RequestNotice, name: &str) -> String {
     let person = |user: Option<&NoticeUser>| user.cloned().unwrap_or_default();
     let reached = |user: &NoticeUser| notice.recipients.iter().find(|r| r.user.id == user.id && user.id != 0);
-    let discord =
-        |user: &NoticeUser| reached(user).and_then(|r| r.discord_ids.first().cloned()).unwrap_or_default();
+    // `_discordIds` stands for every id of the user, `_discordId` for the first.
+    let discord = |user: &NoticeUser| {
+        let ids = reached(user).map(|r| r.discord_ids.as_slice()).unwrap_or_default();
+        if name.ends_with("_discordIds") { ids.join(",") } else { ids.first().cloned().unwrap_or_default() }
+    };
     let telegram =
         |user: &NoticeUser| reached(user).and_then(|r| r.telegram_chat_id.clone()).unwrap_or_default();
     let notify = person(notice.recipients.iter().find(|r| r.role == RecipientRole::User).map(|r| &r.user));
@@ -413,7 +456,12 @@ pub fn variable(ctx: &Ctx, notice: &RequestNotice, name: &str) -> String {
     let reporter = person(notice.issue.as_ref().map(|i| &i.reported_by));
     let commenter = person(notice.comment.as_ref().map(|c| &c.user));
     let media = notice.media.clone().unwrap_or_default();
-    let avatar = |user: &NoticeUser| user.avatar.as_deref().map(|a| absolute(ctx, a)).unwrap_or_default();
+    // The pictures accounts come with are whole addresses. A bare path is one an import
+    // brought from another server, which a receiver would not find here.
+    let avatar = |user: &NoticeUser| {
+        let whole = |a: &&str| a.starts_with("http://") || a.starts_with("https://");
+        user.avatar.as_deref().filter(whole).unwrap_or_default().to_string()
+    };
     match name {
         "notification_type" => notice.event.upstream_name().into(),
         "event" => notice.event.label().into(),
@@ -488,7 +536,9 @@ pub fn fill_variables(ctx: &Ctx, notice: &RequestNotice, text: &str, encode: boo
         if WEBHOOK_VARIABLES.contains(&name) || name.ends_with("_discordIds") {
             let value = variable(ctx, notice, name);
             if encode {
-                out.extend(url::form_urlencoded::byte_serialize(value.as_bytes()));
+                // A plus sign stands for a space in a query only, and `%20` everywhere.
+                let encoded: String = url::form_urlencoded::byte_serialize(value.as_bytes()).collect();
+                out.push_str(&encoded.replace('+', "%20"));
             } else {
                 out.push_str(&value);
             }
@@ -668,6 +718,18 @@ pub fn personal_settings(kind: &str, settings: &Value, recipient: &NoticeRecipie
     match agent {
         "email" => {
             let address = recipient.email.clone()?;
+            let pgp_key = recipient.pgp_key.clone().unwrap_or_default();
+            // Someone among the notification's own addresses has the notice already; only
+            // mail encrypted to their key is another one.
+            let lists: &[&str] = if kind == "Email" { &["to", "cc", "bcc"] } else { &["recipients"] };
+            let own = crate::fields::Cfg(settings.clone());
+            if pgp_key.is_empty()
+                && lists
+                    .iter()
+                    .any(|key| own.list(key).iter().any(|a| a.trim().eq_ignore_ascii_case(&address)))
+            {
+                return None;
+            }
             match kind {
                 "Email" => {
                     set(&mut out, "to", json!([address]));
@@ -676,7 +738,7 @@ pub fn personal_settings(kind: &str, settings: &Value, recipient: &NoticeRecipie
                 }
                 _ => set(&mut out, "recipients", json!([address])),
             }
-            set(&mut out, "pgpKey", json!(recipient.pgp_key.clone().unwrap_or_default()));
+            set(&mut out, "pgpKey", json!(pgp_key));
         }
         "telegram" => {
             let chat = recipient.telegram_chat_id.clone()?;

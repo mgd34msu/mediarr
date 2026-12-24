@@ -7,7 +7,10 @@
 //! settings. A subscription the push service no longer knows is forgotten.
 
 use std::collections::BTreeMap;
+use std::net::{IpAddr, Ipv4Addr};
+use std::time::Duration;
 
+use aws_lc_rs::{aead, agreement, error, hkdf, rand, signature};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use chrono::{DateTime, Utc};
@@ -16,7 +19,6 @@ use mediarr_core::settings::{Section, SettingsStore};
 use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 use mediarr_http::Request;
-use ring::{aead, agreement, hkdf, rand, signature};
 use serde_json::{Value, json};
 
 use crate::entity::push_subscription;
@@ -25,6 +27,51 @@ use crate::fields::{Cfg, Field};
 use crate::model::{Ctx, Kind, Target};
 use crate::net::{self, built};
 use crate::request;
+
+/// How long one push service is waited for. Well under what a whole delivery may take: a
+/// browser whose service does not answer must not use up the time of the others.
+const PUSH_TIME: Duration = Duration::from_secs(15);
+
+/// The most push messages on their way at once.
+const AT_ONCE: usize = 32;
+
+/// The most a push message says, in bytes of JSON. A push service takes 4096 bytes, and the
+/// encryption puts 103 of its own around the message.
+const PAYLOAD: usize = 3900;
+
+/// `text` cut so that it takes at most `room` bytes inside a JSON string.
+fn fitting(text: &str, room: usize) -> String {
+    let size = |c: char| match c {
+        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+        c if c < ' ' => 6,
+        c => c.len_utf8(),
+    };
+    if text.chars().map(size).sum::<usize>() <= room {
+        return text.to_string();
+    }
+    let mut left = room.saturating_sub('…'.len_utf8());
+    let mut out = String::new();
+    for c in text.chars() {
+        let Some(rest) = left.checked_sub(size(c)) else { break };
+        left = rest;
+        out.push(c);
+    }
+    out.push('…');
+    out
+}
+
+/// The page a push message opens. While no address was set for the application, a whole one
+/// would name this machine, which a phone cannot open: the path alone is opened by the service
+/// worker on the site the browser subscribed at.
+fn page(ctx: &Ctx, notice: &RequestNotice) -> String {
+    if ctx.public_url().is_some() {
+        return request::link(ctx, notice);
+    }
+    match notice.link.as_deref().unwrap_or("/requests").trim_start_matches('/') {
+        "" => "./".to_string(),
+        path => path.to_string(),
+    }
+}
 
 /// The installation's VAPID keys, as stored.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -64,7 +111,7 @@ impl Vapid {
         if !stored.vapid_private.is_empty()
             && let Ok(pkcs8) = STANDARD.decode(&stored.vapid_private)
             && let Ok(pair) =
-                signature::EcdsaKeyPair::from_pkcs8(&signature::ECDSA_P256_SHA256_FIXED_SIGNING, &pkcs8, &rng)
+                signature::EcdsaKeyPair::from_pkcs8(&signature::ECDSA_P256_SHA256_FIXED_SIGNING, &pkcs8)
         {
             let public = URL_SAFE_NO_PAD.encode(signature::KeyPair::public_key(&pair).as_ref());
             return Ok(Self { public, pair });
@@ -72,12 +119,9 @@ impl Vapid {
         let pkcs8 =
             signature::EcdsaKeyPair::generate_pkcs8(&signature::ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
                 .map_err(|_| crypto("a key could not be made"))?;
-        let pair = signature::EcdsaKeyPair::from_pkcs8(
-            &signature::ECDSA_P256_SHA256_FIXED_SIGNING,
-            pkcs8.as_ref(),
-            &rng,
-        )
-        .map_err(|_| crypto("the new key could not be read"))?;
+        let pair =
+            signature::EcdsaKeyPair::from_pkcs8(&signature::ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref())
+                .map_err(|_| crypto("the new key could not be read"))?;
         let public = URL_SAFE_NO_PAD.encode(signature::KeyPair::public_key(&pair).as_ref());
         settings
             .set(&VapidSettings {
@@ -151,8 +195,9 @@ pub fn encrypt(p256dh: &str, auth: &str, payload: &[u8]) -> Result<Vec<u8>> {
     let as_public = as_public.as_ref().to_vec();
     let ecdh = agreement::agree_ephemeral(
         as_private,
-        &agreement::UnparsedPublicKey::new(&agreement::ECDH_P256, &ua_public),
-        |secret| secret.to_vec(),
+        agreement::UnparsedPublicKey::new(&agreement::ECDH_P256, &ua_public),
+        error::Unspecified,
+        |secret| Ok(secret.to_vec()),
     )
     .map_err(|_| Error::invalid("the browser's key is not a P-256 key"))?;
     let prk_key = hkdf::Salt::new(hkdf::HKDF_SHA256, &auth_secret).extract(&ecdh);
@@ -230,6 +275,70 @@ pub async fn subscriptions(db: &mediarr_db::Db, user_id: i64) -> Result<Vec<Push
         .collect())
 }
 
+/// The most browsers kept for a user; the ones kept longest make way.
+const BROWSERS: usize = 20;
+
+/// Whether an address is one of the public internet.
+fn public(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(v4) => {
+            let [a, b, c, _] = v4.octets();
+            !(v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || v4.is_documentation()
+                || a == 0
+                || a >= 240
+                // Shared by providers and overlay networks, protocol use and benchmarking.
+                || (a == 100 && (b & 0xc0) == 64)
+                || (a == 192 && b == 0 && c == 0)
+                || (a == 198 && (b & 0xfe) == 18))
+        }
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            // An IPv4 address in IPv6 form, also through the translator of an IPv6 network.
+            if v6.to_ipv4_mapped().is_some() || s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+                let [.., a, b, c, d] = v6.octets();
+                return public(IpAddr::V4(Ipv4Addr::new(a, b, c, d)));
+            }
+            // Global unicast, without the tunnels that carry another address and documentation.
+            (s[0] & 0xe000) == 0x2000 && s[0] != 0x2002 && !(s[0] == 0x2001 && (s[1] == 0 || s[1] == 0x0db8))
+        }
+    }
+}
+
+fn not_public() -> Error {
+    Error::Refused("the push address is on this machine or a private network, so it is not called".into())
+}
+
+/// A push address is whatever a signed-in user sends, and the push service of a browser is out
+/// on the internet: one that names this machine or the home network is refused, so that nobody
+/// makes the server call what is there. Without `ctx` only what the address itself says can be
+/// judged; with it, what its name resolves to for the connection that is about to be made.
+async fn check_endpoint(ctx: Option<&Ctx>, endpoint: &str) -> Result<()> {
+    let url = url::Url::parse(endpoint).map_err(|_| Error::invalid("the push address is not a URL"))?;
+    let refused = match url.host() {
+        Some(url::Host::Ipv4(v4)) => !public(v4.into()),
+        Some(url::Host::Ipv6(v6)) => !public(v6.into()),
+        Some(url::Host::Domain(name)) => {
+            let name = name.trim_end_matches('.');
+            let mut refused = name == "localhost" || name.ends_with(".localhost");
+            // A name that does not resolve here is reached only through a proxy, or not at all.
+            if let Some(ctx) = ctx
+                && !refused
+                && let Ok(found) = ctx.http.policy().connect_addresses(name).await
+            {
+                refused = found.iter().any(|a| !public(a.ip()));
+            }
+            refused
+        }
+        None => return Err(Error::invalid("the push address is not a URL")),
+    };
+    if refused { Err(not_public()) } else { Ok(()) }
+}
+
 /// Keeps a browser for a user; one that was kept for someone else moves to this user.
 pub async fn register(
     db: &mediarr_db::Db,
@@ -240,6 +349,7 @@ pub async fn register(
     if !endpoint.starts_with("https://") || endpoint.len() > 2000 {
         return Err(Error::invalid("the push address is an https address of at most 2000 characters"));
     }
+    check_endpoint(None, &endpoint).await.map_err(|error| Error::invalid(error.to_string()))?;
     if decode_key(&input.p256dh)?.len() != 65 || decode_key(&input.auth)?.len() != 16 {
         return Err(Error::invalid("the keys of the subscription are not a browser's push keys"));
     }
@@ -271,6 +381,11 @@ pub async fn register(
             .await?
         }
     };
+    let kept = subscriptions(db, user_id).await?;
+    let excess = kept.len().saturating_sub(BROWSERS);
+    for old in kept.iter().filter(|s| s.id != row.id).take(excess) {
+        push_subscription::Entity::delete_by_id(old.id).exec(db.conn()).await?;
+    }
     Ok(view(row))
 }
 
@@ -341,9 +456,9 @@ impl WebPush {
     fn payload(&self, ctx: &Ctx, notice: &RequestNotice, admin: bool) -> Value {
         let mut payload = json!({
             "notificationType": notice.event.upstream_name(),
-            "subject": notice.subject,
-            "message": notice.message,
-            "actionUrl": request::link(ctx, notice),
+            "subject": crate::targets::cut_text(&notice.subject, 250),
+            "message": "",
+            "actionUrl": page(ctx, notice),
             "actionUrlTitle": format!("View in {}", ctx.app_title()),
             "requestId": notice.request.as_ref().map(|r| r.id),
             "issueId": notice.issue.as_ref().map(|i| i.id),
@@ -355,10 +470,14 @@ impl WebPush {
         {
             payload["image"] = image.into();
         }
+        // The message takes what the rest leaves: issue texts run to thousands of characters.
+        let room = PAYLOAD.saturating_sub(payload.to_string().len());
+        payload["message"] = fitting(&notice.message, room).into();
         payload
     }
 
     async fn push_to(&self, ctx: &Ctx, subscription: &PushSubscriptionView, payload: &Value) -> Result<()> {
+        check_endpoint(Some(ctx), &subscription.endpoint).await?;
         let body = encrypt(&subscription.p256dh, &subscription.auth, payload.to_string().as_bytes())?;
         let authorization = ctx.vapid.authorization(&subscription.endpoint, &self.subject(ctx))?;
         let request = built(
@@ -368,7 +487,11 @@ impl WebPush {
                 .and_then(|r| r.header("Urgency", "normal"))
                 .and_then(|r| r.header("Content-Encoding", "aes128gcm"))
                 .and_then(|r| r.body("application/octet-stream", body)),
-        )?;
+        )?
+        // A push service takes the message where it was sent; one that points elsewhere
+        // could point into the home network.
+        .without_redirects()
+        .timeout(PUSH_TIME);
         let answer = net::exchange(ctx, "the push service", request).await?;
         match answer.status.as_u16() {
             200..=299 => Ok(()),
@@ -389,21 +512,30 @@ impl WebPush {
 impl Target for WebPush {
     async fn send(&self, ctx: &Ctx, announcement: &Announcement) -> Result<()> {
         let Body::Request { notice } = &announcement.body else { return Ok(()) };
-        let mut failed = None;
         let mut by_user: BTreeMap<i64, bool> = BTreeMap::new();
         for recipient in notice.recipients.iter().filter(|r| r.wants("webpush")) {
             by_user.insert(recipient.user.id, recipient.role == RecipientRole::Manager);
         }
+        let mut due = Vec::new();
         for (user, admin) in by_user {
             let payload = self.payload(ctx, notice, admin);
             for subscription in subscriptions(&ctx.db, user).await? {
-                if let Err(error) = self.push_to(ctx, &subscription, &payload).await {
-                    tracing::warn!(%error, user, "a push message could not be delivered");
-                    failed = Some(error);
-                }
+                due.push((subscription, payload.clone()));
             }
         }
-        failed.map_or(Ok(()), Err)
+        let turns = tokio::sync::Semaphore::new(AT_ONCE);
+        let sent = due.iter().map(|(subscription, payload)| {
+            let turns = &turns;
+            async move {
+                // Never refused: nothing closes the semaphore.
+                let _turn = turns.acquire().await;
+                self.push_to(ctx, subscription, payload).await.inspect_err(|error| {
+                    tracing::warn!(%error, user = subscription.user_id, "a push message could not be delivered");
+                })
+            }
+        });
+        let outcomes = futures_util::future::join_all(sent).await;
+        outcomes.into_iter().find(Result::is_err).unwrap_or(Ok(()))
     }
 
     async fn test(&self, _ctx: &Ctx) -> Result<()> {

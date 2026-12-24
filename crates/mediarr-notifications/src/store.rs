@@ -14,6 +14,7 @@ use serde_json::Value;
 
 use crate::entity::{notification, status};
 use crate::error::{Error, Result};
+use crate::model::Renewal;
 use crate::types::{StatusView, Triggers, View};
 
 /// Seconds a notification is left alone at each level of failure.
@@ -72,7 +73,8 @@ impl Stored {
     }
 
     pub fn view(&self, implementation_name: &str, settings: Value) -> View {
-        let status = self.status.as_ref().filter(|s| s.escalation_level > 0).map(|s| StatusView {
+        let failed = |s: &&status::Model| s.escalation_level > 0 || s.last_error.is_some();
+        let status = self.status.as_ref().filter(failed).map(|s| StatusView {
             failing_since: s.initial_failure,
             last_failure: s.most_recent_failure,
             disabled_till: s.disabled_till,
@@ -227,6 +229,10 @@ impl Store {
                             checked.name
                         )));
                     }
+                    // How it did with other settings says nothing about these.
+                    if row.settings != checked.settings {
+                        status::Entity::delete_by_id(id).exec(&*txn).await?;
+                    }
                     let mut active: notification::ActiveModel = row.into();
                     active.name = Set(checked.name.clone());
                     active.name_key = Set(name_key);
@@ -239,15 +245,30 @@ impl Store {
             .await
     }
 
-    /// Stores settings a target changed itself, such as a token it renewed.
-    pub async fn set_settings(&self, id: i64, settings: Value) -> Result<()> {
-        let Some(row) = notification::Entity::find_by_id(id).one(self.db.conn()).await? else {
-            return Ok(());
-        };
-        let mut active: notification::ActiveModel = row.into();
-        active.settings = Set(settings);
-        active.update(self.db.conn()).await?;
-        Ok(())
+    /// Stores a sign-in a target renewed, into the settings as they are now.
+    pub async fn store_renewal(&self, id: i64, renewal: &Renewal) -> Result<()> {
+        self.db
+            .write(|txn| {
+                let renewal = renewal.clone();
+                async move {
+                    let Some(row) = notification::Entity::find_by_id(id).one(&*txn).await? else {
+                        return Ok(());
+                    };
+                    let (key, spent) = &renewal.spent;
+                    if row.settings.get(key) != Some(spent) {
+                        return Ok(());
+                    }
+                    let mut settings = row.settings.clone();
+                    for (key, value) in renewal.settings {
+                        settings[key.as_str()] = value;
+                    }
+                    let mut active: notification::ActiveModel = row.into();
+                    active.settings = Set(settings);
+                    active.update(&*txn).await?;
+                    Ok::<_, Error>(())
+                }
+            })
+            .await
     }
 
     pub async fn delete(&self, id: i64) -> Result<()> {
@@ -263,23 +284,52 @@ impl Store {
             .await
     }
 
+    /// Forgets how the notification has been failing; whether there was anything to forget.
+    pub async fn clear_status(&self, id: i64) -> Result<bool> {
+        Ok(status::Entity::delete_by_id(id).exec(self.db.conn()).await?.rows_affected > 0)
+    }
+
     /// Records that the notification worked: one step back from being left alone.
     pub async fn record_success(&self, id: i64) -> Result<bool> {
         let Some(row) = status::Entity::find_by_id(id).one(self.db.conn()).await? else {
             return Ok(false);
         };
-        if row.escalation_level == 0 {
+        if row.escalation_level == 0 && row.last_error.is_none() {
             return Ok(false);
         }
-        let level = row.escalation_level - 1;
+        let level = (row.escalation_level - 1).max(0);
         let mut active: status::ActiveModel = row.into();
         active.escalation_level = Set(level);
         active.disabled_till = Set(None);
         if level == 0 {
             active.last_error = Set(None);
+            active.initial_failure = Set(None);
         }
         active.update(self.db.conn()).await?;
         Ok(true)
+    }
+
+    /// Records that the notification took an event, which is a success, and what it said went
+    /// wrong with it: shown until the next one that goes well.
+    pub async fn record_complaint(&self, id: i64, said: &str) -> Result<()> {
+        self.record_success(id).await?;
+        let row = status::ActiveModel {
+            notification_id: Set(id),
+            initial_failure: Set(None),
+            most_recent_failure: Set(Some(mediarr_db::now())),
+            escalation_level: Set(0),
+            disabled_till: Set(None),
+            last_error: Set(Some(said.chars().take(2000).collect())),
+        };
+        status::Entity::insert(row)
+            .on_conflict(
+                OnConflict::column(status::Column::NotificationId)
+                    .update_columns([status::Column::MostRecentFailure, status::Column::LastError])
+                    .to_owned(),
+            )
+            .exec_without_returning(self.db.conn())
+            .await?;
+        Ok(())
     }
 
     /// Records that the notification failed, and how long it is to be left alone.

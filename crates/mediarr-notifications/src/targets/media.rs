@@ -15,7 +15,7 @@ use crate::fields::{Cfg, Field, valid_host, valid_url_base};
 use crate::message::{describe, headline, image, links, page, poster, size_text};
 use crate::model::{ALL, Ctx, Kind, Target};
 use crate::net::{self, built};
-use crate::usage::NotificationUse;
+use crate::usage::{KodiLibrary, NotificationUse};
 
 type Problems = Vec<(String, String)>;
 
@@ -84,7 +84,7 @@ pub const DISCORD: Kind = Kind {
     supports: ALL,
     fields: |_| {
         vec![
-            Field::url("webHookUrl", "Webhook URL", "Discord channel webhook url").required(),
+            Field::url("webHookUrl", "Webhook URL", "Discord channel webhook url").required().secret(),
             Field::text(
                 "username",
                 "Username",
@@ -323,8 +323,26 @@ fn discord_fields(
 }
 
 impl Discord {
-    async fn post(&self, ctx: &Ctx, embed: Value) -> Result<()> {
+    /// Where messages go: the webhook, in the thread that is set.
+    fn address(&self) -> String {
+        let mut url = self.0.text("webHookUrl");
+        let thread = self.0.text("threadId");
+        if !thread.is_empty() {
+            url.push(if url.contains('?') { '&' } else { '?' });
+            url.push_str(&format!("thread_id={}", url_encoded(&thread)));
+        }
+        url
+    }
+
+    async fn post(&self, ctx: &Ctx, mut embed: Value) -> Result<()> {
         let c = &self.0;
+        // Discord refuses the message over a longer title or description; a season pack with
+        // many refused files says a lot.
+        for (key, max) in [("title", 256), ("description", 4096)] {
+            if let Some(text) = embed[key].as_str() {
+                embed[key] = crate::targets::cut_text(text, max).into();
+            }
+        }
         let mut payload = json!({ "embeds": [embed] });
         if !c.text("username").is_empty() {
             payload["username"] = c.text("username").into();
@@ -332,7 +350,7 @@ impl Discord {
         if !c.text("avatar").is_empty() {
             payload["avatar_url"] = c.text("avatar").into();
         }
-        let request = built(Request::post(c.str("webHookUrl")))?.json(&payload).map_err(Error::from)?;
+        let request = built(Request::post(&self.address()))?.json(&payload).map_err(Error::from)?;
         net::send(ctx, "Discord", request).await.map(drop)
     }
 
@@ -360,12 +378,7 @@ impl Target for Discord {
     async fn send(&self, ctx: &Ctx, announcement: &Announcement) -> Result<()> {
         if let mediarr_core::announce::Body::Request { notice } = &announcement.body {
             let payload = crate::request::discord_payload(ctx, &self.0, notice);
-            let mut url = self.0.text("webHookUrl");
-            if !self.0.text("threadId").is_empty() {
-                url.push(if url.contains('?') { '&' } else { '?' });
-                url.push_str(&format!("thread_id={}", self.0.text("threadId")));
-            }
-            let request = built(Request::post(&url))?.json(&payload).map_err(Error::from)?;
+            let request = built(Request::post(&self.address()))?.json(&payload).map_err(Error::from)?;
             return net::send(ctx, "Discord", request).await.map(drop);
         }
         let usage = ctx.usage_of(announcement);
@@ -639,12 +652,47 @@ fn plex_headers(request: Request, ctx: &Ctx, token: &str) -> Result<Request> {
     Ok(request)
 }
 
-/// `path` with the start `from` replaced by `to`, when it starts with it.
+/// The ways one connection of a server can be filled in. A secure one goes by the name in its
+/// address at plex.tv, which the server's certificate is issued for; its bare IP address is
+/// offered without SSL, for a network that does not resolve that name.
+fn plex_choices(name: &str, connection: &Value) -> Vec<Value> {
+    let (Some(address), Some(port), Some(protocol)) =
+        (connection["address"].as_str(), connection["port"].as_i64(), connection["protocol"].as_str())
+    else {
+        return Vec::new();
+    };
+    let choice = |host: &str, secure: bool| {
+        let scheme = if secure { "https" } else { "http" };
+        let marked = if secure { ", SSL" } else { "" };
+        json!({
+            "value": format!("{scheme}://{host}:{port}"),
+            "label": format!("{name} ({host}:{port}{marked})"),
+            "fields": { "host": host, "port": port, "useSsl": secure },
+        })
+    };
+    if protocol != "https" {
+        return vec![choice(address, false)];
+    }
+    let named = connection["uri"]
+        .as_str()
+        .and_then(|uri| url::Url::parse(uri).ok())
+        .and_then(|uri| uri.host_str().map(str::to_string));
+    vec![choice(named.as_deref().unwrap_or(address), true), choice(address, false)]
+}
+
+/// What follows `folder` in `path`, when `path` is that folder or lies in it: `/data/tv-anime`
+/// only begins like `/data/tv`.
+fn below<'a>(path: &'a str, folder: &str) -> Option<&'a str> {
+    let rest = path.strip_prefix(folder.trim_end_matches(['/', '\\']))?;
+    (rest.is_empty() || rest.starts_with(['/', '\\'])).then_some(rest)
+}
+
+/// `path` with the folder `from` replaced by `to`, when it is in it.
 fn mapped(path: &str, from: &str, to: &str) -> String {
     if from.is_empty() || to.is_empty() {
         return path.to_string();
     }
-    match path.strip_prefix(from.trim_end_matches(['/', '\\'])) {
+    match below(path, from) {
         Some(rest) => {
             let rest = if to.contains('\\') && !to.contains('/') {
                 rest.replace('/', "\\")
@@ -693,13 +741,9 @@ impl Plex {
                 .as_array()
                 .map(|l| l.iter().filter_map(|l| l["path"].as_str()).collect())
                 .unwrap_or_default();
-            let target = if locations.iter().any(|l| path.starts_with(l.trim_end_matches(['/', '\\']))) {
-                Some(path.clone())
-            } else {
-                locations.first().filter(|_| false).map(|_| String::new())
-            };
-            if let Some(target) = target {
-                self.get(ctx, &format!("/library/sections/{key}/refresh"), &[("path", target)]).await?;
+            if locations.iter().any(|location| below(&path, location).is_some()) {
+                let query = [("path", path.clone())];
+                self.get(ctx, &format!("/library/sections/{key}/refresh"), &query).await?;
                 done = true;
             }
         }
@@ -815,18 +859,7 @@ impl Target for Plex {
                         .flatten()
                         .filter(|c| !c["relay"].as_bool().unwrap_or(false))
                     {
-                        let (Some(address), Some(port), Some(protocol)) = (
-                            connection["address"].as_str(),
-                            connection["port"].as_i64(),
-                            connection["protocol"].as_str(),
-                        ) else {
-                            continue;
-                        };
-                        options.push(json!({
-                            "value": format!("{protocol}://{address}:{port}"),
-                            "label": format!("{name} ({address}:{port})"),
-                            "fields": { "host": address, "port": port, "useSsl": protocol == "https" },
-                        }));
+                        options.extend(plex_choices(name, connection));
                     }
                 }
                 Ok(json!({ "options": options }))
@@ -871,8 +904,8 @@ pub const MEDIA_BROWSER: Kind = Kind {
             Field::checkbox(
                 "notify",
                 "Send Notifications",
-                "Have MediaBrowser send notifications to configured providers",
-                true,
+                "Have Emby send notifications to configured providers. Not supported on Jellyfin.",
+                false,
             ),
             Field::checkbox(
                 "updateLibrary",
@@ -905,6 +938,37 @@ pub const MEDIA_BROWSER: Kind = Kind {
 
 struct MediaBrowser(Cfg);
 
+/// The paths of the items of an `/Items` answer that are `title`: those that share a provider
+/// id with it, else those of the same name.
+fn matching_paths(answer: &Value, title: &TitleInfo) -> Vec<String> {
+    let text = |value: &Value| match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Number(number) => Some(number.to_string()),
+        _ => None,
+    };
+    let (mut by_id, mut by_name) = (Vec::new(), Vec::new());
+    for item in answer["Items"].as_array().into_iter().flatten() {
+        let Some(path) = item["Path"].as_str().filter(|p| !p.is_empty()) else { continue };
+        let same_id = item["ProviderIds"].as_object().is_some_and(|ids| {
+            ids.iter().any(|(source, id)| {
+                title
+                    .links
+                    .get(&source.to_ascii_lowercase())
+                    .is_some_and(|ours| Some(ours) == text(id).as_ref())
+            })
+        });
+        if same_id {
+            by_id.push(path.to_string());
+        } else if item["Name"].as_str() == Some(title.name.as_str()) {
+            by_name.push(path.to_string());
+        }
+    }
+    let mut paths = if by_id.is_empty() { by_name } else { by_id };
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
 impl MediaBrowser {
     fn url(&self, path: &str) -> String {
         let c = &self.0;
@@ -925,21 +989,73 @@ impl MediaBrowser {
             return Ok(());
         }
         let payload = json!({ "Name": title, "Description": text, "ImageUrl": "", "Level": level });
-        let request = self.authorised(
-            built(Request::post(&self.url("/Notifications/Admin")))?.json(&payload).map_err(Error::from)?,
-        )?;
-        net::send(ctx, "Emby / Jellyfin", request).await.map(drop)
+        // A shorter wait than a delivery may take, so that a server that never answers this does
+        // not make the library update before it count as not sent.
+        let request = self
+            .authorised(
+                built(Request::post(&self.url("/Notifications/Admin")))?
+                    .json(&payload)
+                    .map_err(Error::from)?,
+            )?
+            .timeout(std::time::Duration::from_secs(30));
+        let answer = net::exchange(ctx, "Emby / Jellyfin", request).await?;
+        match answer.status.as_u16() {
+            // Asking for what the server does not have is a mistake in the settings, which must
+            // not count as a failure of the server.
+            404 => Err(Error::invalid(
+                "the server has no function for messages (404 Not Found). Jellyfin removed it in \
+                 version 10.9: turn off 'Send Notifications'",
+            )),
+            _ if answer.status.is_success() => Ok(()),
+            _ => Err(net::failure("Emby / Jellyfin", answer.status, &answer.body)),
+        }
     }
 
-    async fn update(&self, ctx: &Ctx, updates: Vec<(String, &str)>) -> Result<()> {
+    /// The paths under which the server itself has the title, which need not be ours: it may
+    /// see the library mounted elsewhere. Found by the provider ids, else by the name.
+    async fn server_paths(&self, ctx: &Ctx, usage: &NotificationUse, title: &TitleInfo) -> Vec<String> {
+        // Upstream looks up films and series; an artist is not a folder to the server.
+        if usage.by_album() {
+            return Vec::new();
+        }
+        let mut query = vec![
+            ("recursive", "true".to_string()),
+            ("includeItemTypes", usage.emby_item.to_string()),
+            ("fields", "Path,ProviderIds".to_string()),
+        ];
+        if let Some(year) = title.year {
+            query.push(("years", year.to_string()));
+        }
+        let found = async {
+            let request = self.authorised(
+                built(Request::get(&self.url("/Items")))?
+                    .query(&query)
+                    .timeout(std::time::Duration::from_secs(30)),
+            )?;
+            net::json(ctx, "Emby / Jellyfin", request).await
+        };
+        match found.await {
+            Ok(answer) => matching_paths(&answer, title),
+            Err(error) => {
+                tracing::debug!(%error, "Emby / Jellyfin did not say where it has the title");
+                Vec::new()
+            }
+        }
+    }
+
+    async fn update(&self, ctx: &Ctx, usage: &NotificationUse, title: &TitleInfo, kind: &str) -> Result<()> {
         let c = &self.0;
-        if !c.flag("updateLibrary") || updates.is_empty() {
+        let mut paths = self.server_paths(ctx, usage, title).await;
+        if let Some(path) = title.path.as_deref().filter(|p| !p.is_empty()) {
+            let ours = mapped(path, c.str("mapFrom"), c.str("mapTo"));
+            if !paths.contains(&ours) {
+                paths.push(ours);
+            }
+        }
+        if paths.is_empty() {
             return Ok(());
         }
-        let list: Vec<Value> = updates
-            .into_iter()
-            .map(|(path, kind)| json!({ "Path": mapped(&path, c.str("mapFrom"), c.str("mapTo")), "UpdateType": kind }))
-            .collect();
+        let list: Vec<Value> = paths.iter().map(|path| json!({ "Path": path, "UpdateType": kind })).collect();
         let request = self.authorised(
             built(Request::post(&self.url("/Library/Media/Updated")))?
                 .json(&json!({ "Updates": list }))
@@ -958,19 +1074,25 @@ impl Target for MediaBrowser {
             Body::HealthIssue { .. } => "Warning",
             _ => "Normal",
         };
-        let notified = self.notify(ctx, &note.branded, &note.body, level).await;
-        let path = |t: &TitleInfo| t.path.clone().unwrap_or_default();
-        let library = match &announcement.body {
-            Body::Download { title, is_upgrade, .. } => {
-                self.update(ctx, vec![(path(title), if *is_upgrade { "Modified" } else { "Created" })]).await
+        let changed = match &announcement.body {
+            Body::Download { title, is_upgrade: false, .. } | Body::ImportComplete { title, .. } => {
+                Some((title, "Created"))
             }
-            Body::ImportComplete { title, .. } => self.update(ctx, vec![(path(title), "Created")]).await,
-            Body::Rename { title, .. } => self.update(ctx, vec![(path(title), "Modified")]).await,
-            Body::FileDelete { title, .. } => self.update(ctx, vec![(path(title), "Modified")]).await,
-            Body::TitleDelete { title, .. } => self.update(ctx, vec![(path(title), "Deleted")]).await,
-            _ => Ok(()),
+            Body::Download { title, .. } | Body::Rename { title, .. } | Body::FileDelete { title, .. } => {
+                Some((title, "Modified"))
+            }
+            Body::TitleDelete { title, .. } => Some((title, "Deleted")),
+            _ => None,
         };
-        notified.and(library)
+        let Some((title, kind)) = changed.filter(|_| self.0.flag("updateLibrary")) else {
+            return self.notify(ctx, &note.branded, &note.body, level).await;
+        };
+        // The library comes first and alone decides: a message neither delays nor fails it.
+        let updated = self.update(ctx, &ctx.usage_of(announcement), title, kind).await;
+        if let Err(error) = self.notify(ctx, &note.branded, &note.body, level).await {
+            tracing::warn!(%error, "Emby / Jellyfin did not take a message");
+        }
+        updated
     }
 
     async fn test(&self, ctx: &Ctx) -> Result<()> {
@@ -1241,34 +1363,85 @@ impl Xbmc {
         if !c.flag("updateLibrary") {
             return Ok(());
         }
+        // Kodi keeps music in a library of its own.
+        let music = usage.kodi.is_some_and(|k| k.method.starts_with("AudioLibrary."));
+        let (library, playing) = if music { ("AudioLibrary", "audio") } else { ("VideoLibrary", "video") };
         if !c.flag("alwaysUpdate") {
             let players = self.rpc(ctx, "Player.GetActivePlayers", json!({})).await?;
-            if players.as_array().is_some_and(|p| p.iter().any(|p| p["type"].as_str() == Some("video"))) {
+            if players.as_array().is_some_and(|p| p.iter().any(|p| p["type"].as_str() == Some(playing))) {
                 return Ok(());
             }
         }
-        let mut directory: Option<String> = None;
-        if let Some(kodi) = usage.kodi
-            && let Some(wanted) = title.links.get(kodi.source)
-        {
-            let listed =
-                self.rpc(ctx, kodi.method, json!({ "properties": [kodi.identifier, "file"] })).await?;
-            directory = listed[kodi.list]
+        let directory = match usage.kodi {
+            Some(kodi) if music => self.artist_source(ctx, kodi, title).await,
+            Some(kodi) => self.video_folder(ctx, kodi, title).await?,
+            None => None,
+        };
+        let params = match directory {
+            Some(dir) => json!({ "directory": dir }),
+            None => json!({}),
+        };
+        self.rpc(ctx, &format!("{library}.Scan"), params).await?;
+        if c.flag("cleanLibrary") {
+            self.rpc(ctx, &format!("{library}.Clean"), json!({})).await?;
+        }
+        Ok(())
+    }
+
+    /// The folder a scan of the title looks in. Kodi lists a show by its folder and a movie
+    /// by its video file, and its paths are those of its own system, with either slash.
+    async fn video_folder(&self, ctx: &Ctx, kodi: KodiLibrary, title: &TitleInfo) -> Result<Option<String>> {
+        let Some(wanted) = title.links.get(kodi.source) else { return Ok(None) };
+        let listed = self.rpc(ctx, kodi.method, json!({ "properties": [kodi.identifier, "file"] })).await?;
+        Ok(listed[kodi.list]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|entry| entry[kodi.identifier].as_str() == Some(wanted.as_str()))
+            .and_then(|entry| entry["file"].as_str())
+            .and_then(|file| {
+                if kodi.method == "VideoLibrary.GetTvShows" {
+                    Some(file.to_string())
+                } else {
+                    file.rfind(['/', '\\']).map(|at| file[..=at].to_string())
+                }
+            }))
+    }
+
+    /// The source of Kodi's music library that holds the artist. Artists have no folder of
+    /// their own there, and their identifiers come as a list. Without an answer the whole
+    /// library is scanned, so what goes wrong here does not stop the scan.
+    async fn artist_source(&self, ctx: &Ctx, kodi: KodiLibrary, title: &TitleInfo) -> Option<String> {
+        let found = async {
+            let properties = json!({ "properties": [kodi.identifier, "sourceid"] });
+            let listed = self.rpc(ctx, kodi.method, properties).await?;
+            let wanted = title.links.get(kodi.source);
+            let artists = listed[kodi.list].as_array().map(Vec::as_slice).unwrap_or_default();
+            let artist = artists
+                .iter()
+                .find(|entry| wanted.is_some_and(|w| entry[kodi.identifier][0].as_str() == Some(w.as_str())))
+                .or_else(|| {
+                    artists.iter().find(|entry| entry["label"].as_str() == Some(title.name.as_str()))
+                });
+            // An artist spread over several sources may get the new files in any of them.
+            let source = artist
+                .and_then(|entry| entry["sourceid"].as_array())
+                .filter(|sources| sources.len() == 1)
+                .and_then(|sources| sources[0].as_i64());
+            let Some(source) = source else { return Ok(None) };
+            let sources = self.rpc(ctx, "AudioLibrary.GetSources", json!({ "properties": ["file"] })).await?;
+            let file = sources["sources"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .find(|entry| entry[kodi.identifier].as_str() == Some(wanted.as_str()))
-                .and_then(|entry| entry["file"].as_str())
-                .and_then(|file| Path::new(file).parent().and_then(Path::to_str).map(str::to_string));
-        }
-        match directory {
-            Some(dir) => self.rpc(ctx, "VideoLibrary.Scan", json!({ "directory": dir })).await?,
-            None => self.rpc(ctx, "VideoLibrary.Scan", json!({})).await?,
+                .find(|s| s["sourceid"].as_i64() == Some(source))
+                .and_then(|s| s["file"].as_str());
+            Ok::<_, Error>(file.map(str::to_string))
         };
-        if c.flag("cleanLibrary") {
-            self.rpc(ctx, "VideoLibrary.Clean", json!({})).await?;
-        }
-        Ok(())
+        found.await.unwrap_or_else(|error| {
+            tracing::debug!(%error, "Kodi did not say where it has the artist");
+            None
+        })
     }
 }
 
@@ -1368,14 +1541,11 @@ impl Target for Synology {
                 self.index(ctx, "-A", title.path.as_deref().unwrap_or("")).await?;
                 self.index(ctx, "-a", &file.path).await
             }
-            Body::ImportComplete { title, files, .. } => {
-                self.index(ctx, "-A", title.path.as_deref().unwrap_or("")).await?;
-                for file in files {
-                    self.index(ctx, "-a", &file.path).await?;
-                }
-                Ok(())
+            // `-R` reads the folder again, which also drops the names that are gone from it;
+            // `-A` only adds.
+            Body::ImportComplete { title, .. } | Body::Rename { title, .. } => {
+                self.index(ctx, "-R", title.path.as_deref().unwrap_or("")).await
             }
-            Body::Rename { title, .. } => self.index(ctx, "-A", title.path.as_deref().unwrap_or("")).await,
             Body::FileDelete { file, .. } => self.index(ctx, "-d", &file.path).await,
             Body::TitleDelete { title, deleted_files, .. } if *deleted_files => {
                 self.index(ctx, "-D", title.path.as_deref().unwrap_or("")).await

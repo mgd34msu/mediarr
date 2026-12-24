@@ -189,6 +189,7 @@ pub const SLACK: Kind = Kind {
         vec![
             Field::url("webHookUrl", "Webhook URL", "Slack channel webhook url")
                 .required()
+                .secret()
                 .link("https://my.slack.com/services/new/incoming-webhook/"),
             Field::text("username", "Username", "Username to post to Slack as")
                 .required()
@@ -214,6 +215,8 @@ pub const SLACK: Kind = Kind {
 struct Slack(Cfg);
 
 fn attachment(title: &str, text: &str, color: Option<&str>) -> Value {
+    // Release titles and server messages are text as well, not Slack's marks.
+    let (title, text) = (request::slack_escape(title), request::slack_escape(text));
     let mut item = json!({ "title": title, "text": text, "fallback": text });
     if let Some(color) = color {
         item["color"] = color.into();
@@ -224,7 +227,7 @@ fn attachment(title: &str, text: &str, color: Option<&str>) -> Value {
 impl Slack {
     async fn push(&self, ctx: &Ctx, text: &str, attachments: Vec<Value>) -> Result<()> {
         let c = &self.0;
-        let mut payload = json!({ "username": c.str("username"), "text": text });
+        let mut payload = json!({ "username": c.str("username"), "text": request::slack_escape(text) });
         if !attachments.is_empty() {
             payload["attachments"] = attachments.into();
         }
@@ -384,7 +387,7 @@ pub const EMAIL: Kind = Kind {
             Field::select(
                 "useEncryption",
                 "Use Encryption",
-                "Whether to prefer using encryption if configured on the server, to always use encryption via SSL (Port 465 only) or StartTLS (any other port) or to never use encryption",
+                "Use encryption when the server offers it, always require it, or never use it. On port 465 the connection is encrypted from the start unless this is set to never; on other ports StartTLS is used.",
                 &[
                     ("preferred", "Use encryption if available"),
                     ("always", "Always use encryption"),
@@ -411,17 +414,16 @@ pub const EMAIL: Kind = Kind {
                 false,
             )
             .advanced(),
-            Field::checkbox(
-                "userEmailRequired",
-                "Require User Email",
-                "Users must give an email address in their profile, so request notices can reach them",
-                false,
-            ),
-            Field::password(
+            // Read by nothing: users are asked for an address by the setting under Users. It
+            // stays a setting so that stored notifications that hold it can still be saved.
+            Field::checkbox("userEmailRequired", "Require User Email", "", false).hidden(),
+            // A key has many lines, which a password box would take out.
+            Field::text_area(
                 "pgpPrivateKey",
                 "PGP Private Key",
                 "Sign request email with this armored PGP private key (uses the gpg program on this machine)",
             )
+            .secret()
             .advanced(),
             Field::password("pgpPassword", "PGP Password", "The passphrase of the PGP private key")
                 .advanced(),
@@ -449,6 +451,15 @@ pub const EMAIL: Kind = Kind {
 
 struct Email(Cfg);
 
+/// The text and HTML of a message as they are handed on: where the settings ask for PGP,
+/// only the armored text, so that nothing of the message goes out beside it.
+async fn pgp_applied(ctx: &Ctx, cfg: &Cfg, text: &str, html: String) -> Result<(String, Option<String>)> {
+    Ok(match crate::pgp::protect(ctx, cfg, text).await? {
+        Some(armored) => (armored, None),
+        None => (text.to_string(), Some(html)),
+    })
+}
+
 fn escape_html(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
@@ -471,15 +482,12 @@ impl Email {
         if !self.addressed() {
             return Err(Error::invalid("Email: give at least one recipient address"));
         }
-        self.mail(ctx, title, text, Some(html_body(title, text))).await
+        self.mail(ctx, title, text, html_body(title, text)).await
     }
 
-    async fn mail(&self, ctx: &Ctx, title: &str, text: &str, html: Option<String>) -> Result<()> {
+    async fn mail(&self, ctx: &Ctx, title: &str, text: &str, html: String) -> Result<()> {
         let c = &self.0;
-        let (text, html) = match crate::pgp::protect(ctx, c, text).await? {
-            Some(armored) => (armored, None),
-            None => (text.to_string(), html),
-        };
+        let (text, html) = pgp_applied(ctx, c, text, html).await?;
         let server = MailServer {
             host: c.text("server"),
             port: c.int("port") as u16,
@@ -515,7 +523,7 @@ impl Target for Email {
             }
             let to = notice.recipients.first().filter(|_| notice.recipients.len() == 1);
             let (subject, text, html) = request::email(ctx, &self.0, notice, to);
-            return self.mail(ctx, &subject, &text, Some(html)).await;
+            return self.mail(ctx, &subject, &text, html).await;
         }
         let note = note_of(ctx, announcement);
         let text = match &announcement.body {
@@ -589,8 +597,9 @@ impl Mailgun {
         let mut form: Vec<(&str, String)> = vec![("from", c.text("from"))];
         form.extend(c.list("recipients").into_iter().map(|r| ("to", r)));
         form.push(("subject", title.to_string()));
-        form.push(("text", text.to_string()));
-        form.push(("html", html_body(title, text)));
+        let (text, html) = pgp_applied(ctx, c, text, html_body(title, text)).await?;
+        form.push(("text", text));
+        form.extend(html.map(|html| ("html", html)));
         let url = format!("{base}/{}/messages", c.text("senderDomain"));
         let request = built(Request::post(&url))?
             .header("Authorization", &net::basic("api", c.str("apiKey")))
@@ -659,16 +668,16 @@ struct SendGrid(Cfg);
 impl SendGrid {
     async fn push(&self, ctx: &Ctx, title: &str, text: &str) -> Result<()> {
         let c = &self.0;
+        let (text, html) = pgp_applied(ctx, c, text, html_body(title, text)).await?;
+        let mut content = vec![json!({ "type": "text/plain", "value": text })];
+        content.extend(html.map(|html| json!({ "type": "text/html", "value": html })));
         let payload = json!({
             "from": { "email": c.text("from") },
             "personalizations": [{
                 "to": c.list("recipients").into_iter().map(|r| json!({ "email": r })).collect::<Vec<_>>(),
                 "subject": title,
             }],
-            "content": [
-                { "type": "text/plain", "value": text },
-                { "type": "text/html", "value": html_body(title, text) },
-            ],
+            "content": content,
         });
         let request = built(Request::post("https://api.sendgrid.com/v3/mail/send"))?
             .header("Authorization", &format!("Bearer {}", c.str("apiKey")))

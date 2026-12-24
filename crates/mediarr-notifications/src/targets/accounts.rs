@@ -7,14 +7,15 @@ use std::sync::Mutex;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use hmac::{Hmac, KeyInit, Mac};
-use mediarr_core::announce::{Announcement, AnnouncementKind, Body, FileInfo, TitleInfo};
+use mediarr_core::announce::{Announcement, AnnouncementKind, Body, FileInfo, ItemInfo, TitleInfo};
 use mediarr_http::Request;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use sha1::{Digest, Sha1};
 
 use crate::error::{Error, Result};
 use crate::fields::{Cfg, Field};
 use crate::message::describe;
+use crate::model::Renewal;
 use crate::model::{COMMON, Ctx, Kind, Target};
 use crate::net::{self, built};
 
@@ -332,13 +333,13 @@ pub const TRAKT: Kind = Kind {
         out
     },
     build: |settings| {
-        Ok(Box::new(Trakt { settings: Mutex::new(settings.clone()), changed: Mutex::new(false) }))
+        Ok(Box::new(Trakt { settings: Mutex::new(settings.clone()), renewal: Mutex::new(None) }))
     },
 };
 
 struct Trakt {
     settings: Mutex<Value>,
-    changed: Mutex<bool>,
+    renewal: Mutex<Option<Renewal>>,
 }
 
 impl Trakt {
@@ -384,13 +385,19 @@ impl Trakt {
         else {
             return Err(Error::service("Trakt", "the token could not be renewed"));
         };
-        let mut settings = self.settings.lock().unwrap_or_else(|e| e.into_inner());
-        settings["accessToken"] = access.into();
-        settings["expires"] = (mediarr_db::now() + chrono::Duration::seconds(expires_in)).to_rfc3339().into();
+        let expires = (mediarr_db::now() + chrono::Duration::seconds(expires_in)).to_rfc3339();
+        let mut renewed = Map::new();
+        renewed.insert("accessToken".into(), access.into());
+        renewed.insert("expires".into(), expires.into());
         if let Some(refresh) = answer["refresh_token"].as_str() {
-            settings["refreshToken"] = refresh.into();
+            renewed.insert("refreshToken".into(), refresh.into());
         }
-        *self.changed.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        let mut settings = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+        for (key, value) in &renewed {
+            settings[key.as_str()] = value.clone();
+        }
+        *self.renewal.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(Renewal { spent: ("refreshToken", c.str("refreshToken").into()), settings: renewed });
         Ok(())
     }
 
@@ -413,39 +420,64 @@ impl Trakt {
     }
 }
 
-fn trakt_ids(title: &TitleInfo) -> Value {
-    let mut ids = serde_json::Map::new();
-    if let Some(tmdb) = title.links.get("tmdb").and_then(|t| t.parse::<i64>().ok()) {
+/// Trakt's list of shows, in which an entry can name single episodes.
+const TRAKT_SHOWS: &str = "shows";
+
+/// A title as an entry of `list`.
+fn trakt_title(title: &TitleInfo, list: &str) -> Value {
+    let id = |source: &str| title.links.get(source).and_then(|t| t.parse::<i64>().ok());
+    let mut ids = Map::new();
+    if let Some(tmdb) = id("tmdb") {
         ids.insert("tmdb".into(), tmdb.into());
     }
+    if let Some(tvdb) = id("tvdb").filter(|_| list == TRAKT_SHOWS) {
+        ids.insert("tvdb".into(), tvdb.into());
+    }
     ids.insert("imdb".into(), title.links.get("imdb").cloned().unwrap_or_default().into());
-    Value::Object(ids)
+    json!({ "title": title.name, "year": title.year, "ids": ids })
 }
 
+/// The episodes `items` of a show, each with what `details` says of its file. Nothing when no
+/// episode is known by its number: Trakt takes a show without episodes for all of them.
+fn trakt_episodes(title: &TitleInfo, items: &[ItemInfo], details: &Map<String, Value>) -> Option<Value> {
+    let mut seasons: BTreeMap<i32, Vec<Value>> = BTreeMap::new();
+    for item in items {
+        let (Some(season), Some(number)) = (item.parent_number, item.number) else { continue };
+        let mut episode = details.clone();
+        episode.insert("number".into(), number.into());
+        seasons.entry(season).or_default().push(episode.into());
+    }
+    if seasons.is_empty() {
+        tracing::debug!(show = %title.name, "Trakt is not told about a file without numbered episodes");
+        return None;
+    }
+    let mut show = trakt_title(title, TRAKT_SHOWS);
+    show["seasons"] = seasons
+        .into_iter()
+        .map(|(number, episodes)| json!({ "number": number, "episodes": episodes }))
+        .collect();
+    Some(show)
+}
+
+/// The resolution of the file's quality, as upstream sends it. The picture says it only for a
+/// quality without one: a cropped film is lower than its class, and as wide or nearly.
 fn trakt_resolution(file: &FileInfo) -> &'static str {
-    let height = file.media_info.as_ref().and_then(|m| m.height).unwrap_or(0);
     let quality = file.quality.clone().unwrap_or_default().to_lowercase();
-    let from_name = if quality.contains("2160") {
-        2160
-    } else if quality.contains("1080") {
-        1080
-    } else if quality.contains("720") {
-        720
-    } else if quality.contains("576") {
-        576
-    } else if quality.contains("480") {
-        480
-    } else {
-        0
-    };
-    let lines = match height {
-        0 => from_name,
-        h if h >= 2000 => 2160,
-        h if h >= 1000 => 1080,
-        h if h >= 700 => 720,
-        h if h >= 560 => 576,
-        _ => 480,
-    };
+    let lines = [2160, 1080, 720, 576, 480]
+        .into_iter()
+        .find(|lines| quality.contains(&lines.to_string()))
+        .unwrap_or_else(|| {
+            let media = file.media_info.as_ref();
+            let width = media.and_then(|m| m.width).unwrap_or(0);
+            match media.and_then(|m| m.height).unwrap_or(0) {
+                h if h >= 2000 || width >= 3200 => 2160,
+                h if h >= 1000 || width >= 1800 => 1080,
+                h if h >= 700 || width >= 1200 => 720,
+                h if h >= 560 => 576,
+                h if h > 0 => 480,
+                _ => 0,
+            }
+        });
     match lines {
         2160 => "uhd_4k",
         1080 => "hd_1080p",
@@ -507,42 +539,75 @@ fn trakt_hdr(range: &str) -> Option<&'static str> {
     }
 }
 
-fn trakt_added(title: &TitleInfo, file: &FileInfo) -> Value {
+/// What a file is like, in Trakt's words.
+fn trakt_details(file: &FileInfo) -> Map<String, Value> {
     let info = file.media_info.as_ref();
-    let mut item = json!({
-        "title": title.name,
-        "year": title.year,
-        "collected_at": mediarr_db::now().to_rfc3339(),
-        "resolution": trakt_resolution(file),
-        "media_type": trakt_media(file),
-        "audio_channels": info.and_then(|m| m.audio_channels).filter(|c| *c > 0.0).map(|c| format!("{c:.1}")).unwrap_or_default(),
-        "audio": info.and_then(|m| m.audio_codec.as_deref()).map(trakt_audio).unwrap_or(""),
-        "ids": trakt_ids(title),
-    });
+    let channels = info.and_then(|m| m.audio_channels).filter(|c| *c > 0.0);
+    let mut details = Map::new();
+    details.insert("resolution".into(), trakt_resolution(file).into());
+    details.insert("media_type".into(), trakt_media(file).into());
+    details.insert("audio_channels".into(), channels.map(|c| format!("{c:.1}")).unwrap_or_default().into());
+    details.insert(
+        "audio".into(),
+        info.and_then(|m| m.audio_codec.as_deref()).map(trakt_audio).unwrap_or("").into(),
+    );
     if let Some(hdr) = info.and_then(|m| m.video_dynamic_range.as_deref()).and_then(trakt_hdr) {
-        item["hdr"] = hdr.into();
+        details.insert("hdr".into(), hdr.into());
     }
-    item
+    details
+}
+
+/// The entries of `list` that say `files` were collected: one for each file of a film, one
+/// with all episodes for a show.
+fn trakt_added(title: &TitleInfo, list: &str, items: &[ItemInfo], files: &[FileInfo]) -> Vec<Value> {
+    let collected_at = Value::from(mediarr_db::now().to_rfc3339());
+    let mut all = files.iter().map(|file| {
+        let mut details = trakt_details(file);
+        details.insert("collected_at".into(), collected_at.clone());
+        details
+    });
+    if list != TRAKT_SHOWS {
+        return all
+            .map(|details| {
+                let mut entry = trakt_title(title, list);
+                for (name, value) in details {
+                    entry[name] = value;
+                }
+                entry
+            })
+            .collect();
+    }
+    let Some(mut details) = all.next() else { return Vec::new() };
+    // Which file holds which episode is not known here, so only what all files share is said.
+    for other in all {
+        details.retain(|name, value| other.get(name) == Some(value));
+    }
+    trakt_episodes(title, items, &details).into_iter().collect()
 }
 
 #[async_trait::async_trait]
 impl Target for Trakt {
     async fn send(&self, ctx: &Ctx, announcement: &Announcement) -> Result<()> {
         let Some(list) = ctx.usage_of(announcement).trakt_list else { return Ok(()) };
-        match &announcement.body {
-            Body::Download { title, file, .. } => {
-                self.collection(ctx, false, vec![trakt_added(title, file)], list).await
+        let (remove, entries) = match &announcement.body {
+            Body::Download { title, items, file, .. } => {
+                (false, trakt_added(title, list, items, std::slice::from_ref(file)))
             }
-            Body::ImportComplete { title, files, .. } if !files.is_empty() => {
-                let added = files.iter().map(|file| trakt_added(title, file)).collect();
-                self.collection(ctx, false, added, list).await
+            Body::ImportComplete { title, items, files, .. } => {
+                (false, trakt_added(title, list, items, files))
+            }
+            Body::FileDelete { title, items, .. } if list == TRAKT_SHOWS => {
+                (true, trakt_episodes(title, items, &Map::new()).into_iter().collect())
             }
             Body::FileDelete { title, .. } | Body::TitleDelete { title, .. } => {
-                let item = json!({ "title": title.name, "year": title.year, "ids": trakt_ids(title) });
-                self.collection(ctx, true, vec![item], list).await
+                (true, vec![trakt_title(title, list)])
             }
-            _ => Ok(()),
+            _ => return Ok(()),
+        };
+        if entries.is_empty() {
+            return Ok(());
         }
+        self.collection(ctx, remove, entries, list).await
     }
 
     async fn test(&self, ctx: &Ctx) -> Result<()> {
@@ -622,11 +687,7 @@ impl Target for Trakt {
         }
     }
 
-    fn changed_settings(&self) -> Option<Value> {
-        if *self.changed.lock().unwrap_or_else(|e| e.into_inner()) {
-            Some(self.settings.lock().unwrap_or_else(|e| e.into_inner()).clone())
-        } else {
-            None
-        }
+    fn renewal(&self) -> Option<Renewal> {
+        self.renewal.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 }

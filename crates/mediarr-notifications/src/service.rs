@@ -1,7 +1,7 @@
 //! The notifications: what is stored, what is sent to whom, and how each target is doing.
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -9,6 +9,7 @@ use mediarr_core::announce::{Announcement, AnnouncementKind, Body, NoticeRecipie
 use mediarr_core::events::{Action, EventBus};
 use mediarr_db::Db;
 use serde_json::{Map, Value};
+use tokio::sync::mpsc;
 
 use crate::error::{Error, Result};
 use crate::fields::{self, Field, MASK};
@@ -35,6 +36,17 @@ struct Inner {
     events: EventBus,
     ctx: Ctx,
     started: DateTime<Utc>,
+    /// One for each notification that renews its sign-in; see [`Notifications::held`].
+    turns: Mutex<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>,
+    /// The queue of each notification that was sent anything; see [`Notifications::worker`].
+    queues: Mutex<HashMap<i64, mpsc::UnboundedSender<Queued>>>,
+}
+
+/// An announcement waiting to be sent through one notification.
+struct Queued {
+    /// When the notification was added: the id of a removed one may be given out again.
+    created_at: DateTime<Utc>,
+    announcement: Arc<Announcement>,
 }
 
 #[derive(Clone)]
@@ -48,11 +60,9 @@ impl std::fmt::Debug for Notifications {
     }
 }
 
-/// Whether `stored` is to be told about `announcement`.
-pub fn wanted(stored: &Stored, announcement: &Announcement) -> bool {
-    let t: Triggers = stored.triggers();
-    let kind = announcement.kind();
-    let on = match kind {
+/// Whether the triggers ask for announcements of this kind.
+fn chosen(t: &Triggers, kind: AnnouncementKind) -> bool {
+    match kind {
         AnnouncementKind::Grab => t.on_grab,
         AnnouncementKind::Download => t.on_download,
         AnnouncementKind::Upgrade => t.on_download && t.on_upgrade,
@@ -73,8 +83,14 @@ pub fn wanted(stored: &Stored, announcement: &Announcement) -> bool {
         AnnouncementKind::ImportFailure => t.on_import_failure,
         AnnouncementKind::Maintenance => t.on_maintenance,
         AnnouncementKind::Request => t.on_request,
-    };
-    if !on {
+    }
+}
+
+/// Whether `stored` is to be told about `announcement`.
+pub fn wanted(stored: &Stored, announcement: &Announcement) -> bool {
+    let t: Triggers = stored.triggers();
+    let kind = announcement.kind();
+    if !chosen(&t, kind) {
         return false;
     }
     let Some(implementation) = targets::find(&stored.row.implementation) else { return false };
@@ -120,9 +136,13 @@ fn lenient(fields: &[Field], given: &Value, stored: Option<&Value>) -> Value {
     let mut out = Map::new();
     for field in fields {
         let before = stored.and_then(|s| s.get(&field.key));
+        let kept = || before.cloned().unwrap_or_else(|| field.default.clone());
         let value = match given.get(&field.key) {
-            None | Some(Value::Null) => before.cloned().unwrap_or_else(|| field.default.clone()),
-            Some(Value::String(s)) if s == MASK => before.cloned().unwrap_or_else(|| field.default.clone()),
+            None | Some(Value::Null) => kept(),
+            Some(Value::String(s)) if s == MASK => kept(),
+            Some(value) if field.is_secret() => {
+                field.restored(value.clone(), before).unwrap_or_else(|_| kept())
+            }
             Some(value) => value.clone(),
         };
         out.insert(field.key.clone(), value);
@@ -138,6 +158,8 @@ impl Notifications {
                 events: parts.events,
                 ctx: parts.ctx,
                 started: mediarr_db::now(),
+                turns: Mutex::default(),
+                queues: Mutex::default(),
             }),
         }
     }
@@ -207,6 +229,20 @@ impl Notifications {
         Ok(self.view_of(&self.inner.store.get(id).await?))
     }
 
+    /// The stored notification, held for as long as the guard lives where its kind renews its
+    /// own sign-in: two uses must not both spend the same token, and a change of the
+    /// settings must not put the spent one back.
+    async fn held(&self, id: i64) -> Result<(Stored, Option<tokio::sync::OwnedMutexGuard<()>>)> {
+        let stored = self.inner.store.get(id).await?;
+        if stored.row.implementation != targets::accounts::TRAKT.id {
+            return Ok((stored, None));
+        }
+        let turn = self.inner.turns.lock().unwrap_or_else(|e| e.into_inner()).entry(id).or_default().clone();
+        let turn = turn.lock_owned().await;
+        // Read again: whoever had the turn may have renewed it.
+        Ok((self.inner.store.get(id).await?, Some(turn)))
+    }
+
     /// Checks `input` against its kind and the stored notification it replaces.
     fn prepare(&self, input: &Input, stored: Option<&Stored>) -> Result<(Kind, Checked)> {
         let name = input.name.trim().to_string();
@@ -225,6 +261,16 @@ impl Notifications {
             let said: Vec<String> =
                 problems.iter().map(|(key, problem)| format!("{key} {problem}")).collect();
             return Err(Error::Invalid(said.join("; ")));
+        }
+        // Request notices go to each user's own address; everything else has only the
+        // addresses of the settings to go to.
+        let needs_recipients = kind.id == "Email"
+            && ["to", "cc", "bcc"].iter().all(|key| fields::Cfg(settings.clone()).list(key).is_empty())
+            && kind.supports.iter().any(|k| *k != AnnouncementKind::Request && chosen(&input.triggers, *k));
+        if needs_recipients {
+            return Err(Error::invalid(
+                "to needs at least one address: only request notices go to the users' own addresses",
+            ));
         }
         let mut tags = input.tags.clone();
         tags.sort_unstable();
@@ -250,7 +296,7 @@ impl Notifications {
 
     pub async fn update(&self, id: i64, input: Input) -> Result<View> {
         self.inner.events.allow_change()?;
-        let stored = self.inner.store.get(id).await?;
+        let (stored, _turn) = self.held(id).await?;
         let (_, checked) = self.prepare(&input, Some(&stored))?;
         self.inner.store.update(id, &checked).await?;
         let view = self.get(id).await?;
@@ -261,6 +307,8 @@ impl Notifications {
     pub async fn delete(&self, id: i64) -> Result<()> {
         self.inner.events.allow_change()?;
         self.inner.store.delete(id).await?;
+        self.inner.turns.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+        self.inner.queues.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
         self.inner.events.deleted(RESOURCE, id);
         Ok(())
     }
@@ -274,45 +322,51 @@ impl Notifications {
         input: Input,
         tester: Option<NoticeRecipient>,
     ) -> Result<TestResult> {
-        let stored = match id {
-            Some(id) => Some(self.inner.store.get(id).await?),
+        let held = match id {
+            Some(id) => Some(self.held(id).await?),
             None => None,
         };
-        let (kind, checked) = self.prepare(&input, stored.as_ref())?;
+        let stored = held.as_ref().map(|(stored, _)| stored);
+        let (kind, checked) = self.prepare(&input, stored)?;
         self.refuse_in_safe_mode(kind.id, &checked.settings)?;
         let target = (kind.build)(&checked.settings)?;
         let notice = kind.supports(AnnouncementKind::Request)
             && (kind.id == crate::webpush::WEBPUSH.id || checked.triggers.on_request);
-        let outcome = if notice {
-            self.limited(self.test_notice(kind.id, &checked.settings, target.as_ref(), tester)).await
-        } else {
-            self.limited(target.test(&self.inner.ctx)).await
-        };
-        if let Some(id) = id {
-            self.keep_changes(id, target.as_ref()).await;
+        let tried = self.tried(kind.id, &checked.settings, target.as_ref(), notice, tester).await;
+        if let Some(stored) = stored {
+            self.keep_changes(stored.row.id, target.as_ref()).await;
+            // Only a test of what is saved says how the saved notification does.
+            let saved =
+                fields::complete(&self.fields_of(&kind), &stored.row.settings, Some(&stored.row.settings));
+            if saved.is_ok_and(|saved| saved == checked.settings) {
+                self.record_test(stored.row.id, kind.id, &tried).await;
+            }
         }
-        Ok(result_of(id, checked.name, outcome))
+        Ok(result_of(id, checked.name, tried.and_then(|rest| rest)))
     }
 
     pub async fn test_saved(&self, id: i64, tester: Option<NoticeRecipient>) -> Result<TestResult> {
-        let stored = self.inner.store.get(id).await?;
+        let (stored, _turn) = self.held(id).await?;
         let kind = self.kind_of(&stored.row.implementation)?;
         self.refuse_in_safe_mode(kind.id, &stored.row.settings)?;
         let target = (kind.build)(&stored.row.settings)?;
         let notice = kind.supports(AnnouncementKind::Request)
             && (kind.id == crate::webpush::WEBPUSH.id || stored.triggers().on_request);
-        let outcome = if notice {
-            self.limited(self.test_notice(kind.id, &stored.row.settings, target.as_ref(), tester)).await
-        } else {
-            self.limited(target.test(&self.inner.ctx)).await
-        };
+        let tried = self.tried(kind.id, &stored.row.settings, target.as_ref(), notice, tester).await;
         self.keep_changes(id, target.as_ref()).await;
-        Ok(result_of(Some(id), stored.row.name, outcome))
+        self.record_test(id, kind.id, &tried).await;
+        Ok(result_of(Some(id), stored.row.name, tried.and_then(|rest| rest)))
     }
 
     pub async fn test_all(&self) -> Result<Vec<TestResult>> {
         let all = self.inner.store.all().await?;
         let tests = all.iter().map(|stored| async move {
+            let (stored, _turn) = match self.held(stored.row.id).await {
+                Ok(held) => held,
+                Err(error) => {
+                    return result_of(Some(stored.row.id), stored.row.name.clone(), Err(error));
+                }
+            };
             let outcome = match self
                 .kind_of(&stored.row.implementation)
                 .and_then(|kind| (kind.build)(&stored.row.settings))
@@ -325,9 +379,12 @@ impl Notifications {
                 }
                 Ok(_) if stored.row.implementation == crate::webpush::WEBPUSH.id => Ok(()),
                 Ok(target) => {
-                    let outcome = self.limited(target.test(&self.inner.ctx)).await;
+                    let implementation = &stored.row.implementation;
+                    let tried =
+                        self.tried(implementation, &stored.row.settings, target.as_ref(), false, None).await;
                     self.keep_changes(stored.row.id, target.as_ref()).await;
-                    outcome
+                    self.record_test(stored.row.id, implementation, &tried).await;
+                    tried.and_then(|rest| rest)
                 }
                 Err(error) => Err(error),
             };
@@ -359,6 +416,59 @@ impl Notifications {
         Ok(())
     }
 
+    /// Tries a target, with the test notice where `notice` says so. The outer outcome is that
+    /// of the notification's own channel, the inner one that of the copy to whoever tries it.
+    async fn tried(
+        &self,
+        implementation: &str,
+        settings: &Value,
+        target: &dyn crate::model::Target,
+        notice: bool,
+        tester: Option<NoticeRecipient>,
+    ) -> Result<Result<()>> {
+        let work = async {
+            if notice {
+                self.test_notice(implementation, settings, target, tester).await
+            } else {
+                target.test(&self.inner.ctx).await.map(Ok)
+            }
+        };
+        if !target.keeps_its_own_time() {
+            return self.limited(work).await;
+        }
+        // Someone waits for a test, so it is not given the time a delivery may take. A script
+        // that needs longer is not broken for it.
+        tokio::time::timeout(DELIVERY_TIME, work).await.unwrap_or_else(|_| {
+            Err(Error::invalid(format!(
+                "the script was still running after {} seconds and was stopped; a test waits no longer",
+                DELIVERY_TIME.as_secs()
+            )))
+        })
+    }
+
+    /// Keeps the outcome of a test of saved settings: one that passed ends any leaving alone,
+    /// and a failure of the target counts against it as a failed delivery does.
+    async fn record_test(&self, id: i64, implementation: &str, tried: &Result<Result<()>>) {
+        let recorded = match tried {
+            Ok(Ok(())) => self.inner.store.clear_status(id).await,
+            // The browsers of whoever tried it are not the channel of the notification.
+            Err(error) if error.is_target_failure() && implementation != crate::webpush::WEBPUSH.id => self
+                .inner
+                .store
+                .record_failure(id, &error.to_string(), self.inner.started)
+                .await
+                .map(|()| true),
+            _ => Ok(false),
+        };
+        match recorded {
+            Ok(true) => self.publish_update(id).await,
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(%error, notification = id, "the outcome of a test could not be recorded")
+            }
+        }
+    }
+
     /// Sends the test notice of the request platform (upstream's `TEST_NOTIFICATION`): to the
     /// notification's own channel, and to whoever tries it the way they chose.
     async fn test_notice(
@@ -367,7 +477,7 @@ impl Notifications {
         settings: &Value,
         target: &dyn crate::model::Target,
         tester: Option<NoticeRecipient>,
-    ) -> Result<()> {
+    ) -> Result<Result<()>> {
         let ctx = &self.inner.ctx;
         let mut tester = tester;
         if implementation == crate::webpush::WEBPUSH.id {
@@ -388,9 +498,12 @@ impl Notifications {
             && let Some(kind) = targets::find(implementation)
         {
             let one = Announcement::new(Body::Request { notice: crate::request::for_one(&notice, &who) });
-            (kind.build)(&personal)?.send(ctx, &one).await?;
+            return Ok(match (kind.build)(&personal) {
+                Ok(target) => target.send(ctx, &one).await,
+                Err(error) => Err(error),
+            });
         }
-        Ok(())
+        Ok(Ok(()))
     }
 
     async fn limited<T>(&self, work: impl std::future::Future<Output = Result<T>>) -> Result<T> {
@@ -404,15 +517,15 @@ impl Notifications {
     }
 
     async fn keep_changes(&self, id: i64, target: &dyn crate::model::Target) {
-        if let Some(settings) = target.changed_settings()
-            && let Err(error) = self.inner.store.set_settings(id, settings).await
+        if let Some(renewal) = target.renewal()
+            && let Err(error) = self.inner.store.store_renewal(id, &renewal).await
         {
-            tracing::warn!(%error, notification = id, "settings a notification changed could not be stored");
+            tracing::warn!(%error, notification = id, "the sign-in a notification renewed could not be stored");
         }
     }
 
-    /// Tells every notification that wants it about `announcement`, all at once.
-    pub async fn deliver(&self, announcement: &Announcement) {
+    /// Puts `announcement` in the queue of every notification that wants it.
+    async fn hand_out(&self, announcement: Arc<Announcement>) {
         let stored = match self.inner.store.all().await {
             Ok(stored) => stored,
             Err(error) => {
@@ -420,24 +533,67 @@ impl Notifications {
                 return;
             }
         };
-        let now = mediarr_db::now();
-        let safe_mode = self.inner.ctx.fs.safe_mode();
-        let deliveries = stored
-            .iter()
-            .filter(|s| wanted(s, announcement) && !s.blocked(now))
-            .filter(|s| {
-                let held = safe_mode && changes_state(&s.row.implementation, &s.row.settings);
-                if held {
-                    tracing::info!(notification = %s.row.name, "safe mode: a notification that changes a media server or runs a program was not invoked");
-                }
-                !held
-            })
-            .map(|s| self.deliver_to(s, announcement));
-        futures_util::future::join_all(deliveries).await;
+        let due: Vec<&Stored> = stored.iter().filter(|s| wanted(s, &announcement)).collect();
+        if self.inner.ctx.fs.safe_mode() {
+            if !due.is_empty() {
+                tracing::info!(kind = announcement.kind().as_str(), "safe mode: notifications are not sent");
+            }
+            return;
+        }
+        let mut queues = self.inner.queues.lock().unwrap_or_else(|e| e.into_inner());
+        for stored in due {
+            let id = stored.row.id;
+            let queued = Queued { created_at: stored.row.created_at, announcement: announcement.clone() };
+            let queue = queues.entry(id).or_insert_with(|| self.worker(id));
+            // A worker that is gone, which only a panic in a target does, is replaced.
+            if let Err(unsent) = queue.send(queued) {
+                let queue = self.worker(id);
+                let _ = queue.send(unsent.0);
+                queues.insert(id, queue);
+            }
+        }
+    }
+
+    /// The queue of one notification, sent from one message at a time in the order they were
+    /// put in: services limit how fast they are written to, and a slow one holds up nobody
+    /// but itself.
+    fn worker(&self, id: i64) -> mpsc::UnboundedSender<Queued> {
+        let (queue, mut queued) = mpsc::unbounded_channel::<Queued>();
+        let service = self.clone();
+        tokio::spawn(async move {
+            while let Some(queued) = queued.recv().await {
+                service.deliver(id, &queued).await;
+            }
+        });
+        queue
+    }
+
+    /// Sends what was queued, as the notification is by now: it may have been changed,
+    /// removed or left alone while the message waited.
+    async fn deliver(&self, id: i64, queued: &Queued) {
+        let (stored, _turn) = match self.held(id).await {
+            Ok(held) => held,
+            Err(Error::NotFound(_)) => return,
+            Err(error) => {
+                tracing::warn!(%error, notification = id, "a notification could not be read");
+                return;
+            }
+        };
+        if stored.row.created_at == queued.created_at
+            && wanted(&stored, &queued.announcement)
+            && !stored.blocked(mediarr_db::now())
+            && !self.inner.ctx.fs.safe_mode()
+        {
+            self.deliver_to(&stored, &queued.announcement).await;
+        }
     }
 
     /// Sends a request notice to each user it is for that the kind can reach one by one.
+    /// What goes wrong with one user (a mailbox that refuses, a bot that was blocked) is only
+    /// logged: it must not get the notification left alone for everyone. An error is returned
+    /// when nobody got the notice and the fault lies with the service itself.
     async fn deliver_personal(&self, stored: &Stored, notice: &RequestNotice) -> Result<()> {
+        let mut reached = false;
         let mut failed = None;
         let kind = self.kind_of(&stored.row.implementation)?;
         for recipient in &notice.recipients {
@@ -450,36 +606,67 @@ impl Notifications {
                 Ok(target) => self.limited(target.send(&self.inner.ctx, &one)).await,
                 Err(error) => Err(error),
             };
-            if let Err(error) = outcome {
-                tracing::warn!(notification = %stored.row.name, user = recipient.user.id, %error, "a request notice could not reach a user");
-                failed = Some(error);
+            match outcome {
+                Ok(()) => reached = true,
+                Err(error) => {
+                    tracing::warn!(notification = %stored.row.name, user = recipient.user.id, %error, "a request notice could not reach a user");
+                    // No user can make a server unreachable, or a mail server refuse the
+                    // credentials; a chat service refuses them for a user who blocked it.
+                    let of_the_service = matches!(error, Error::Unreachable { .. })
+                        || matches!(error, Error::Authentication { .. })
+                            && crate::request::agent_of(kind.id) == Some("email");
+                    if of_the_service {
+                        failed = Some(error);
+                    }
+                }
             }
         }
-        failed.map_or(Ok(()), Err)
+        match failed {
+            Some(error) if !reached => Err(error),
+            _ => Ok(()),
+        }
     }
 
     async fn deliver_to(&self, stored: &Stored, announcement: &Announcement) {
         let id = stored.row.id;
+        let mut complaint = None;
         let outcome = match self
             .kind_of(&stored.row.implementation)
             .and_then(|kind| (kind.build)(&stored.row.settings))
         {
             Ok(target) => {
-                let outcome = self.limited(target.send(&self.inner.ctx, announcement)).await;
+                let send = target.send(&self.inner.ctx, announcement);
+                let outcome = if target.keeps_its_own_time() { send.await } else { self.limited(send).await };
                 self.keep_changes(id, target.as_ref()).await;
-                match (&announcement.body, outcome) {
-                    (Body::Request { notice }, Ok(())) => self.deliver_personal(stored, notice).await,
-                    (Body::Request { notice }, Err(error)) => {
-                        if let Err(personal) = self.deliver_personal(stored, notice).await {
-                            tracing::warn!(notification = %stored.row.name, error = %personal, "a request notice could not reach a user");
-                        }
-                        Err(error)
+                complaint = target.complaint();
+                // Web Push has no channel of its own: each browser is one user's.
+                let outcome = match outcome {
+                    Err(error) if stored.row.implementation == crate::webpush::WEBPUSH.id => {
+                        tracing::warn!(notification = %stored.row.name, %error, "a push message did not reach every browser");
+                        Ok(())
                     }
-                    (_, outcome) => outcome,
+                    outcome => outcome,
+                };
+                match &announcement.body {
+                    Body::Request { notice } => {
+                        let personal = self.deliver_personal(stored, notice).await;
+                        outcome.and(personal)
+                    }
+                    _ => outcome,
                 }
             }
             Err(error) => Err(error),
         };
+        if outcome.is_ok()
+            && let Some(said) = complaint
+        {
+            tracing::warn!(notification = %stored.row.name, error = %said, "a notification reported a problem");
+            match self.inner.store.record_complaint(id, &said).await {
+                Ok(()) => self.publish_update(id).await,
+                Err(error) => tracing::warn!(%error, notification = id, "a problem could not be recorded"),
+            }
+            return;
+        }
         match outcome {
             Ok(()) => match self.inner.store.record_success(id).await {
                 Ok(true) => self.publish_update(id).await,
@@ -512,18 +699,27 @@ impl Notifications {
     pub fn start(&self) {
         let service = self.clone();
         let mut announcements = self.inner.events.subscribe_announcements();
+        let (heard, mut waiting) = mpsc::unbounded_channel();
+        // Listening does nothing but listen, so that a burst is not lost while the database
+        // is read.
         tokio::spawn(async move {
             loop {
                 match announcements.recv().await {
                     Ok(announcement) => {
-                        let service = service.clone();
-                        tokio::spawn(async move { service.deliver(&announcement).await });
+                        if heard.send(announcement).is_err() {
+                            break;
+                        }
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(missed)) => {
                         tracing::warn!(missed, "notifications fell behind and missed announcements");
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
+            }
+        });
+        tokio::spawn(async move {
+            while let Some(announcement) = waiting.recv().await {
+                service.hand_out(announcement).await;
             }
         });
     }
@@ -550,11 +746,10 @@ impl Notifications {
             .all()
             .await?
             .into_iter()
-            .filter(|s| {
-                matches!(s.row.implementation.as_str(), "Email" | "MailGun" | "SendGrid") && !s.blocked(now)
-            })
+            .filter(|s| matches!(s.row.implementation.as_str(), "Email" | "MailGun" | "SendGrid"))
             .collect();
-        senders.sort_by_key(|s| (!s.row.on_request, s.row.id));
+        // One that is being left alone is still tried when there is no other.
+        senders.sort_by_key(|s| (s.blocked(now), !s.row.on_request, s.row.id));
         Ok(senders.into_iter().next())
     }
 

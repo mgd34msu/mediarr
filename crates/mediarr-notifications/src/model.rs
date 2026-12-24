@@ -4,9 +4,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use mediarr_core::announce::{Announcement, AnnouncementKind};
+use mediarr_core::host::HostSettings;
+use mediarr_core::ui::UiSettings;
 use mediarr_fs::Fs;
 use mediarr_http::HttpClient;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::error::{Error, Result};
 use crate::fields::Field;
@@ -31,24 +33,40 @@ pub struct Ctx {
     /// The installation's settings: the application's name and address as people know it.
     pub settings: mediarr_core::settings::SettingsStore,
     pub db: mediarr_db::Db,
+    /// For what a payload names beyond what an announcement carries.
+    pub library: mediarr_core::media::library::Library,
     /// The keys Web Push messages are signed with.
     pub vapid: Arc<crate::webpush::Vapid>,
 }
 
 impl Ctx {
-    /// The application's name in messages: the title it was given, else `Mediarr`.
+    /// The application's name in messages: the instance name, else `Mediarr`.
     pub fn app_title(&self) -> String {
-        let ui = self.settings.get::<mediarr_core::ui::UiSettings>();
+        let host = self.settings.get::<HostSettings>();
+        let ui = self.settings.get::<UiSettings>();
+        // The name under Interface counts while the one under Host is the default.
         let title = ui.application_title.trim();
-        if title.is_empty() { self.app.name.clone() } else { title.to_string() }
+        if host.instance_name() == self.app.name && !title.is_empty() {
+            title.to_string()
+        } else {
+            host.instance_name().to_string()
+        }
     }
 
-    /// The address people reach the application at: the one it was given, else the address it
-    /// listens on.
-    pub fn app_url(&self) -> String {
-        let ui = self.settings.get::<mediarr_core::ui::UiSettings>();
+    /// The address people were said to reach the application at, when one was set.
+    pub fn public_url(&self) -> Option<String> {
+        if let Some(url) = self.settings.get::<HostSettings>().application_url() {
+            return Some(url.to_string());
+        }
+        let ui = self.settings.get::<UiSettings>();
         let url = ui.application_url.trim().trim_end_matches('/');
-        if url.is_empty() { self.app.application_url.clone() } else { url.to_string() }
+        (!url.is_empty()).then(|| url.to_string())
+    }
+
+    /// The address links are made from: the one that was set, else the address the
+    /// application listens on.
+    pub fn app_url(&self) -> String {
+        self.public_url().unwrap_or_else(|| self.app.application_url.clone())
     }
 
     /// The use of the media type an announcement is about; for those that are about none
@@ -62,6 +80,18 @@ impl Ctx {
 
     pub fn usage_of(&self, announcement: &Announcement) -> NotificationUse {
         self.usage(announcement.title().map(|t| t.media_type.as_str()))
+    }
+
+    /// The uses to word something about `media_type` with: its own, and for what is about no
+    /// media type every one, so that a script or a receiver written for any of them finds its
+    /// names.
+    pub fn usages(&self, media_type: Option<&str>) -> Vec<NotificationUse> {
+        let own = media_type.and_then(|m| self.uses.iter().find(|(id, _)| id == m));
+        let found: Vec<NotificationUse> = match own {
+            Some((_, usage)) => vec![*usage],
+            None => self.uses.iter().map(|(_, u)| *u).collect(),
+        };
+        if found.is_empty() { vec![FALLBACK] } else { found }
     }
 
     /// The words of every media type, for help texts: `movie`, or `movie / series`.
@@ -87,6 +117,17 @@ const FALLBACK: NotificationUse = NotificationUse {
     items: None,
 };
 
+/// Settings a target changed while it worked, such as a token it renewed.
+#[derive(Debug, Clone)]
+pub struct Renewal {
+    /// The setting that was used up to get the new ones, and the value it had. The new ones
+    /// are stored only while this is what is stored: not over another sign-in, and not those
+    /// of a sign-in that was tried and not saved.
+    pub spent: (&'static str, Value),
+    /// The settings that changed, and no others.
+    pub settings: Map<String, Value>,
+}
+
 /// A target made from settings, ready to be told things.
 #[async_trait::async_trait]
 pub trait Target: Send + Sync {
@@ -101,8 +142,20 @@ pub trait Target: Send + Sync {
         Err(Error::invalid(format!("there is no action named {name}")))
     }
 
-    /// Settings the target changed while it worked (a token it renewed), to be stored.
-    fn changed_settings(&self) -> Option<Value> {
+    /// Whether a delivery takes as long as the target itself allows, in place of the usual
+    /// limit: a program the user wrote has a limit of its own.
+    fn keeps_its_own_time(&self) -> bool {
+        false
+    }
+
+    /// What went wrong with an event the target did take, to be shown with the notification
+    /// without counting against it.
+    fn complaint(&self) -> Option<String> {
+        None
+    }
+
+    /// The sign-in the target renewed while it worked, to be stored.
+    fn renewal(&self) -> Option<Renewal> {
         None
     }
 

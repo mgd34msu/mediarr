@@ -36,13 +36,13 @@ pub struct ItemNames {
     /// The key of the list of items in a webhook's payload: `episodes`.
     pub list: &'static str,
     /// What one item is called in a script's variables: `Episode`, giving
-    /// `Sonarr_Release_EpisodeNumbers` and `Sonarr_EpisodeFile_EpisodeTitles`.
+    /// `sonarr_release_episodenumbers` and `sonarr_episodefile_episodetitles`.
     pub env: &'static str,
     /// What the parent of an item is called in a script's variables: `Season`, giving
-    /// `Sonarr_Release_SeasonNumber`.
+    /// `sonarr_release_seasonnumber`.
     pub parent_env: &'static str,
     /// What a file is named after, in place of the title's label: `Episode`, giving
-    /// `Sonarr_EpisodeFile_Path`, `episodeFile` and the `EpisodeFileDelete` event.
+    /// `sonarr_episodefile_path`, `episodeFile` and the `EpisodeFileDelete` event.
     pub file: &'static str,
     /// The event of a title that was added: `SeriesAdd` where upstream does not call it
     /// `<Label>Added`.
@@ -55,12 +55,13 @@ pub struct NotificationUse {
     /// What one title is called, capitalised: `Movie`. Titles of messages are built from it
     /// (`Movie Grabbed`), and so are the names in a webhook's payload.
     pub label: &'static str,
-    /// What a script's environment variables begin with: `Radarr`.
+    /// What a script's environment variables begin with: `Radarr`. A script is given all their
+    /// names in lower case: `radarr_eventtype`.
     pub env_prefix: &'static str,
     /// The part of a script's variables that names the title, and of its file: `Movie`,
-    /// giving `Radarr_Movie_Title` and `Radarr_MovieFile_Path`.
+    /// giving `radarr_movie_title` and `radarr_moviefile_path`.
     pub env_title: &'static str,
-    /// The names of the date variables of a title (`Radarr_Movie_In_Cinemas_Date`), of which
+    /// The names of the date variables of a title (`radarr_movie_in_cinemas_date`), of which
     /// the first holds the title's release date.
     pub date_variables: &'static [&'static str],
     /// The type of library of a Plex server that holds the titles: `movie`.
@@ -80,6 +81,12 @@ pub struct NotificationUse {
 }
 
 impl NotificationUse {
+    /// Whether scripts and receivers are written for upstream Lidarr, which names a title by
+    /// its artist's fields and tells what happened by album, where the items are tracks.
+    pub fn by_album(&self) -> bool {
+        self.env_prefix == "Lidarr"
+    }
+
     /// What files are named after: `Movie`, `Episode`.
     pub fn file_label(&self) -> &'static str {
         self.items.map(|i| i.file).unwrap_or(self.label)

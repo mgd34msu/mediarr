@@ -1,6 +1,8 @@
 //! The targets that take a title and a line of text: Apprise, Gotify, Join, Ntfy, Prowl,
 //! Pushcut, Pushover, Pushsafer, Signal, Simplepush and Telegram.
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use mediarr_core::announce::Announcement;
 use mediarr_http::Request;
 use serde_json::{Value, json};
@@ -10,6 +12,7 @@ use crate::fields::{Cfg, Field};
 use crate::message::{Note, describe, links, poster};
 use crate::model::{COMMON, Ctx, Kind, Target};
 use crate::net::{self, built};
+use crate::targets::cut_text;
 use crate::usage::NotificationUse;
 
 type Problems = Vec<(String, String)>;
@@ -77,6 +80,7 @@ fn apprise_fields(_: &Ctx) -> Vec<Field> {
             "Apprise Stateless URLs",
             "One or more service URLs separated by commas or spaces, such as discord://webhook_id/webhook_token. Every service and its URL scheme is listed below the form. Leave empty if Persistent Storage is used.",
         )
+        .secret()
         .link("https://github.com/caronc/apprise#productivity-based-notifications"),
         Field::path(
             "programPath",
@@ -101,11 +105,7 @@ fn apprise_fields(_: &Ctx) -> Vec<Field> {
 
 /// The service URLs of a list separated by commas, spaces or lines.
 fn apprise_urls(text: &str) -> Vec<String> {
-    text.split([',', ' ', '\n', '\r', '\t'])
-        .map(str::trim)
-        .filter(|u| !u.is_empty())
-        .map(str::to_string)
-        .collect()
+    crate::fields::addresses(text).map(str::to_string).collect()
 }
 
 /// What is wrong with one service URL, if anything: a scheme Apprise does not know, or a host
@@ -556,7 +556,7 @@ pub const NTFY: Kind = Kind {
                 .placeholder("warning,skull")
                 .link("https://ntfy.sh/docs/emojis/"),
             Field::url("clickUrl", "Click Url", "Optional link when user clicks notification"),
-            Field::key_values("headers", "Headers", "").advanced(),
+            Field::key_values("headers", "Headers", "").advanced().secret(),
         ]
     },
     validate: |settings| {
@@ -878,7 +878,7 @@ struct Pushover(Cfg);
 
 impl Pushover {
     async fn push(&self, ctx: &Ctx, title: &str, text: &str) -> Result<()> {
-        self.push_with(ctx, title, text, None).await
+        self.push_with(ctx, title, text, None, None).await
     }
 
     async fn push_with(
@@ -887,14 +887,16 @@ impl Pushover {
         title: &str,
         text: &str,
         url: Option<(String, String)>,
+        picture: Option<(String, Vec<u8>)>,
     ) -> Result<()> {
         let c = &self.0;
         let mut form: Vec<(&str, String)> = vec![
             ("token", c.str("apiKey").to_string()),
             ("user", c.str("userKey").to_string()),
             ("device", c.list("devices").join(",")),
-            ("title", title.to_string()),
-            ("message", text.to_string()),
+            // Pushover refuses a longer title or message.
+            ("title", cut_text(title, 250)),
+            ("message", cut_text(text, 1024)),
             ("priority", c.str("priority").to_string()),
         ];
         if c.str("priority") == "2" {
@@ -912,6 +914,10 @@ impl Pushover {
             form.push(("url_title", label));
             form.push(("html", "0".into()));
         }
+        if let Some((kind, bytes)) = picture {
+            form.push(("attachment_base64", BASE64.encode(bytes)));
+            form.push(("attachment_type", kind));
+        }
         let request = built(Request::post("https://api.pushover.net/1/messages.json"))?
             .form(&form)
             .map_err(Error::from)?;
@@ -925,7 +931,12 @@ impl Target for Pushover {
         if let mediarr_core::announce::Body::Request { notice } = &announcement.body {
             let link = (crate::request::link(ctx, notice), format!("View in {}", ctx.app_title()));
             let title = format!("{} - {}", notice.event.label(), notice.subject);
-            return self.push_with(ctx, &title, &crate::request::text(notice), Some(link)).await;
+            let image = crate::request::image(ctx, notice).filter(|_| self.0.flag("embedPoster"));
+            let picture = match image {
+                Some(image) => net::picture(ctx, &image).await,
+                None => None,
+            };
+            return self.push_with(ctx, &title, &crate::request::text(notice), Some(link), picture).await;
         }
         let (_, note) = usage_and_note(ctx, announcement);
         self.push(ctx, &note.title, &note.body).await
@@ -1298,7 +1309,12 @@ fn html(text: &str) -> String {
 impl Telegram {
     async fn push(&self, ctx: &Ctx, title: &str, text: &str, links: &[(String, String)]) -> Result<()> {
         let c = &self.0;
-        let mut message = format!("<b>{}</b>\n{}\n", html(title), html(text));
+        // Telegram refuses a message of more than 4096 characters, counting a link by its
+        // label.
+        let title = cut_text(title, 256);
+        let labels: usize = links.iter().map(|(label, _)| label.chars().count() + 1).sum();
+        let text = cut_text(text, 4000_usize.saturating_sub(title.chars().count() + labels));
+        let mut message = format!("<b>{}</b>\n{}\n", html(&title), html(&text));
         for (label, url) in links {
             message.push_str(&format!("<a href=\"{}\">{}</a>\n", html(url), html(label)));
         }
@@ -1338,7 +1354,7 @@ impl Telegram {
     fn title(&self, ctx: &Ctx, note: &Note) -> String {
         let c = &self.0;
         let base = if c.flag("includeAppNameInTitle") { note.branded.clone() } else { note.title.clone() };
-        if c.flag("includeInstanceNameInTitle") { format!("{base} - {}", ctx.app.name) } else { base }
+        if c.flag("includeInstanceNameInTitle") { format!("{base} - {}", ctx.app_title()) } else { base }
     }
 }
 

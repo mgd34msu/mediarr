@@ -74,6 +74,7 @@ impl Extension for NotificationsExtension {
             version: env!("CARGO_PKG_VERSION").into(),
             application_url: format!("http://{host}:{}{}", config.port, config.url_base),
         };
+        pgp::clear_keyrings(core.fs()).await;
         let vapid = webpush::Vapid::load_or_make(core.settings()).await.map_err(mediarr_core::Error::from)?;
         let ctx = model::Ctx {
             http: core.http().clone(),
@@ -82,6 +83,7 @@ impl Extension for NotificationsExtension {
             app,
             settings: core.settings().clone(),
             db: core.db().clone(),
+            library: core.library().clone(),
             vapid: Arc::new(vapid),
         };
         let notifications =
@@ -92,8 +94,9 @@ impl Extension for NotificationsExtension {
             .register(Arc::new(health::FixFutureNotificationStatusTimes(notifications.clone())));
         core.health().register(Arc::new(health::NotificationStatusCheck(notifications.clone())));
         core.health().register(Arc::new(health::SlackUrlCheck(notifications.clone())));
+        core.health().register(Arc::new(health::PgpCheck(notifications.clone())));
         notifications.start();
-        health::announce_health(core.events().clone(), notifications.started());
+        health::announce_health(core.health().clone(), core.events().clone(), notifications.started());
         core.provide(Arc::new(notifications));
         Ok(())
     }
