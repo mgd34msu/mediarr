@@ -338,13 +338,26 @@ impl Subtitles {
                     continue;
                 }
             }
+            let rest = name.get(stem.len()..).unwrap_or_default().trim_start_matches('.').to_lowercase();
+            let marks: Vec<&str> = rest.split('.').collect();
             let lang = match parse_file_name(&stem, &name) {
+                // `Movie.sc.srt` is how Mediarr names a Sardinian subtitle. Releases use `sc`
+                // for Simplified Chinese too, which its text shows.
+                Some(lang) if lang.code() == "zh" && marks.first() == Some(&"sc") => {
+                    if !by_text {
+                        text = self.text_of(&entry.path, size).await;
+                    }
+                    let chinese = text.as_deref().and_then(detect_language).is_some_and(|l| l.code2 == "zh");
+                    let sardinian = !settings.single_language
+                        && (!chinese || self.was_saved_as(media, &entry.path, "sc").await);
+                    match Language::from_code2("sc") {
+                        Some(language) if sardinian => Some(SubLang { language, ..lang }),
+                        _ => Some(lang),
+                    }
+                }
                 Some(lang) => Some(lang),
                 None => {
                     // No language in the name: told by the text.
-                    let rest =
-                        name.get(stem.len()..).unwrap_or_default().trim_start_matches('.').to_lowercase();
-                    let marks: Vec<&str> = rest.split('.').collect();
                     let forced = marks.iter().any(|m| crate::language::FORCED_MARKS.contains(m));
                     let hi = marks.iter().any(|m| crate::language::HI_MARKS.contains(m));
                     if !by_text {

@@ -293,6 +293,10 @@ impl Language {
                 return Language::from_code2("ea");
             }
             "es-es" => return Language::from_code2("es"),
+            // The script with a region behind it, and Macau, which writes the traditional one.
+            "zh-mo" => return Language::from_code2("zt"),
+            tag if tag.starts_with("zh-hant-") => return Language::from_code2("zt"),
+            tag if tag.starts_with("zh-hans-") => return Language::from_code2("zh"),
             _ => {}
         }
         let base = lower.split('-').next().unwrap_or_default();
@@ -450,7 +454,8 @@ pub fn is_named_for(video_stem: &str, file_name: &str) -> bool {
     }
     let rest = rest.to_lowercase();
     let mut told = false;
-    rest.split(['.', '_', ' ', '[', ']', '(', ')']).filter(|t| !t.is_empty() && *t != "-").all(|token| {
+    name_words(&rest).iter().filter(|t| *t != "-").all(|token| {
+        let token = token.as_str();
         let says = FORCED_MARKS.contains(&token)
             || HI_MARKS.contains(&token)
             || custom_suffix(token).is_some()
@@ -462,6 +467,65 @@ pub fn is_named_for(video_stem: &str, file_name: &str) -> bool {
     })
 }
 
+/// The regions that follow a language as a word of their own, as in `Movie.pt.br.srt`. Several
+/// are codes of other languages too (`br` is Breton, `ca` Catalan, `tw` Twi).
+const REGIONS_AFTER_A_DOT: &[(&str, &[&str])] = &[
+    ("pt", &["br", "pt"]),
+    ("zh", &["cn", "tw", "hk", "mo", "sg", "hans", "hant"]),
+    ("es", &["es", "mx", "la", "419"]),
+    ("en", &["gb", "us", "au"]),
+    ("fr", &["fr", "ca"]),
+    ("de", &["de", "at", "ch"]),
+    ("nl", &["nl", "be"]),
+];
+
+/// Whether a word is a language with its region or script: `pt-br`, `es-419`, `zh-hant-hk`.
+fn is_regional_tag(tag: &str) -> bool {
+    let mut parts = tag.split('-');
+    let language = parts.next().unwrap_or_default();
+    let mut rest = parts.peekable();
+    // `en_hi` and `en_cc` are English with a mark, not India or the Cocos Islands.
+    let follows = |part: &str| match part.len() {
+        2 => !HI_MARKS.contains(&part) && part.bytes().all(|b| b.is_ascii_alphabetic()),
+        3 => part.bytes().all(|b| b.is_ascii_digit()),
+        4 => matches!(part, "hans" | "hant" | "latn" | "cyrl"),
+        _ => false,
+    };
+    (2..=3).contains(&language.len())
+        && !HI_MARKS.contains(&language)
+        && rest.peek().is_some()
+        && rest.all(follows)
+        && Language::parse(language).is_some()
+}
+
+/// The words of what follows the video's name in a subtitle file name, in lower case. A language
+/// and its region stay one word, however they are joined: `pt-br`, `pt_br` and `pt.br`.
+fn name_words(rest: &str) -> Vec<String> {
+    let mut words: Vec<String> = Vec::new();
+    for chunk in rest.split(['.', ' ', '[', ']', '(', ')']) {
+        for (n, word) in chunk.split('_').filter(|w| !w.is_empty()).enumerate() {
+            if let Some(last) = words.last_mut() {
+                let joined = format!("{last}-{word}");
+                let one_tag = if n > 0 {
+                    is_regional_tag(&joined)
+                } else {
+                    Language::parse(last).is_some_and(|l| {
+                        REGIONS_AFTER_A_DOT
+                            .iter()
+                            .any(|(code, regions)| l.code2 == *code && regions.contains(&word))
+                    })
+                };
+                if one_tag {
+                    *last = joined;
+                    continue;
+                }
+            }
+            words.push(word.to_string());
+        }
+    }
+    words
+}
+
 /// What the end of a subtitle file name says about it, given the name of the video it belongs
 /// to: `Movie.en.hi.srt` is English for the hearing impaired. Bazarr reads the same tokens.
 pub fn parse_file_name(video_stem: &str, file_name: &str) -> Option<SubLang> {
@@ -469,8 +533,8 @@ pub fn parse_file_name(video_stem: &str, file_name: &str) -> Option<SubLang> {
     let stem = video_stem.to_lowercase();
     let without_ext = lower.rsplit_once('.').map(|(head, _)| head).unwrap_or(&lower);
     let rest = without_ext.strip_prefix(&stem).unwrap_or(without_ext);
-    let tokens: Vec<&str> =
-        rest.split(['.', '_', ' ', '[', ']', '(', ')']).filter(|t| !t.is_empty()).collect();
+    let words = name_words(rest);
+    let tokens: Vec<&str> = words.iter().map(String::as_str).collect();
     let mut forced = false;
     let mut hi = false;
     let mut language = None;
@@ -510,7 +574,6 @@ fn custom_suffix(token: &str) -> Option<Language> {
         "zht",
         "zh-hant",
         "zhhant",
-        "zh_hant",
         "hant",
         "big5",
         "traditional",
@@ -524,7 +587,6 @@ fn custom_suffix(token: &str) -> Option<Language> {
         "zhs",
         "zh-hans",
         "hans",
-        "zh_hans",
         "zhhans",
         "gb",
         "simplified",
@@ -533,7 +595,8 @@ fn custom_suffix(token: &str) -> Option<Language> {
         "双语",
     ];
     const BRAZIL: &[&str] = &["pt-br", "pob", "pb", "brazilian", "brasil", "brazil"];
-    const LATINO: &[&str] = &["es-mx", "es-419", "spl", "ea", "latino", "latam"];
+    // In a file name `lat` is Latin American far more often than Latin, which is written `la`.
+    const LATINO: &[&str] = &["es-mx", "es-419", "es-la", "spl", "ea", "lat", "latino", "latam"];
     if TRADITIONAL.contains(&token) {
         return Language::from_code2("zt");
     }
