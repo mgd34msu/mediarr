@@ -450,7 +450,18 @@ async fn read_seerr(db: &SourceDb, data: &mut SourceData) -> Result<(), String> 
         }
     }
     data.put("user", users);
-    let media = by_id(&table(db, "media").await?);
+    let mut media = by_id(&table(db, "media").await?);
+    let mut known: HashMap<i64, Vec<Value>> = HashMap::new();
+    for season in table(db, "season").await? {
+        if let Some(of) = v::i(&season, "mediaId") {
+            known.entry(of).or_default().push(season);
+        }
+    }
+    for (id, seasons) in known {
+        if let Some(media) = media.get_mut(&id) {
+            set(media, "seasons", Value::Array(seasons));
+        }
+    }
     let seasons = table(db, "season_request").await?;
     let mut seasons_of: HashMap<i64, Vec<Value>> = HashMap::new();
     for season in seasons {

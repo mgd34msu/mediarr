@@ -1018,6 +1018,22 @@ fn request_status(record: &Value) -> &'static str {
     }
 }
 
+/// Whether a request names every season there is of a series all of which is there: then
+/// nothing of the series is missing, whichever seasons it was asked for by. Only of a series
+/// that is all there does Seerr know every season.
+fn names_every_season(record: &Value, seasons: &[(i32, &str)]) -> bool {
+    let media = v::get(record, "media").unwrap_or(&Value::Null);
+    let status = if v::flag(record, "is4k") { "status4k" } else { "status" };
+    let known = v::arr(media, "seasons");
+    v::i(media, status) == Some(5)
+        && !known.is_empty()
+        && known
+            .iter()
+            .filter_map(|s| v::i32_of(s, "seasonNumber"))
+            .filter(|number| *number > 0)
+            .all(|number| seasons.iter().any(|(asked, _)| *asked == number))
+}
+
 fn user_of(ctx: &Ctx, src: &SourceData, record: &Value, key: &str) -> Option<i64> {
     let id = v::at(record, &[key, "id"]).and_then(v::as_i64).or_else(|| v::i(record, &format!("{key}Id")))?;
     ctx.mapped(src, "user", &id.to_string())
@@ -1105,7 +1121,7 @@ pub async fn requests(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 .cloned()
                 .unwrap_or_else(|| if four_k { "4K".into() } else { "Standard".into() })),
             is_4k: Set(four_k),
-            whole: Set(media_type == "movie" || seasons.is_empty()),
+            whole: Set(media_type == "movie" || seasons.is_empty() || names_every_season(record, &seasons)),
             requested_by: Set(requested_by),
             modified_by: Set(user_of(ctx, src, record, "modifiedBy").filter(|u| *u > 0)),
             decline_reason: Set(None),

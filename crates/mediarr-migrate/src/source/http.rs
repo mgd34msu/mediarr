@@ -548,7 +548,25 @@ async fn read_seerr(api: &Api, data: &mut SourceData, tell: Tell<'_>) {
     }
     tell(&key, "request", 0, 0);
     match api.seerr_pages("/request", &[("filter", "all".into())]).await {
-        Ok(items) => data.put("request", items),
+        Ok(mut items) => {
+            // The seasons of a series that is all there, which only the request itself comes with.
+            for request in &mut items {
+                let status = if v::flag(request, "is4k") { "status4k" } else { "status" };
+                if v::arr(request, "seasons").is_empty()
+                    || v::at(request, &["media", status]).and_then(v::as_i64) != Some(5)
+                {
+                    continue;
+                }
+                if let Some(id) = v::i(request, "id")
+                    && let Ok(whole) = api.get(&format!("/request/{id}"), &[]).await
+                    && let Some(seasons) = v::at(&whole, &["media", "seasons"])
+                    && let Some(Value::Object(media)) = request.get_mut("media")
+                {
+                    media.insert("seasons".into(), seasons.clone());
+                }
+            }
+            data.put("request", items);
+        }
         Err(e) => data.problem("request", e),
     }
     tell(&key, "issue", 0, 0);
