@@ -148,7 +148,11 @@ impl Downloads {
                         .filter(|id| *id > 0),
                     _ => None,
                 };
-                self.select(release.protocol, preferred, &target.tags).await?
+                let clients = self.clients_for(release.protocol, preferred, &target.tags).await?;
+                match self.client_with_another(&clients, &release, &target).await {
+                    Some(stored) => stored,
+                    None => self.next_of(clients),
+                }
             }
         };
         if self.inner.blocklist.is_blocked(target.title_id, &release).await? {
@@ -202,6 +206,22 @@ impl Downloads {
         self.inner.events.publish("grab", Action::Created, Some(row.id), &result);
         self.inner.events.publish("queue", Action::Sync, None, &serde_json::Value::Null);
         Ok(result)
+    }
+
+    /// The client that is at this very release already, for another version of the title.
+    async fn client_with_another(
+        &self,
+        clients: &[Stored],
+        release: &Release,
+        target: &GrabTarget,
+    ) -> Option<Stored> {
+        let now = mediarr_db::now();
+        for stored in clients.iter().filter(|c| !c.blocked(now)) {
+            if self.download_for_another(stored, release, target).await.is_some() {
+                return Some(stored.clone());
+            }
+        }
+        None
     }
 
     /// Records the grab of a Usenet release with the download another version of the title has of

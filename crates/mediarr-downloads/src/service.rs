@@ -603,18 +603,15 @@ impl Downloads {
         }
     }
 
-    /// Chooses the client for a release (upstream `DownloadClientProvider`): enabled clients
-    /// of the protocol; of those with tags only those sharing one with the title, else those
-    /// without tags; the indexer's own client when it names one; clients that keep failing
-    /// only when there is no other; the best priority; and among clients of one priority,
-    /// each in turn.
-    pub async fn select(
+    /// The clients a release may go to, at least one (upstream `DownloadClientProvider`): enabled
+    /// clients of the protocol; of those with tags only those sharing one with the title, else
+    /// those without tags; the indexer's own client when it names one.
+    pub(crate) async fn clients_for(
         &self,
         protocol: Protocol,
         indexer_client: Option<i64>,
         tags: &[i64],
-    ) -> Result<Stored> {
-        let now = mediarr_db::now();
+    ) -> Result<Vec<Stored>> {
         let mut available: Vec<Stored> = self
             .inner
             .store
@@ -642,10 +639,20 @@ impl Downloads {
             ));
         }
         if let Some(wanted) = indexer_client.filter(|id| *id > 0) {
-            return available.into_iter().find(|c| c.row.id == wanted).ok_or_else(|| {
-                Error::NoClient("the download client the indexer is set to use is not available".into())
-            });
+            available.retain(|c| c.row.id == wanted);
+            if available.is_empty() {
+                return Err(Error::NoClient(
+                    "the download client the indexer is set to use is not available".into(),
+                ));
+            }
         }
+        Ok(available)
+    }
+
+    /// The one of these clients that gets the next release: those that keep failing only when there
+    /// is no other; the best priority; and among clients of one priority, each in turn.
+    pub(crate) fn next_of(&self, mut available: Vec<Stored>) -> Stored {
+        let now = mediarr_db::now();
         if available.iter().any(|c| c.blocked(now)) {
             let working: Vec<Stored> = available.iter().filter(|c| !c.blocked(now)).cloned().collect();
             if !working.is_empty() {
@@ -657,13 +664,14 @@ impl Downloads {
         let best = available.iter().map(|c| c.row.priority).min().unwrap_or(1);
         let mut candidates: Vec<Stored> = available.into_iter().filter(|c| c.row.priority == best).collect();
         candidates.sort_by_key(|c| c.row.id);
+        let protocol = candidates[0].protocol();
         let last = self.inner.last_used.lock().ok().and_then(|l| l.get(&protocol).copied()).unwrap_or(0);
         let index = candidates.iter().position(|c| c.row.id > last).unwrap_or(0);
         let chosen = candidates.swap_remove(index);
         if let Ok(mut used) = self.inner.last_used.lock() {
             used.insert(protocol, chosen.row.id);
         }
-        Ok(chosen)
+        chosen
     }
 
     // ----- remote path mappings ------------------------------------------------------------
