@@ -5,12 +5,10 @@ use std::collections::BTreeMap;
 
 use mediarr_core::events::Action;
 use mediarr_db::sea_orm::ActiveValue::Set;
-use mediarr_db::sea_orm::{
-    ActiveModelTrait, ColumnTrait, Condition, EntityTrait, IntoActiveModel, QueryFilter, QueryOrder,
-};
+use mediarr_db::sea_orm::{ColumnTrait, Condition, EntityTrait, IntoActiveModel, QueryFilter, QueryOrder};
 
 use crate::entity::{issue, request};
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::media::Summary;
 use crate::service::Users;
 
@@ -63,13 +61,22 @@ impl Users {
             row.year = Set(year.or(found.year));
             row.poster = Set(found.poster.clone());
             row.backdrop = Set(found.backdrop.clone());
-            row.update(self.conn()).await?;
-            self.core().events().publish(
-                "mediaRequest",
-                Action::Updated,
-                Some(id),
-                &self.request_view(id).await?,
-            );
+            // Minutes can go by between reading the rows and this one's turn: a request removed
+            // meanwhile needs no name, and the others still do.
+            let given = request::Entity::update_many()
+                .set(row)
+                .filter(request::Column::Id.eq(id))
+                .exec(self.conn())
+                .await?;
+            if given.rows_affected == 0 {
+                continue;
+            }
+            let view = match self.request_view(id).await {
+                Ok(view) => view,
+                Err(Error::NotFound(_)) => continue,
+                Err(other) => return Err(other),
+            };
+            self.core().events().publish("mediaRequest", Action::Updated, Some(id), &view);
             named += 1;
         }
         let wanting = Condition::any()
@@ -89,13 +96,19 @@ impl Users {
             if !nameless && found.poster.is_none() {
                 continue;
             }
+            let id = row.id;
             let mut row = row.into_active_model();
             if nameless {
                 row.title = Set(found.title.chars().take(500).collect());
             }
             row.poster = Set(found.poster.clone());
-            row.update(self.conn()).await?;
-            named += 1;
+            // As above: nothing is left to do for an issue removed meanwhile.
+            let given = issue::Entity::update_many()
+                .set(row)
+                .filter(issue::Column::Id.eq(id))
+                .exec(self.conn())
+                .await?;
+            named += given.rows_affected;
         }
         Ok(named)
     }
