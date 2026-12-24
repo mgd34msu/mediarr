@@ -3,6 +3,7 @@
 //! their own, metadata profiles, figures, the tags inside audio files (retag), and taking in
 //! folders already on disk.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::Json;
@@ -20,7 +21,7 @@ use mediarr_music::service::{
 use mediarr_music::stats::ArtistStatistics;
 use mediarr_music::tags::FileTags;
 
-use super::library::LargeBody;
+use super::library::{Bulk, LargeBody, titles_named, titles_to_change};
 use super::{ApiError, ApiResult, Body, Path, Query, answers};
 
 pub(crate) fn artists(core: &Core) -> Result<Arc<ArtistService>, ApiError> {
@@ -179,9 +180,27 @@ pub async fn monitor(
 )]
 pub async fn album_studio(
     State(core): State<Core>,
-    Body(studio): Body<AlbumStudio>,
+    Body(mut studio): Body<AlbumStudio>,
 ) -> ApiResult<Vec<Title>> {
-    Ok(Json(artists(&core)?.album_studio(studio).await?))
+    let service = artists(&core)?;
+    let entries = std::mem::take(&mut studio.artists);
+    let ids: Vec<i64> = entries.iter().map(|entry| entry.title_id).collect();
+    let names: HashMap<i64, String> =
+        titles_to_change(&core, mediarr_music::MEDIA_TYPE, &ids, None, None).await?.into_iter().collect();
+    let total = entries.len();
+    let mut changes = Bulk::default();
+    let mut changed = Vec::new();
+    for entry in entries {
+        if changes.give_up() {
+            break;
+        }
+        let name = names.get(&entry.title_id).cloned().unwrap_or_default();
+        let mut one = studio.clone();
+        one.artists = vec![entry];
+        changed.extend(changes.keep(name, service.album_studio(one).await).into_iter().flatten());
+    }
+    changes.finish("Changed", total)?;
+    Ok(Json(changed))
 }
 
 #[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
@@ -196,6 +215,9 @@ pub struct ArtistEditorDelete {
 
 /// Changes many artists at once: monitoring, new albums, quality and metadata profile,
 /// root folder, tags.
+///
+/// Nothing is changed when one of the ids is not there. A title that cannot be changed does not
+/// keep the others; the answer then names it and says how many were changed.
 #[utoipa::path(
     put,
     path = "/artist/editor",
@@ -212,11 +234,35 @@ pub struct ArtistEditorDelete {
         answers::Internal
     )
 )]
-pub async fn edit(State(core): State<Core>, Body(change): Body<EditorChange>) -> ApiResult<Vec<Title>> {
-    Ok(Json(artists(&core)?.edit(change).await?))
+pub async fn edit(State(core): State<Core>, Body(mut change): Body<EditorChange>) -> ApiResult<Vec<Title>> {
+    let service = artists(&core)?;
+    let ids = std::mem::take(&mut change.title_ids);
+    let titles = titles_to_change(
+        &core,
+        mediarr_music::MEDIA_TYPE,
+        &ids,
+        change.tags.as_deref(),
+        change.apply_tags.as_deref(),
+    )
+    .await?;
+    let total = titles.len();
+    let mut changes = Bulk::default();
+    let mut changed = Vec::new();
+    for (id, name) in titles {
+        if changes.give_up() {
+            break;
+        }
+        let one = EditorChange { title_ids: vec![id], ..change.clone() };
+        changed.extend(changes.keep(name, service.edit(one).await).into_iter().flatten());
+    }
+    changes.finish("Changed", total)?;
+    Ok(Json(changed))
 }
 
 /// Deletes many artists at once.
+///
+/// One that cannot be deleted does not keep the others; the answer then names it and says how
+/// many were removed. Ids that no title has any more are passed over.
 #[utoipa::path(
     delete,
     path = "/artist/editor",
@@ -240,9 +286,21 @@ pub async fn delete_many(
     let service = artists(&core)?;
     let options =
         DeleteOptions { delete_files: input.delete_files, add_import_exclusion: input.add_import_exclusion };
-    for id in input.title_ids {
-        service.delete(id, &options).await?;
+    // An id that no title has any more is one that is already removed.
+    let there: Vec<(i64, String)> = titles_named(&core, mediarr_music::MEDIA_TYPE, &input.title_ids)
+        .await?
+        .into_iter()
+        .filter_map(|(id, name)| Some((id, name?)))
+        .collect();
+    let total = there.len();
+    let mut removals = Bulk::default();
+    for (id, name) in there {
+        if removals.give_up() {
+            break;
+        }
+        removals.keep(name, service.delete(id, &options).await);
     }
+    removals.finish("Removed", total)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -268,6 +326,9 @@ pub async fn import_candidates(
 }
 
 /// Takes in folders already on disk as artists of the library.
+///
+/// A folder that cannot be taken in does not keep the others; the answer then names it and says
+/// how many were added.
 #[utoipa::path(
     post,
     path = "/artist/import",
@@ -289,7 +350,19 @@ pub async fn import_existing(
     State(core): State<Core>,
     LargeBody(folders): LargeBody<Vec<ImportExisting>>,
 ) -> Result<(StatusCode, Json<Vec<TitleDetail>>), ApiError> {
-    Ok((StatusCode::CREATED, Json(artists(&core)?.import_existing(folders).await?)))
+    let service = artists(&core)?;
+    let total = folders.len();
+    let mut imports = Bulk::default();
+    let mut added = Vec::new();
+    for folder in folders {
+        if imports.give_up() {
+            break;
+        }
+        let name = folder.folder.clone();
+        added.extend(imports.keep(name, service.import_existing(vec![folder]).await).into_iter().flatten());
+    }
+    imports.finish("Imported", total)?;
+    Ok((StatusCode::CREATED, Json(added)))
 }
 
 /// Adds one album from MusicBrainz: to its artist when the artist is in the library, else

@@ -2,6 +2,7 @@
 //! deleting with their files, the series type, the series editor and the season pass,
 //! episode monitoring, scene numbering, figures, and taking in folders already on disk.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::Json;
@@ -18,7 +19,7 @@ use mediarr_tv::service::{
 };
 use mediarr_tv::stats::SeriesStatistics;
 
-use super::library::LargeBody;
+use super::library::{Bulk, LargeBody, titles_named, titles_to_change};
 use super::{ApiError, ApiResult, Body, Path, Query, answers};
 
 pub(crate) fn series(core: &Core) -> Result<Arc<SeriesService>, ApiError> {
@@ -313,6 +314,9 @@ pub struct EditorDelete {
 
 /// Changes many series at once: monitoring, new seasons, profile, series type, season
 /// folders, root folder, tags.
+///
+/// Nothing is changed when one of the ids is not there. A title that cannot be changed does not
+/// keep the others; the answer then names it and says how many were changed.
 #[utoipa::path(
     put,
     path = "/series/editor",
@@ -329,11 +333,35 @@ pub struct EditorDelete {
         answers::Internal
     )
 )]
-pub async fn edit(State(core): State<Core>, Body(change): Body<EditorChange>) -> ApiResult<Vec<Title>> {
-    Ok(Json(series(&core)?.edit(change).await?))
+pub async fn edit(State(core): State<Core>, Body(mut change): Body<EditorChange>) -> ApiResult<Vec<Title>> {
+    let service = series(&core)?;
+    let ids = std::mem::take(&mut change.title_ids);
+    let titles = titles_to_change(
+        &core,
+        mediarr_tv::MEDIA_TYPE,
+        &ids,
+        change.tags.as_deref(),
+        change.apply_tags.as_deref(),
+    )
+    .await?;
+    let total = titles.len();
+    let mut changes = Bulk::default();
+    let mut changed = Vec::new();
+    for (id, name) in titles {
+        if changes.give_up() {
+            break;
+        }
+        let one = EditorChange { title_ids: vec![id], ..change.clone() };
+        changed.extend(changes.keep(name, service.edit(one).await).into_iter().flatten());
+    }
+    changes.finish("Changed", total)?;
+    Ok(Json(changed))
 }
 
 /// Deletes many series at once.
+///
+/// One that cannot be deleted does not keep the others; the answer then names it and says how
+/// many were removed. Ids that no title has any more are passed over.
 #[utoipa::path(
     delete,
     path = "/series/editor",
@@ -357,9 +385,21 @@ pub async fn delete_many(
     let service = series(&core)?;
     let options =
         DeleteOptions { delete_files: input.delete_files, add_import_exclusion: input.add_import_exclusion };
-    for id in input.title_ids {
-        service.delete(id, &options).await?;
+    // An id that no title has any more is one that is already removed.
+    let there: Vec<(i64, String)> = titles_named(&core, mediarr_tv::MEDIA_TYPE, &input.title_ids)
+        .await?
+        .into_iter()
+        .filter_map(|(id, name)| Some((id, name?)))
+        .collect();
+    let total = there.len();
+    let mut removals = Bulk::default();
+    for (id, name) in there {
+        if removals.give_up() {
+            break;
+        }
+        removals.keep(name, service.delete(id, &options).await);
     }
+    removals.finish("Removed", total)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -381,8 +421,29 @@ pub async fn delete_many(
         answers::Internal
     )
 )]
-pub async fn season_pass(State(core): State<Core>, Body(pass): Body<SeasonPass>) -> ApiResult<Vec<Title>> {
-    Ok(Json(series(&core)?.season_pass(pass).await?))
+pub async fn season_pass(
+    State(core): State<Core>,
+    Body(mut pass): Body<SeasonPass>,
+) -> ApiResult<Vec<Title>> {
+    let service = series(&core)?;
+    let entries = std::mem::take(&mut pass.series);
+    let ids: Vec<i64> = entries.iter().map(|entry| entry.title_id).collect();
+    let names: HashMap<i64, String> =
+        titles_to_change(&core, mediarr_tv::MEDIA_TYPE, &ids, None, None).await?.into_iter().collect();
+    let total = entries.len();
+    let mut changes = Bulk::default();
+    let mut changed = Vec::new();
+    for entry in entries {
+        if changes.give_up() {
+            break;
+        }
+        let name = names.get(&entry.title_id).cloned().unwrap_or_default();
+        let mut one = pass.clone();
+        one.series = vec![entry];
+        changed.extend(changes.keep(name, service.season_pass(one).await).into_iter().flatten());
+    }
+    changes.finish("Changed", total)?;
+    Ok(Json(changed))
 }
 
 /// The folders of a root folder that no series uses, each with the series its name fits.
@@ -407,6 +468,9 @@ pub async fn import_candidates(
 }
 
 /// Takes in folders already on disk as series of the library.
+///
+/// A folder that cannot be taken in does not keep the others; the answer then names it and says
+/// how many were added.
 #[utoipa::path(
     post,
     path = "/series/import",
@@ -428,5 +492,17 @@ pub async fn import_existing(
     State(core): State<Core>,
     LargeBody(folders): LargeBody<Vec<ImportExisting>>,
 ) -> Result<(StatusCode, Json<Vec<TitleDetail>>), ApiError> {
-    Ok((StatusCode::CREATED, Json(series(&core)?.import_existing(folders).await?)))
+    let service = series(&core)?;
+    let total = folders.len();
+    let mut imports = Bulk::default();
+    let mut added = Vec::new();
+    for folder in folders {
+        if imports.give_up() {
+            break;
+        }
+        let name = folder.folder.clone();
+        added.extend(imports.keep(name, service.import_existing(vec![folder]).await).into_iter().flatten());
+    }
+    imports.finish("Imported", total)?;
+    Ok((StatusCode::CREATED, Json(added)))
 }

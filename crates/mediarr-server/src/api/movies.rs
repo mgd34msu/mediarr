@@ -12,7 +12,7 @@ use mediarr_core::media::library::{Title, TitleDetail};
 use mediarr_movies::collections::{Collection, CollectionBulkChange, CollectionChange};
 use mediarr_movies::service::{DeleteOptions, EditorChange, ImportCandidate, ImportExisting, MovieService};
 
-use super::library::LargeBody;
+use super::library::{Bulk, LargeBody, titles_named, titles_to_change};
 use super::{ApiError, ApiResult, Body, Path, Query, answers};
 
 pub(crate) fn movies(core: &Core) -> Result<Arc<MovieService>, ApiError> {
@@ -114,6 +114,9 @@ pub struct EditorDelete {
 }
 
 /// Changes many movies at once: monitoring, profile, minimum availability, root folder, tags.
+///
+/// Nothing is changed when one of the ids is not there. A title that cannot be changed does not
+/// keep the others; the answer then names it and says how many were changed.
 #[utoipa::path(
     put,
     path = "/movie/editor",
@@ -130,11 +133,35 @@ pub struct EditorDelete {
         answers::Internal
     )
 )]
-pub async fn edit(State(core): State<Core>, Body(change): Body<EditorChange>) -> ApiResult<Vec<Title>> {
-    Ok(Json(movies(&core)?.edit(change).await?))
+pub async fn edit(State(core): State<Core>, Body(mut change): Body<EditorChange>) -> ApiResult<Vec<Title>> {
+    let service = movies(&core)?;
+    let ids = std::mem::take(&mut change.title_ids);
+    let titles = titles_to_change(
+        &core,
+        mediarr_movies::MEDIA_TYPE,
+        &ids,
+        change.tags.as_deref(),
+        change.apply_tags.as_deref(),
+    )
+    .await?;
+    let total = titles.len();
+    let mut changes = Bulk::default();
+    let mut changed = Vec::new();
+    for (id, name) in titles {
+        if changes.give_up() {
+            break;
+        }
+        let one = EditorChange { title_ids: vec![id], ..change.clone() };
+        changed.extend(changes.keep(name, service.edit(one).await).into_iter().flatten());
+    }
+    changes.finish("Changed", total)?;
+    Ok(Json(changed))
 }
 
 /// Deletes many movies at once.
+///
+/// One that cannot be deleted does not keep the others; the answer then names it and says how
+/// many were removed. Ids that no title has any more are passed over.
 #[utoipa::path(
     delete,
     path = "/movie/editor",
@@ -158,9 +185,21 @@ pub async fn delete_many(
     let service = movies(&core)?;
     let options =
         DeleteOptions { delete_files: input.delete_files, add_import_exclusion: input.add_import_exclusion };
-    for id in input.title_ids {
-        service.delete(id, &options).await?;
+    // An id that no title has any more is one that is already removed.
+    let there: Vec<(i64, String)> = titles_named(&core, mediarr_movies::MEDIA_TYPE, &input.title_ids)
+        .await?
+        .into_iter()
+        .filter_map(|(id, name)| Some((id, name?)))
+        .collect();
+    let total = there.len();
+    let mut removals = Bulk::default();
+    for (id, name) in there {
+        if removals.give_up() {
+            break;
+        }
+        removals.keep(name, service.delete(id, &options).await);
     }
+    removals.finish("Removed", total)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -186,6 +225,9 @@ pub async fn import_candidates(
 }
 
 /// Takes in folders already on disk as movies of the library.
+///
+/// A folder that cannot be taken in does not keep the others; the answer then names it and says
+/// how many were added.
 #[utoipa::path(
     post,
     path = "/movie/import",
@@ -207,7 +249,19 @@ pub async fn import_existing(
     State(core): State<Core>,
     LargeBody(folders): LargeBody<Vec<ImportExisting>>,
 ) -> Result<(StatusCode, Json<Vec<TitleDetail>>), ApiError> {
-    Ok((StatusCode::CREATED, Json(movies(&core)?.import_existing(folders).await?)))
+    let service = movies(&core)?;
+    let total = folders.len();
+    let mut imports = Bulk::default();
+    let mut added = Vec::new();
+    for folder in folders {
+        if imports.give_up() {
+            break;
+        }
+        let name = folder.folder.clone();
+        added.extend(imports.keep(name, service.import_existing(vec![folder]).await).into_iter().flatten());
+    }
+    imports.finish("Imported", total)?;
+    Ok((StatusCode::CREATED, Json(added)))
 }
 
 /// Every collection the movies of the library belong to.

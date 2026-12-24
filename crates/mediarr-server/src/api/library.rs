@@ -1,6 +1,6 @@
 //! Titles, their items and their tracked versions, for every media type.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use axum::Json;
 use axum::extract::{DefaultBodyLimit, FromRequest, Request, State};
@@ -40,6 +40,141 @@ impl<T: serde::de::DeserializeOwned, S: Send + Sync> FromRequest<S> for LargeBod
             }
         }
     }
+}
+
+/// The same change made to many things, one after another. One that fails does not keep the
+/// others from being tried, and the answer then says which were done and which were not.
+#[derive(Debug, Default)]
+pub(crate) struct Bulk {
+    done: usize,
+    failed: Vec<(String, ApiError)>,
+    /// How many of the last in a row failed in a way that the next one would fail too.
+    alike: usize,
+}
+
+/// After so many failures in a row for the same reason, the rest are not tried: a key that is
+/// missing or a service that is away would otherwise be asked once for every one of them.
+const ALIKE_BEFORE_GIVING_UP: usize = 3;
+
+/// The most failures an answer spells out.
+const FAILURES_NAMED: usize = 10;
+
+impl Bulk {
+    /// Takes note of what became of one.
+    pub(crate) fn keep<T, E: Into<ApiError>>(
+        &mut self,
+        name: impl Into<String>,
+        outcome: Result<T, E>,
+    ) -> Option<T> {
+        match outcome {
+            Ok(value) => {
+                self.done += 1;
+                self.alike = 0;
+                Some(value)
+            }
+            Err(error) => {
+                let error = error.into();
+                let again = self.failed.last().is_some_and(|(_, before)| {
+                    before.message == error.message
+                        || (before.status == StatusCode::SERVICE_UNAVAILABLE && before.status == error.status)
+                });
+                self.alike = if again { self.alike + 1 } else { 1 };
+                self.failed.push((name.into(), error));
+                None
+            }
+        }
+    }
+
+    pub(crate) fn give_up(&self) -> bool {
+        self.alike >= ALIKE_BEFORE_GIVING_UP
+    }
+
+    /// The answer, after `total` were asked for. `done` says what was to happen to them, such
+    /// as `Removed`.
+    pub(crate) fn finish(mut self, done: &str, total: usize) -> Result<(), ApiError> {
+        if self.failed.is_empty() {
+            return Ok(());
+        }
+        // Nothing done and one reason for all of it, such as a restart that is due or a
+        // profile that is not there, is said as it is.
+        let one_reason = self.failed.windows(2).all(|pair| pair[0].1.message == pair[1].1.message);
+        if self.done == 0 && one_reason {
+            return Err(self.failed.remove(0).1);
+        }
+        let mut named: Vec<String> = self
+            .failed
+            .iter()
+            .take(FAILURES_NAMED)
+            .map(|(name, error)| format!("{name}: {}", error.message))
+            .collect();
+        if self.failed.len() > FAILURES_NAMED {
+            named.push(format!("{} more", self.failed.len() - FAILURES_NAMED));
+        }
+        let untried = total.saturating_sub(self.done + self.failed.len());
+        if untried > 0 {
+            named.push(format!("{untried} were not tried"));
+        }
+        let message =
+            format!("{done} {} of {total}. Not {}: {}", self.done, done.to_lowercase(), named.join("; "));
+        let mut error = self.failed.remove(0).1;
+        error.message = message;
+        Err(error)
+    }
+}
+
+/// The titles of a list of ids, each once and with its name, all looked up before anything is
+/// changed. The name is `None` for an id that no title has; a title of another media type is
+/// refused.
+pub(crate) async fn titles_named(
+    core: &Core,
+    media_type: &str,
+    ids: &[i64],
+) -> Result<Vec<(i64, Option<String>)>, ApiError> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for &id in ids.iter().filter(|id| seen.insert(**id)) {
+        let name = match core.library().get_title(id).await {
+            Ok(detail) if detail.title.media_type != media_type => {
+                return Err(ApiError::invalid(format!("title {id} is not of the media type {media_type}")));
+            }
+            Ok(detail) => Some(detail.title.name),
+            Err(mediarr_core::Error::NotFound(_)) => None,
+            Err(error) => return Err(error.into()),
+        };
+        out.push((id, name));
+    }
+    Ok(out)
+}
+
+/// The titles an editor is to change, which all have to be there: nothing is changed when one
+/// of them is not, when a tag is not, or when it is not said how tags are applied.
+pub(crate) async fn titles_to_change(
+    core: &Core,
+    media_type: &str,
+    ids: &[i64],
+    tags: Option<&[i64]>,
+    apply_tags: Option<&str>,
+) -> Result<Vec<(i64, String)>, ApiError> {
+    if let Some(tags) = tags {
+        let way = apply_tags.unwrap_or("replace");
+        if !matches!(way, "add" | "remove" | "replace") {
+            return Err(ApiError::invalid(format!(
+                "{way:?} is not a way to apply tags (add, remove, replace)"
+            )));
+        }
+        let known: HashSet<i64> = core.tags().list().await?.into_iter().map(|tag| tag.id).collect();
+        if let Some(unknown) = tags.iter().find(|tag| !known.contains(tag)) {
+            return Err(ApiError::invalid(format!("tag {unknown} does not exist")));
+        }
+    }
+    titles_named(core, media_type, ids)
+        .await?
+        .into_iter()
+        .map(|(id, name)| match name {
+            Some(name) => Ok((id, name)),
+            None => Err(ApiError::not_found(format!("title {id} was not found"))),
+        })
+        .collect()
 }
 
 /// How many titles each media type has.
