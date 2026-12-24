@@ -629,18 +629,20 @@ impl ReleaseSearch {
         let version = pick_version(&detail, request.version_id)?;
         let Searched { mut decided, .. } = self.search(request, &detail, &[version], source, true).await?;
         let Some((ctx, decisions)) = decided.pop() else { return Ok(Vec::new()) };
+        let indexers = self.indexers()?;
         let now = Utc::now();
         let mut out = Vec::with_capacity(decisions.len());
         let mut cache =
             self.cache.lock().map_err(|_| Error::Internal("the release cache is poisoned".into()))?;
         cache.retain(|_, c| now - c.found_at < Duration::minutes(CACHE_MINUTES));
-        for decision in decisions {
+        for mut decision in decisions {
             let target = grab_target(&ctx, decision.candidate.item_ids.clone());
+            // What is shown names the release without the indexer's key or passkey, which its
+            // addresses and its id can hold; the grab is made with what the indexer said.
+            let candidate = decision.candidate.clone();
+            indexers.conceal(candidate.indexer.id, &mut decision.candidate.release);
             let key = cache_key(&decision.candidate, &target);
-            cache.insert(
-                key.clone(),
-                Cached { candidate: decision.candidate.clone(), source, target, found_at: now },
-            );
+            cache.insert(key.clone(), Cached { candidate, source, target, found_at: now });
             out.push(SearchedRelease {
                 key,
                 approved: decision.approved(),
