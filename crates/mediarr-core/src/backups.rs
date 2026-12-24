@@ -903,6 +903,7 @@ impl Backups {
         let db = &self.inner.db;
         let failed = written(partial);
         let file = fs.create_new(partial).await?;
+        keep_private(fs, partial).await;
         let mut zip = ZipWriter::new(BufWriter::with_capacity(COPY_BLOCK, file), created_at);
         if stop() {
             return Err(cancelled());
@@ -1114,6 +1115,7 @@ impl Backups {
             // Left by a run that died: every process counts its files from zero again.
             remove_if_present(fs, &partial).await;
             let mut file = fs.create_new(&partial).await?;
+            keep_private(fs, &partial).await;
             let mut block = vec![0; COPY_BLOCK];
             let mut total = 0u64;
             let mut looked_at = 0u64;
@@ -1342,6 +1344,7 @@ impl Backups {
         let scratch = Scratch::new(self, vec![partial.clone()]);
         let outcome = async {
             let mut file = fs.create_new(&partial).await?;
+            keep_private(fs, &partial).await;
             let mut entry = archive.read(index).await.map_err(&bad)?;
             let mut block = vec![0; COPY_BLOCK];
             loop {
@@ -1661,6 +1664,7 @@ async fn bring_beside(fs: &Fs, staged: &Path, incoming: &Path) -> Result<()> {
     }
     let mut from = fs.open(staged).await?;
     let mut to = fs.create_new(&partial).await?;
+    keep_private(fs, &partial).await;
     let mut block = vec![0; COPY_BLOCK];
     loop {
         let n = from.read(&mut block).await.map_err(io_error("read", staged))?;
@@ -1677,6 +1681,15 @@ async fn bring_beside(fs: &Fs, staged: &Path, incoming: &Path) -> Result<()> {
     fs.rename(&partial, incoming).await?;
     fs.remove_file(staged).await?;
     Ok(())
+}
+
+/// Leaves a file that holds the database, with every password in it, to the account the
+/// application runs as.
+async fn keep_private(fs: &Fs, file: &Path) {
+    // Some shares know no permission bits; the file is wanted all the same.
+    if let Err(error) = fs.set_mode(file, 0o600).await {
+        tracing::debug!(%error, path = %file.display(), "the permissions of the file could not be limited");
+    }
 }
 
 /// Refuses when `free` bytes are not enough for `needed` more and the `margin` kept free.
