@@ -11,7 +11,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use mediarr_fs::{FolderState, Fs};
+use mediarr_fs::{FolderState, Fs, Identity};
+use unicode_normalization::UnicodeNormalization as _;
+
+use crate::text::order_key;
 
 /// How long a folder may take to answer before it is given up.
 pub const ANSWER_TIME_LIMIT: Duration = Duration::from_secs(20);
@@ -48,10 +51,11 @@ pub fn relation(path: &Path, other: &Path) -> Option<Relation> {
     }
 }
 
-/// Whether one of the texts begins with the other when upper and lower case do not count.
+/// Whether one of the texts begins with the other when upper and lower case and the way an
+/// accent is written do not count.
 fn begins_alike(a: &str, b: &str) -> bool {
-    let mut a = a.chars().flat_map(char::to_lowercase);
-    let mut b = b.chars().flat_map(char::to_lowercase);
+    let mut a = a.nfd().flat_map(char::to_lowercase);
+    let mut b = b.nfd().flat_map(char::to_lowercase);
     loop {
         match (a.next(), b.next()) {
             (Some(x), Some(y)) if x != y => return false,
@@ -59,6 +63,14 @@ fn begins_alike(a: &str, b: &str) -> bool {
             _ => return true,
         }
     }
+}
+
+/// A path under which a folder is found on disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Seen {
+    pub path: PathBuf,
+    /// The path leads to a part of the folder only.
+    pub part: bool,
 }
 
 /// Asks the disk about folders. Cheap to clone; all clones know which folders do not answer.
@@ -114,6 +126,13 @@ impl Folders {
         }
     }
 
+    /// What tells a folder from every other, whatever path it is reached by; nothing when it is
+    /// not there or does not answer.
+    pub async fn identity(&self, folder: &Path) -> Option<Identity> {
+        let (fs, asked) = (self.fs.clone(), folder.to_path_buf());
+        self.ask(folder, async move { fs.identity(&asked).await }).await?.ok()
+    }
+
     /// Where a path leads once every link in it is followed; what does not exist stays as it is
     /// written. A folder that does not answer stays as it is written, too.
     pub async fn real(&self, path: &Path) -> PathBuf {
@@ -121,16 +140,69 @@ impl Folders {
         self.ask(path, async move { fs.real_path(&asked).await }).await.unwrap_or_else(|| path.to_path_buf())
     }
 
-    /// How two folders lie to each other on disk: links are followed, and upper and lower case
-    /// count only where the disk tells them apart.
-    pub async fn relation(&self, path: &Path, other: &Path) -> Option<Relation> {
-        self.relation_of_real(&self.real(path).await, &self.real(other).await).await
+    /// Whether no other path leads to the folder at `path`, whether or not it is there yet: it
+    /// is no link, it is mounted once, and the disk tells its name from the same one in other
+    /// letters. Then only the same path is the same folder.
+    pub async fn has_one_path(&self, path: &Path) -> bool {
+        let Some(name) = path.file_name().map(|name| name.to_string_lossy()) else { return false };
+        if self.real(path).await != path || self.seen(path).await.len() > 1 {
+            return false;
+        }
+        let lower = name.to_lowercase();
+        let other_case = if lower == name { name.to_uppercase() } else { lower };
+        for other in [other_case, name.nfc().collect(), name.nfd().collect()] {
+            let (fs, one, two) = (self.fs.clone(), path.to_path_buf(), path.with_file_name(&other));
+            if other != name
+                && self.ask(path, async move { fs.is_one_place(&one, &two).await }).await != Some(false)
+            {
+                return false;
+            }
+        }
+        true
     }
 
-    /// As [`Folders::relation`], for two paths that links were already followed in (see
-    /// [`Folders::real`]). Asks the disk only when the paths differ in nothing but upper and
-    /// lower case, so it can be asked for every folder of a library.
-    pub async fn relation_of_real(&self, path: &Path, other: &Path) -> Option<Relation> {
+    /// How two folders lie to each other on disk: links are followed, a folder that is mounted
+    /// in several places is one folder, and upper and lower case count only where the disk
+    /// tells them apart. A folder in which a part of the other one is mounted contains it.
+    pub async fn relation(&self, path: &Path, other: &Path) -> Option<Relation> {
+        let (path, other) = (self.real(path).await, self.real(other).await);
+        if let Some(found) = self.relation_of_seen(&self.seen(&path).await, &other).await {
+            return Some(found);
+        }
+        // Not every mount can be recognised by its name.
+        let (fs, one, two) = (self.fs.clone(), path.clone(), other.clone());
+        let same = self.ask(&path, async move { fs.is_one_place(&one, &two).await }).await;
+        same.unwrap_or(false).then_some(Relation::Is)
+    }
+
+    /// Every path under which the folder at `real`, a path in which links were followed (see
+    /// [`Folders::real`]), is found on disk, its own first. For [`Folders::relation_of_seen`].
+    pub async fn seen(&self, real: &Path) -> Vec<Seen> {
+        let mut seen = vec![Seen { path: real.to_path_buf(), part: false }];
+        let (fs, asked) = (self.fs.clone(), real.to_path_buf());
+        if let Some(also) = self.ask(real, async move { fs.also_at(&asked).await }).await {
+            seen.extend(also.whole.into_iter().map(|path| Seen { path, part: false }));
+            seen.extend(also.parts.into_iter().map(|path| Seen { path, part: true }));
+        }
+        seen
+    }
+
+    /// As [`Folders::relation`], for one folder and many others: `seen` is where the folder is
+    /// found, and in `other` links were already followed (see [`Folders::real`]). Asks the disk
+    /// only when two paths differ in nothing but how their letters are written, so it can be
+    /// asked for every folder of a library.
+    pub async fn relation_of_seen(&self, seen: &[Seen], other: &Path) -> Option<Relation> {
+        for place in seen {
+            if let Some(found) = self.relation_of_real(&place.path, other).await {
+                return Some(if place.part { Relation::Contains } else { found });
+            }
+        }
+        None
+    }
+
+    /// How two paths without links lie to each other. Upper and lower case count only where the
+    /// disk tells them apart, and so do the two ways of writing an accent.
+    async fn relation_of_real(&self, path: &Path, other: &Path) -> Option<Relation> {
         if let Some(found) = relation(path, other) {
             return Some(found);
         }
@@ -145,7 +217,7 @@ impl Folders {
         };
         let outer = outer.to_path_buf();
         let head: PathBuf = inner.components().take(depth.min(other_depth)).collect();
-        if head.to_string_lossy().to_lowercase() != outer.to_string_lossy().to_lowercase() {
+        if order_key(&head.to_string_lossy()) != order_key(&outer.to_string_lossy()) {
             return None;
         }
         let fs = self.fs.clone();

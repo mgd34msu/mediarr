@@ -4,8 +4,9 @@
 //!
 //! The bin and the library are two places. Before every use the folder that is set is compared
 //! with the root folders, as they are on disk: while it is one of them or contains one, nothing
-//! is deleted, cleaned up or emptied, and the error says why. A folder that is to become the
-//! bin is checked by [`RootFolders::check_recycle_bin`].
+//! is deleted, cleaned up or emptied, and the error says why. A bin inside a root folder is not
+//! made while the disk of that root folder seems to be away. A folder that is to become the bin
+//! is checked by [`RootFolders::check_recycle_bin`].
 
 use std::collections::HashSet;
 use std::ffi::OsStr;
@@ -90,6 +91,19 @@ impl RecycleBin {
         }
     }
 
+    /// The recycle bin, if one is set, before something is put into it. Fails also when the
+    /// disk it belongs on seems to be away.
+    async fn bin_to_fill(&self) -> Result<Option<PathBuf>> {
+        let Some(bin) = self.bin().await? else { return Ok(None) };
+        match self.root_folders.recycle_bin_away(&bin).await? {
+            Some(why) => Err(Error::conflict(format!(
+                "nothing was deleted, because the recycle bin {} cannot be used at the moment: {why}",
+                bin.display()
+            ))),
+            None => Ok(Some(bin)),
+        }
+    }
+
     /// The recycle bin, if one is set, before anything in it is deleted for good. Fails also
     /// when a title has its folder in there.
     async fn bin_to_clear(&self) -> Result<Option<PathBuf>> {
@@ -103,7 +117,32 @@ impl RecycleBin {
                 other.title
             )));
         }
+        if let Some((folder, what)) = self.kept_place_in(&bin).await? {
+            return Err(Error::conflict(format!(
+                "nothing was removed from the recycle bin {}: {} is {what}",
+                bin.display(),
+                folder.display()
+            )));
+        }
         Ok(Some(bin))
+    }
+
+    /// The first folder in the bin that is really a root folder or the data directory, and
+    /// which. A share can be mounted once as a whole and once in part, and then nothing but a
+    /// look at the folders themselves tells that the one contains the other.
+    async fn kept_place_in(&self, bin: &Path) -> Result<Option<(PathBuf, String)>> {
+        let kept = self.root_folders.kept_places().await?;
+        let mut pending = vec![bin.to_path_buf()];
+        while let Some(folder) = pending.pop() {
+            // What cannot be read cannot be cleared either.
+            let Ok(own) = self.fs.identity(&folder).await else { continue };
+            if let Some((_, what)) = kept.iter().find(|(identity, _)| *identity == own) {
+                return Ok(Some((folder, what.clone())));
+            }
+            let Ok(entries) = self.fs.read_dir(&folder).await else { continue };
+            pending.extend(entries.into_iter().filter(|entry| entry.is_dir).map(|entry| entry.path));
+        }
+        Ok(None)
     }
 
     /// The place for `path`, unless there is something or something is on its way there.
@@ -164,7 +203,7 @@ impl RecycleBin {
     /// Deletes a file: into the recycle bin (below `subfolder`, the name of the title's
     /// folder) when one is set, else for good. Says where it went.
     pub async fn delete_file(&self, path: &Path, subfolder: Option<&str>) -> Result<Option<PathBuf>> {
-        let Some(bin) = self.bin().await? else {
+        let Some(bin) = self.bin_to_fill().await? else {
             self.fs.remove_file(path).await?;
             tracing::info!(file = %path.display(), "deleted a file");
             return Ok(None);
@@ -200,7 +239,7 @@ impl RecycleBin {
         if !self.fs.exists(path).await {
             return Ok(());
         }
-        let Some(bin) = self.bin().await? else {
+        let Some(bin) = self.bin_to_fill().await? else {
             self.fs.remove_dir_all(path).await?;
             tracing::info!(folder = %path.display(), "deleted a folder");
             return Ok(());
