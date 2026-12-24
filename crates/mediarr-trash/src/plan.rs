@@ -984,7 +984,14 @@ fn plan_profile(
         item.kept.extend(decided.kept);
         scores.insert(trash_id.clone(), score);
         snapshot_scores.insert(trash_id.clone(), decided.written);
-        if format_ids.get(trash_id).copied().flatten().is_none() {
+        // Applying the profile finds its formats by their links, so one that is only there
+        // by name has to be linked along with it.
+        let id = format_ids.get(trash_id).copied().flatten();
+        let linked = cx
+            .links
+            .iter()
+            .any(|l| l.kind == FORMAT_LINK && l.trash_id == *trash_id && Some(l.local_id) == id);
+        if !linked {
             item.requires.push(format!("{}/format/{trash_id}", cx.media_type));
         }
     }
