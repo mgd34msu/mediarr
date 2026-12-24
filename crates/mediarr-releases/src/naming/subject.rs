@@ -22,6 +22,8 @@ pub enum SeriesType {
 pub struct NamingTranslation {
     /// ISO 639-1 code, such as `de`.
     pub language: String,
+    /// ISO 3166 code of the country the title is of, when that is known.
+    pub region: Option<String>,
     pub title: String,
 }
 

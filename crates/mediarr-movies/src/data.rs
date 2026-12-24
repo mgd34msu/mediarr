@@ -411,6 +411,7 @@ pub fn naming_title(title: &Title) -> NamingTitle {
                     .filter_map(|t| {
                         Some(NamingTranslation {
                             language: t.get("language")?.as_str()?.to_string(),
+                            region: t.get("region").and_then(Value::as_str).map(str::to_string),
                             title: t.get("title")?.as_str()?.to_string(),
                         })
                     })

@@ -5,7 +5,8 @@ use super::config::{MultiEpisodeStyle, NamingConfig};
 use super::engine::{self, Handlers, TokenMatch, patterns};
 use super::error::NamingError;
 use super::subject::{
-    NamingAlbum, NamingEpisode, NamingFile, NamingMedium, NamingSubject, NamingTitle, NamingTrack, SeriesType,
+    NamingAlbum, NamingEpisode, NamingFile, NamingMedium, NamingSubject, NamingTitle, NamingTrack,
+    NamingTranslation, SeriesType,
 };
 use super::text;
 use crate::kind::ReleaseKind;
@@ -503,15 +504,33 @@ fn segment_budget(max_path: usize, last: bool, extension: &str) -> i64 {
 // ---------------------------------------------------------------------------------------------
 // Films
 
-/// The film's title in the first known language of `:DE|FR`, or its title.
+/// Languages that films have other titles in abroad than in the country they are named after.
+/// Their code alone stands for the titles of that country: `PT` is not the title of Brazil.
+const NAMED_AFTER_COUNTRY: [&str; 4] = ["DE", "ES", "FR", "PT"];
+
+/// The film's title in the first known language of `:DE|PT-BR`, or its title.
 fn language_title<'t>(title: &'t NamingTitle, codes: Option<&str>) -> &'t str {
     if let Some(codes) = codes.filter(|c| !c.trim().is_empty()) {
         for code in codes.split('|') {
+            let (code, region) = match code.split_once('-') {
+                // TMDB has the Spanish of Latin America as that of Mexico.
+                Some((code, "419")) => (code, Some("MX")),
+                Some((code, region)) => (code, Some(region)),
+                None => (code, None),
+            };
             let Some(language) = text::language_code_two_letter(code) else { continue };
+            let of_country = |t: &&NamingTranslation| match (region, t.region.as_deref()) {
+                (Some(region), of) => of.is_some_and(|of| of.eq_ignore_ascii_case(region.trim())),
+                (None, Some(of)) if NAMED_AFTER_COUNTRY.contains(&language.as_str()) => {
+                    of.eq_ignore_ascii_case(&language)
+                }
+                (None, _) => true,
+            };
             return title
                 .translations
                 .iter()
-                .find(|t| t.language.eq_ignore_ascii_case(&language))
+                .filter(|t| t.language.eq_ignore_ascii_case(&language))
+                .find(of_country)
                 .map_or(title.title.as_str(), |t| t.title.as_str());
         }
     }
