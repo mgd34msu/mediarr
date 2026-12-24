@@ -149,8 +149,8 @@ fn parsed_quality_known(parsed: &ParsedRelease) -> bool {
 }
 
 /// Upstream's `AggregateQuality`: the most confident of the file name, the folder name and
-/// the grabbed release, with the revision of whichever says more; what is in the file decides
-/// the resolution when no name does.
+/// the grabbed release, with the revision of whichever says more. The resolution is that of the
+/// picture where it could be measured, whatever the names say.
 fn aggregate_quality(kind: ReleaseKind, local: &LocalFile) -> QualityModel {
     let names: Vec<&ParsedRelease> = std::iter::once(&local.file_info)
         .chain(local.folder_info.iter())
@@ -158,6 +158,7 @@ fn aggregate_quality(kind: ReleaseKind, local: &LocalFile) -> QualityModel {
         .collect();
     let mut chosen =
         names.iter().find(|p| parsed_quality_known(p)).map(|p| p.quality).unwrap_or(local.file_info.quality);
+    let by_name = chosen.quality.id;
     if let Some(info) = &local.media_info {
         let height = info.height.unwrap_or(0);
         let width = info.width.unwrap_or(0);
@@ -171,12 +172,14 @@ fn aggregate_quality(kind: ReleaseKind, local: &LocalFile) -> QualityModel {
         };
         if resolution > 0 && kind != ReleaseKind::Music {
             let current = chosen.quality;
-            if current.id == 0 || chosen.resolution_detection != DetectionSource::Name {
-                let found = find_by_source_and_resolution(kind, current.source, resolution, current.modifier);
-                if found.id != 0 {
-                    chosen.quality = found;
-                    chosen.resolution_detection = DetectionSource::MediaInfo;
-                }
+            let is_named = current.id != 0 && chosen.resolution_detection == DetectionSource::Name;
+            let found = find_by_source_and_resolution(kind, current.source, resolution, current.modifier);
+            // Where the source has no quality of that size the nearest is one of another source,
+            // which is no better than what the name says.
+            let differs = current.resolution != resolution && found.source == current.source;
+            if found.id != 0 && (!is_named || differs) {
+                chosen.quality = found;
+                chosen.resolution_detection = DetectionSource::MediaInfo;
             }
         }
     }
@@ -198,7 +201,7 @@ fn aggregate_quality(kind: ReleaseKind, local: &LocalFile) -> QualityModel {
         }
     }
     for parsed in &names {
-        if parsed.quality.quality.id == chosen.quality.id
+        if [chosen.quality.id, by_name].contains(&parsed.quality.quality.id)
             && parsed.quality.revision.compare(&chosen.revision) == std::cmp::Ordering::Greater
         {
             chosen.revision = parsed.quality.revision;
