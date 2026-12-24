@@ -131,6 +131,69 @@ const TABLE: &[(i32, &str)] = &[
     (-2, "Original"),
 ];
 
+/// The ISO 639-1 and 639-2 codes of each language, with the two codes of its own that TMDB
+/// uses: `cn` for Cantonese and `mo` for Moldovan (upstream's `IsoLanguages`).
+const ISO_CODES: &[(Language, &str)] = &[
+    (Language::ENGLISH, "en eng"),
+    (Language::FRENCH, "fr fra fre"),
+    (Language::SPANISH, "es spa"),
+    (Language::GERMAN, "de deu ger"),
+    (Language::ITALIAN, "it ita"),
+    (Language::DANISH, "da dan"),
+    (Language::DUTCH, "nl nld dut"),
+    (Language::JAPANESE, "ja jpn"),
+    (Language::ICELANDIC, "is isl ice"),
+    (Language::CHINESE, "zh zho chi cn"),
+    (Language::RUSSIAN, "ru rus"),
+    (Language::POLISH, "pl pol"),
+    (Language::VIETNAMESE, "vi vie"),
+    (Language::SWEDISH, "sv swe"),
+    (Language::NORWEGIAN, "no nor nb nob nn nno"),
+    (Language::FINNISH, "fi fin"),
+    (Language::TURKISH, "tr tur"),
+    (Language::PORTUGUESE, "pt por"),
+    (Language::GREEK, "el ell gre"),
+    (Language::KOREAN, "ko kor"),
+    (Language::HUNGARIAN, "hu hun"),
+    (Language::HEBREW, "he heb"),
+    (Language::LITHUANIAN, "lt lit"),
+    (Language::CZECH, "cs ces cze"),
+    (Language::HINDI, "hi hin"),
+    (Language::ROMANIAN, "ro ron rum mo"),
+    (Language::THAI, "th tha"),
+    (Language::BULGARIAN, "bg bul"),
+    (Language::ARABIC, "ar ara"),
+    (Language::UKRAINIAN, "uk ukr"),
+    (Language::PERSIAN, "fa fas per"),
+    (Language::BENGALI, "bn ben"),
+    (Language::SLOVAK, "sk slk slo"),
+    (Language::LATVIAN, "lv lav"),
+    (Language::CATALAN, "ca cat"),
+    (Language::CROATIAN, "hr hrv"),
+    (Language::SERBIAN, "sr srp"),
+    (Language::BOSNIAN, "bs bos"),
+    (Language::ESTONIAN, "et est"),
+    (Language::TAMIL, "ta tam"),
+    (Language::INDONESIAN, "id ind"),
+    (Language::TELUGU, "te tel"),
+    (Language::MACEDONIAN, "mk mkd mac"),
+    (Language::SLOVENIAN, "sl slv"),
+    (Language::MALAYALAM, "ml mal"),
+    (Language::KANNADA, "kn kan"),
+    (Language::ALBANIAN, "sq sqi alb"),
+    (Language::AFRIKAANS, "af afr"),
+    (Language::MARATHI, "mr mar"),
+    (Language::TAGALOG, "tl tgl fil"),
+    (Language::URDU, "ur urd"),
+    (Language::ROMANSH, "rm roh"),
+    (Language::MONGOLIAN, "mn mon"),
+    (Language::GEORGIAN, "ka kat geo"),
+    (Language::IRISH, "ga gle"),
+    (Language::AZERBAIJANI, "az aze"),
+    (Language::UZBEK, "uz uzb"),
+    (Language::MALAY, "ms msa may"),
+];
+
 impl Language {
     pub const UNKNOWN: Language = Language { id: 0 };
     pub const ENGLISH: Language = Language { id: 1 };
@@ -237,6 +300,15 @@ impl Language {
                 n.eq_ignore_ascii_case(name) || n.replace(['(', ')', ' '], "").eq_ignore_ascii_case(name)
             })
             .map(|(id, _)| Language { id: *id })
+    }
+
+    /// The language with this two- or three-letter code, compared without regard to case.
+    pub fn by_code(code: &str) -> Option<Language> {
+        let code = code.trim();
+        ISO_CODES
+            .iter()
+            .find(|(_, codes)| codes.split(' ').any(|c| c.eq_ignore_ascii_case(code)))
+            .map(|(language, _)| *language)
     }
 
     pub fn name(self) -> &'static str {
