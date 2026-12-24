@@ -5,11 +5,12 @@
 //! Every change goes through the filesystem gate, after the connection said that changes
 //! are allowed: in safe mode nothing is written or deleted.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
+use mediarr_fs::Fs;
 use sha1::{Digest, Sha1};
 
 use super::Context;
@@ -249,16 +250,38 @@ async fn fingerprint(context: &Context, path: &Path, is_dir: bool) -> (String, i
     if let Ok(meta) = fs.metadata(path).await {
         note(path, &meta);
     }
-    let found = fs.files_below(path, |_| true).await.unwrap_or_default();
-    for file in &found.files {
+    for file in &files_of(fs, path).await {
         if let Ok(meta) = fs.metadata(file).await {
             size += meta.len() as i64;
             note(file, &meta);
         }
     }
-    // A link whose file is not there yet: the download changes once it is.
-    for link in &found.dead_links {
-        hasher.update(link.as_os_str().as_encoded_bytes());
-    }
     (hex::encode(hasher.finalize()), size)
+}
+
+/// Every file of a download, sorted, looking through links. A folder that cannot be read, such
+/// as one a NAS keeps for itself, is left out alone: the files beside it still say whether the
+/// download is growing.
+async fn files_of(fs: &Fs, download: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let mut waiting = vec![download.to_path_buf()];
+    let top = fs.canonicalize(download).await.unwrap_or_else(|_| download.to_path_buf());
+    let mut seen = HashSet::new();
+    while let Some(folder) = waiting.pop() {
+        let Ok(real) = fs.canonicalize(&folder).await else { continue };
+        // Each folder once, however many links lead to it, and none that the download lies in.
+        if (real != top && top.starts_with(&real)) || !seen.insert(real) {
+            continue;
+        }
+        let Ok(entries) = fs.read_dir_through_links(&folder).await else { continue };
+        for entry in entries {
+            if entry.is_dir {
+                waiting.push(entry.path);
+            } else if entry.is_file {
+                files.push(entry.path);
+            }
+        }
+    }
+    files.sort();
+    files
 }
