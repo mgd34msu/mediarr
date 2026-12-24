@@ -706,8 +706,13 @@ impl Users {
     /// What was added to the media servers lately.
     pub async fn recently_added(&self, limit: u64) -> Result<Vec<DiscoverRecent>> {
         let Ok(servers) = self.servers() else { return Ok(Vec::new()) };
-        let names: HashMap<i64, String> =
-            servers.rows().await?.into_iter().filter(|row| row.enabled).map(|row| (row.id, row.name)).collect();
+        let names: HashMap<i64, String> = servers
+            .rows()
+            .await?
+            .into_iter()
+            .filter(|row| row.enabled)
+            .map(|row| (row.id, row.name))
+            .collect();
         let mut out = Vec::new();
         for item in servers.recently_added(limit.clamp(1, 100) * 2).await? {
             let (kind, scheme, id) = match item.kind.as_str() {

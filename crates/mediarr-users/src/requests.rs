@@ -1098,8 +1098,7 @@ impl Users {
         } else {
             Placement::default()
         };
-        let mut profile_id =
-            change.profile_id.map_or(row.profile_id, |chosen| chosen.or(default.profile_id));
+        let mut profile_id = change.profile_id.map_or(row.profile_id, |chosen| chosen.or(default.profile_id));
         let mut root_folder_id =
             change.root_folder_id.map_or(row.root_folder_id, |chosen| chosen.or(default.root_folder_id));
         let stored_tags: Vec<i64> = json_list(&row.tags);

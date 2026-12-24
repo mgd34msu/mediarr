@@ -156,7 +156,10 @@ impl Client {
             return Err(Error::Unavailable(format!("Tautulli answered {status}")));
         }
         let found: Value = response.json().await.map_err(|e| {
-            Error::Unavailable(format!("Tautulli answered with something that could not be read: {}", said(e)))
+            Error::Unavailable(format!(
+                "Tautulli answered with something that could not be read: {}",
+                said(e)
+            ))
         })?;
         let answer = &found["response"];
         if answer["result"].as_str() != Some("success") {
