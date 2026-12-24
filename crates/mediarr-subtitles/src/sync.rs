@@ -356,6 +356,12 @@ async fn program(job: &Job<'_>, configured: &str, names: &[&str]) -> Result<Path
     Err(format!("{} was not found; set where it is under Subtitles › Sync", names[0]))
 }
 
+/// When the first and the last shown line of a document start.
+fn span(doc: &SubDoc) -> Option<(i64, i64)> {
+    let starts = doc.events.iter().filter(|e| !e.comment && !e.is_empty()).map(|e| e.start);
+    Some((starts.clone().min()?, starts.max()?))
+}
+
 /// Reads what an external program wrote, and works out the shift and ratio it applied from
 /// the first and last lines.
 async fn read_result(job: &Job<'_>, out: &Path, message: Option<String>) -> Result<Outcome, String> {
@@ -363,14 +369,17 @@ async fn read_result(job: &Job<'_>, out: &Path, message: Option<String>) -> Resu
     let _ = job.fs.remove_file(out).await;
     let (text, _) = crate::format::encoding::decode(&bytes, None);
     let synced = SubDoc::parse(&text, Some(job.doc.fps)).ok_or("the synced subtitle could not be read")?;
-    let (first_a, last_a) = (job.doc.events.first(), job.doc.events.last());
-    let (first_b, last_b) = (synced.events.first(), synced.events.last());
-    let (ratio, offset_ms) = match (first_a, last_a, first_b, last_b) {
-        (Some(fa), Some(la), Some(fb), Some(lb)) if la.start > fa.start => {
-            let ratio = (lb.start - fb.start) as f64 / (la.start - fa.start) as f64;
-            (ratio, fb.start - (fa.start as f64 * ratio).round() as i64)
+    // The program was given the file, which may hold less than the document it was written
+    // from: a SubRip file has no comments and no drawings.
+    let given = job.fs.read(job.subtitle).await.map_err(|e| e.to_string())?;
+    let (given, _) = crate::format::encoding::decode(&given, None);
+    let given = SubDoc::parse(&given, Some(job.doc.fps));
+    let (ratio, offset_ms) = match (span(given.as_ref().unwrap_or(job.doc)), span(&synced)) {
+        (Some((first_a, last_a)), Some((first_b, last_b))) if last_a > first_a => {
+            let ratio = (last_b - first_b) as f64 / (last_a - first_a) as f64;
+            (ratio, first_b - (first_a as f64 * ratio).round() as i64)
         }
-        (Some(fa), _, Some(fb), _) => (1.0, fb.start - fa.start),
+        (Some((first_a, _)), Some((first_b, _))) => (1.0, first_b - first_a),
         _ => (1.0, 0),
     };
     let s = job.settings;
