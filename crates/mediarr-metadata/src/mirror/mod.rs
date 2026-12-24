@@ -39,7 +39,7 @@ use mediarr_http::HttpClient;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-use crate::gateway::Gateway;
+use crate::gateway::{CREDENTIALS_EVENT, Gateway};
 use mediarr_db::copy::Store;
 
 /// The command that fills and updates the copies.
@@ -736,6 +736,13 @@ impl Gateway {
             return Some(format!("{name}: {failure}"));
         }
         let outcome: Result<Option<String>> = async {
+            // Without the key there is nothing to read it with, which is no failure of the copy.
+            if self.runtime(source).is_ok_and(|runtime| !runtime.configured()) {
+                if let Some(store) = copies.existing(source).await {
+                    store.clear_state("last_error").await?;
+                }
+                return Ok(asked.then(|| "it needs a key, and none is set".to_string()));
+            }
             let store = copies.store(source).await?;
             let ready = store.state("ready").await?.is_some();
             let last: Option<DateTime<Utc>> =
@@ -757,6 +764,8 @@ impl Gateway {
             let running = Running { copies, source };
             let run = Run { copies, source, ctx };
             let started = Utc::now();
+            // What went wrong before is not what is happening now.
+            store.clear_state("last_error").await?;
             let outcome = match copies.room().await {
                 Err(full) => Err(full),
                 Ok(()) => match source {
@@ -791,16 +800,20 @@ impl Gateway {
     }
 }
 
-/// When the settings of the copies change, a copy that was switched on starts filling at once,
-/// not at the next daily run. Copies updated today are left alone by that run.
+/// When the settings of the copies or the keys of a provider change, a copy that was switched
+/// on or can now be read starts filling at once, not at the next daily run. Copies updated today
+/// are left alone by that run.
 pub fn follow_settings(core: &mediarr_core::Core) {
     let mut events = core.events().subscribe();
     let commands = core.commands().clone();
     let resource = format!("settings/{}", <CopySettings as Section>::KEY);
+    // A copy that waited for a key starts when the key is entered.
     tokio::spawn(async move {
         loop {
             match events.recv().await {
-                mediarr_core::events::Received::Event(event) if event.resource == resource => {
+                mediarr_core::events::Received::Event(event)
+                    if event.resource == resource || event.resource == CREDENTIALS_EVENT =>
+                {
                     let pushed = commands
                         .push(
                             SYNC,

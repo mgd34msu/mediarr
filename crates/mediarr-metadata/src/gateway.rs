@@ -44,6 +44,8 @@ use crate::settings::{CacheLimits, MetadataSettings, SourceOrder};
 const SILENT_TIMES: u32 = 3;
 /// The event resource that tells of a change in the settings of the gateway.
 pub const SETTINGS_EVENT: &str = "metadataSettings";
+/// The event resource that tells that the keys of a provider were set or cleared.
+pub const CREDENTIALS_EVENT: &str = "metadataCredentials";
 /// The event resource that tells that the cache was emptied, refreshed or pruned.
 pub const CACHE_EVENT: &str = "metadataCache";
 /// The event resource that tells that a media type gained or lost its last usable provider.
@@ -546,6 +548,8 @@ impl Gateway {
         runtime.replace_credentials(credentials);
         runtime.forgive();
         self.shared.save(runtime, true).await;
+        let body = serde_json::json!({ "provider": runtime.id() });
+        self.shared.events.publish(CREDENTIALS_EVENT, Action::Updated, None, &body);
         Ok(runtime.status())
     }
 
