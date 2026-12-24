@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use serde_json::{Value, json};
 
 use mediarr_releases::ReleaseKind;
-use mediarr_releases::custom_formats::{CustomFormat, Specification, import_json};
+use mediarr_releases::custom_formats::{CustomFormat, Specification, import_json_for};
 use mediarr_releases::language::Language;
 use mediarr_releases::naming::NamingConfig;
 use mediarr_releases::profiles::{FIRST_GROUP_ID, ProfileItem, QualityDefinition, QualityProfile};
@@ -594,8 +594,11 @@ fn plan_format(
     link: Option<&link::Model>,
     linked_ids: &BTreeSet<i64>,
 ) -> Result<Planned, String> {
-    let draft =
-        import_json(&guide_format.document)?.into_iter().next().ok_or("the guide's format is empty")?;
+    // The guides for series number languages as Sonarr does, which is not how Mediarr does.
+    let draft = import_json_for(&guide_format.document, cx.kind)?
+        .into_iter()
+        .next()
+        .ok_or("the guide's format is empty")?;
     let linked_local = link.and_then(|l| cx.formats.iter().find(|f| f.id == l.local_id));
     let local = linked_local.or_else(|| {
         cx.formats.iter().find(|f| f.name.eq_ignore_ascii_case(&draft.name) && !linked_ids.contains(&f.id))
