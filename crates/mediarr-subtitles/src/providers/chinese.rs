@@ -15,7 +15,7 @@ use super::util::{
 };
 use super::{BOTH, Cx, Found, PResult, Provider, ProviderInfo, Req, SubtitleProviderField as F};
 use crate::archive::{self, Member};
-use crate::error::ProviderErrorKind;
+use crate::error::{ProviderError, ProviderErrorKind};
 use crate::language::{Language, SubLang};
 use crate::video::Video;
 
@@ -726,6 +726,18 @@ fn zimuku_pick(members: &[Member], code: &str, mixed: bool) -> Option<Vec<u8>> {
     candidates.into_iter().map(|c| c.2).find(|m| readable(&m.data, language.as_ref())).map(|m| m.data.clone())
 }
 
+/// The failure an error status from Zimuku is.
+fn answered(cx: &Cx, status: u16) -> ProviderError {
+    let kind = match status {
+        429 => ProviderErrorKind::TooManyRequests,
+        401 => ProviderErrorKind::Authentication,
+        403 => ProviderErrorKind::Forbidden,
+        400..=499 => ProviderErrorKind::Other,
+        _ => ProviderErrorKind::ServiceUnavailable,
+    };
+    cx.err(kind, format!("Zimuku answered HTTP {status}"))
+}
+
 /// What a yunsuo-guarded page answered.
 struct Page {
     url: String,
@@ -808,16 +820,19 @@ impl Zimuku {
         Err(cx.err(ProviderErrorKind::Other, "too many redirects"))
     }
 
-    /// Gets a page past the yunsuo challenge.
+    /// Gets a page past the yunsuo challenge. Only a page the site answered with success is
+    /// given back: an error page holds no rows and would read as a search that found nothing.
     async fn fetch(&self, cx: &Cx, url: &str, referer: Option<&str>, timeout: Duration) -> PResult<Page> {
         let location = re(r#"self\.location = "(.*)" \+ stringToHex\("#);
         let image = re(r#"<img.*?src="data:image/bmp;base64,(.*?)".*?>"#);
         let mut external_tried = false;
         let mut paid_pending = false;
-        let mut last = None;
+        // A 404 with no challenge on it, on the last try.
+        let mut missing = false;
         for _ in 0..YUNSUO_RETRIES {
             let (status, page) = self.fetch_once(cx, url, referer, timeout).await?;
             let body = page.text();
+            missing = status == 404 && !location.is_match(&body) && !image.is_match(&body);
             if status == 404 {
                 if paid_pending {
                     cx.remember(
@@ -866,15 +881,17 @@ impl Zimuku {
                         .await?;
                     self.keep(cx, set_cookies(&response)).await;
                 }
-                last = Some(page);
                 continue;
             }
             if !location.is_match(&body) {
-                return Ok(page);
+                return if (200..300).contains(&status) { Ok(page) } else { Err(answered(cx, status)) };
             }
-            last = Some(page);
         }
-        last.ok_or_else(|| cx.err(ProviderErrorKind::Other, "Zimuku's challenge was not passed"))
+        Err(if missing {
+            answered(cx, 404)
+        } else {
+            cx.err(ProviderErrorKind::Other, "Zimuku's challenge was not passed")
+        })
     }
 
     fn absolute(base: &str, href: &str) -> Option<String> {
@@ -960,7 +977,7 @@ impl Zimuku {
             }
             parts.reverse();
             let Some(next) = Self::absolute(ZIMUKU, &parts.concat()) else { break };
-            page = self.fetch_once(cx, &next, None, Duration::from_secs(30)).await?.1;
+            page = self.fetch(cx, &next, None, Duration::from_secs(30)).await?;
         }
         let body = page.text();
         let items: Vec<(String, String)> = {
