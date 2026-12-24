@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use mediarr_core::announce::{Announcement, Body, FileInfo, ItemInfo, ReleaseInfo, TitleInfo};
-use mediarr_fs::Program;
+use mediarr_fs::{FsError, Program};
 use mediarr_http::{Method, Request};
 use serde_json::{Map, Value, json};
 
@@ -17,6 +17,9 @@ use crate::net::{self, built};
 use crate::usage::NotificationUse;
 
 type Problems = Vec<(String, String)>;
+
+/// The minutes a custom script may run when its settings do not say.
+const SCRIPT_MINUTES: i64 = 60;
 
 fn capitalised(text: &str) -> String {
     let mut chars = text.chars();
@@ -37,6 +40,14 @@ pub const CUSTOM_SCRIPT: Kind = Kind {
         vec![
             Field::path("path", "Path", "").required(),
             Field::text("arguments", "Arguments", "Arguments to pass to the script").hidden(),
+            Field::number(
+                "timeout",
+                "Timeout",
+                "Minutes the script may run before it is stopped. Other events for this script wait until it has ended.",
+                1..=1440,
+                SCRIPT_MINUTES,
+            )
+            .advanced(),
         ]
     },
     validate: |settings| {
@@ -499,12 +510,19 @@ fn environment(ctx: &Ctx, announcement: &Announcement, usage: &NotificationUse) 
 
 impl CustomScript {
     async fn run(&self, ctx: &Ctx, env: Env) -> Result<()> {
-        let mut program = Program::new().timeout(Duration::from_secs(300));
+        let minutes = Some(self.0.int("timeout")).filter(|m| *m > 0).unwrap_or(SCRIPT_MINUTES);
+        let mut program = Program::new().timeout(Duration::from_secs(minutes.unsigned_abs() * 60));
         for (name, value) in env.list {
             program = program.env(name, value);
         }
         let path = self.0.text("path");
-        let output = ctx.fs.run_program(Path::new(&path), program).await?;
+        let output = ctx.fs.run_program(Path::new(&path), program).await.map_err(|error| match &error {
+            FsError::Io { source, .. } if source.kind() == std::io::ErrorKind::TimedOut => Error::service(
+                "the script",
+                format!("{path} ran longer than its Timeout of {minutes} min and was stopped"),
+            ),
+            _ => Error::from(error),
+        })?;
         if output.status == Some(0) {
             return Ok(());
         }
@@ -529,6 +547,10 @@ impl Target for CustomScript {
     async fn send(&self, ctx: &Ctx, announcement: &Announcement) -> Result<()> {
         let usage = ctx.usage_of(announcement);
         self.run(ctx, environment(ctx, announcement, &usage)).await
+    }
+
+    fn keeps_its_own_time(&self) -> bool {
+        true
     }
 
     async fn test(&self, ctx: &Ctx) -> Result<()> {

@@ -101,6 +101,12 @@ pub trait Target: Send + Sync {
         Err(Error::invalid(format!("there is no action named {name}")))
     }
 
+    /// Whether a delivery takes as long as the target itself allows, in place of the usual
+    /// limit: a program the user wrote has a limit of its own.
+    fn keeps_its_own_time(&self) -> bool {
+        false
+    }
+
     /// Settings the target changed while it worked (a token it renewed), to be stored.
     fn changed_settings(&self) -> Option<Value> {
         None

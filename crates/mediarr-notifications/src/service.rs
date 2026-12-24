@@ -375,11 +375,24 @@ impl Notifications {
         notice: bool,
         tester: Option<NoticeRecipient>,
     ) -> Result<Result<()>> {
-        if notice {
-            self.limited(self.test_notice(implementation, settings, target, tester)).await
-        } else {
-            self.limited(target.test(&self.inner.ctx)).await.map(Ok)
+        let work = async {
+            if notice {
+                self.test_notice(implementation, settings, target, tester).await
+            } else {
+                target.test(&self.inner.ctx).await.map(Ok)
+            }
+        };
+        if !target.keeps_its_own_time() {
+            return self.limited(work).await;
         }
+        // Someone waits for a test, so it is not given the time a delivery may take. A script
+        // that needs longer is not broken for it.
+        tokio::time::timeout(DELIVERY_TIME, work).await.unwrap_or_else(|_| {
+            Err(Error::invalid(format!(
+                "the script was still running after {} seconds and was stopped; a test waits no longer",
+                DELIVERY_TIME.as_secs()
+            )))
+        })
     }
 
     /// Keeps the outcome of a test of saved settings: one that passed ends any leaving alone,
@@ -512,7 +525,8 @@ impl Notifications {
             .and_then(|kind| (kind.build)(&stored.row.settings))
         {
             Ok(target) => {
-                let outcome = self.limited(target.send(&self.inner.ctx, announcement)).await;
+                let send = target.send(&self.inner.ctx, announcement);
+                let outcome = if target.keeps_its_own_time() { send.await } else { self.limited(send).await };
                 self.keep_changes(id, target.as_ref()).await;
                 match (&announcement.body, outcome) {
                     (Body::Request { notice }, Ok(())) => self.deliver_personal(stored, notice).await,
