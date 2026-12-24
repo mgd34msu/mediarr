@@ -463,6 +463,12 @@ impl FeedParser<'_> {
         r.grabs = Some(self.int_attr(item, &["grabs"]) as i32);
         r.files = Some(self.int_attr(item, &["files"]) as i32);
         r.poster_url = Self::url(base, self.attr(item, "coverurl").as_deref());
+        // Usenet indexers say this way that a release was announced by the scene.
+        if self.protocol == Protocol::Usenet
+            && ["prematch", "haspretime"].iter().any(|name| self.attr(item, name).as_deref() == Some("1"))
+        {
+            r.add_flag(IndexerFlag::Scene);
+        }
 
         if self.protocol == Protocol::Torrent {
             let float =
