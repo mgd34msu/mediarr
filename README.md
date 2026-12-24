@@ -141,7 +141,7 @@ mount.
 [release](https://github.com/mgd34msu/mediarr/releases). For the systemd setup, see
 [docs/install.md](docs/install.md#linux-with-systemd).
 
-**From source** (Rust 1.90 or newer, Bun 1.3 or newer, a C compiler):
+**From source** (Rust 1.94 or newer, Bun 1.3 or newer, a C compiler):
 
 ```sh
 git clone https://github.com/mgd34msu/mediarr.git && cd mediarr

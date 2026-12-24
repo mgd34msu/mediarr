@@ -361,7 +361,7 @@ Access for `/usr/local/bin/mediarr` in System Settings › Privacy & Security wh
 
 ### Requirements
 
-- **Rust** 1.90 or newer, with cargo (from [rustup](https://rustup.rs)).
+- **Rust** 1.94 or newer, with cargo (from [rustup](https://rustup.rs)).
 - **bun** 1.3 or newer, for the web interface.
 - A **C compiler** for the bundled SQLite and the TLS library (aws-lc): gcc or clang on Linux,
   the Xcode command line tools on macOS, Visual Studio Build Tools ("Desktop development with
@@ -393,9 +393,9 @@ cargo build --release -p mediarr-server --bin mediarr --features tray
 ./target/release/mediarr --tray          # or MEDIARR_TRAY=true
 ```
 
-Such a build needs Rust 1.92 or newer. Windows and macOS need nothing more. Linux needs GTK 3
-and an AppIndicator library, to build and to run, and a desktop whose tray shows
-AppIndicator icons (GNOME needs the AppIndicator extension):
+On Windows and macOS such a build needs nothing more. Linux needs GTK 3 and an AppIndicator
+library, to build and to run, and a desktop whose tray shows AppIndicator icons (GNOME needs the
+AppIndicator extension):
 
 | Distribution | Packages |
 |---|---|

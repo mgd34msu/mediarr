@@ -29,6 +29,33 @@ jobs:
       - name: Program
         run: cargo build --locked -p mediarr-server --bin mediarr
 
+  # An updated dependency can ask for a newer Rust than Cargo.toml and docs/install.md name.
+  # Only a build with exactly that version notices.
+  oldest-rust:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3"
+      - name: Web interface
+        working-directory: web
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: The oldest Rust that Cargo.toml allows
+        id: rust
+        run: |
+          version="$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)"
+          [ -n "$version" ] || { echo "Cargo.toml names no rust-version" >&2; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Program
+        run: cargo check --locked -p mediarr-server --bin mediarr
+
   # The image compiles from the files the Dockerfile copies, not from the whole checkout: a file
   # the program needs and the Dockerfile leaves out is noticed only here.
   image:
