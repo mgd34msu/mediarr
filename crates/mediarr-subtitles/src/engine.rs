@@ -1002,6 +1002,11 @@ impl Subtitles {
         };
         let mut downloaded = Vec::new();
         for entry in entries {
+            // A subtitle written for an earlier entry may leave nothing to get for this one: the
+            // cutoff is met, or one of a group that any one will do.
+            if upgrade.is_none() && !downloaded.is_empty() && !self.still_wanted(media.file_id, entry).await? {
+                continue;
+            }
             let hi_wanted = entry.hi == HiMode::Required;
             let mut candidates: Vec<Candidate> = Vec::new();
             for f in &found {
@@ -1127,6 +1132,18 @@ impl Subtitles {
             }
         }
         Ok((downloaded, reached))
+    }
+
+    /// Whether a media file is still missing an entry, as of when it was last indexed.
+    async fn still_wanted(&self, media_file_id: i64, entry: &Entry) -> Result<bool> {
+        Ok(wanted::Entity::find()
+            .filter(wanted::Column::MediaFileId.eq(media_file_id))
+            .filter(wanted::Column::Language.eq(entry.language))
+            .filter(wanted::Column::Forced.eq(entry.forced))
+            .filter(wanted::Column::Hi.eq(entry.hi == HiMode::Required))
+            .one(self.db().conn())
+            .await?
+            .is_some())
     }
 
     /// Translates a subtitle the media file has in the fallback language into a language no
