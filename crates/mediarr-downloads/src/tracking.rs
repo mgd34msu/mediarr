@@ -208,24 +208,53 @@ enum Work {
 }
 
 impl Tracked {
-    /// A download as it is known from its grab, before its client was asked for it.
+    /// A download as it is known from its grab: the state is the one stored with it.
     fn grabbed(stored: &Stored, row: &grab::Model, item: ClientItem) -> Self {
+        let state = TrackedState::parse(&row.state).unwrap_or(TrackedState::Downloading);
+        Self {
+            grab: Some(GrabInfo::of(row)),
+            state,
+            status: TrackedStatus::parse(&row.status),
+            messages: serde_json::from_value(row.status_messages.clone()).unwrap_or_default(),
+            first_seen: row.grabbed_at,
+            attempted: state == TrackedState::ImportBlocked,
+            ..Self::unknown(stored, item)
+        }
+    }
+
+    /// A download of which only the client knows.
+    fn unknown(stored: &Stored, item: ClientItem) -> Self {
         Self {
             client_id: stored.row.id,
             client_name: stored.row.name.clone(),
             protocol: stored.protocol(),
             item,
             previous: None,
-            grab: Some(GrabInfo::of(row)),
+            grab: None,
             state: TrackedState::Downloading,
             status: TrackedStatus::Ok,
             messages: Vec::new(),
-            first_seen: row.grabbed_at,
-            listed: false,
+            first_seen: mediarr_db::now(),
+            listed: true,
             located: false,
             attempted: false,
             due: None,
         }
+    }
+
+    /// The entry with what its client says about it now.
+    fn seen(&self, stored: &Stored, item: ClientItem) -> Self {
+        let mut t = self.clone();
+        t.previous = self.listed.then(|| self.item.clone());
+        t.item = item;
+        t.client_name = stored.row.name.clone();
+        t.listed = true;
+        t.located = false;
+        t
+    }
+
+    fn comes_from(&self, grab_id: i64) -> bool {
+        self.grab.as_ref().is_some_and(|g| g.id == grab_id)
     }
 
     fn warn(&mut self, title: impl Into<String>, messages: Vec<String>) {
@@ -550,12 +579,13 @@ impl Downloads {
                 *known =
                     Tracked { listed: known.listed, ..Tracked::grabbed(stored, row, known.item.clone()) };
             }
+            // Under way already: the next check takes the newer grab up.
             Some(_) => {}
             None => {
                 let mut item = ClientItem::new(download_id, &row.source_title, ItemStatus::Queued);
                 item.total_size = size.unwrap_or(0);
                 item.remaining_size = item.total_size;
-                list.push(Tracked::grabbed(stored, row, item));
+                list.push(Tracked { listed: false, ..Tracked::grabbed(stored, row, item) });
             }
         }
     }
@@ -594,57 +624,34 @@ impl Downloads {
                 continue;
             }
             let before = previous.iter().find(|t| t.item.download_id.eq_ignore_ascii_case(&item.download_id));
-            let mut tracked = match before {
-                Some(before) => {
-                    let mut t = before.clone();
-                    t.previous = before.listed.then(|| before.item.clone());
-                    t.item = item;
-                    t.listed = true;
-                    t.located = false;
-                    t.client_name = stored.row.name.clone();
-                    t
-                }
-                None => {
-                    let row = grabs
-                        .iter()
-                        .filter(|g| {
-                            g.download_id
-                                .as_deref()
-                                .is_some_and(|d| d.eq_ignore_ascii_case(&item.download_id))
-                        })
-                        .max_by_key(|g| g.grabbed_at);
-                    let state = row
-                        .and_then(|r| TrackedState::parse(&r.state))
-                        .unwrap_or(TrackedState::Downloading);
-                    Tracked {
-                        client_id: id,
-                        client_name: stored.row.name.clone(),
-                        protocol: stored.protocol(),
-                        grab: row.map(GrabInfo::of),
-                        state,
-                        status: row.map(|r| TrackedStatus::parse(&r.status)).unwrap_or(TrackedStatus::Ok),
-                        messages: row
-                            .and_then(|r| serde_json::from_value(r.status_messages.clone()).ok())
-                            .unwrap_or_default(),
-                        first_seen: row.map(|r| r.grabbed_at).unwrap_or_else(mediarr_db::now),
-                        previous: None,
-                        listed: true,
-                        located: false,
-                        attempted: state == TrackedState::ImportBlocked,
-                        due: None,
-                        item,
-                    }
-                }
-            };
             // While it is worked on, only what the client says about it is new.
             if let Some(before) = before.filter(|_| busy.contains(&key)) {
+                let mut kept = before.seen(stored, item);
                 if before.located {
-                    tracked.item.output_path.clone_from(&before.item.output_path);
-                    tracked.located = true;
+                    kept.item.output_path.clone_from(&before.item.output_path);
+                    kept.located = true;
                 }
-                next.push(tracked);
+                next.push(kept);
                 continue;
             }
+            // Looked up at every check: the grab may have been recorded after the download was
+            // first seen, or the same release was grabbed once more.
+            let row = grabs
+                .iter()
+                .filter(|g| {
+                    g.download_id.as_deref().is_some_and(|d| d.eq_ignore_ascii_case(&item.download_id))
+                })
+                .max_by_key(|g| (g.grabbed_at, g.id));
+            let mut tracked = match (before, row) {
+                (Some(before), None) => before.seen(stored, item),
+                (Some(before), Some(row)) if before.comes_from(row.id) => before.seen(stored, item),
+                (before, Some(row)) => Tracked {
+                    previous: before.filter(|t| t.listed).map(|t| t.item.clone()),
+                    listed: true,
+                    ..Tracked::grabbed(stored, row, item)
+                },
+                (None, None) => Tracked::unknown(stored, item),
+            };
             let before_state =
                 (tracked.state, tracked.status, tracked.messages.clone(), tracked.item.output_path.clone());
             self.assess(stored, client, &mut tracked, handling, &mut problems).await;

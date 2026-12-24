@@ -78,6 +78,15 @@ async fn seed_goals(through: &dyn IndexerFetch, indexer_id: i64, season_pack: bo
 impl Downloads {
     /// Sends `request.release` to a download client.
     pub async fn grab(&self, request: GrabRequest) -> Result<GrabResult> {
+        // In a task of its own: a web request that is closed after the client took the release
+        // and before the grab was recorded would leave a download nobody knows about.
+        let downloads = self.clone();
+        tokio::spawn(async move { downloads.send_and_record(request).await })
+            .await
+            .map_err(|error| Error::Internal(format!("the grab did not finish: {error}")))?
+    }
+
+    async fn send_and_record(&self, request: GrabRequest) -> Result<GrabResult> {
         self.inner.events.allow_change()?;
         if self.safe_mode() {
             tracing::warn!(target: "mediarr::safe_mode", release = %request.release.title, "a grab was refused");
