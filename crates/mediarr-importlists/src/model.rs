@@ -127,6 +127,8 @@ pub struct ListItem {
     pub year: Option<i32>,
     /// Ids at other providers, by provider: `tvdb`, `tvmaze`, `mal`, `anilist`.
     pub others: BTreeMap<String, String>,
+    /// Other names the title goes by, for finding it at the providers.
+    pub names: Vec<String>,
     /// Whether each part of the title is monitored, by its number (a series' seasons), when
     /// the list says: the title is added with these monitored and the others not.
     pub parts: Vec<(i32, bool)>,
@@ -218,6 +220,16 @@ impl ListItem {
                 self.others.insert(ALBUM_TITLE.into(), title.trim().to_string());
             }
             None => {}
+        }
+        self
+    }
+
+    /// The item with the other names it goes by.
+    pub fn with_names(mut self, names: impl IntoIterator<Item = String>) -> Self {
+        for name in names {
+            if !name.is_empty() && name != self.title && !self.names.contains(&name) {
+                self.names.push(name);
+            }
         }
         self
     }

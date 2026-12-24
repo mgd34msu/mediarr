@@ -160,6 +160,8 @@ pub(crate) struct Inner {
     pub(crate) store: Store,
     pub(crate) exclusions: Exclusions,
     pub(crate) started_at: DateTime<Utc>,
+    /// The ids anime have at the metadata providers.
+    pub(crate) anime: crate::anime::Shelf,
     /// Held while a list's sign-in is renewed.
     pub(crate) renewing: Arc<tokio::sync::Mutex<()>>,
     /// Held while the lists are being read.
@@ -252,6 +254,7 @@ impl ImportLists {
                 gateway: parts.gateway,
                 media: parts.media,
                 started_at: mediarr_db::now(),
+                anime: crate::anime::Shelf::default(),
                 renewing: Arc::default(),
                 syncing: tokio::sync::Mutex::default(),
                 callbacks: crate::kinds::Callbacks::default(),

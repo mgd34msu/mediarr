@@ -19,6 +19,7 @@ use mediarr_core::scheduler::TaskDefinition;
 use mediarr_db::sea_orm_migration::MigrationTrait;
 use mediarr_http::{GuardError, Policy, WebContent};
 
+mod anime;
 pub mod entity;
 pub mod error;
 pub mod exclusions;
@@ -63,6 +64,10 @@ pub fn hosts() -> std::result::Result<Policy, GuardError> {
     ] {
         policy.allow_web_content(label, WebContent::host(host))?;
     }
+    policy.allow_web_content(
+        "Anime ids of AniList and MyAnimeList",
+        WebContent::host("raw.githubusercontent.com").under("/Fribb/anime-lists"),
+    )?;
     Ok(policy)
 }
 

@@ -78,7 +78,7 @@ impl Source for MyAnimeList {
         };
         let headers = [("x-mal-client-id", text(s, "clientId")), ("accept", "application/json")];
         let mut url = format!(
-            "{API}/users/{}/animelist?fields=start_season,media_type&limit=1000&nsfw=true{status}",
+            "{API}/users/{}/animelist?fields=start_season,media_type,alternative_titles&limit=1000&nsfw=true{status}",
             text(s, "username")
         );
         let mut items = Vec::new();
@@ -96,7 +96,8 @@ impl Source for MyAnimeList {
                     year: int(&node["start_season"]["year"]).map(|y| y as i32),
                     ..ListItem::default()
                 }
-                .with("mal", int(&node["id"]));
+                .with("mal", int(&node["id"]))
+                .with_names([string(&node["alternative_titles"]["en"])]);
                 if item.is_valid() {
                     items.push(item);
                 }

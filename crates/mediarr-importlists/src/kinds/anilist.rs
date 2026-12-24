@@ -123,19 +123,15 @@ impl Source for AniList {
                 {
                     continue;
                 }
-                let title =
-                    [&media["title"]["userPreferred"], &media["title"]["english"], &media["title"]["romaji"]]
-                        .into_iter()
-                        .map(string)
-                        .find(|t| !t.is_empty())
-                        .unwrap_or_default();
+                let names = ["userPreferred", "english", "romaji"].map(|name| string(&media["title"][name]));
                 let item = ListItem {
-                    title,
+                    title: names.iter().find(|name| !name.is_empty()).cloned().unwrap_or_default(),
                     year: int(&media["startDate"]["year"]).map(|y| y as i32),
                     ..ListItem::default()
                 }
                 .with("anilist", int(&media["id"]))
-                .with("mal", int(&media["idMal"]));
+                .with("mal", int(&media["idMal"]))
+                .with_names(names);
                 if item.is_valid() {
                     items.push(item);
                 }

@@ -17,6 +17,7 @@
 //! A round that is cancelled does neither of the last two.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 use chrono::{DateTime, Duration as Span, Utc};
 use mediarr_core::commands::{CommandContext, CommandHandler, Exclusivity};
@@ -25,6 +26,7 @@ use mediarr_core::text::search_key;
 use mediarr_metadata::model::{Freshness, Outcome};
 use serde_json::{Value, json};
 
+use crate::anime::AnimeIds;
 use crate::error::{Error, Result};
 use crate::kinds;
 use crate::model::{ListItem, ListKind, identifies};
@@ -135,6 +137,8 @@ struct Round {
     lookups: usize,
     /// What the library holds, by media type.
     shelves: HashMap<String, Shelf>,
+    /// The ids of anime, once they were needed; none when they could not be read.
+    anime: Option<Option<Arc<AnimeIds>>>,
 }
 
 impl Round {
@@ -218,6 +222,13 @@ fn names_of(title: &Title) -> Vec<String> {
         names.extend(listed.filter_map(|name| name["title"].as_str().map(str::to_string)));
     }
     names
+}
+
+/// Whether two names are the same but for capitals, accents and punctuation.
+fn same_name(a: &str, b: &str) -> bool {
+    let (a, b) = (a.trim(), b.trim());
+    let key = search_key(a);
+    a.eq_ignore_ascii_case(b) || (!key.is_empty() && key == search_key(b))
 }
 
 /// Some names, and how many more there are.
@@ -444,7 +455,7 @@ impl ImportLists {
         let mut out = Vec::with_capacity(items.len());
         let mut unidentified = Vec::new();
         for mut item in items {
-            let links = item.identifiers();
+            let mut links = item.identifiers();
             // The year of a music list's entry is its album's, not the artist's.
             let year = if kind == ListKind::Music { None } else { item.year };
             let name = name_key(primary, &item.title, year);
@@ -458,6 +469,11 @@ impl ImportLists {
                 };
                 if let Some(id) = found {
                     set_id(&mut item, primary, &id);
+                } else if AnimeIds::concerns(&item)
+                    && let Some(anime) = self.anime(list, round).await
+                {
+                    anime.put_into(&mut item, kind);
+                    links = item.identifiers();
                 }
             }
             self.shelve(media_type, false, round).await?;
@@ -469,7 +485,10 @@ impl ImportLists {
             }
             self.shelve(media_type, true, round).await?;
             let shelved = |year: Option<i32>, round: &Round| {
-                round.shelves.get(media_type)?.by_name(&item.title, year, &links, primary)
+                let shelf = round.shelves.get(media_type)?;
+                std::iter::once(&item.title)
+                    .chain(&item.names)
+                    .find_map(|name| shelf.by_name(name, year, &links, primary))
             };
             if let Some((scheme, id)) = year.and_then(|year| shelved(Some(year), round)) {
                 set_id(&mut item, &scheme, &id);
@@ -483,6 +502,8 @@ impl ImportLists {
                 round.lookups += 1;
                 match self.find_id(media_type, primary, &item).await {
                     Ok(Some(id)) => found = Some((primary.to_string(), id)),
+                    // Without its other ids an anime is asked for again.
+                    Ok(None) if matches!(round.anime, Some(None)) && AnimeIds::concerns(&item) => {}
                     Ok(None) => {
                         asked = Some(now);
                         round.asked.insert(question, now);
@@ -521,6 +542,19 @@ impl ImportLists {
         Ok((out, unidentified))
     }
 
+    /// The ids of anime, read once a round when a list holds one.
+    async fn anime(&self, list: &Stored, round: &mut Round) -> Option<Arc<AnimeIds>> {
+        if round.anime.is_none() {
+            let cx = self.context(&list.row.name, &list.row.media_type, None, None);
+            let read = self.inner.anime.get(&cx).await;
+            if let Err(error) = &read {
+                tracing::warn!(%error, "the ids of anime could not be read; anime are looked up by name only");
+            }
+            round.anime = Some(read.ok());
+        }
+        round.anime.clone().flatten()
+    }
+
     /// The id at `primary` of a list's title, from the providers: by another id they know,
     /// else by its name and year. An error when nobody could say.
     async fn find_id(&self, media_type: &str, primary: &str, item: &ListItem) -> Result<Option<String>> {
@@ -544,11 +578,11 @@ impl ImportLists {
                 Err(error) => silent = Some(error.to_string()),
             }
         }
-        if !item.title.trim().is_empty() {
+        for name in std::iter::once(&item.title).chain(&item.names).filter(|name| !name.trim().is_empty()) {
             // The year of a music list's entry is its album's, not the artist's.
             let year = if self.kind_of(media_type) == ListKind::Music { None } else { item.year };
             let query = mediarr_metadata::provider::Query {
-                term: item.title.clone(),
+                term: name.clone(),
                 year,
                 limit: 5,
                 ..Default::default()
@@ -559,7 +593,7 @@ impl ImportLists {
                     let found = hits
                         .into_iter()
                         .filter(|h| year.is_none() || h.year.is_none() || h.year == year)
-                        .filter(|h| h.title.eq_ignore_ascii_case(item.title.trim()))
+                        .filter(|h| same_name(&h.title, name))
                         .find_map(|h| h.ids.get(primary).cloned());
                     if found.is_some() {
                         return Ok(found);
