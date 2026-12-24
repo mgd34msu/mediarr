@@ -88,7 +88,7 @@ impl HealthCheck for RecyclingBinCheck {
     }
 
     fn triggers(&self) -> Vec<&'static str> {
-        vec!["settings"]
+        vec!["settings/mediaManagement", "rootFolder"]
     }
 
     async fn check(&self) -> Vec<HealthIssue> {
