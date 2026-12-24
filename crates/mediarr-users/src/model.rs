@@ -749,6 +749,39 @@ pub struct MediaRequestRule {
     pub tags: Vec<i64>,
     /// Whether matching requests are approved at once.
     pub auto_approve: bool,
+    /// How the episodes of a matching series are numbered when it is added for the request;
+    /// null to tell anime by the title and take every other series as standard.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub series_type: Option<MediaRequestSeriesType>,
+}
+
+/// How the episodes of a series are numbered and named.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum MediaRequestSeriesType {
+    Standard,
+    Daily,
+    Anime,
+}
+
+impl MediaRequestSeriesType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::Daily => "daily",
+            Self::Anime => "anime",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        Some(match text {
+            "standard" => Self::Standard,
+            "daily" => Self::Daily,
+            "anime" => Self::Anime,
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
@@ -774,6 +807,8 @@ pub struct MediaRequestRuleInput {
     pub tags: Vec<i64>,
     #[serde(default)]
     pub auto_approve: bool,
+    #[serde(default)]
+    pub series_type: Option<MediaRequestSeriesType>,
 }
 
 /// A title that cannot be requested.

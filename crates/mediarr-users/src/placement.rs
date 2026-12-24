@@ -16,8 +16,8 @@ use mediarr_metadata::Kind;
 use crate::entity::{request, request_item};
 use crate::error::{Error, Result};
 use crate::marks::over;
-use crate::media::{Summary, new_title, preferred_schemes};
-use crate::model::{MediaAvailability, MediaRequestStatus, NotificationType};
+use crate::media::{Summary, is_anime, new_title, preferred_schemes};
+use crate::model::{MediaAvailability, MediaRequestSeriesType, MediaRequestStatus, NotificationType};
 use crate::service::Users;
 
 /// The command that searches for the wanted items of a title, when the installation has one.
@@ -140,6 +140,20 @@ impl Users {
         Ok(if found { MediaRequestStatus::Available } else { MediaRequestStatus::Approved })
     }
 
+    /// How a series added for a request is numbered: as the rule that fits says, else anime
+    /// when the title is, so that releases named with absolute numbers are found.
+    async fn series_type(
+        &self,
+        row: &request::Model,
+        summary: &Summary,
+    ) -> Result<Option<MediaRequestSeriesType>> {
+        let rule =
+            self.best_rule(&row.media_type, row.requested_by, &row.version_name, summary).await?;
+        Ok(rule
+            .and_then(|rule| rule.series_type)
+            .or_else(|| is_anime(summary).then_some(MediaRequestSeriesType::Anime)))
+    }
+
     /// Puts an approved request into the library: the title, made when it is not there, the
     /// request's version, made when the title lacks it, and what was asked for monitored in
     /// it. Then the title is searched for, when the installation can.
@@ -214,6 +228,11 @@ impl Users {
                     // An artist is read in full after it was added, and what it was added
                     // with is applied then. This leaves its albums as they are set below.
                     options["monitor"] = serde_json::json!("unknown");
+                }
+                if summary.kind == Kind::Series
+                    && let Some(series_type) = self.series_type(row, summary).await?
+                {
+                    options["seriesType"] = serde_json::json!(series_type.as_str());
                 }
                 let request = mediarr_core::media::library::AddFromSource {
                     media_type: row.media_type.clone(),

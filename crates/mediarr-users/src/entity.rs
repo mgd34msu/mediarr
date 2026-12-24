@@ -241,6 +241,7 @@ pub mod rule {
         pub root_folder_id: Option<i64>,
         pub tags: Json,
         pub auto_approve: bool,
+        pub series_type: Option<String>,
         pub created_at: DateTimeUtc,
         pub updated_at: DateTimeUtc,
     }

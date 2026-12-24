@@ -13,6 +13,7 @@ pub fn all() -> Vec<Box<dyn MigrationTrait>> {
         Box::new(Discovery),
         Box::new(OidcSubject),
         Box::new(Accounts),
+        Box::new(RuleSeriesType),
     ]
 }
 
@@ -393,6 +394,26 @@ impl MigrationTrait for Accounts {
             "media_status_mark",
             &["media_type", "source", "foreign_id", "is_4k"],
             true,
+        )
+        .await
+    }
+}
+
+/// The series type a request rule gives.
+#[derive(Debug)]
+pub struct RuleSeriesType;
+
+impl MigrationName for RuleSeriesType {
+    fn name(&self) -> &str {
+        "users_0007_rule_series_type"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for RuleSeriesType {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.alter_table(
+            Table::alter().table("request_rule").add_column(string_len_null("series_type", 20)).to_owned(),
         )
         .await
     }

@@ -20,8 +20,8 @@ use crate::media::{Summary, default_source};
 use crate::model::{
     MediaAvailability, MediaRequestApproval, MediaRequestBlock, MediaRequestBlockInput, MediaRequestChange,
     MediaRequestCounts, MediaRequestDecline, MediaRequestInput, MediaRequestItemView, MediaRequestPage,
-    MediaRequestQuery, MediaRequestRule, MediaRequestRuleInput, MediaRequestStatus, MediaRequestView,
-    NotificationType,
+    MediaRequestQuery, MediaRequestRule, MediaRequestRuleInput, MediaRequestSeriesType, MediaRequestStatus,
+    MediaRequestView, NotificationType,
 };
 use crate::permissions::{self as p};
 use crate::service::{Identity, Users};
@@ -60,6 +60,7 @@ fn rule_view(row: rule::Model) -> MediaRequestRule {
         root_folder_id: row.root_folder_id,
         tags: json_list(&row.tags),
         auto_approve: row.auto_approve,
+        series_type: row.series_type.as_deref().and_then(MediaRequestSeriesType::parse),
     }
 }
 
@@ -115,8 +116,9 @@ fn check_rule(input: &MediaRequestRuleInput) -> Result<()> {
         && input.root_folder_id.is_none()
         && input.tags.is_empty()
         && !input.auto_approve
+        && input.series_type.is_none()
     {
-        return Err(Error::invalid("a rule gives a profile, a root folder, tags or approval"));
+        return Err(Error::invalid("a rule gives a profile, a root folder, tags, a series type or approval"));
     }
     Ok(())
 }
@@ -463,7 +465,7 @@ impl Users {
 
     /// The rule that fits a request best: the one with the most conditions met, the oldest of
     /// equals.
-    async fn best_rule(
+    pub(crate) async fn best_rule(
         &self,
         media_type: &str,
         user_id: i64,
@@ -1072,7 +1074,9 @@ impl Users {
     pub async fn save_rule(&self, id: Option<i64>, input: MediaRequestRuleInput) -> Result<MediaRequestRule> {
         self.core().events().allow_change()?;
         check_rule(&input)?;
-        self.kind_of(&input.media_type)?;
+        if input.series_type.is_some() && self.kind_of(&input.media_type)? != Kind::Series {
+            return Err(Error::invalid("only series have a series type"));
+        }
         let now = mediarr_db::now();
         let mut active = match id {
             Some(id) => {
@@ -1099,6 +1103,7 @@ impl Users {
         active.root_folder_id = Set(input.root_folder_id);
         active.tags = Set(serde_json::to_value(&input.tags).unwrap_or_default());
         active.auto_approve = Set(input.auto_approve);
+        active.series_type = Set(input.series_type.map(|t| t.as_str().to_string()));
         active.updated_at = Set(now);
         let saved = match id {
             Some(_) => active.update(self.conn()).await?,
