@@ -57,7 +57,8 @@ pub struct MediaFile {
     /// The name of the release the file came from.
     #[schema(required = true)]
     pub scene_name: Option<String>,
-    /// Where the file was before it was imported.
+    /// Where the file was before it was imported, or before Mediarr renamed it for the first
+    /// time.
     #[schema(required = true)]
     pub original_path: Option<String>,
     pub indexer_flags: Vec<String>,

@@ -633,6 +633,18 @@ impl Library {
         *self.profiles.write().unwrap_or_else(|e| e.into_inner()) = Some(profiles);
     }
 
+    /// Refuses a quality profile that a version of the media type cannot have, for whoever
+    /// keeps a profile's id to use it for a version later.
+    pub async fn check_profile(&self, media_type: &str, profile_id: i64) -> Result<()> {
+        let hook = &self.profiles;
+        self.db
+            .write(|txn| async move {
+                resolve_profile(hook, &txn, media_type, Some(profile_id)).await?;
+                Ok::<_, Error>(())
+            })
+            .await
+    }
+
     pub fn registry(&self) -> &MediaRegistry {
         &self.registry
     }
