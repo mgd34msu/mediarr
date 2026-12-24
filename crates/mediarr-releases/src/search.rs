@@ -595,9 +595,9 @@ impl ReleaseSearch {
             self.cache.lock().map_err(|_| Error::Internal("the release cache is poisoned".into()))?;
         cache.retain(|_, c| now - c.found_at < Duration::minutes(CACHE_MINUTES));
         for decision in decisions {
-            let key = cache_key(&decision.candidate);
             let mut target = target.clone();
             target.item_ids = decision.candidate.item_ids.clone();
+            let key = cache_key(&decision.candidate, &target);
             cache.insert(
                 key.clone(),
                 Cached { candidate: decision.candidate.clone(), source, target, found_at: now },
@@ -1340,14 +1340,23 @@ impl mediarr_downloads::service::Redownload for SearchRedownload {
     }
 }
 
-fn cache_key(candidate: &Candidate) -> String {
+/// What a found release is grabbed by. It names what the search was for as well: another
+/// search, for another version, may find the same release while this list is still open.
+fn cache_key(candidate: &Candidate, target: &GrabTarget) -> String {
     let id = candidate
         .release
         .guid
         .clone()
         .or_else(|| candidate.release.download_url.clone())
         .unwrap_or_else(|| candidate.title().to_string());
-    format!("{}:{id}", candidate.indexer.id)
+    let items: Vec<String> = target.item_ids.iter().map(i64::to_string).collect();
+    format!(
+        "{}:{}:{}:{}:{id}",
+        target.title_id.unwrap_or_default(),
+        target.version_id.unwrap_or_default(),
+        items.join(","),
+        candidate.indexer.id
+    )
 }
 
 fn pick_version(detail: &TitleDetail, version_id: Option<i64>) -> Result<&Version> {
