@@ -22,6 +22,9 @@ const PLEX_POLL_MS = 1500;
 /** How long a Plex PIN lasts at plex.tv. */
 const PLEX_PIN_MS = 15 * 60_000;
 
+/** What the server answers when the name and the password do not match. */
+const WRONG_PASSWORD = "the user name or password is wrong";
+
 /** How long each backdrop of the sign-in page is shown. */
 const BACKDROP_MS = 8000;
 /** How often Quick Connect asks whether the code was entered. */
@@ -170,7 +173,9 @@ function PasswordForm({ method, status, onForgot }: { method: "local" | "jellyfi
     try {
       signedIn(await apiPost<AuthMe>(`/auth/login/${method}`, { username: username.trim(), password, remember }));
     } catch (cause) {
-      setError(cause instanceof ApiError && cause.status === 401 ? t("The user name or the password is not right.") : cause instanceof Error ? cause.message : String(cause));
+      // The server refuses with the same code an account that is disabled or unknown here and a
+      // way of signing in that is off. Those reasons are its own words.
+      setError(cause instanceof ApiError && cause.message === WRONG_PASSWORD ? t("The user name or the password is not right.") : cause instanceof Error ? cause.message : String(cause));
     } finally {
       setBusy(false);
     }
