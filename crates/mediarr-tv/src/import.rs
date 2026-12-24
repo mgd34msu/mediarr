@@ -51,21 +51,25 @@ impl MediaImport for SeriesImport {
     }
 
     /// Upstream's `ParsingService.GetSeries`: by any name of the series, the scene's
-    /// included; when two series share the name, the year in the release decides.
+    /// included. A year in the release has to be the series' own unless the name that fits
+    /// spells it out: without that, a namesake of another year would take the file.
     fn find_title(&self, titles: &[Title], parsed: &ParsedRelease) -> Option<i64> {
         let episode = parsed.episode.as_ref()?;
+        let year = episode.series_title_info.year;
         let mut names = vec![episode.series_title.clone()];
         names.extend(episode.series_title_info.all_titles.iter().cloned());
         names.push(episode.series_title_info.title_without_year.clone());
         for name in names.iter().filter(|n| !n.trim().is_empty()) {
-            let fitting: Vec<&Title> = titles.iter().filter(|t| is_name_of(t, name)).collect();
+            let spelled_out = year.is_none_or(|year| name.contains(&year.to_string()));
+            let fitting: Vec<&Title> = titles
+                .iter()
+                .filter(|t| (spelled_out || t.year == year) && is_name_of(t, name))
+                .collect();
             match fitting.as_slice() {
                 [one] => return Some(one.id),
                 [] => continue,
                 many => {
-                    if let Some(year) = episode.series_title_info.year
-                        && let Some(exact) = many.iter().find(|t| t.year == Some(year))
-                    {
+                    if let Some(exact) = year.and_then(|year| many.iter().find(|t| t.year == Some(year))) {
                         return Some(exact.id);
                     }
                 }
