@@ -365,10 +365,10 @@ function ProfileForm({ media, catalog, profile, onClose }: { media: ReleaseMedia
             <table className="w-full text-sm">
               <thead>
                 <tr className="text-start text-ink-muted">
-                  <th scope="col" className="py-1 font-medium">
+                  <th scope="col" className="py-1 font-medium text-start">
                     {t("Custom format")}
                   </th>
-                  <th scope="col" className="w-32 py-1 font-medium">
+                  <th scope="col" className="w-32 py-1 font-medium text-start">
                     {t("Score")}
                   </th>
                 </tr>

@@ -149,19 +149,19 @@ function Definitions({ media, catalog, definitions }: { media: ReleaseMediaType;
         <table className="w-full min-w-[46rem] text-sm">
           <thead>
             <tr className="border-b border-line text-start text-ink-muted">
-              <th scope="col" className="px-3 py-2 font-medium">
+              <th scope="col" className="px-3 py-2 font-medium text-start">
                 {t("Quality")}
               </th>
-              <th scope="col" className="px-3 py-2 font-medium">
+              <th scope="col" className="px-3 py-2 font-medium text-start">
                 {t("Title")}
               </th>
-              <th scope="col" className="w-32 px-3 py-2 font-medium">
+              <th scope="col" className="w-32 px-3 py-2 font-medium text-start">
                 {t("Minimum ({unit})", { unit })}
               </th>
-              <th scope="col" className="w-32 px-3 py-2 font-medium">
+              <th scope="col" className="w-32 px-3 py-2 font-medium text-start">
                 {t("Preferred ({unit})", { unit })}
               </th>
-              <th scope="col" className="w-32 px-3 py-2 font-medium">
+              <th scope="col" className="w-32 px-3 py-2 font-medium text-start">
                 {t("Maximum ({unit})", { unit })}
               </th>
             </tr>

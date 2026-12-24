@@ -641,10 +641,10 @@ function ReportView({ detail }: { detail: MigrationRunDetail }) {
             </caption>
             <thead className="text-start text-ink-muted">
               <tr>
-                <th scope="col" className="px-2 py-1.5 font-medium">
+                <th scope="col" className="px-2 py-1.5 font-medium text-start">
                   {t("Install")}
                 </th>
-                <th scope="col" className="px-2 py-1.5 font-medium">
+                <th scope="col" className="px-2 py-1.5 font-medium text-start">
                   {t("Kind")}
                 </th>
                 <th scope="col" className="px-2 py-1.5 text-end font-medium">

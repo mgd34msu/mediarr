@@ -602,10 +602,10 @@ function PlanItemRow({
         <table className="w-full text-start text-sm">
           <thead className="text-ink-muted">
             <tr>
-              <th className="py-1 pe-3 font-normal">{t("Value")}</th>
-              <th className="py-1 pe-3 font-normal">{t("Now")}</th>
-              <th className="py-1 pe-3 font-normal">{t("Guide")}</th>
-              {pinnable ? <th className="py-1 font-normal">{t("Keep")}</th> : null}
+              <th className="py-1 pe-3 font-normal text-start">{t("Value")}</th>
+              <th className="py-1 pe-3 font-normal text-start">{t("Now")}</th>
+              <th className="py-1 pe-3 font-normal text-start">{t("Guide")}</th>
+              {pinnable ? <th className="py-1 font-normal text-start">{t("Keep")}</th> : null}
             </tr>
           </thead>
           <tbody>

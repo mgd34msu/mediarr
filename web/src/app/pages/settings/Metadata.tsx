@@ -809,8 +809,8 @@ function CacheTable({ stats }: { stats: CacheStatistics }) {
           <table className="w-full text-start text-sm">
             <thead className="text-ink-muted">
               <tr>
-                <th className="py-2 pe-3 font-medium">{t("Provider")}</th>
-                <th className="py-2 pe-3 font-medium">{t("Kind")}</th>
+                <th className="py-2 pe-3 font-medium text-start">{t("Provider")}</th>
+                <th className="py-2 pe-3 font-medium text-start">{t("Kind")}</th>
                 <th className="py-2 pe-3 text-end font-medium">
                   {t("Answers")}
                 </th>
