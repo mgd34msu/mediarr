@@ -799,7 +799,7 @@ impl Users {
             DiscoverSliderKind::MovieStreaming | DiscoverSliderKind::SeriesStreaming => data
                 .split_once(':')
                 .is_some_and(|(region, id)| region.len() == 2 && id.parse::<i64>().is_ok()),
-            _ => data.split(',').all(|id| id.trim().parse::<i64>().is_ok()),
+            _ => data.parse::<i64>().is_ok(),
         };
         if !valid {
             return Err(Error::invalid(match input.kind {
@@ -807,7 +807,7 @@ impl Users {
                 DiscoverSliderKind::MovieStreaming | DiscoverSliderKind::SeriesStreaming => {
                     "give the region and the service as US:8"
                 }
-                _ => "give the id, or several separated by commas",
+                _ => "give one id, as a number",
             }));
         }
         Ok(())
