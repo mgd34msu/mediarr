@@ -4,8 +4,8 @@
 //! field, so a section that was never saved, or was saved by an older version without some
 //! field, still loads.
 
-use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, RwLock};
 
 use mediarr_db::Db;
 use mediarr_db::sea_orm::ActiveValue::Set;
@@ -43,10 +43,14 @@ pub trait Section: serde::Serialize + serde::de::DeserializeOwned + Default + Se
 /// Turns a document into the section's full, validated form.
 type Check = Arc<dyn Fn(serde_json::Value) -> std::result::Result<serde_json::Value, String> + Send + Sync>;
 
+/// Whether a document has the shape of the section's type, whatever it says.
+type Fits = fn(serde_json::Value) -> bool;
+
 /// What is known of a section that can be read and written by name.
 #[derive(Clone)]
 struct Known {
     check: Check,
+    fits: Fits,
     secrets: &'static [&'static str],
 }
 
@@ -84,6 +88,8 @@ pub struct SettingsStore {
     /// Held while a section is saved: the write to the database and the change of the copy in
     /// memory are one step, so two saves at once cannot leave the two holding different values.
     saving: Arc<tokio::sync::Mutex<()>>,
+    /// The sections whose stored document did not fit, so that each is reported once.
+    reported: Arc<Mutex<HashSet<String>>>,
 }
 
 impl std::fmt::Debug for SettingsStore {
@@ -103,6 +109,7 @@ impl SettingsStore {
             cache: Arc::new(RwLock::new(cache)),
             known: Arc::default(),
             saving: Arc::default(),
+            reported: Arc::default(),
         })
     }
 
@@ -116,13 +123,45 @@ impl SettingsStore {
 
     /// The section as saved, with defaults for anything missing, and nothing else.
     pub(crate) fn stored<S: Section>(&self) -> S {
-        let cache = self.cache.read().unwrap_or_else(|e| e.into_inner());
-        match cache.get(S::KEY) {
-            // A stored document that no longer fits the section falls back to defaults rather
-            // than making the application unusable; the stored value stays until replaced.
-            Some(value) => serde_json::from_value(value.clone()).unwrap_or_default(),
-            None => S::default(),
+        let Some(value) = self.get_raw(S::KEY) else { return S::default() };
+        serde_json::from_value(value.clone()).unwrap_or_else(|_| {
+            let fits = |document| serde_json::from_value::<S>(document).is_ok();
+            let defaults = serde_json::to_value(S::default()).unwrap_or_default();
+            serde_json::from_value(self.what_fits(S::KEY, &value, defaults, fits)).unwrap_or_default()
+        })
+    }
+
+    /// What is kept of a stored document that no longer fits its section as a whole, because
+    /// another version saved it: the defaults, with every field of it that still fits. So a
+    /// field this version does not know does not turn a proxy off. The stored document stays
+    /// until it is replaced.
+    fn what_fits(
+        &self,
+        key: &str,
+        stored: &serde_json::Value,
+        mut document: serde_json::Value,
+        fits: impl Fn(serde_json::Value) -> bool,
+    ) -> serde_json::Value {
+        let mut left_out = Vec::new();
+        for (name, value) in stored.as_object().into_iter().flatten() {
+            let mut with_field = document.clone();
+            if let Some(fields) = with_field.as_object_mut() {
+                fields.insert(name.clone(), value.clone());
+            }
+            if fits(with_field.clone()) {
+                document = with_field;
+            } else {
+                left_out.push(name.as_str());
+            }
         }
+        if self.reported.lock().unwrap_or_else(|e| e.into_inner()).insert(key.to_string()) {
+            tracing::warn!(
+                section = key,
+                left_out = %left_out.join(", "),
+                "stored settings do not fit this version; the fields named are at their defaults until the settings are saved again"
+            );
+        }
+        document
     }
 
     /// Validates and saves the section, then tells subscribers that it changed, not to what.
@@ -140,7 +179,8 @@ impl SettingsStore {
             section.validate()?;
             serde_json::to_value(&section).map_err(|e| e.to_string())
         });
-        let known = Known { check, secrets: S::SECRETS };
+        let fits: Fits = |document| serde_json::from_value::<S>(document).is_ok();
+        let known = Known { check, fits, secrets: S::SECRETS };
         self.known.write().unwrap_or_else(|e| e.into_inner()).insert(S::KEY, known);
     }
 
@@ -166,8 +206,13 @@ impl SettingsStore {
     pub fn get_named(&self, key: &str) -> Result<serde_json::Value> {
         let known = self.known(key)?;
         let stored = self.get_raw(key).unwrap_or_else(|| serde_json::json!({}));
-        // The same fallback as `get`: a stored document that no longer fits gives defaults.
-        let full = (known.check)(stored)
+        // The same fallback as `get`: of a stored document that no longer fits, what does.
+        let usable = if (known.fits)(stored.clone()) {
+            stored
+        } else {
+            self.what_fits(key, &stored, self.defaults_named(key)?, known.fits)
+        };
+        let full = (known.check)(usable)
             .or_else(|_| (known.check)(serde_json::json!({})))
             .map_err(Error::Internal)?;
         Ok(known.masked(key, full))
