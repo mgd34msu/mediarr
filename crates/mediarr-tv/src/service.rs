@@ -511,27 +511,13 @@ impl SeriesService {
         let detail = self.core.library().add_title(new).await?;
         let title_id = detail.title.id;
         tracing::info!(series = %series.title, title_id, "added a series");
-        if let Some(version) = detail.title.versions.first() {
-            self.apply_monitoring(title_id, version.id, monitor).await?;
-            // Seasons a list says are monitored or not (another Sonarr's, with season
-            // monitoring synced): those are monitored as it says, with their episodes.
-            if let Some(parts) = options.get("monitoredParts").and_then(Value::as_array) {
-                let seasons = data::seasons(&detail);
-                for part in parts {
-                    let (Some(number), Some(monitored)) = (
-                        part.get("number").and_then(Value::as_i64),
-                        part.get("monitored").and_then(Value::as_bool),
-                    ) else {
-                        continue;
-                    };
-                    if let Some(season) = seasons.iter().find(|s| s.number == Some(number as i32)) {
-                        self.core
-                            .library()
-                            .set_items_monitored(version.id, &[season.id], monitored, true)
-                            .await?;
-                    }
-                }
-            }
+        // Which episodes are missing or there already is known once the folder was read; until
+        // then nothing is monitored for those two, so that nothing is searched for meanwhile.
+        let by_files = matches!(monitor, MonitorType::Missing | MonitorType::Existing);
+        let version_id = detail.title.versions.first().map(|v| v.id);
+        if let Some(version_id) = version_id {
+            let at_first = if by_files { MonitorType::None } else { monitor };
+            self.apply_monitoring(title_id, version_id, at_first).await?;
         }
         if let Err(error) = crate::scene::update_title(&self.core, title_id).await {
             tracing::debug!(%error, "the scene mappings of an added series could not be read");
@@ -548,6 +534,12 @@ impl SeriesService {
             && let Err(error) = pipeline.rescan_title(title_id).await
         {
             tracing::debug!(%error, "the folder of an added series could not be scanned");
+        }
+        if let Some(version_id) = version_id {
+            if by_files {
+                self.apply_monitoring(title_id, version_id, monitor).await?;
+            }
+            self.monitor_listed_seasons(title_id, version_id, &options).await?;
         }
         let missing = request.search
             || options.get("searchForMissingEpisodes").and_then(Value::as_bool).unwrap_or(false);
@@ -568,6 +560,29 @@ impl SeriesService {
             }
         }
         self.core.library().get_title(title_id).await
+    }
+
+    /// Seasons a list says are monitored or not (another Sonarr's, with season monitoring
+    /// synced): those are monitored as it says, with their episodes.
+    async fn monitor_listed_seasons(&self, title_id: i64, version_id: i64, options: &Value) -> Result<()> {
+        let Some(parts) = options.get("monitoredParts").and_then(Value::as_array) else { return Ok(()) };
+        let detail = self.detail(title_id).await?;
+        let seasons = data::seasons(&detail);
+        for part in parts {
+            let (Some(number), Some(monitored)) = (
+                part.get("number").and_then(Value::as_i64),
+                part.get("monitored").and_then(Value::as_bool),
+            ) else {
+                continue;
+            };
+            if let Some(season) = seasons.iter().find(|s| s.number == Some(number as i32)) {
+                self.core
+                    .library()
+                    .set_items_monitored(version_id, &[season.id], monitored, true)
+                    .await?;
+            }
+        }
+        Ok(())
     }
 
     /// The episodes that have a file in a version.
