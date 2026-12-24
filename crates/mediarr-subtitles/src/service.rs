@@ -787,6 +787,32 @@ impl Subtitles {
         self.title_overview(title_id).await
     }
 
+    /// The titles whose profile was chosen, with `None` for those that are to have none.
+    pub async fn chosen_profiles(&self) -> Result<HashMap<i64, Option<i64>>> {
+        let rows = title_profile::Entity::find().all(self.db().conn()).await?;
+        Ok(rows.into_iter().map(|row| (row.title_id, row.profile_id)).collect())
+    }
+
+    /// Chooses the profiles of many titles at once, such as those they had in another program.
+    /// None of them may have one chosen already.
+    pub async fn choose_profiles(&self, chosen: &BTreeMap<i64, Option<i64>>) -> Result<()> {
+        self.inner.core.events().allow_change()?;
+        let rows: Vec<title_profile::ActiveModel> = chosen
+            .iter()
+            .map(|(title, profile)| title_profile::ActiveModel {
+                title_id: Set(*title),
+                profile_id: Set(*profile),
+            })
+            .collect();
+        for rows in rows.chunks(500) {
+            title_profile::Entity::insert_many(rows.to_vec())
+                .exec_without_returning(self.db().conn())
+                .await?;
+        }
+        self.queue_index().await;
+        Ok(())
+    }
+
     /// Has a title's files looked at, and waits a moment for it. Each file not read yet takes a
     /// run of ffprobe, minutes for a long series, so it is a command: when it takes longer the
     /// request is answered with what is known, and the page hears of the rest as it is found.
