@@ -124,6 +124,7 @@ The data directory belongs to Mediarr. It holds:
 | `cache/` and other folders | Metadata answers, artwork, subtitle and guide data Mediarr keeps to work offline and faster. They can be deleted while Mediarr is stopped; it fills them again. |
 | `copies/` | The [local copies](#local-copies) of metadata sources, one `SOURCE.sqlite` file each, unless another folder is set in Settings › Metadata. |
 | `updates/` | The cloned repository (`updates/source`) and the build output (`updates/target`) of [in-place updates](install.md#updating-in-place). |
+| `token.key` | The key that the tokens of the media servers, and of the people who sign in with Plex, are encrypted with in the database. Made when the first token is stored. Not part of a [backup](#backups). |
 | `mediarr.lock` | Held while Mediarr runs, so that a second process on the same data stops at once. |
 | `safe-mode` | Present when the data holds an import from real installs. See [Safe mode](#safe-mode). |
 
@@ -467,6 +468,13 @@ holds in memory describes the old data. On PostgreSQL the restore replaces the d
 transaction at once; on SQLite the checked copy waits and is put in place at the next start,
 before the database is opened (System › Backups shows a restore that is waiting, and can call
 it off).
+
+A backup does not hold `token.key`, so that it gives none of the tokens encrypted with it away.
+To restore into a new data directory, such as on another machine, copy `token.key` from the old
+data directory into the new one while Mediarr is stopped, and keep it readable only by the user
+Mediarr runs as. Without it everything else is restored, but the stored tokens cannot be read:
+enter the token of each media server again in Settings › Media servers, and people who sign in
+with Plex sign in once more.
 
 A backup does not hold the media, the caches or the log files. To keep a full copy of the
 data directory instead, stop Mediarr and copy the directory. With PostgreSQL, the server's own
