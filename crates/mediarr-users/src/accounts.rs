@@ -24,6 +24,15 @@ use crate::model::{
 use crate::permissions;
 use crate::service::{Identity, Users};
 
+/// A person a request can be made for: id and display name, nothing a request manager who may
+/// not manage users should be kept from seeing.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestUser {
+    pub id: i64,
+    pub display_name: String,
+}
+
 fn check_preferences(preferences: &UserPreferences) -> Result<()> {
     if !mediarr_core::ui::is_language_tag(&preferences.locale)
         || preferences.discover_region.len() > 2
@@ -525,6 +534,23 @@ impl Users {
             });
         }
         Ok(out)
+    }
+
+    /// Everyone, by display name, for the dialogs that request a title for another person. No
+    /// paging and no account details: a request manager reaches this without being allowed to
+    /// manage users.
+    pub async fn request_users(&self) -> Result<Vec<RequestUser>> {
+        let rows = user::Entity::find().all(self.conn()).await?;
+        let mut users: Vec<RequestUser> = rows
+            .iter()
+            .map(|row| RequestUser { id: row.id, display_name: Self::display_name(row) })
+            .collect();
+        users.sort_by(|a, b| {
+            mediarr_core::text::order_key(&a.display_name)
+                .cmp(&mediarr_core::text::order_key(&b.display_name))
+                .then(a.id.cmp(&b.id))
+        });
+        Ok(users)
     }
 
     /// The accounts of a media server, with the users they already are.
