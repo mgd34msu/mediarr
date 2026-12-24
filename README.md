@@ -2,9 +2,9 @@
 
 > [!WARNING]
 > **Mediarr is a work in progress.** It runs, and most of what is listed below works, but it has
-> not been used for long on real libraries, there are no published releases yet, and things will
-> change and break between versions. Keep your existing setup running alongside it, and use
-> safe mode (which an import from your existing apps turns on) until you trust it.
+> not been used for long on real libraries, and things will change and break between versions. Keep
+> your existing setup running alongside it, and use safe mode (which an import from your existing
+> apps turns on) until you trust it.
 
 Mediarr is one self-hosted application for a library of movies, series and music. It finds
 releases through your indexers and sends them to your download clients. It then imports and
@@ -42,13 +42,15 @@ TMDB and TVmaze.
 - **Versions:** one title can hold several tracked versions, such as 1080p and 4K. Each version
   has its own quality profile, root folder and monitored state. A Radarr and a 4K Radarr become
   one library with two versions.
-- **Import lists, metadata files** for media centres, **custom scripts**, and **recycle bin**
-  handling.
+- **Import lists, metadata files** for media centres, **custom scripts**, auto tagging, and
+  **recycle bin** handling.
+- **Maintenance rules** deal with downloads that get nowhere, and clean up the library by age,
+  watching, size, quality, rating, requests and tags. A new rule starts as a dry run.
 
 ### Finding and downloading
 
 - **Indexers are built in.** This includes:
-  - the Cardigann engine with the Prowlarr indexer definitions;
+  - the Cardigann engine with the indexer definitions of Jackett, 577 of them;
   - the native indexers;
   - generic Newznab and Torznab;
   - indexer proxies and FlareSolverr.
@@ -60,6 +62,8 @@ TMDB and TVmaze.
   - queue tracking;
   - completed and failed download handling;
   - remote path mappings.
+- **Quality profiles, custom formats and release profiles** decide what is taken, with preferred
+  terms that rank releases and can go into file names.
 - **TRaSH Guides sync**, with a preview of the changes before they are applied.
 
 ### Subtitles
@@ -73,17 +77,21 @@ TMDB and TVmaze.
   - roles and permissions;
   - automatic or manual approval;
   - quotas and per-user defaults;
+  - requests for a 4K version, once you turn them on for films or series;
+  - rules that send requests, for example of anime or of one user, to a folder or profile of their
+    own;
   - issue reports and notifications.
 - **Discovery:** trending titles, recommendations, collections and people.
-- **Sign-in** with local accounts, with Plex, Jellyfin or Emby accounts, or through a reverse
-  proxy (Authelia, Authentik).
+- **Sign-in** with local accounts, with Plex, Jellyfin or Emby accounts, with an OpenID Connect
+  provider, or through a reverse proxy (Authelia, Authentik).
 - **Media servers:** Plex, Jellyfin and Emby. Mediarr syncs their libraries, shows what is
   available, starts a scan after each import, and reads watch status.
 
 ### Metadata, kept local
 
 - **Sources:** TMDB, TheTVDB, TVmaze, MusicBrainz, Cover Art Archive, fanart.tv, TheXEM and
-  Anime-Lists, read with your own keys.
+  Anime-Lists, read with your own keys where they need one. AcoustID identifies music by its sound,
+  and OMDb adds the ratings of IMDb, Rotten Tomatoes and Metacritic.
 - **Provider order:** each media type has its own order of providers, with fallback from one to
   the next.
 - **Cache:** answers are kept in a persistent cache, and served from it when a provider can't be
@@ -93,8 +101,8 @@ TMDB and TVmaze.
     on your machine, adult titles included. An option hides adult titles; it is off by default.
   - The copies are on from the first start: TVmaze, TheXEM and Anime-Lists are fetched at once,
     TMDB once your key is entered. A full TMDB copy takes a day or more and several gigabytes.
-  - They fill and update themselves daily, within each source's rate limits. Settings › Metadata
-    reads each source *local first*, *local only* or *live*, without a copy.
+  - They fill and update themselves daily, within each source's rate limits. In Settings › Metadata
+    you choose how each source is read: *local first*, *local only*, or *live*, without a copy.
   - For MusicBrainz, point Mediarr at your own MusicBrainz server.
 
 ### Running it
@@ -114,16 +122,19 @@ TMDB and TVmaze.
   come over anyway and are attached when a root folder that holds them is added.
 - **Running and data:**
   - SQLite or PostgreSQL;
-  - backups and restore;
+  - backups, restored from the web interface, or from the command line when Mediarr does not start;
   - health checks, including a clock check against an NTP server you choose;
   - one proxy setting for the web requests to indexers, download clients, metadata and other
     services (mail and the clock check connect directly);
   - logs and notifications.
-- **Web interface:** works on phones, tablets and desktops, and updates live.
+- **Web interface:** works on phones, tablets and desktops, and updates live. It is offered in 49
+  languages, taken from the programs Mediarr replaces. Most of its texts are not translated yet and
+  show in English; the language menu says how much of each language is there.
 - **Packaging:**
   - one program with the web interface built in;
   - a container image and a systemd unit;
-  - reverse-proxy support: URL base, trusted proxy headers and forward authentication.
+  - reverse-proxy support: URL base, trusted proxy headers and forward authentication. Mediarr can
+    also serve HTTPS itself.
 
 ## Quick start
 
@@ -175,7 +186,7 @@ migrated).
 - [Configuration](docs/configuration.md):
   - every option, environment variable and configuration-file key;
   - the data directory, databases, URL base and allowed hosts;
-  - sign-in, trusted proxies, safe mode, metadata keys, local metadata copies, the proxy and
+  - sign-in, trusted proxies, HTTPS, safe mode, metadata keys, local metadata copies, the proxy and
     clock check, and backups.
 - [Migration](docs/migration.md): moving from Sonarr, Radarr, Lidarr, Prowlarr, Bazarr,
   Jellyseerr and Overseerr, from this machine or another, with folder mappings.
@@ -196,8 +207,9 @@ that it will be useful, but without any warranty; see [LICENSE](LICENSE) for the
 Release archives and the container image carry the licence texts of the third-party code and
 data in them, in `THIRD-PARTY-LICENSES.txt`.
 
-The indexer definitions in `crates/mediarr-indexers/definitions` are third-party files with their
-own terms; see the `NOTICE` file in that folder.
+The indexer definitions in `crates/mediarr-indexers/definitions` come from Jackett, under the GNU
+General Public License. The `NOTICE` file in that folder says which of them were changed for Mediarr,
+and which eight of Prowlarr are left out because no licence is stated for them.
 
 Some material comes from projects that state GPL version 3 without "or later", and stays under
 version 3: the translations in `web/src/i18n` that are taken from Radarr, Lidarr or Prowlarr and
@@ -213,9 +225,9 @@ channels can't help with it.
 - **The Servarr applications:** [Sonarr](https://github.com/Sonarr/Sonarr),
   [Radarr](https://github.com/Radarr/Radarr), [Lidarr](https://github.com/Lidarr/Lidarr) and
   [Prowlarr](https://github.com/Prowlarr/Prowlarr), for series, movies, music and indexers.
-- **Indexer definitions:** the [Prowlarr indexer definitions](https://github.com/Prowlarr/Indexers),
-  which Mediarr's Cardigann engine loads. [Jackett](https://github.com/Jackett/Jackett) is where
-  the Cardigann format began.
+- **Indexer definitions:** [Jackett](https://github.com/Jackett/Jackett), whose definitions Mediarr's
+  Cardigann engine loads. Mediarr follows how [Prowlarr](https://github.com/Prowlarr/Prowlarr) reads
+  them.
 - **Subtitles:** [Bazarr](https://github.com/morpheus65535/bazarr), and the work of the subtitle
   providers themselves.
 - **Requests:** [Overseerr](https://github.com/sct/overseerr) and Jellyseerr, now
@@ -225,8 +237,10 @@ channels can't help with it.
 - **Metadata services:** [TMDB](https://www.themoviedb.org), [TheTVDB](https://thetvdb.com),
   [TVmaze](https://www.tvmaze.com), [MusicBrainz](https://musicbrainz.org),
   [Cover Art Archive](https://coverartarchive.org), [fanart.tv](https://fanart.tv),
-  [AcoustID](https://acoustid.org), [TheXEM](https://thexem.info) and
-  [Anime-Lists](https://github.com/Anime-Lists/anime-lists). This product uses the TMDB API but is
-  not endorsed or certified by TMDB.
+  [AcoustID](https://acoustid.org), [OMDb](https://www.omdbapi.com), [TheXEM](https://thexem.info),
+  [Anime-Lists](https://github.com/Anime-Lists/anime-lists) and
+  [Fribb/anime-lists](https://github.com/Fribb/anime-lists) (ODbL 1.0), whose mapping gives the anime
+  of AniList and MyAnimeList their ids at TheTVDB, TMDB and IMDb. This product uses the TMDB API but
+  is not endorsed or certified by TMDB.
 - **Tools:** [FFmpeg](https://ffmpeg.org) and [Chromaprint](https://acoustid.org/chromaprint),
   which Mediarr runs to read media files and fingerprint music.
