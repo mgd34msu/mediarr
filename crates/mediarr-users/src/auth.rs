@@ -31,6 +31,11 @@ pub(crate) const PIN_LIFETIME: Duration = Duration::from_secs(15 * 60);
 /// A session not remembered lasts this long without use.
 const SHORT_SESSION_HOURS: i64 = 12;
 
+/// Serialises first-owner creation within the process. Every first-run path checks that no
+/// account exists yet and then inserts an owner; without this lock two simultaneous first-run
+/// requests could each see an empty user table and each become an owner.
+static FIRST_OWNER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// What a request to the server carries that can say who sends it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Credentials {
@@ -69,6 +74,27 @@ pub(crate) fn username_key(name: &str) -> String {
     mediarr_core::text::id_key(name)
 }
 
+/// One `X-Forwarded-For` entry as an address, accepting the forms proxies write: a bare IPv4
+/// or IPv6 address, `ipv4:port`, and `[ipv6]` or `[ipv6]:port`. Anything else (an obscured
+/// address such as `unknown`, or garbage) is read as no address at all.
+fn parse_forwarded_address(entry: &str) -> Option<IpAddr> {
+    let entry = entry.trim();
+    if let Some(rest) = entry.strip_prefix('[') {
+        let (address, after) = rest.split_once(']')?;
+        if !(after.is_empty() || after.strip_prefix(':').is_some_and(|p| p.parse::<u16>().is_ok())) {
+            return None;
+        }
+        return address.parse().ok();
+    }
+    if let Ok(address) = entry.parse::<IpAddr>() {
+        return Some(address);
+    }
+    match entry.rsplit_once(':') {
+        Some((host, port)) if port.parse::<u16>().is_ok() => host.parse().ok(),
+        _ => None,
+    }
+}
+
 impl Users {
     /// Whether `address` is one of the trusted proxies.
     pub fn trusted_proxy(&self, address: Option<IpAddr>) -> bool {
@@ -82,13 +108,30 @@ impl Users {
 
     /// The address of the client: the connection's, or, when that is a trusted proxy, the
     /// last address the proxies name that is not one of them.
+    ///
+    /// The chain is read from the proxy nearest to us backwards. An entry we cannot read means
+    /// the client's address is unknown: we stop there rather than reach past it to an address
+    /// the client could have forged, and rather than fall back to the proxy's own address,
+    /// which would make an outside visitor look local.
     pub fn client_address(&self, peer: Option<IpAddr>, forwarded_for: Option<&str>) -> Option<IpAddr> {
         if !self.trusted_proxy(peer) {
             return peer;
         }
         let Some(forwarded) = forwarded_for else { return peer };
-        let chain: Vec<IpAddr> = forwarded.split(',').filter_map(|part| part.trim().parse().ok()).collect();
-        chain.iter().rev().find(|address| !self.trusted_proxy(Some(**address))).copied().or(peer)
+        for part in forwarded.rsplit(',') {
+            let part = part.trim();
+            if part.is_empty() {
+                continue;
+            }
+            // An entry we cannot read yields None, ending the search here.
+            let address = parse_forwarded_address(part)?;
+            if !self.trusted_proxy(Some(address)) {
+                return Some(address);
+            }
+        }
+        // Every named address is a trusted proxy: the request came through them only, so the
+        // nearest peer is as close to a client as there is.
+        peer
     }
 
     /// Who sends a request, if anyone the server knows. Credentials that are given but not
@@ -154,6 +197,24 @@ impl Users {
         Ok(row)
     }
 
+    /// The single account that holds this email address, or `None`. Two accounts must never
+    /// share an address; should a database that predates that rule hold duplicates, this
+    /// refuses rather than reset, sign in or link whichever row the engine returned first.
+    pub(crate) async fn user_by_email(&self, email: &str) -> Result<Option<user::Model>> {
+        let key = username_key(email);
+        let mut rows = user::Entity::find()
+            .filter(user::Column::EmailKey.eq(key))
+            .order_by_asc(user::Column::Id)
+            .all(self.conn())
+            .await?;
+        if rows.len() > 1 {
+            return Err(Error::conflict(
+                "more than one account has this email address; ask an administrator to resolve it",
+            ));
+        }
+        Ok(rows.pop())
+    }
+
     async fn by_api_key(&self, key: &str) -> Result<Identity> {
         let hash = crypto::digest(key.trim());
         let Some(row) =
@@ -197,15 +258,26 @@ impl Users {
     }
 
     async fn by_external(&self, name: &str, create: bool) -> Result<Option<Identity>> {
-        let key = username_key(name);
-        let found = user::Entity::find()
-            .filter(user::Column::UsernameKey.eq(key.clone()).or(user::Column::EmailKey.eq(key)))
+        // The identifier a trusted proxy sends is matched against the user name first, which is
+        // unique, and only then against the email address, and that only when exactly one
+        // account carries it. Matching both at once with `.one()` could sign the visitor in as
+        // whichever account the engine happened to return first, since two accounts may share an
+        // email and the same key may be one account's name and another's address.
+        let found = match user::Entity::find()
+            .filter(user::Column::UsernameKey.eq(username_key(name)))
             .one(self.conn())
-            .await?;
+            .await?
+        {
+            Some(row) => Some(row),
+            None => self.user_by_email(name).await?,
+        };
         let user = match found {
             Some(row) => Self::usable(row)?,
             None if create => {
                 let permissions = self.auth_settings().default_permissions;
+                // Hold the lock across the count check and the insert so the first account made
+                // this way becomes the one owner even under simultaneous first-run requests.
+                let _first = FIRST_OWNER.lock().await;
                 let owner = self.user_count().await? == 0;
                 self.insert_user(NewUser {
                     username: name.to_string(),
@@ -383,19 +455,17 @@ impl Users {
 
     /// Makes the owner on first run and signs them in.
     pub async fn setup(&self, input: AuthSetup, client: &ClientInfo) -> Result<SignedIn> {
-        if self.user_count().await? > 0 {
-            return Err(Error::conflict("the owner was already set up"));
-        }
+        // The owner names their own account here, so the name must meet the same rule as any
+        // other; `free_username` would otherwise turn an empty name into "user" unannounced.
+        check_username(input.username.trim())?;
         crypto::check_password(&input.password)?;
         let hash = crypto::hash_password(&input.password)?;
         let user = self
-            .insert_user(NewUser {
+            .insert_first_owner(NewUser {
                 username: input.username,
                 email: input.email,
                 user_type: UserType::Local,
                 password_hash: Some(hash),
-                permissions: permissions::ADMIN,
-                owner: true,
                 ..NewUser::default()
             })
             .await?;
@@ -417,10 +487,18 @@ impl Users {
     /// A Plex PIN to send the visitor to plex.tv with.
     pub async fn plex_pin(&self) -> Result<AuthPlexPin> {
         let setup = self.user_count().await? == 0;
-        if !setup && !self.auth_settings().plex_login {
-            return Err(Error::forbidden("signing in with Plex is turned off"));
+        let servers = self.servers()?;
+        if !setup {
+            if !self.auth_settings().plex_login {
+                return Err(Error::forbidden("signing in with Plex is turned off"));
+            }
+            // Outside first-run setup a Plex account can only sign in against a Plex server set
+            // up here; without one there is nothing to check its access against.
+            if servers.first_of_kind(MediaServerKind::Plex).await?.is_none() {
+                return Err(Error::forbidden("no Plex server is set up, so Plex accounts cannot sign in"));
+            }
         }
-        let pin = self.servers()?.plex_tv()?.create_pin().await?;
+        let pin = servers.plex_tv()?.create_pin().await?;
         let mut pins = self.inner.pins.lock().unwrap_or_else(|e| e.into_inner());
         pins.retain(|_, at| at.elapsed() < PIN_LIFETIME);
         if pins.len() > 1000 {
@@ -456,6 +534,10 @@ impl Users {
             .one(self.conn())
             .await?;
         let setup = self.user_count().await? == 0;
+        // Outside first-run setup, signing in needs a Plex server to check access against.
+        if !setup && servers.first_of_kind(MediaServerKind::Plex).await?.is_none() {
+            return Err(Error::forbidden("no Plex server is set up, so Plex accounts cannot sign in"));
+        }
         let user = match found {
             Some(row) => {
                 let row = Self::usable(row)?;
@@ -465,14 +547,12 @@ impl Users {
                 row
             }
             None if setup => {
-                self.insert_user(NewUser {
+                self.insert_first_owner(NewUser {
                     username: account.name.clone(),
                     email: account.email.clone(),
                     avatar: account.avatar.clone(),
                     user_type: UserType::Plex,
                     plex: Some((account.external_id.clone(), account.name.clone(), token.clone())),
-                    permissions: permissions::ADMIN,
-                    owner: true,
                     ..NewUser::default()
                 })
                 .await?
@@ -484,14 +564,18 @@ impl Users {
                 }
                 if let Some(email) = account.email.as_deref() {
                     // A user made here with the same email takes the Plex account on.
-                    let key = username_key(email);
-                    if let Some(row) =
-                        user::Entity::find().filter(user::Column::EmailKey.eq(key)).one(self.conn()).await?
-                    {
-                        let row = Self::usable(row)?;
-                        if !row.is_owner {
-                            self.plex_access(&token).await?;
+                    if let Some(row) = self.user_by_email(email).await? {
+                        if row.is_owner {
+                            // The owner is never adopted by a plex.tv email match: an account
+                            // that merely carries the owner's address, without proven access to
+                            // the Plex server, must not become the owner. The owner links Plex
+                            // from their own account while signed in.
+                            return Err(Error::forbidden(
+                                "this Plex account cannot sign in as the owner; link it from the owner's account",
+                            ));
                         }
+                        let row = Self::usable(row)?;
+                        self.plex_access(&token).await?;
                         let mut active: user::ActiveModel = row.into();
                         active.plex_id = Set(Some(account.external_id.clone()));
                         active.plex_username = Set(Some(account.name.clone()));
@@ -639,7 +723,7 @@ impl Users {
         permissions: i64,
         owner: bool,
     ) -> Result<user::Model> {
-        self.insert_user(NewUser {
+        let new = NewUser {
             username: account.name.clone(),
             email: account.email.clone(),
             avatar: account.avatar.clone(),
@@ -656,8 +740,8 @@ impl Users {
             permissions,
             owner,
             ..NewUser::default()
-        })
-        .await
+        };
+        if owner { self.insert_first_owner(new).await } else { self.insert_user(new).await }
     }
 
     /// Ends a session.
@@ -807,6 +891,14 @@ pub(crate) struct NewUser {
     pub media_server: Option<(String, String, String)>,
     pub permissions: i64,
     pub owner: bool,
+    /// The permission set was already checked against who is creating the user, so it may be
+    /// stored as it is, administrator included. Left false for accounts made by signing in,
+    /// whose permissions come from a stored default and must never include administrator.
+    pub permissions_checked: bool,
+    /// Store exactly this user name and let the database refuse a clash, rather than pick the
+    /// next free name. Set when someone types the name (creating a user by hand); left false
+    /// when signing in, where two accounts of one name should become `name` and `name2`.
+    pub exact_name: bool,
 }
 
 impl Users {
@@ -829,8 +921,19 @@ impl Users {
     }
 
     pub(crate) async fn insert_user(&self, new: NewUser) -> Result<user::Model> {
-        let username = self.free_username(&new.username).await?;
-        check_username(&username)?;
+        // A typed-in name is stored exactly, and a clash is left to the unique index, so that
+        // two requests for one name cannot both slip past a look-up and either create a second
+        // account under a changed name or fail with a bare database error. A name that comes
+        // from signing in keeps the old behaviour of picking the next free form.
+        let username = if new.exact_name {
+            let name = new.username.trim().to_string();
+            check_username(&name)?;
+            name
+        } else {
+            let name = self.free_username(&new.username).await?;
+            check_username(&name)?;
+            name
+        };
         let email = new.email.as_deref().map(str::trim).filter(|e| !e.is_empty()).map(str::to_string);
         if let Some(email) = &email {
             check_email(email)?;
@@ -838,7 +941,7 @@ impl Users {
         let now = mediarr_db::now();
         let preferences = serde_json::to_value(crate::model::UserPreferences::default()).unwrap_or_default();
         let plex_token = self.core().tokens().seal_optional(new.plex.as_ref().map(|p| p.2.as_str())).await?;
-        let row = user::ActiveModel {
+        let model = user::ActiveModel {
             username_key: Set(username_key(&username)),
             username: Set(username),
             email_key: Set(email.as_deref().map(username_key)),
@@ -855,7 +958,11 @@ impl Users {
             media_server_username: Set(new.media_server.as_ref().map(|m| m.2.clone())),
             permissions: Set(if new.owner {
                 permissions::ADMIN
+            } else if new.permissions_checked {
+                new.permissions
             } else {
+                // Accounts made by signing in (Plex, Jellyfin, single sign-on) never start as
+                // administrators, whatever a stored default permission set happens to hold.
                 new.permissions & !permissions::ADMIN
             }),
             is_owner: Set(new.owner),
@@ -865,9 +972,16 @@ impl Users {
             updated_at: Set(now),
             last_login_at: Set(None),
             ..Default::default()
-        }
-        .insert(self.conn())
-        .await?;
+        };
+        let row = match model.insert(self.conn()).await {
+            Ok(row) => row,
+            // The only unique index on the table besides the id is the one on the user name, so
+            // a unique violation here means the name was taken between the look-up and now.
+            Err(error) if new.exact_name && is_unique_violation(&error) => {
+                return Err(Error::conflict(format!("the user name {} is taken", new.username.trim())));
+            }
+            Err(error) => return Err(error.into()),
+        };
         self.core().events().publish(
             "user",
             mediarr_core::Action::Created,
@@ -875,6 +989,18 @@ impl Users {
             &Self::view_with(&row, 0),
         );
         Ok(row)
+    }
+
+    /// Inserts the first owner under a lock, re-checking that no account exists yet, so two
+    /// simultaneous first-run requests cannot each create an owner. Fails with a conflict when
+    /// another account won the race; the caller may then sign in the ordinary way.
+    pub(crate) async fn insert_first_owner(&self, mut new: NewUser) -> Result<user::Model> {
+        let _first = FIRST_OWNER.lock().await;
+        if self.user_count().await? > 0 {
+            return Err(Error::conflict("the owner was already set up"));
+        }
+        new.owner = true;
+        self.insert_user(new).await
     }
 }
 
@@ -893,4 +1019,14 @@ pub(crate) fn check_email(email: &str) -> Result<()> {
         })
         && !email.chars().any(|c| c.is_whitespace() || c.is_control());
     if valid { Ok(()) } else { Err(Error::invalid(format!("{email} is not an email address"))) }
+}
+
+/// Whether a database error is a unique-index violation: PostgreSQL reports it as SQLSTATE
+/// `23505`, SQLite as the constraint result code 19 in the low byte of its (possibly extended)
+/// code.
+fn is_unique_violation(error: &mediarr_db::sea_orm::DbErr) -> bool {
+    match mediarr_db::engine_code(error) {
+        Some(code) => code == "23505" || code.parse::<u32>().is_ok_and(|code| code & 0xff == 19),
+        None => false,
+    }
 }

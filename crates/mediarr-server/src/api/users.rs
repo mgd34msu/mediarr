@@ -160,6 +160,7 @@ pub async fn delete(
         Unauthorized,
         Forbidden,
         answers::NotFound,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]
@@ -180,8 +181,14 @@ pub async fn bulk(
     params(("id", description = "Id of the user")),
     responses((status = 200, description = "How many sessions ended", body = u64), answers::OtherSite, Unauthorized, Forbidden, answers::Internal)
 )]
-pub async fn revoke_sessions(State(core): State<Core>, Path(id): Path<i64>) -> ApiResult<u64> {
-    Ok(Json(users(&core)?.revoke_sessions(id, None).await?))
+pub async fn revoke_sessions(
+    State(core): State<Core>,
+    Caller(me): Caller,
+    Path(id): Path<i64>,
+) -> ApiResult<u64> {
+    let users = users(&core)?;
+    users.ensure_can_manage(&me, id).await?;
+    Ok(Json(users.revoke_sessions(id, None).await?))
 }
 
 /// The accounts of a media server, with the users they already are.
@@ -221,6 +228,7 @@ pub async fn import_candidates(
         Forbidden,
         answers::NotFound,
         Unavailable,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]
@@ -321,6 +329,7 @@ pub async fn get_request(
         Forbidden,
         answers::NotFound,
         answers::Conflict,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]
@@ -368,6 +377,7 @@ pub async fn delete_request(
         answers::NotFound,
         answers::Conflict,
         Unavailable,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]
@@ -395,6 +405,7 @@ pub async fn approve_request(
         Forbidden,
         answers::NotFound,
         answers::Conflict,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]
@@ -459,6 +470,7 @@ pub async fn list_rules(State(core): State<Core>, Caller(me): Caller) -> ApiResu
         answers::OtherSite,
         Unauthorized,
         Forbidden,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]
@@ -486,6 +498,7 @@ pub async fn create_rule(
         Unauthorized,
         Forbidden,
         answers::NotFound,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]
@@ -545,6 +558,7 @@ pub async fn list_blocked(State(core): State<Core>, Caller(me): Caller) -> ApiRe
         Unauthorized,
         Forbidden,
         answers::Conflict,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]
@@ -610,6 +624,7 @@ pub async fn list_issues(
         Forbidden,
         answers::Conflict,
         Unavailable,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]
@@ -689,6 +704,7 @@ pub struct IssueStatusChange {
         Unauthorized,
         Forbidden,
         answers::NotFound,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]
@@ -715,6 +731,7 @@ pub async fn set_issue_status(
         answers::OtherSite,
         Unauthorized,
         answers::NotFound,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]
@@ -742,6 +759,7 @@ pub async fn comment(
         Unauthorized,
         Forbidden,
         answers::NotFound,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]

@@ -87,6 +87,7 @@ pub async fn quick_connect_check(
         Unauthorized,
         Forbidden,
         Unavailable,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]
@@ -102,23 +103,25 @@ pub async fn quick_connect_login(
 
 // ---- password resets ----
 
-/// The address of the application as the browser reached it, for links in mail.
-fn public_base(core: &Core, headers: &HeaderMap, secure: bool) -> String {
-    let ui = core.settings().get::<mediarr_core::ui::UiSettings>();
+/// The address the application is reached at, for links in mail. It comes only from the
+/// configured application URL, or, when none is set, from the address the server listens on,
+/// exactly as notifications build their links. A request header never decides where a reset
+/// link points: anyone may ask for a reset, so a host taken from the request would let the
+/// caller aim the mailed link at a server of their own.
+fn public_base(core: &Core) -> String {
+    let settings = core.settings();
+    let ui = settings.get::<mediarr_core::ui::UiSettings>();
     let configured = ui.application_url.trim().trim_end_matches('/');
     if !configured.is_empty() {
         return configured.to_string();
     }
-    let host = headers
-        .get("x-forwarded-host")
-        .or_else(|| headers.get(header::HOST))
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(',').next())
-        .map(str::trim)
-        .filter(|v| !v.is_empty() && !v.contains(['/', ' ', '@']))
-        .unwrap_or("localhost");
-    let base = core.config().url_base.trim_end_matches('/');
-    format!("{}://{host}{base}", if secure { "https" } else { "http" })
+    if let Some(url) = settings.get::<mediarr_core::host::HostSettings>().application_url() {
+        return url.to_string();
+    }
+    let config = core.config();
+    let host = if config.bind.is_unspecified() { "localhost".to_string() } else { config.bind.to_string() };
+    let host = if host.contains(':') { format!("[{host}]") } else { host };
+    format!("http://{host}:{}{}", config.port, config.url_base.trim_end_matches('/'))
 }
 
 /// Mails a link that sets a new password to the user with this email, when there is one and
@@ -141,7 +144,6 @@ fn public_base(core: &Core, headers: &HeaderMap, secure: bool) -> String {
 pub async fn password_reset(
     State(core): State<Core>,
     client: Client,
-    headers: HeaderMap,
     Body(input): Body<AuthPasswordResetRequest>,
 ) -> Result<StatusCode, ApiError> {
     let users = users(&core)?;
@@ -158,19 +160,21 @@ pub async fn password_reset(
     if let Some(reset) = users.start_password_reset(&input.email, &client.info).await? {
         let title = core.settings().get::<mediarr_core::ui::UiSettings>().application_title;
         let app = if title.trim().is_empty() { "Mediarr".to_string() } else { title };
-        let link = format!("{}/reset-password/{}", public_base(&core, &headers, client.secure), reset.token);
+        let link = format!("{}/reset-password/{}", public_base(&core), reset.token);
         let text = format!(
             "Hello {},\n\nSomeone asked to reset the password of your {app} account. Open this link within 24 hours to choose a new one:\n\n{link}\n\nIf it was not you, ignore this mail: your password stays as it is.",
             reset.username
         );
-        // Whether the mail went out is not told to whoever asked: it would say the address
-        // belongs to someone.
-        if let Err(error) = notifications
-            .send_account_mail(&reset.email, &format!("{app} - Reset your password"), &text)
-            .await
-        {
-            tracing::warn!(%error, "a password reset mail could not be sent");
-        }
+        let subject = format!("{app} - Reset your password");
+        // The mail is sent after the answer has gone out, so the time the request takes is the
+        // same whether or not the address belongs to a user; awaiting the send would otherwise
+        // let a caller tell which addresses have an account. Whether the mail went out is not
+        // told to whoever asked either, for the same reason.
+        tokio::spawn(async move {
+            if let Err(error) = notifications.send_account_mail(&reset.email, &subject, &text).await {
+                tracing::warn!(%error, "a password reset mail could not be sent");
+            }
+        });
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -312,6 +316,7 @@ fn whose(me: &mediarr_users::Identity, id: Option<i64>) -> Result<i64, ApiError>
         answers::NotFound,
         answers::Conflict,
         Unavailable,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]
@@ -342,6 +347,7 @@ pub async fn link_mine(
         answers::NotFound,
         answers::Conflict,
         Unavailable,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]
@@ -354,7 +360,9 @@ pub async fn link_user(
 ) -> ApiResult<UserDetail> {
     let id = whose(&me, Some(id))?;
     let kind = server_kind(&kind)?;
-    Ok(Json(users(&core)?.link_media_server(id, kind, input, &client.info).await?))
+    let users = users(&core)?;
+    users.ensure_can_take_over(&me, id).await?;
+    Ok(Json(users.link_media_server(id, kind, input, &client.info).await?))
 }
 
 /// Unlinks one's Jellyfin or Emby account.
@@ -404,6 +412,7 @@ pub async fn unlink_user(
     Path((id, kind)): Path<(i64, String)>,
 ) -> ApiResult<UserDetail> {
     let id = whose(&me, Some(id))?;
+    users(&core)?.ensure_can_manage(&me, id).await?;
     unlink(&core, id, &kind).await
 }
 
@@ -431,6 +440,7 @@ async fn unlink(core: &Core, id: i64, kind: &str) -> ApiResult<UserDetail> {
         Forbidden,
         answers::Conflict,
         Unavailable,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]
@@ -477,6 +487,7 @@ pub async fn link_quick_connect_start(
         (status = 200, description = "Whether it was accepted", body = AuthQuickConnectState),
         answers::Invalid,
         Unauthorized,
+        Forbidden,
         Unavailable,
         answers::Internal
     )
@@ -503,6 +514,7 @@ pub async fn link_quick_connect_check(
         Unauthorized,
         answers::Conflict,
         Unavailable,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]
@@ -559,6 +571,7 @@ pub async fn known_media(
         Forbidden,
         answers::NotFound,
         Unavailable,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]
@@ -666,6 +679,7 @@ pub async fn list_marks(
         answers::OtherSite,
         Unauthorized,
         Forbidden,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]
@@ -698,8 +712,10 @@ pub async fn clear_media(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Deletes the files of a title from the library and stops tracking it, then marks it
-/// deleted. Refused in safe mode.
+/// Deletes the files of one version of a title and stops tracking that version, then marks it
+/// deleted: the 4K version when `is4k` is set, otherwise the standard one. Answers `404` when
+/// the title has no such version, and `409` when the title has further versions, which are
+/// removed only by deleting the whole title. Refused in safe mode.
 #[utoipa::path(
     delete,
     path = "/media/file",
@@ -713,6 +729,7 @@ pub async fn clear_media(
         Unauthorized,
         Forbidden,
         answers::NotFound,
+        answers::Conflict,
         answers::Internal
     )
 )]
@@ -725,6 +742,29 @@ pub async fn delete_media_files(
     let Some(title_id) = users.library_title_of(&target).await? else {
         return Err(ApiError::not_found("this title is not in the library"));
     };
+    // A delete names one presence of the title: its 4K version, or the standard one. The library
+    // keeps every version of a title together and can only remove them all at once, so work out
+    // which versions the choice names before anything is deleted. When others would be left
+    // behind, refuse rather than take their files along with the chosen version's.
+    let four_k_name = users.request_settings().of(&target.media_type).four_k_version_name;
+    let names: Vec<String> =
+        core.library().get_title(title_id).await?.title.versions.into_iter().map(|v| v.name).collect();
+    match plan_version_deletion(&names, &four_k_name, target.is_4k) {
+        VersionDeletion::None => {
+            return Err(ApiError::not_found(if target.is_4k {
+                "this title has no 4K version"
+            } else {
+                "this title has no standard version"
+            }));
+        }
+        VersionDeletion::BesideOthers => {
+            return Err(ApiError::conflict(
+                "the title has other versions as well; only the whole title can be deleted here, \
+                 which removes every version. Delete the title to remove its files.",
+            ));
+        }
+        VersionDeletion::WholeTitle => {}
+    }
     match target.media_type.as_str() {
         mediarr_movies::MEDIA_TYPE => {
             let options =
@@ -756,6 +796,38 @@ pub async fn delete_media_files(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// What a file-delete of a title names among its versions. The 4K version is told apart by its
+/// name; `is_4k` names it, and otherwise every version that is not the 4K one is named.
+enum VersionDeletion {
+    /// No version of the title answers the choice.
+    None,
+    /// Every version answers it, so removing the whole title removes exactly those files.
+    WholeTitle,
+    /// The named versions sit beside others that the choice does not name.
+    BesideOthers,
+}
+
+fn plan_version_deletion(version_names: &[String], four_k_name: &str, is_4k: bool) -> VersionDeletion {
+    let four_k_name = four_k_name.trim();
+    let is_four_k = |name: &str| !four_k_name.is_empty() && name.trim().eq_ignore_ascii_case(four_k_name);
+    let mut named = 0usize;
+    let mut kept = 0usize;
+    for name in version_names {
+        if is_four_k(name) == is_4k {
+            named += 1;
+        } else {
+            kept += 1;
+        }
+    }
+    if named == 0 {
+        VersionDeletion::None
+    } else if kept == 0 {
+        VersionDeletion::WholeTitle
+    } else {
+        VersionDeletion::BesideOthers
+    }
+}
+
 // ---- Tautulli ----
 
 /// Where Tautulli is; the API key is masked.
@@ -785,6 +857,7 @@ pub async fn tautulli(State(core): State<Core>) -> ApiResult<TautulliSettings> {
         Unauthorized,
         Forbidden,
         Unavailable,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]
@@ -810,6 +883,7 @@ pub async fn save_tautulli(
         Forbidden,
         answers::NotFound,
         Unavailable,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]

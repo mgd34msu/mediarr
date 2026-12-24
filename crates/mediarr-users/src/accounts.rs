@@ -4,10 +4,12 @@
 use chrono::Utc;
 use mediarr_core::Action;
 use mediarr_core::paging::Paging;
+use mediarr_db::sea_orm;
 use mediarr_db::sea_orm::ActiveValue::Set;
-use mediarr_db::sea_orm::sea_query::{Expr, Func};
+use mediarr_db::sea_orm::sea_query::{Expr, Func, LikeExpr, NullOrdering};
 use mediarr_db::sea_orm::{
-    ActiveModelTrait, ColumnTrait, Condition, EntityTrait, ExprTrait, PaginatorTrait, QueryFilter, QueryOrder,
+    ActiveModelTrait, ColumnTrait, Condition, EntityTrait, ExprTrait, FromQueryResult, Order, PaginatorTrait,
+    QueryFilter, QueryOrder, QuerySelect,
 };
 use mediarr_mediaservers::model::MediaServerKind;
 
@@ -52,35 +54,78 @@ impl Users {
         let mut select = user::Entity::find();
         let search = query.search.trim().to_lowercase();
         if !search.is_empty() {
-            let pattern = format!("%{}%", search.replace(['%', '_'], ""));
+            // Escape the backslash first, then the LIKE wildcards, and name the escape character,
+            // so that a name containing `_`, `%` or `\` is searched for literally and matches the
+            // same way on SQLite and PostgreSQL. Dropping those characters instead would find
+            // nobody (an underscore) or match too much.
+            let escaped = search.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+            let pattern = format!("%{escaped}%");
+            let like = || LikeExpr::new(pattern.clone()).escape('\\');
             select = select.filter(
                 Condition::any()
-                    .add(user::Column::UsernameKey.like(pattern.clone()))
-                    .add(user::Column::EmailKey.like(pattern.clone()))
-                    .add(Expr::expr(Func::lower(Expr::col(user::Column::DisplayName))).like(pattern.clone()))
-                    .add(Expr::expr(Func::lower(Expr::col(user::Column::PlexUsername))).like(pattern.clone()))
-                    .add(Expr::expr(Func::lower(Expr::col(user::Column::MediaServerUsername))).like(pattern)),
+                    .add(user::Column::UsernameKey.like(like()))
+                    .add(user::Column::EmailKey.like(like()))
+                    .add(Expr::expr(Func::lower(Expr::col(user::Column::DisplayName))).like(like()))
+                    .add(Expr::expr(Func::lower(Expr::col(user::Column::PlexUsername))).like(like()))
+                    .add(Expr::expr(Func::lower(Expr::col(user::Column::MediaServerUsername))).like(like())),
             );
         }
         let total = select.clone().count(self.conn()).await?;
-        let rows = match query.sort.as_str() {
-            "updated" => select.order_by_desc(user::Column::UpdatedAt),
-            "name" => select.order_by_asc(user::Column::UsernameKey),
-            "lastLogin" => select.order_by_desc(user::Column::LastLoginAt),
-            _ => select.order_by_asc(user::Column::Id),
-        }
-        .all(self.conn())
-        .await?;
-        let mut views = Vec::with_capacity(rows.len());
-        for row in &rows {
-            views.push(self.view_of(row).await?);
-        }
-        if query.sort == "requests" {
+        // Sorting by request count needs every user's count, so that one sort loads all matching
+        // rows, orders them, and takes the page in memory. Every other sort orders and pages in
+        // the database. Either way the request counts come from a single grouped query over the
+        // rows in hand, never one count query per user.
+        let (rows, page_in_memory) = if query.sort == "requests" {
+            (select.order_by_asc(user::Column::Id).all(self.conn()).await?, true)
+        } else {
+            // A second key on the id keeps the order stable from page to page and the same on
+            // both engines. `lastLogin` places users who never signed in last on both engines;
+            // without a null ordering PostgreSQL sorts a missing time highest and SQLite lowest,
+            // so the two disagree about who the option means to show first.
+            let select = match query.sort.as_str() {
+                "updated" => select.order_by_desc(user::Column::UpdatedAt).order_by_asc(user::Column::Id),
+                "name" => select.order_by_asc(user::Column::UsernameKey),
+                "lastLogin" => select
+                    .order_by_with_nulls(user::Column::LastLoginAt, Order::Desc, NullOrdering::Last)
+                    .order_by_asc(user::Column::Id),
+                _ => select.order_by_asc(user::Column::Id),
+            };
+            let rows = select.offset(paging.offset()).limit(paging.page_size()).all(self.conn()).await?;
+            (rows, false)
+        };
+        let counts = self.request_counts_for(&rows.iter().map(|row| row.id).collect::<Vec<_>>()).await?;
+        let mut views: Vec<_> =
+            rows.iter().map(|row| Self::view_with(row, counts.get(&row.id).copied().unwrap_or(0))).collect();
+        let records = if page_in_memory {
             views.sort_by(|a, b| b.request_count.cmp(&a.request_count).then(a.id.cmp(&b.id)));
-        }
-        let records: Vec<_> =
-            views.into_iter().skip(paging.offset() as usize).take(paging.page_size() as usize).collect();
+            views.into_iter().skip(paging.offset() as usize).take(paging.page_size() as usize).collect()
+        } else {
+            views
+        };
         Ok(UserPage { page: paging.page(), page_size: paging.page_size(), total, records })
+    }
+
+    /// How many requests each of these users has made, in one grouped query; a user with no
+    /// request is absent from the map. Used to fill the list without a separate count per user.
+    async fn request_counts_for(&self, ids: &[i64]) -> Result<std::collections::HashMap<i64, u64>> {
+        if ids.is_empty() {
+            return Ok(std::collections::HashMap::new());
+        }
+        #[derive(FromQueryResult)]
+        struct Row {
+            requested_by: i64,
+            count: i64,
+        }
+        let rows = request::Entity::find()
+            .select_only()
+            .column(request::Column::RequestedBy)
+            .column_as(request::Column::Id.count(), "count")
+            .filter(request::Column::RequestedBy.is_in(ids.iter().copied()))
+            .group_by(request::Column::RequestedBy)
+            .into_model::<Row>()
+            .all(self.conn())
+            .await?;
+        Ok(rows.into_iter().map(|row| (row.requested_by, u64::try_from(row.count).unwrap_or(0))).collect())
     }
 
     pub async fn user_detail(&self, id: i64) -> Result<UserDetail> {
@@ -123,6 +168,71 @@ impl Users {
         Ok(())
     }
 
+    /// Whether `by` may give `target` a new way to sign in: a password, a changed sign-in name
+    /// or email, or a linked account. Signing in that way grants the target's permissions, so a
+    /// manager who is not an administrator may do it only to a user whose permissions do not
+    /// exceed their own; otherwise it would hand them a permission `grantable` forbids them to
+    /// hold or give. `what` names the action for the message ("set the password of").
+    fn may_take_over(by: &Identity, target: &user::Model, what: &str) -> Result<()> {
+        if by.id() != target.id && !by.has(permissions::ADMIN) && target.permissions & !by.permissions() != 0
+        {
+            return Err(Error::forbidden(format!("you can only {what} a user whose permissions you hold")));
+        }
+        Ok(())
+    }
+
+    /// Whether `by` may set `target`'s password; see [`Self::may_take_over`].
+    fn may_set_password(by: &Identity, target: &user::Model) -> Result<()> {
+        Self::may_take_over(by, target, "set the password of")
+    }
+
+    /// Permissions `by` may store on a user who currently holds `current`: an administrator any
+    /// known set, otherwise a set that differs from `current` only in bits `by` holds. Unlike
+    /// [`Self::grantable`] this checks only what changes, so a manager can still save a user who
+    /// already holds permissions the manager lacks, as long as those are left untouched.
+    fn grantable_change(by: &Identity, wanted: i64, current: i64) -> Result<i64> {
+        if wanted & !permissions::ALL != 0 {
+            return Err(Error::invalid("unknown permissions"));
+        }
+        if by.has(permissions::ADMIN) {
+            return Ok(wanted);
+        }
+        if (wanted ^ current) & !by.permissions() != 0 {
+            return Err(Error::forbidden("you can only change permissions you hold yourself"));
+        }
+        Ok(wanted)
+    }
+
+    /// Fails unless `by` may act on the user with `id` the way managing them demands: nobody
+    /// but the owner touches the owner, and only administrators touch administrators. Guards
+    /// unlinking an account and ending sessions, which a bare `MANAGE_USERS` holder could
+    /// otherwise do to anyone, the owner included.
+    pub async fn ensure_can_manage(&self, by: &Identity, id: i64) -> Result<()> {
+        let row = self.user_row(id).await?;
+        Self::may_manage(by, &row)
+    }
+
+    /// Fails unless `by` may give the user with `id` a way to sign in by linking an account.
+    /// Signing in with a linked account yields that user's permissions, so the same rule as a
+    /// password set applies: a manager who is not an administrator may do it only to a user
+    /// whose permissions do not exceed their own.
+    pub async fn ensure_can_take_over(&self, by: &Identity, id: i64) -> Result<()> {
+        let row = self.user_row(id).await?;
+        Self::may_manage(by, &row)?;
+        Self::may_set_password(by, &row)
+    }
+
+    /// Whether an account other than `except` already holds the email with this key. Two
+    /// accounts must never share an address: a password reset, Plex or single sign-on by email
+    /// would otherwise act on whichever account the engine returned first.
+    async fn email_in_use(&self, key: &str, except: Option<i64>) -> Result<bool> {
+        let mut query = user::Entity::find().filter(user::Column::EmailKey.eq(key.to_string()));
+        if let Some(id) = except {
+            query = query.filter(user::Column::Id.ne(id));
+        }
+        Ok(query.one(self.conn()).await?.is_some())
+    }
+
     pub async fn create_user(&self, input: UserCreate, by: &Identity) -> Result<UserDetail> {
         self.core().events().allow_change()?;
         check_username(input.username.trim())?;
@@ -133,10 +243,28 @@ impl Users {
         if taken.is_some() {
             return Err(Error::conflict(format!("the user name {} is taken", input.username.trim())));
         }
-        let permissions =
-            Self::grantable(by, input.permissions.unwrap_or(self.auth_settings().default_permissions))?;
+        if let Some(email) = input.email.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
+            check_email(email)?;
+            if self.email_in_use(&mediarr_core::text::id_key(email), None).await? {
+                return Err(Error::conflict("another account already has this email address"));
+            }
+        }
+        // A chosen permission set must be one the creator may grant; the installation's default,
+        // configured by an administrator, is taken as it is when the creator makes no choice.
+        let permissions = match input.permissions {
+            Some(wanted) => Self::grantable(by, wanted)?,
+            None => self.auth_settings().default_permissions,
+        };
         let password_hash = match input.password.as_deref().filter(|p| !p.is_empty()) {
             Some(password) => {
+                // A password lets its holder sign in with the new user's permissions, so a
+                // manager who is not an administrator must not set one on a user whose default
+                // permissions exceed their own.
+                if !by.has(permissions::ADMIN) && permissions & !by.permissions() != 0 {
+                    return Err(Error::forbidden(
+                        "you can only set the password of a user whose permissions you hold",
+                    ));
+                }
                 crypto::check_password(password)?;
                 Some(crypto::hash_password(password)?)
             }
@@ -150,6 +278,12 @@ impl Users {
                 user_type: UserType::Local,
                 password_hash,
                 permissions,
+                // `grantable` has already decided the creator may grant these, administrator
+                // included, so they are stored as asked rather than silently stripped.
+                permissions_checked: true,
+                // The creator typed this name; store it as given and let a clash answer 409,
+                // rather than quietly create a second account under a changed name.
+                exact_name: true,
                 ..NewUser::default()
             })
             .await?;
@@ -165,6 +299,9 @@ impl Users {
             check_username(name)?;
             let key = mediarr_core::text::id_key(name);
             if key != row.username_key {
+                // The sign-in name is part of how a user signs in, so changing it follows the
+                // same rule as a password set.
+                Self::may_take_over(by, &row, "change the sign-in name of")?;
                 let taken = user::Entity::find()
                     .filter(user::Column::UsernameKey.eq(key.clone()))
                     .one(self.conn())
@@ -177,14 +314,20 @@ impl Users {
             active.username_key = Set(key);
         }
         if let Some(email) = change.email.as_deref().map(str::trim) {
-            if email.is_empty() {
-                active.email = Set(None);
-                active.email_key = Set(None);
-            } else {
-                check_email(email)?;
-                active.email = Set(Some(email.to_string()));
-                active.email_key = Set(Some(mediarr_core::text::id_key(email)));
+            let key = (!email.is_empty()).then(|| mediarr_core::text::id_key(email));
+            if key.as_deref() != row.email_key.as_deref() {
+                // Changing the email address can lead to a takeover through a password reset,
+                // so the same rule as a password set applies.
+                Self::may_take_over(by, &row, "change the email of")?;
+                if !email.is_empty() {
+                    check_email(email)?;
+                    if self.email_in_use(key.as_deref().unwrap_or_default(), Some(id)).await? {
+                        return Err(Error::conflict("another account already has this email address"));
+                    }
+                }
             }
+            active.email = Set((!email.is_empty()).then(|| email.to_string()));
+            active.email_key = Set(key);
         }
         if let Some(name) = change.display_name {
             let name = name.trim();
@@ -198,7 +341,7 @@ impl Users {
                 return Err(Error::forbidden("you cannot change your own permissions"));
             }
             if !row.is_owner {
-                active.permissions = Set(Self::grantable(by, wanted)?);
+                active.permissions = Set(Self::grantable_change(by, wanted, row.permissions)?);
             }
         }
         let mut forget = false;
@@ -210,6 +353,7 @@ impl Users {
             forget |= disabled;
         }
         if let Some(password) = change.password.as_deref().filter(|p| !p.is_empty()) {
+            Self::may_set_password(by, &row)?;
             crypto::check_password(password)?;
             active.password_hash = Set(Some(crypto::hash_password(password)?));
             forget = true;
@@ -277,11 +421,19 @@ impl Users {
         self.core().events().allow_change()?;
         check_preferences(&change.preferences)?;
         let row = self.user_row(me.id()).await?;
+        let stored = Self::preferences_of(&row);
         let mut preferences = change.preferences;
         // Quotas are set by those who manage users, not by the user.
         if !me.has(permissions::MANAGE_USERS) {
-            preferences.quotas = Self::preferences_of(&row).quotas;
+            preferences.quotas = stored.quotas;
         }
+        // Request defaults (profile, root folder, tags) decide where a request goes, the same
+        // choice the advanced-request permission guards per request, so only a user who may make
+        // that choice may set their own defaults; the rest keep whatever was stored for them.
+        if !me.has_any(&[permissions::REQUEST_ADVANCED, permissions::MANAGE_REQUESTS]) {
+            preferences.defaults = stored.defaults;
+        }
+        let stored_email_key = row.email_key.clone();
         let mut active: user::ActiveModel = row.into();
         if let Some(name) = change.display_name {
             let name = name.trim();
@@ -291,14 +443,16 @@ impl Users {
             active.display_name = Set((!name.is_empty()).then(|| name.to_string()));
         }
         if let Some(email) = change.email.as_deref().map(str::trim) {
-            if email.is_empty() {
-                active.email = Set(None);
-                active.email_key = Set(None);
-            } else {
+            let key = (!email.is_empty()).then(|| mediarr_core::text::id_key(email));
+            if key.as_deref() != stored_email_key.as_deref() && !email.is_empty() {
                 check_email(email)?;
-                active.email = Set(Some(email.to_string()));
-                active.email_key = Set(Some(mediarr_core::text::id_key(email)));
+                // Two accounts must never share an address; one must not take another's.
+                if self.email_in_use(key.as_deref().unwrap_or_default(), Some(me.id())).await? {
+                    return Err(Error::conflict("another account already has this email address"));
+                }
             }
+            active.email = Set((!email.is_empty()).then(|| email.to_string()));
+            active.email_key = Set(key);
         }
         active.settings = Set(serde_json::to_value(&preferences).unwrap_or_default());
         active.updated_at = Set(mediarr_db::now());
