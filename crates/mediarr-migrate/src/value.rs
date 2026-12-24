@@ -209,9 +209,10 @@ pub fn put(settings: &mut Value, keys: &[String], value: &str) {
 /// Whether a settings key names a secret.
 pub fn is_secret_key(key: &str) -> bool {
     let k = key.to_ascii_lowercase();
-    ["password", "apikey", "api_key", "token", "secret", "passkey", "cookie", "authkey", "accesstoken"]
-        .iter()
-        .any(|word| k.contains(word))
+    k.ends_with("key")
+        || ["password", "apikey", "api_key", "token", "secret", "passkey", "cookie", "webhook"]
+            .iter()
+            .any(|word| k.contains(word))
 }
 
 /// A value as it may appear in the report.
