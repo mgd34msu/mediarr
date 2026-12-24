@@ -1,10 +1,10 @@
-import { useQuery } from "@tanstack/react-query";
+import { queryOptions, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { TagPicker } from "@/app/TagPicker";
 import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
 import { formatRelative } from "@/lib/format";
-import { mediaTypesQuery, rootFoldersQuery, settingsQuery } from "@/lib/queries";
+import { mediaTypesQuery, rootFoldersQuery, settingsQuery, withQuery } from "@/lib/queries";
 import { requestBlocklistQuery, requestRulesQuery, SLIDER_LABEL, slidersQuery } from "@/lib/requests";
 import type {
   AuthSettings,
@@ -16,15 +16,18 @@ import type {
   MediaRequestSettings,
   TautulliSettings,
   TautulliTest,
+  UserPage,
+  UserView,
 } from "@/lib/shapes";
 import { useAction } from "@/lib/useAction";
 import { usePageTitle } from "@/lib/usePageTitle";
 import { Button, IconButton } from "@/ui/Button";
 import { ConfirmDialog, Dialog } from "@/ui/Dialog";
-import { Badge, EmptyState } from "@/ui/feedback";
+import { Badge, EmptyState, Loading } from "@/ui/feedback";
 import { SelectField, Switch, TextField } from "@/ui/form";
 import { PermissionEditor } from "../users/Permissions";
-import { t } from "@/lib/i18n";
+import { t, tn } from "@/lib/i18n";
+import { ChoiceList, type Option } from "./ChoiceList";
 
 const card = "rounded-xl border border-line bg-surface p-4";
 
@@ -439,6 +442,43 @@ const EMPTY_RULE: RuleForm = {
   autoApprove: false,
 };
 
+/** Every user there is, fetched page by page: a choice among them has to show them all. */
+const everyUserQuery = () =>
+  queryOptions({
+    queryKey: ["user", "list", "every"],
+    queryFn: async ({ signal }) => {
+      const users: UserView[] = [];
+      for (let page = 1; ; page += 1) {
+        const got = await apiGet<UserPage>(withQuery("/user", { page, pageSize: 1000, sort: "name" }), signal);
+        users.push(...got.records);
+        if (got.records.length === 0 || users.length >= got.total) return users;
+      }
+    },
+  });
+
+/**
+ * The users a rule is for. One the rule names who is no longer among the users is listed too,
+ * and stays picked until it is taken out here: a rule that lost its last user unnoticed would
+ * become a rule for everybody.
+ */
+function RuleUsers({ value, onChange }: { value: number[]; onChange: (users: number[]) => void }) {
+  const users = useQuery(everyUserQuery());
+  const [given] = useState(value);
+  if (users.isPending) return <Loading label={t("Loading users")} compact />;
+  if (users.isError)
+    return (
+      <p role="alert" className="text-sm text-danger">
+        {t("The users could not be loaded, so whom the rule is for stays as it is: {message}", { message: users.error.message })}
+      </p>
+    );
+  const known = new Set(users.data.map((user) => user.id));
+  const options: Option[] = [
+    ...given.filter((id) => !known.has(id)).map((id) => ({ value: id, label: t("User {id}, who was removed", { id: String(id) }) })),
+    ...users.data.map((user) => ({ value: user.id, label: user.displayName && user.displayName !== user.username ? `${user.displayName} (${user.username})` : user.username })),
+  ];
+  return <ChoiceList legend={t("Users")} help={t("None picked: every user.")} options={options} selected={value} onChange={(picked) => onChange(picked.map(Number))} />;
+}
+
 function RuleDialog({ rule, onClose }: { rule: MediaRequestRule | null; onClose: () => void }) {
   const mediaTypes = useQuery(mediaTypesQuery());
   const folders = useQuery(rootFoldersQuery());
@@ -446,16 +486,12 @@ function RuleDialog({ rule, onClose }: { rule: MediaRequestRule | null; onClose:
   const [genres, setGenres] = useState(draft.genres.join(", "));
   const [languages, setLanguages] = useState(draft.languages.join(", "));
   const [keywords, setKeywords] = useState(draft.keywords.join(", "));
-  const [users, setUsers] = useState(draft.users.join(", "));
   const set = (change: Partial<RuleForm>) => setDraft({ ...draft, ...change });
   const body = (): RuleForm => ({
     ...draft,
     genres: list(genres),
     languages: list(languages),
     keywords: list(keywords),
-    users: list(users)
-      .map(Number)
-      .filter((id) => Number.isSafeInteger(id)),
   });
   const save = useAction(() => (rule ? apiPut(`/request/rule/${rule.id}`, body()) : apiPost("/request/rule", body())), {
     refresh: ["mediaRequestRule"],
@@ -490,7 +526,7 @@ function RuleDialog({ rule, onClose }: { rule: MediaRequestRule | null; onClose:
         <TextField label={t("Genres")} help={t("Separated by commas, as Animation, Documentary.")} value={genres} onChange={(event) => setGenres(event.target.value)} />
         <TextField label={t("Original languages")} help={t("ISO 639-1 codes, separated by commas, as ja.")} value={languages} onChange={(event) => setLanguages(event.target.value)} />
         <TextField label={t("Keywords")} help={t("Separated by commas, as anime.")} value={keywords} onChange={(event) => setKeywords(event.target.value)} />
-        <TextField label={t("User ids")} help={t("Separated by commas. Empty: every user.")} value={users} onChange={(event) => setUsers(event.target.value)} />
+        <RuleUsers value={draft.users} onChange={(users) => set({ users })} />
         <h3 className="text-sm font-semibold">{t("Then")}</h3>
         <TextField label={t("Version")} help={t("Empty: the request's version.")} value={draft.versionName ?? ""} onChange={(event) => set({ versionName: event.target.value || null })} />
         <SelectField label={t("Root folder")} value={draft.rootFolderId === null ? "" : String(draft.rootFolderId)} onChange={(event) => set({ rootFolderId: numberOrNull(event.target.value) })}>
@@ -534,7 +570,7 @@ function Rules() {
                   <div className="min-w-0 flex-1">
                     <p className="font-medium">{rule.name}</p>
                     <p className="text-xs text-ink-muted">
-                      {[rule.mediaType, ...rule.genres, ...rule.languages, ...rule.keywords, rule.users.length > 0 ? `${rule.users.length} users` : null].filter(Boolean).join(" · ")}
+                      {[rule.mediaType, ...rule.genres, ...rule.languages, ...rule.keywords, rule.users.length > 0 ? tn("one user", "{count} users", rule.users.length) : t("every user")].filter(Boolean).join(" · ")}
                     </p>
                   </div>
                   {rule.autoApprove ? <Badge tone="ok">{t("Approves")}</Badge> : null}
