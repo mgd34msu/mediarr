@@ -145,7 +145,8 @@ function useRow(params: DiscoverListParams) {
   const last = reads[pages - 1]?.data;
   const goOn = last !== undefined && entries.length < ROW_ENTRIES && last.page < last.totalPages && pages < ROW_PAGES;
   if (goOn) setPages(pages + 1);
-  return { entries, first: reads[0], reading: goOn || reads.some((read) => read.isPending) };
+  const error = reads.find((read) => read.error && !read.data)?.error;
+  return { entries, error, reading: goOn || reads.some((read) => read.isPending) };
 }
 
 /** A row of posters from one list. */
@@ -160,19 +161,14 @@ export function PosterShelf({
   link?: ReactNode;
   empty?: string;
 }) {
-  const { entries, first, reading } = useRow(params);
-  if (first?.error && !first.data) {
-    return (
-      <Shelf title={title}>
-        <p className="py-6 text-sm text-ink-muted">{t("This row could not be loaded: {message}", { message: first.error.message })}</p>
-      </Shelf>
-    );
-  }
+  const { entries, error, reading } = useRow(params);
   if (entries.length === 0 && !reading) {
-    if (!empty) return null;
+    // A row without entries says so when a page of it failed; otherwise there is nothing to show.
+    const said = error ? t("This row could not be loaded: {message}", { message: error.message }) : empty;
+    if (!said) return null;
     return (
       <Shelf title={title} link={link}>
-        <p className="py-6 text-sm text-ink-muted">{empty}</p>
+        <p className="py-6 text-sm text-ink-muted">{said}</p>
       </Shelf>
     );
   }
