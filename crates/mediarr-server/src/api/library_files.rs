@@ -20,6 +20,7 @@ use mediarr_import::views::{CalendarEntry, CalendarQuery, WantedEntry, WantedQue
 use serde::Deserialize;
 use std::sync::Arc;
 
+use super::library::LargeBody;
 use super::{ApiError, ApiResult, Body, Path, Query, answers};
 
 /// A page of wanted entries, under one name for the description.
@@ -486,7 +487,7 @@ pub async fn manual_candidates(
 )]
 pub async fn manual_import(
     State(core): State<Core>,
-    Body(request): Body<ManualImport>,
+    LargeBody(request): LargeBody<ManualImport>,
 ) -> ApiResult<Vec<ImportResult>> {
     Ok(Json(pipeline(&core)?.manual_import(request).await?))
 }

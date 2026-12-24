@@ -20,6 +20,7 @@ use mediarr_music::service::{
 use mediarr_music::stats::ArtistStatistics;
 use mediarr_music::tags::FileTags;
 
+use super::library::LargeBody;
 use super::{ApiError, ApiResult, Body, Path, Query, answers};
 
 pub(crate) fn artists(core: &Core) -> Result<Arc<ArtistService>, ApiError> {
@@ -286,7 +287,7 @@ pub async fn import_candidates(
 )]
 pub async fn import_existing(
     State(core): State<Core>,
-    Body(folders): Body<Vec<ImportExisting>>,
+    LargeBody(folders): LargeBody<Vec<ImportExisting>>,
 ) -> Result<(StatusCode, Json<Vec<TitleDetail>>), ApiError> {
     Ok((StatusCode::CREATED, Json(artists(&core)?.import_existing(folders).await?)))
 }

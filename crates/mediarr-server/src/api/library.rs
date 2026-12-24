@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use axum::Json;
-use axum::extract::State;
+use axum::extract::{DefaultBodyLimit, FromRequest, Request, State};
 use axum::http::StatusCode;
 use mediarr_core::Core;
 use mediarr_core::media::library::{
@@ -14,6 +14,33 @@ use super::{ApiError, ApiResult, Body, Path, Query, answers};
 
 /// A page of titles, under one name for the description.
 type TitlePage = Page<Title>;
+
+/// Most megabytes a [`LargeBody`] may have: room for a subtitle file of 20 MB, which grows by
+/// a third when it is written as base64.
+const LARGE_BODY_MB: usize = 32;
+
+/// A JSON request body for what is sent in one piece however much it is: a subtitle file, or
+/// every folder of a library that is taken in. [`Body`] stops at 2 MB.
+#[derive(Debug)]
+pub struct LargeBody<T>(pub T);
+
+impl<T: serde::de::DeserializeOwned, S: Send + Sync> FromRequest<S> for LargeBody<T> {
+    type Rejection = ApiError;
+
+    async fn from_request(mut request: Request, state: &S) -> Result<Self, Self::Rejection> {
+        DefaultBodyLimit::max(LARGE_BODY_MB * 1024 * 1024).apply(&mut request);
+        match Json::from_request(request, state).await {
+            Ok(Json(value)) => Ok(Self(value)),
+            Err(rejection) => {
+                let mut error = ApiError::from(rejection);
+                if error.status == StatusCode::PAYLOAD_TOO_LARGE {
+                    error.message = format!("what was sent is larger than the {LARGE_BODY_MB} MB taken here");
+                }
+                Err(error)
+            }
+        }
+    }
+}
 
 /// How many titles each media type has.
 #[utoipa::path(

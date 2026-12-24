@@ -18,6 +18,7 @@ use mediarr_tv::service::{
 };
 use mediarr_tv::stats::SeriesStatistics;
 
+use super::library::LargeBody;
 use super::{ApiError, ApiResult, Body, Path, Query, answers};
 
 pub(crate) fn series(core: &Core) -> Result<Arc<SeriesService>, ApiError> {
@@ -425,7 +426,7 @@ pub async fn import_candidates(
 )]
 pub async fn import_existing(
     State(core): State<Core>,
-    Body(folders): Body<Vec<ImportExisting>>,
+    LargeBody(folders): LargeBody<Vec<ImportExisting>>,
 ) -> Result<(StatusCode, Json<Vec<TitleDetail>>), ApiError> {
     Ok((StatusCode::CREATED, Json(series(&core)?.import_existing(folders).await?)))
 }

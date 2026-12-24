@@ -12,6 +12,7 @@ use mediarr_core::media::library::{Title, TitleDetail};
 use mediarr_movies::collections::{Collection, CollectionBulkChange, CollectionChange};
 use mediarr_movies::service::{DeleteOptions, EditorChange, ImportCandidate, ImportExisting, MovieService};
 
+use super::library::LargeBody;
 use super::{ApiError, ApiResult, Body, Path, Query, answers};
 
 pub(crate) fn movies(core: &Core) -> Result<Arc<MovieService>, ApiError> {
@@ -204,7 +205,7 @@ pub async fn import_candidates(
 )]
 pub async fn import_existing(
     State(core): State<Core>,
-    Body(folders): Body<Vec<ImportExisting>>,
+    LargeBody(folders): LargeBody<Vec<ImportExisting>>,
 ) -> Result<(StatusCode, Json<Vec<TitleDetail>>), ApiError> {
     Ok((StatusCode::CREATED, Json(movies(&core)?.import_existing(folders).await?)))
 }
