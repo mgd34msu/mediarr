@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use chrono::{DateTime, Duration, NaiveDate, Utc};
+use chrono::{DateTime, Duration, NaiveDate, NaiveTime, Utc};
 use mediarr_core::files::MediaFile;
 use mediarr_core::media::library::{Item, Title, Version};
 use mediarr_core::paging::{Page, Paging};
@@ -163,8 +163,34 @@ fn searched_item(kind: ReleaseKind) -> Option<&'static str> {
     }
 }
 
-fn item_date(item: &Item) -> Option<DateTime<Utc>> {
-    date_of(item.data.get("airDate")).or_else(|| date_of(item.data.get("releaseDate")))
+/// The moment an episode with these data is broadcast, where the data say it. Midnight UTC of
+/// the air day says no more than the day.
+fn broadcast(data: &Value) -> Option<DateTime<Utc>> {
+    let moment = date_of(data.get("airDateUtc"))?;
+    let day_alone = date_of(data.get("airDate"))
+        .is_some_and(|day| day.date_naive() == moment.date_naive() && moment.time() == NaiveTime::MIN);
+    (!day_alone).then_some(moment)
+}
+
+/// How long an episode with these data runs.
+fn runtime(data: &Value) -> Option<Duration> {
+    data.get("runtime").and_then(Value::as_i64).filter(|m| (1..=24 * 60).contains(m)).map(Duration::minutes)
+}
+
+/// The day an item comes out on, as its network or label counts it, and from when it is out. An
+/// episode is out once its broadcast has ended or, where its time is not known, once its day is
+/// over.
+fn item_dates(data: &Value) -> Option<(NaiveDate, DateTime<Utc>)> {
+    let moment = broadcast(data);
+    if let Some(day) = date_of(data.get("airDate")) {
+        let day_over = day + Duration::days(1) - Duration::seconds(1);
+        let out = moment.map_or(day_over, |start| start + runtime(data).unwrap_or_default());
+        return Some((day.date_naive(), out));
+    }
+    if let Some(start) = moment {
+        return Some((start.date_naive(), start + runtime(data).unwrap_or_default()));
+    }
+    date_of(data.get("releaseDate")).map(|released| (released.date_naive(), released))
 }
 
 fn title_release(title: &Title) -> Option<DateTime<Utc>> {
@@ -319,8 +345,9 @@ impl Pipeline {
                             } else {
                                 holding.is_empty() || (wanted_below != [item.id] && incomplete)
                             };
-                            let date = item_date(item);
-                            if !wanted || (!cutoff && date.is_none_or(|d| d > now)) {
+                            let date = item_dates(&item.data);
+                            let out = date.is_some_and(|(_, from)| from <= now);
+                            if !wanted || (!cutoff && !out) {
                                 continue;
                             }
                             entries.push(WantedEntry {
@@ -329,8 +356,8 @@ impl Pipeline {
                                 version_name: version.name.clone(),
                                 item: Some(item.clone()),
                                 files: holding.iter().map(|f| (*f).clone()).collect(),
-                                available: date.is_some_and(|d| d <= now),
-                                release_date: date.map(|d| d.format("%Y-%m-%d").to_string()),
+                                available: out,
+                                release_date: date.map(|(day, _)| day.format("%Y-%m-%d").to_string()),
                             });
                         }
                     }
@@ -590,8 +617,24 @@ impl Pipeline {
                 entry.date_key
             ));
             out.push_str(&format!("DTSTAMP:{stamp}\r\n"));
-            out.push_str(&format!("DTSTART;VALUE=DATE:{}\r\n", when.format("%Y%m%d")));
-            out.push_str(&format!("DTEND;VALUE=DATE:{}\r\n", (when + Duration::days(1)).format("%Y%m%d")));
+            // An episode whose time is known is an appointment at that time, so that it is on the
+            // right day wherever the calendar is read. Everything else takes a whole day.
+            let timed = entry
+                .item
+                .as_ref()
+                .filter(|_| entry.date_key == "airDate")
+                .and_then(|item| broadcast(&item.data).map(|start| (start, runtime(&item.data))));
+            if let Some((start, length)) = timed {
+                let end = start + length.unwrap_or_else(|| Duration::minutes(30));
+                out.push_str(&format!("DTSTART:{}\r\n", start.format("%Y%m%dT%H%M%SZ")));
+                out.push_str(&format!("DTEND:{}\r\n", end.format("%Y%m%dT%H%M%SZ")));
+            } else {
+                out.push_str(&format!("DTSTART;VALUE=DATE:{}\r\n", when.format("%Y%m%d")));
+                out.push_str(&format!(
+                    "DTEND;VALUE=DATE:{}\r\n",
+                    (when + Duration::days(1)).format("%Y%m%d")
+                ));
+            }
             out.push_str(&format!("SUMMARY:{}\r\n", escape(&summary)));
             if let Some(overview) = &entry.overview {
                 out.push_str(&format!("DESCRIPTION:{}\r\n", escape(overview)));
