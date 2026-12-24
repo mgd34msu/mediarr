@@ -105,10 +105,12 @@ function CollectionRow({ collection, type }: { collection: MovieCollection; type
   });
   const owned = collection.movies.length - collection.missing;
   return (
-    <section className="relative overflow-hidden rounded-2xl border border-line bg-surface">
+    // A large library has thousands of films in hundreds of collections: the browser draws a
+    // collection, and fetches its pictures, only when it comes near the screen.
+    <section className="relative overflow-hidden rounded-2xl border border-line bg-surface [contain-intrinsic-size:auto_24rem] [content-visibility:auto]">
       {collection.fanart ? (
         <>
-          <img src={pictureSrc(collection.fanart, 360)} alt="" className="absolute inset-0 size-full object-cover opacity-25" />
+          <img src={pictureSrc(collection.fanart, 360)} alt="" loading="lazy" decoding="async" className="absolute inset-0 size-full object-cover opacity-25" />
           <div className="absolute inset-0 bg-linear-to-r from-surface via-surface/90 to-surface/60 rtl:bg-linear-to-l" />
         </>
       ) : null}
