@@ -189,6 +189,15 @@ fn view(row: server::Model, libraries: Vec<MediaServerLibrary>) -> Result<MediaS
     })
 }
 
+/// Whether two settings of a server lead to the same server.
+fn same_place(a: &server::Model, b: &server::Model) -> bool {
+    a.kind == b.kind
+        && a.host == b.host
+        && a.port == b.port
+        && a.use_ssl == b.use_ssl
+        && a.url_base == b.url_base
+}
+
 /// A provider's id as the item table takes it. What is longer than the column is no id, and
 /// cut short it would be another title's.
 fn external(id: &Option<String>) -> Option<String> {
@@ -550,13 +559,9 @@ impl MediaServers {
             .filter(|t| !t.trim().is_empty())
             .map(|t| t.trim().to_string())
             .unwrap_or_else(|| existing.token.clone());
-        let elsewhere = existing.host != input.host.trim()
-            || existing.port != i32::from(input.port)
-            || existing.use_ssl != input.use_ssl
-            || existing.url_base != input.url_base.trim()
-            || existing.kind != input.kind.as_str();
-        let moved = elsewhere || existing.token != token;
         let draft = self.draft(&input, token, Some(&existing));
+        let elsewhere = !same_place(&existing, &draft);
+        let moved = elsewhere || existing.token != draft.token;
         let mut active: server::ActiveModel = existing.into();
         active.name = Set(draft.name);
         active.kind = Set(draft.kind);
@@ -801,33 +806,34 @@ impl MediaServers {
         enabled: bool,
     ) -> Result<MediaServerView> {
         self.inner.events.allow_change()?;
-        let row = library::Entity::find_by_id(library_id)
-            .one(self.inner.db.conn())
-            .await?
-            .filter(|l| l.server_id == id)
-            .ok_or_else(|| Error::not_found(format!("library {library_id} of media server {id}")))?;
-        let mut active: library::ActiveModel = row.into();
-        active.enabled = Set(enabled);
-        if !enabled {
-            active.last_scan_at = Set(None);
-        }
-        active.update(self.inner.db.conn()).await?;
-        if !enabled {
-            self.inner
-                .db
-                .write(|txn| async move {
-                    let library = library::Entity::find_by_id(library_id).one(&*txn).await?;
-                    if let Some(library) = library {
-                        item::Entity::delete_many()
-                            .filter(item::Column::ServerId.eq(id))
-                            .filter(item::Column::LibraryKey.eq(library.key))
-                            .exec(&*txn)
-                            .await?;
-                    }
-                    Ok::<_, Error>(())
-                })
-                .await?;
-        }
+        // In one write, so that a sync storing this library's items comes wholly before it,
+        // and they are removed, or wholly after it, and finds the library off.
+        self.inner
+            .db
+            .write(|txn| async move {
+                let library = library::Entity::find_by_id(library_id)
+                    .one(&*txn)
+                    .await?
+                    .filter(|l| l.server_id == id)
+                    .ok_or_else(|| {
+                        Error::not_found(format!("library {library_id} of media server {id}"))
+                    })?;
+                if !enabled {
+                    item::Entity::delete_many()
+                        .filter(item::Column::ServerId.eq(id))
+                        .filter(item::Column::LibraryKey.eq(library.key.clone()))
+                        .exec(&*txn)
+                        .await?;
+                }
+                let mut active: library::ActiveModel = library.into();
+                active.enabled = Set(enabled);
+                if !enabled {
+                    active.last_scan_at = Set(None);
+                }
+                active.update(&*txn).await?;
+                Ok::<_, Error>(())
+            })
+            .await?;
         let saved = self.get(id).await?;
         self.announce(&saved, Action::Updated);
         Ok(saved)
@@ -922,7 +928,7 @@ impl MediaServers {
             }
             result.libraries += 1;
             result.items += items.len() as u64;
-            self.store_items(row.id, &library, &items, since.is_none()).await?;
+            self.store_items(row, &library, &items, since.is_none()).await?;
         }
         // Who watched what is read whole, so only with a full read; but as long as it is not
         // known, or the last sync had a problem, with every read.
@@ -1161,21 +1167,37 @@ impl MediaServers {
     }
 
     /// Keeps what a library has. A full read replaces what was known of the library; a read
-    /// of what is new adds to it, replacing the items it read again.
+    /// of what is new adds to it, replacing the items it read again. Nothing is kept when the
+    /// server was removed or moved, or the library turned off or forgotten, while it was read.
     async fn store_items(
         &self,
-        server_id: i64,
+        read: &server::Model,
         library: &library::Model,
         items: &[SyncedItem],
         replace: bool,
     ) -> Result<()> {
         let now = mediarr_db::now();
+        let server_id = read.id;
         let key = library.key.clone();
-        let library_id = library.id;
         let (key, items) = (&key, items);
         self.inner
             .db
             .write(|txn| async move {
+                let server = server::Entity::find_by_id(server_id).one(&*txn).await?;
+                if !server.is_some_and(|server| same_place(&server, read)) {
+                    return Ok(());
+                }
+                let library = library::Entity::find()
+                    .filter(library::Column::ServerId.eq(server_id))
+                    .filter(library::Column::Key.eq(key.clone()))
+                    .one(&*txn)
+                    .await?;
+                // What is new adds to what is known, and that is gone when the library was
+                // turned off meanwhile, even if it is on again.
+                let Some(library) = library.filter(|l| l.enabled && (replace || l.last_scan_at.is_some()))
+                else {
+                    return Ok(());
+                };
                 let of_library = item::Entity::delete_many()
                     .filter(item::Column::ServerId.eq(server_id))
                     .filter(item::Column::LibraryKey.eq(key.clone()));
@@ -1230,13 +1252,10 @@ impl MediaServers {
                     .filter(item::Column::ParentExternalId.is_null())
                     .count(&*txn)
                     .await?;
-                let library = library::Entity::find_by_id(library_id).one(&*txn).await?;
-                if let Some(library) = library {
-                    let mut active: library::ActiveModel = library.into();
-                    active.item_count = Set(count as i64);
-                    active.last_scan_at = Set(Some(now));
-                    active.update(&*txn).await?;
-                }
+                let mut active: library::ActiveModel = library.into();
+                active.item_count = Set(count as i64);
+                active.last_scan_at = Set(Some(now));
+                active.update(&*txn).await?;
                 Ok::<_, Error>(())
             })
             .await
