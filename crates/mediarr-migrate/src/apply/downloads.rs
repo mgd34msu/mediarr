@@ -15,7 +15,7 @@ use std::sync::Arc;
 use mediarr_core::events::Action;
 use mediarr_core::{Error, Result};
 use mediarr_downloads::Downloads;
-use mediarr_downloads::fields::{Field, FieldKind, complete};
+use mediarr_downloads::fields::{Field, FieldKind};
 use mediarr_downloads::mappings::RemotePathMappingInput;
 use mediarr_downloads::paths::{self, RemotePathMapping};
 use mediarr_downloads::store::{
@@ -25,7 +25,7 @@ use serde_json::{Map, Value, json};
 
 use super::basics::tags_of;
 use super::fields::{Numbered, numbered};
-use super::{free_name, rank, refusal};
+use super::{free_name, rank};
 use crate::ctx::Ctx;
 use crate::model::SourceApp;
 use crate::paths::CLIENT_FOLDERS;
@@ -410,6 +410,29 @@ fn would_be(kind: &DownloadClientKind, id: i64, input: DownloadClientInput) -> D
     }
 }
 
+/// Why the import would not store these settings: those of the client `target`, which has an id
+/// below zero when only this dry run would have stored it, or those of a new one.
+async fn refusal(
+    service: &Downloads,
+    mut input: DownloadClientInput,
+    target: Option<i64>,
+    missing: &[String],
+) -> Option<String> {
+    let stored = target.filter(|t| *t > 0);
+    let why = service.check_client(&input, stored).await.err()?;
+    // What the source kept back is stored empty, and what a dry run has of a secret is its mask:
+    // neither is a reason, so both are tried with something in their place.
+    let mut unknown = missing.to_vec();
+    if let Some(settings) = input.settings.as_object() {
+        unknown.extend(settings.iter().filter(|(_, value)| v::is_masked(value)).map(|(key, _)| key.clone()));
+    }
+    if unknown.is_empty() {
+        return Some(why.to_string());
+    }
+    v::put(&mut input.settings, &unknown, v::STAND_IN);
+    service.check_client(&input, stored).await.err().map(|e| e.to_string())
+}
+
 /// Brings over the download clients of an install. `all` are the installs of the run.
 pub async fn clients(ctx: &mut Ctx, src: &SourceData, all: &[&SourceData]) -> Result<()> {
     let mut records: Vec<&Value> = src.list("downloadClient").iter().collect();
@@ -736,12 +759,7 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData, all: &[&SourceData]) -> Re
             }
         }
         if ctx.dry_run {
-            let stored = current.map(|c| &c.settings);
-            let check = |settings: &Value| match complete(&kind.fields, settings, stored) {
-                Ok(_) => Ok(()),
-                Err(problems) => Err(format!("the settings were not accepted: {problems}")),
-            };
-            if let Some(why) = refusal(&input.settings, &missing, check) {
+            if let Some(why) = refusal(&service, input.clone(), target, &missing).await {
                 ctx.tally.take_back(mark);
                 ctx.tally.failed(&src.key, "downloadClient", &name, why);
                 continue;
