@@ -679,25 +679,38 @@ pub async fn release_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 })
             })
             .collect();
-        let indexer = match v::i(record, "indexerId").filter(|i| *i > 0) {
-            Some(source_indexer) => match ctx.mapped(src, "indexer", &source_indexer.to_string()) {
-                Some(target) => Some(target),
-                None => {
-                    ctx.tally.unmapped(
-                        &src.key,
-                        format!("release profile: {name}"),
-                        "indexerId",
-                        Some(source_indexer.to_string()),
-                        "its indexer was not imported, so it applies to every indexer",
-                    );
-                    None
-                }
-            },
-            None => None,
-        };
+        // The database has a list of indexers, the API the first of them.
+        let mut limited_to = v::ids(record, "indexerIds");
+        limited_to.extend(v::i(record, "indexerId"));
+        limited_to.retain(|i| *i > 0);
+        limited_to.dedup();
+        let indexer = limited_to.iter().find_map(|i| ctx.mapped(src, "indexer", &i.to_string()));
+        let mut enabled = v::b(record, "enabled").unwrap_or(true);
+        // For an indexer that is not here, it was not meant for any that is.
+        if indexer.is_none() && !limited_to.is_empty() {
+            enabled = false;
+            ctx.tally.unmapped(
+                &src.key,
+                format!("release profile: {name}"),
+                "indexerId",
+                Some(listed(&limited_to)),
+                "the indexer it is limited to was not imported, so it was saved switched off; choose its \
+                 indexer and switch it on",
+            );
+        } else if limited_to.len() > 1 {
+            ctx.tally.unmapped(
+                &src.key,
+                format!("release profile: {name}"),
+                "indexerIds",
+                Some(listed(&limited_to)),
+                "a release profile is limited to one indexer here; it was limited to the first of these, \
+                 so add a copy for each of the others",
+            );
+        }
+        unsupported_restrictions(ctx, src, record, &name);
         let mut input = ReleaseProfileInput {
             name: name.clone(),
-            enabled: v::b(record, "enabled").unwrap_or(true),
+            enabled,
             required: terms(record, "required"),
             ignored: terms(record, "ignored"),
             preferred,
@@ -786,6 +799,54 @@ pub async fn release_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     }
     ctx.plan(sort, existing);
     Ok(())
+}
+
+/// Source ids as the report shows them.
+fn listed(ids: &[i64]) -> String {
+    ids.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
+}
+
+/// Reports what a release profile of Sonarr is restricted by that one here cannot be.
+fn unsupported_restrictions(ctx: &mut Ctx, src: &SourceData, record: &Value, name: &str) {
+    let area = format!("release profile: {name}");
+    let excluded = v::ids(record, "excludedTags");
+    if !excluded.is_empty() {
+        let labels: Vec<String> = excluded
+            .iter()
+            .map(|id| {
+                src.list("tag")
+                    .iter()
+                    .find(|t| v::i(t, "id") == Some(*id))
+                    .and_then(|t| v::s(t, "label"))
+                    .unwrap_or_else(|| format!("#{id}"))
+            })
+            .collect();
+        ctx.tally.unmapped(
+            &src.key,
+            area.clone(),
+            "excludedTags",
+            Some(labels.join(", ")),
+            "a release profile cannot leave tagged titles out here, so it applies to these as well",
+        );
+    }
+    if v::flag(record, "airDateRestriction") {
+        ctx.tally.unmapped(
+            &src.key,
+            area.clone(),
+            "airDateRestriction",
+            v::i(record, "airDateGracePeriod").map(|days| format!("grace period {days}")),
+            "Mediarr does not hold releases to the air date of an episode",
+        );
+    }
+    if v::flag(record, "allowSeasonPackWithoutAllEpisodesAired") {
+        ctx.tally.unmapped(
+            &src.key,
+            area,
+            "allowSeasonPackWithoutAllEpisodesAired",
+            Some("true".into()),
+            "Mediarr has no such setting in a release profile",
+        );
+    }
 }
 
 /// Whether a release profile here and one to be written do the same.
