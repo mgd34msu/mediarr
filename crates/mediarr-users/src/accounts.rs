@@ -6,10 +6,10 @@ use mediarr_core::Action;
 use mediarr_core::paging::Paging;
 use mediarr_db::sea_orm;
 use mediarr_db::sea_orm::ActiveValue::Set;
-use mediarr_db::sea_orm::sea_query::{Expr, Func, LikeExpr, NullOrdering};
+use mediarr_db::sea_orm::sea_query::NullOrdering;
 use mediarr_db::sea_orm::{
-    ActiveModelTrait, ColumnTrait, Condition, EntityTrait, ExprTrait, FromQueryResult, Order, PaginatorTrait,
-    QueryFilter, QueryOrder, QuerySelect,
+    ActiveModelTrait, ColumnTrait, EntityTrait, FromQueryResult, Order, PaginatorTrait, QueryFilter,
+    QueryOrder, QuerySelect,
 };
 use mediarr_mediaservers::model::MediaServerKind;
 
@@ -31,6 +31,22 @@ use crate::service::{Identity, Users};
 pub struct RequestUser {
     pub id: i64,
     pub display_name: String,
+}
+
+/// Whether a user's name, email or linked account names contain the folded search text. The
+/// search and each field are folded the same way (case and accents), so the match is the same
+/// on SQLite and PostgreSQL.
+fn user_matches(row: &user::Model, search: &str) -> bool {
+    [
+        Some(row.username.as_str()),
+        row.email.as_deref(),
+        row.display_name.as_deref(),
+        row.plex_username.as_deref(),
+        row.media_server_username.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|field| mediarr_core::text::fold(field).contains(search))
 }
 
 fn check_preferences(preferences: &UserPreferences) -> Result<()> {
@@ -60,57 +76,70 @@ fn check_preferences(preferences: &UserPreferences) -> Result<()> {
 impl Users {
     pub async fn list_users(&self, query: &UserListQuery) -> Result<UserPage> {
         let paging = Paging::new(query.page, if query.page_size == 0 { 25 } else { query.page_size })?;
-        let mut select = user::Entity::find();
-        let search = query.search.trim().to_lowercase();
-        if !search.is_empty() {
-            // Escape the backslash first, then the LIKE wildcards, and name the escape character,
-            // so that a name containing `_`, `%` or `\` is searched for literally and matches the
-            // same way on SQLite and PostgreSQL. Dropping those characters instead would find
-            // nobody (an underscore) or match too much.
-            let escaped = search.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
-            let pattern = format!("%{escaped}%");
-            let like = || LikeExpr::new(pattern.clone()).escape('\\');
-            select = select.filter(
-                Condition::any()
-                    .add(user::Column::UsernameKey.like(like()))
-                    .add(user::Column::EmailKey.like(like()))
-                    .add(Expr::expr(Func::lower(Expr::col(user::Column::DisplayName))).like(like()))
-                    .add(Expr::expr(Func::lower(Expr::col(user::Column::PlexUsername))).like(like()))
-                    .add(Expr::expr(Func::lower(Expr::col(user::Column::MediaServerUsername))).like(like())),
-            );
-        }
-        let total = select.clone().count(self.conn()).await?;
-        // Sorting by request count needs every user's count, so that one sort loads all matching
-        // rows, orders them, and takes the page in memory. Every other sort orders and pages in
-        // the database. Either way the request counts come from a single grouped query over the
-        // rows in hand, never one count query per user.
-        let (rows, page_in_memory) = if query.sort == "requests" {
-            (select.order_by_asc(user::Column::Id).all(self.conn()).await?, true)
-        } else {
+        // A search folds case and accents, so an accented capital is found the same way on
+        // SQLite and PostgreSQL: SQLite's lower() changes only A to Z, so matching names in the
+        // database would miss them there. The match is made in Rust over every row; sorting by
+        // request count likewise needs every user's count in hand. In both cases the rows are
+        // ordered and the page taken in memory, otherwise the database orders and pages.
+        let search = mediarr_core::text::fold(query.search.trim());
+        if search.is_empty() && query.sort != "requests" {
             // A second key on the id keeps the order stable from page to page and the same on
             // both engines. `lastLogin` places users who never signed in last on both engines;
             // without a null ordering PostgreSQL sorts a missing time highest and SQLite lowest,
             // so the two disagree about who the option means to show first.
             let select = match query.sort.as_str() {
-                "updated" => select.order_by_desc(user::Column::UpdatedAt).order_by_asc(user::Column::Id),
-                "name" => select.order_by_asc(user::Column::UsernameKey),
-                "lastLogin" => select
+                "updated" => {
+                    user::Entity::find().order_by_desc(user::Column::UpdatedAt).order_by_asc(user::Column::Id)
+                }
+                "name" => user::Entity::find().order_by_asc(user::Column::UsernameKey),
+                "lastLogin" => user::Entity::find()
                     .order_by_with_nulls(user::Column::LastLoginAt, Order::Desc, NullOrdering::Last)
                     .order_by_asc(user::Column::Id),
-                _ => select.order_by_asc(user::Column::Id),
+                _ => user::Entity::find().order_by_asc(user::Column::Id),
             };
+            let total = user::Entity::find().count(self.conn()).await?;
             let rows = select.offset(paging.offset()).limit(paging.page_size()).all(self.conn()).await?;
-            (rows, false)
-        };
+            let counts = self.request_counts_for(&rows.iter().map(|row| row.id).collect::<Vec<_>>()).await?;
+            let records = rows
+                .iter()
+                .map(|row| Self::view_with(row, counts.get(&row.id).copied().unwrap_or(0)))
+                .collect();
+            return Ok(UserPage { page: paging.page(), page_size: paging.page_size(), total, records });
+        }
+        let mut rows = user::Entity::find().all(self.conn()).await?;
+        if !search.is_empty() {
+            rows.retain(|row| user_matches(row, &search));
+        }
+        let total = rows.len() as u64;
+        // The request counts come from a single grouped query over the rows in hand, never one
+        // count query per user.
         let counts = self.request_counts_for(&rows.iter().map(|row| row.id).collect::<Vec<_>>()).await?;
-        let mut views: Vec<_> =
-            rows.iter().map(|row| Self::view_with(row, counts.get(&row.id).copied().unwrap_or(0))).collect();
-        let records = if page_in_memory {
-            views.sort_by(|a, b| b.request_count.cmp(&a.request_count).then(a.id.cmp(&b.id)));
-            views.into_iter().skip(paging.offset() as usize).take(paging.page_size() as usize).collect()
-        } else {
-            views
-        };
+        rows.sort_by(|a, b| {
+            let primary = match query.sort.as_str() {
+                "requests" => {
+                    counts.get(&b.id).copied().unwrap_or(0).cmp(&counts.get(&a.id).copied().unwrap_or(0))
+                }
+                "updated" => b.updated_at.cmp(&a.updated_at),
+                "name" => {
+                    mediarr_core::text::id_key(&a.username).cmp(&mediarr_core::text::id_key(&b.username))
+                }
+                // Most recent first; users who never signed in last.
+                "lastLogin" => match (a.last_login_at, b.last_login_at) {
+                    (Some(x), Some(y)) => y.cmp(&x),
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => std::cmp::Ordering::Equal,
+                },
+                _ => std::cmp::Ordering::Equal,
+            };
+            primary.then(a.id.cmp(&b.id))
+        });
+        let records = rows
+            .iter()
+            .skip(paging.offset() as usize)
+            .take(paging.page_size() as usize)
+            .map(|row| Self::view_with(row, counts.get(&row.id).copied().unwrap_or(0)))
+            .collect();
         Ok(UserPage { page: paging.page(), page_size: paging.page_size(), total, records })
     }
 
