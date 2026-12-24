@@ -12,6 +12,7 @@ use mediarr_core::history::{HistoryEventType, NewHistory};
 use mediarr_core::media::folders::{FolderOfVersion, names_apart};
 use mediarr_core::media::library::{Title, TitleDetail, Version, VersionChange};
 use mediarr_core::{Error, Result};
+use mediarr_fs::Mutation;
 use mediarr_releases::custom_formats::FileFormats;
 use mediarr_releases::naming::build_folder_name;
 use mediarr_releases::profiles::QualityProfile;
@@ -180,6 +181,8 @@ impl Pipeline {
                 tracing::warn!(file = %file.path, "a file was not renamed: it is not there");
                 continue;
             }
+            // Of safe mode the person is told, and what is refused is the file, not its new folder.
+            fs.check_entry(Mutation::Rename, &target)?;
             if let Some(parent) = target.parent()
                 && let root = self.root_of(version).await?
                 && let Err(error) = transfer::ensure_folder(fs, &settings, &root, parent).await
