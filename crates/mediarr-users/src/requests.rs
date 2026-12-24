@@ -219,7 +219,7 @@ impl Users {
 
     /// Claims a request for a decision. A second one is turned away rather than made to
     /// wait: what it was about to decide may no longer be there to decide.
-    fn deciding(&self, id: i64) -> Result<Deciding<'_>> {
+    pub(crate) fn deciding(&self, id: i64) -> Result<Deciding<'_>> {
         if !self.inner.deciding.lock().unwrap_or_else(|e| e.into_inner()).insert(id) {
             return Err(Error::conflict(
                 "this request is being approved or changed right now; look at it again in a moment",

@@ -32,7 +32,8 @@ pub enum Restored {
 ///
 /// It takes the data directory and the database for itself first, as a starting application
 /// does, so it refuses while another process works on either. The database is not brought up to
-/// this version: only that way can the one a newer version left behind be replaced.
+/// this version: only that way can the one a newer version left behind be replaced, and an
+/// older version start on what was restored.
 pub async fn restore(overrides: &Overrides, name: Option<&str>) -> std::result::Result<Restored, StartError> {
     let (config, fs, _http) = crate::gates(overrides).await?;
     if fs.safe_mode() {
@@ -128,7 +129,10 @@ async fn check_safe_mode(fs: &Fs, database: &DbConfig) -> Result<()> {
 
 async fn restore_in(db: &Db, fs: &Fs, name: Option<&str>) -> Result<Restored> {
     let events = EventBus::default();
-    if !db.tables().await?.iter().any(|table| table == mediarr_db::SCHEMA_MIGRATION_TABLE) {
+    // The tables read before the data is replaced. A start, or this command, that was ended
+    // while it made them has left some out.
+    let tables = db.tables().await?;
+    if !["setting", "command"].iter().all(|needed| tables.iter().any(|table| table == needed)) {
         if name.is_none() {
             return Err(Error::not_found(format!("Mediarr's data in {}", db.config().describe())));
         }
@@ -159,7 +163,7 @@ async fn restore_in(db: &Db, fs: &Fs, name: Option<&str>) -> Result<Restored> {
     if db.backend() == Backend::Postgres {
         end_interrupted(db).await?;
     }
-    Ok(Restored::Done(backups.restore(backup.id).await?))
+    Ok(Restored::Done(backups.restore_as_made(backup.id).await?))
 }
 
 /// The backup of that name, or the one the path leads to.

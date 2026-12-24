@@ -1209,6 +1209,19 @@ impl Backups {
     /// this returns; on SQLite it is replaced at the next start. In both cases the
     /// application has to be restarted.
     pub async fn restore(&self, id: i64) -> Result<RestoreOutcome> {
+        self.restore_data(id, true).await
+    }
+
+    /// The same while the application is stopped. The tables stay as the backup has them, so
+    /// that the version that made it starts on them; a newer one brings them up to date when
+    /// it starts.
+    pub async fn restore_as_made(&self, id: i64) -> Result<RestoreOutcome> {
+        self.restore_data(id, false).await
+    }
+
+    /// [`Backups::restore`]. `running` says that this process goes on reading the database
+    /// until it is restarted.
+    async fn restore_data(&self, id: i64, running: bool) -> Result<RestoreOutcome> {
         let _exclusive = self.inner.exclusive.lock().await;
         self.inner.events.allow_change()?;
         let backup = self.get(id).await?;
@@ -1258,6 +1271,11 @@ impl Backups {
                 // replaced after all, changes go on as before.
                 let hold = self.inner.events.hold_changes("a backup is being restored")?;
                 self.load_postgres(&mut archive, &path, &manifest).await?;
+                // For signing in and for the button that restarts it, a running process asks
+                // for the tables as this version has them.
+                if running && let Err(error) = self.inner.db.migrate((self.inner.migrations)()).await {
+                    tracing::error!(%error, "the restored tables could not be brought up to this version; the next start tries it again");
+                }
                 // The backup brought the command queue of its own moment with it. None of
                 // that is carried on, and none of it may answer for work asked for later.
                 match CommandQueue::end_unfinished_from_backup(&self.inner.db).await {
@@ -1396,11 +1414,10 @@ impl Backups {
         let db = &self.inner.db;
         let expected = Contents { migrations: manifest.migrations.clone(), tables: manifest.tables.clone() };
         // A backup of an older schema does not fit the tables as they are now: the schema
-        // is made again as it was, and the missing migrations run when the rows are in.
+        // is made again as it was, without the migrations the backup lacks.
         let applied: BTreeSet<String> = db.applied_migrations().await?.into_iter().collect();
         let stated: BTreeSet<String> = manifest.migrations.iter().cloned().collect();
         let rebuild = (applied != stated).then(|| (self.inner.migrations)().only(&manifest.migrations));
-        let rebuilt = rebuild.is_some();
 
         let tables: Vec<(usize, String)> = archive
             .entries()
@@ -1446,13 +1463,7 @@ impl Backups {
                 Error::invalid(format!("nothing was changed: the backup could not be loaded ({e})"))
             }
             other => other.into(),
-        })?;
-        // Until the restart this process still reads the database, for signing in and for the
-        // button that restarts it, and it asks for the tables as this version has them.
-        if rebuilt && let Err(error) = db.migrate((self.inner.migrations)()).await {
-            tracing::error!(%error, "the restored tables could not be brought up to this version; the next start tries it again");
-        }
-        Ok(())
+        })
     }
 
     /// The SQLite restore waiting for the next start, if there is one.
