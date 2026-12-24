@@ -1,7 +1,10 @@
 //! The filters definitions apply to values, as the engine's `ApplyFilters` does.
 
+use std::sync::LazyLock;
+
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
+use regex::Regex;
 use unicode_normalization::UnicodeNormalization;
 
 use super::definition::Filter;
@@ -35,20 +38,27 @@ fn templ(filter: &Filter, text: &str, ctx: &FilterContext<'_>) -> Result<String,
     template::apply(text, ctx.variables, None).map_err(|TemplateError(e)| fail(filter, e))
 }
 
-/// `WebUtility.HtmlDecode`: character references to characters, nothing else.
+/// `WebUtility.HtmlDecode`: character references to characters, nothing else. A reference ends
+/// with `;`: without one, the `&section=` of an address stays as it is.
 pub fn html_decode(s: &str) -> String {
-    if !s.contains('&') {
-        return s.to_string();
-    }
-    // The HTML parser decodes references in text exactly; `<` is kept out of its reach.
-    let fragment = scraper::Html::parse_fragment(&s.replace('<', "&lt;"));
-    let mut out = String::new();
+    static REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new("&(?:#[0-9]+|#[xX][0-9a-fA-F]+|[a-zA-Z][a-zA-Z0-9]*);").unwrap_or_else(|e| panic!("{e}"))
+    });
+    REFERENCE.replace_all(s, |c: &regex::Captures<'_>| reference(&c[0])).into_owned()
+}
+
+/// One `&…;` as its character, or as it is when it names none.
+fn reference(written: &str) -> String {
+    // The HTML parser knows every name.
+    let fragment = scraper::Html::parse_fragment(written);
+    let mut text = String::new();
     for node in fragment.tree.root().descendants() {
         if let scraper::Node::Text(t) = node.value() {
-            out.push_str(t);
+            text.push_str(t);
         }
     }
-    out
+    // It also reads a name that only begins the word, `&notit;` as `&not` and `it;`.
+    if text.chars().count() > 1 && text.ends_with(';') { written.to_string() } else { text }
 }
 
 /// `WebUtility.HtmlEncode`.
