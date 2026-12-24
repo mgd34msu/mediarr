@@ -3,17 +3,20 @@
 //! with items by the items releases are searched for.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 
 use chrono::{DateTime, Duration, NaiveDate, NaiveTime, Utc};
 use mediarr_core::commands::CommandContext;
-use mediarr_core::files::MediaFile;
-use mediarr_core::media::library::{Item, Title, Version};
+use mediarr_core::entity::media_file;
+use mediarr_core::files::{MediaFile, join_path};
+use mediarr_core::media::library::{Item, Title};
 use mediarr_core::paging::{Page, Paging};
 use mediarr_core::{Error, Result};
+use mediarr_db::Db;
 use mediarr_releases::ReleaseKind;
-use mediarr_releases::custom_formats::FileFormats;
+use mediarr_releases::custom_formats::{FileFormats, KnownFile};
 use mediarr_releases::decision::{DecisionSettings, MinimumAvailability, MovieAvailability, Upgradable};
+use mediarr_releases::language::Language;
+use mediarr_releases::parser::model::EpisodeReleaseType;
 use mediarr_releases::profiles::QualityProfile;
 use mediarr_releases::quality::{ProperDownloadType, QualityModel, StoredQuality};
 use mediarr_releases::search::{ReleaseSearch, SearchRequest};
@@ -22,7 +25,7 @@ use serde_json::Value;
 use utoipa::ToSchema;
 
 use crate::pipeline::Pipeline;
-use crate::rows::{self, Dates, Holding, Node};
+use crate::rows::{self, Below, Dates, Described, Holding, Origin, Part, Tracked};
 
 /// Something the library wants: a whole title's version, or an item of it.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
@@ -140,11 +143,12 @@ fn day(value: &str) -> Result<NaiveDate> {
         .map_err(|_| Error::invalid(format!("{value:?} is not a date (yyyy-MM-dd)")))
 }
 
-/// The dates of a film in the version's eyes, for the same question the release search asks.
-fn movie_availability(title: &Title, version: &Version) -> MovieAvailability {
-    let date = |key: &str| date_of(title.data.get(key));
+/// The dates of a film in the eyes of one of its versions, from the data of both, for the same
+/// question the release search asks.
+fn movie_availability(film: &Value, version: &Value) -> MovieAvailability {
+    let date = |key: &str| date_of(film.get(key));
     MovieAvailability {
-        minimum: match version.data.get("minimumAvailability").and_then(Value::as_str) {
+        minimum: match version.get("minimumAvailability").and_then(Value::as_str) {
             Some("announced") => MinimumAvailability::Announced,
             Some("inCinemas") => MinimumAvailability::InCinemas,
             _ => MinimumAvailability::Released,
@@ -227,54 +231,33 @@ fn item_dates(data: &Value) -> Dates {
     date_of(data.get("releaseDate")).map(|released| (released.date_naive(), released))
 }
 
-fn title_release(title: &Title) -> Option<DateTime<Utc>> {
+/// When a title with these data came out.
+fn title_release(data: &Value) -> Option<DateTime<Utc>> {
     ["digitalRelease", "physicalRelease", "inCinemas", "releaseDate", "firstAired"]
         .iter()
-        .find_map(|k| date_of(title.data.get(*k)))
-}
-
-/// The items below each item of a title, by where they are in the list of its items.
-fn children_of(items: &[Node]) -> HashMap<i64, Vec<usize>> {
-    let mut children: HashMap<i64, Vec<usize>> = HashMap::new();
-    for (index, item) in items.iter().enumerate() {
-        if let Some(parent) = item.parent_id {
-            children.entry(parent).or_default().push(index);
-        }
-    }
-    children
+        .find_map(|k| date_of(data.get(*k)))
 }
 
 /// The items below `item` that files hold for a version: every descendant, except that
 /// below a kind of which one child is the wanted one (an album's releases) only the wanted
 /// child is followed. `all` gives every descendant whatever is wanted.
-fn leaves_below(
-    items: &[Node],
-    children: &HashMap<i64, Vec<usize>>,
-    exclusive: &[String],
-    item: &Node,
-    version_id: i64,
-    all: bool,
-) -> Vec<i64> {
-    let Some(below) = children.get(&item.id) else { return vec![item.id] };
-    let below = below.iter().filter_map(|index| items.get(*index));
-    let followed: Vec<&Node> = match below.clone().next() {
-        Some(first) if !all && exclusive.contains(&first.kind) => {
-            below.filter(|child| child.monitored_in.contains(&version_id)).take(1).collect()
-        }
-        _ => below.collect(),
-    };
-    followed
-        .into_iter()
-        .flat_map(|child| leaves_below(items, children, exclusive, child, version_id, all))
+fn leaves_below(below: &Below, item: i64, version_id: i64, all: bool) -> Vec<i64> {
+    let Some(children) = below.children.get(&item) else { return vec![item] };
+    let one_of_them = !all && children.first().is_some_and(|(_, exclusive)| *exclusive);
+    children
+        .iter()
+        .map(|(child, _)| *child)
+        .filter(|child| !one_of_them || below.monitored.contains(&(version_id, *child)))
+        .take(if one_of_them { 1 } else { usize::MAX })
+        .flat_map(|child| leaves_below(below, child, version_id, all))
         .collect()
 }
 
 /// One wanted thing, with only what sorting it and searching for it take.
 #[derive(Debug)]
 struct Want {
-    /// Where its title is in the list of titles.
-    title: usize,
-    version_id: i64,
+    /// Where its version is in the list of versions.
+    version: usize,
     item: Option<i64>,
     parent: Option<i64>,
     /// The files there are of it.
@@ -283,234 +266,288 @@ struct Want {
     available: bool,
 }
 
-/// What is wanted of one title that has items: those of `item_kind`.
-struct WantedItems<'a> {
-    item_kind: &'a str,
-    exclusive: &'a [String],
-    unmet: &'a HashSet<i64>,
-    cutoff: bool,
-    monitored: bool,
-    now: DateTime<Utc>,
-}
-
-impl WantedItems<'_> {
-    fn of(&self, index: usize, title: &Title, items: &[Node], files: &[Holding], out: &mut Vec<Want>) {
-        let children = children_of(items);
-        for version in &title.versions {
-            // Which files of the version hold which item.
-            let mut held: HashMap<i64, Vec<usize>> = HashMap::new();
-            for (at, file) in files.iter().enumerate().filter(|(_, f)| f.version_id == version.id) {
-                for item in &file.item_ids {
-                    held.entry(*item).or_default().push(at);
-                }
-            }
-            for item in items.iter().filter(|i| i.kind == self.item_kind) {
-                let monitored = version.monitored && item.monitored_in.contains(&version.id);
-                if monitored != self.monitored {
-                    continue;
-                }
-                // An item files hold itself (an episode), or through the items below it (an
-                // album's tracks).
-                let leaves = |all| leaves_below(items, &children, self.exclusive, item, version.id, all);
-                let any_below = leaves(true);
-                let wanted_below = leaves(false);
-                let mut holding: Vec<usize> = std::iter::once(&item.id)
-                    .chain(&any_below)
-                    .filter_map(|id| held.get(id))
-                    .flatten()
-                    .copied()
-                    .collect();
-                holding.sort_unstable();
-                holding.dedup();
-                let holding: Vec<i64> =
-                    holding.into_iter().filter_map(|at| files.get(at)).map(|file| file.id).collect();
-                let incomplete = wanted_below.iter().any(|leaf| !held.contains_key(leaf));
-                let wanted = if self.cutoff {
-                    holding.iter().any(|id| self.unmet.contains(id))
-                } else {
-                    holding.is_empty() || (wanted_below != [item.id] && incomplete)
-                };
-                let available = item.dates.is_some_and(|(_, from)| from <= self.now);
-                if !wanted || (!self.cutoff && !available) {
-                    continue;
-                }
-                out.push(Want {
-                    title: index,
-                    version_id: version.id,
-                    item: Some(item.id),
-                    parent: item.parent_id,
-                    files: holding,
-                    date: item.dates.map(|(day, _)| day),
-                    available,
-                });
-            }
+/// Which of the items `parts` of one version are wanted, each with the files there are of it: with
+/// `short`, those of which one of these files is, or else those without all of their files.
+fn wanted_parts(
+    version_id: i64,
+    parts: &[Part],
+    files: &[Holding],
+    below: &Below,
+    short: Option<&HashSet<i64>>,
+) -> Vec<(Part, Vec<i64>)> {
+    // Which files hold which item.
+    let mut held: HashMap<i64, Vec<usize>> = HashMap::new();
+    for (at, file) in files.iter().enumerate() {
+        for item in &file.item_ids {
+            held.entry(*item).or_default().push(at);
         }
     }
-}
-
-/// The files that fall short of the cutoff of their version's profile, by their quality or by
-/// the score of their custom formats; with `monitored`, only those of monitored versions. Takes a
-/// moment for a large library.
-fn files_short_of_cutoff(
-    kind: ReleaseKind,
-    titles: &[Title],
-    files: &HashMap<i64, Vec<MediaFile>>,
-    profiles: &[QualityProfile],
-    formats: &FileFormats,
-    propers: ProperDownloadType,
-    monitored: bool,
-) -> HashSet<i64> {
-    let default = profiles.iter().min_by_key(|profile| profile.id);
-    let mut out = HashSet::new();
-    for title in titles {
-        for file in files.get(&title.id).into_iter().flatten() {
-            // What is asked for is monitored in a version that is.
-            let version = title.versions.iter().find(|version| version.id == file.version_id);
-            let Some(version) = version.filter(|version| version.monitored || !monitored) else { continue };
-            let own = version.profile_id.and_then(|id| profiles.iter().find(|profile| profile.id == id));
-            let Some(profile) = own.or(default).filter(|profile| profile.upgrade_allowed) else { continue };
-            let quality = serde_json::from_value::<StoredQuality>(file.quality.clone())
-                .map(|quality| quality.resolve(kind))
-                .unwrap_or_else(|_| QualityModel::unknown(kind));
-            let upgradable = Upgradable::new(kind, profile, propers);
-            // Which formats a file matches takes longest to tell, so it is asked last.
-            if upgradable.quality_cutoff_not_met(&quality, None)
-                || upgradable.custom_format_cutoff_not_met(profile.format_score(&formats.ids(file, title)))
-            {
-                out.insert(file.id);
-            }
+    let mut out = Vec::new();
+    for part in parts {
+        // An item files hold itself (an episode), or through the items below it (an album's
+        // tracks).
+        let any_below = leaves_below(below, part.id, version_id, true);
+        let wanted_below = leaves_below(below, part.id, version_id, false);
+        let mut holding: Vec<usize> = std::iter::once(&part.id)
+            .chain(&any_below)
+            .filter_map(|id| held.get(id))
+            .flatten()
+            .copied()
+            .collect();
+        holding.sort_unstable();
+        holding.dedup();
+        let holding: Vec<i64> =
+            holding.into_iter().filter_map(|at| files.get(at)).map(|file| file.id).collect();
+        let incomplete = wanted_below.iter().any(|leaf| !held.contains_key(leaf));
+        let wanted = match short {
+            Some(short) => holding.iter().any(|id| short.contains(id)),
+            None => holding.is_empty() || (wanted_below != [part.id] && incomplete),
+        };
+        if wanted {
+            out.push((*part, holding));
         }
     }
     out
 }
 
+/// A stored quality as the decisions take it.
+fn quality_of(kind: ReleaseKind, stored: &Value) -> QualityModel {
+    StoredQuality::deserialize(stored)
+        .map_or_else(|_| QualityModel::unknown(kind), |quality| quality.resolve(kind))
+}
+
+/// The ids of the custom formats a recorded file matches.
+fn formats_of(kind: ReleaseKind, formats: &FileFormats, file: &Described, title: &Origin) -> Vec<i64> {
+    let texts = |list: &Value| -> Vec<String> {
+        list.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect()
+    };
+    let languages: Vec<Language> =
+        texts(&file.languages).iter().filter_map(|name| Language::by_name(name)).collect();
+    let known = KnownFile {
+        scene_name: file.scene_name.as_deref(),
+        original_path: file.original_path.as_deref(),
+        path: &join_path(&file.path, &file.relative_path),
+        quality: quality_of(kind, &file.quality).quality,
+        languages: &languages,
+        release_group: file.release_group.as_deref(),
+        edition: file.edition.as_deref(),
+        size: file.size,
+        indexer_flags: &texts(&file.indexer_flags),
+        release_type: file.release_type.as_deref().and_then(EpisodeReleaseType::by_name),
+    };
+    let original = title.language.as_deref().and_then(|name| Language::by_name(name.trim()));
+    formats.matching(&known, original, title.year).into_iter().map(|format| format.id).collect()
+}
+
+/// What decides whether a file falls short of the cutoff of its version's profile.
+struct Cutoffs {
+    kind: ReleaseKind,
+    propers: ProperDownloadType,
+    profiles: Vec<QualityProfile>,
+    formats: FileFormats,
+}
+
+impl Cutoffs {
+    /// The profile of a version when it says that files are replaced by better ones.
+    fn profile_of(&self, version: &Tracked) -> Option<&QualityProfile> {
+        let own = version.profile_id.and_then(|id| self.profiles.iter().find(|profile| profile.id == id));
+        own.or_else(|| self.profiles.iter().min_by_key(|profile| profile.id))
+            .filter(|profile| profile.upgrade_allowed)
+    }
+
+    /// The files of some versions that fall short, by version, by their quality or by the score
+    /// of their custom formats. Versions without such a file are left out.
+    async fn short(&self, db: &Db, versions: &[Tracked]) -> Result<HashMap<i64, HashSet<i64>>> {
+        let mut profiles = HashMap::new();
+        for version in versions {
+            let Some(profile) = self.profile_of(version) else { continue };
+            // The scores a file can have at all.
+            let scores = || profile.format_items.iter().map(|format| format.score);
+            let lowest = scores().map(|score| score.min(0)).fold(0, i32::saturating_add);
+            let highest = scores().map(|score| score.max(0)).fold(0, i32::saturating_add);
+            profiles.insert(version.version_id, (profile, lowest, highest));
+        }
+        let version_ids: Vec<i64> = profiles.keys().copied().collect();
+        let mut out: HashMap<i64, HashSet<i64>> = HashMap::new();
+        let mut depends = Vec::new();
+        for (file, version, quality) in rows::qualities(db, &version_ids).await? {
+            let Some((profile, lowest, highest)) = profiles.get(&version) else { continue };
+            let upgradable = Upgradable::new(self.kind, profile, self.propers);
+            // Which formats a file matches takes longest to tell, so it is asked last, and only
+            // when it makes a difference.
+            if upgradable.quality_cutoff_not_met(&quality_of(self.kind, &quality), None)
+                || upgradable.custom_format_cutoff_not_met(*highest)
+            {
+                out.entry(version).or_default().insert(file);
+            } else if upgradable.custom_format_cutoff_not_met(*lowest) {
+                depends.push(file);
+            }
+        }
+        if depends.is_empty() {
+            return Ok(out);
+        }
+        let files = rows::described(db, &depends).await?;
+        let title_ids: HashSet<i64> = files.iter().map(|file| file.title_id).collect();
+        let mut titles = rows::origins(db, &title_ids.into_iter().collect::<Vec<_>>()).await?;
+        let (kind, formats) = (self.kind, self.formats.clone());
+        // Takes a moment for many files.
+        let matched = tokio::task::spawn_blocking(move || {
+            let mut matched = Vec::new();
+            for file in &files {
+                let title = titles.entry(file.title_id).or_default();
+                matched.push((file.id, file.version_id, formats_of(kind, &formats, file, title)));
+            }
+            matched
+        })
+        .await
+        .map_err(|error| Error::Internal(error.to_string()))?;
+        for (file, version, formats) in matched {
+            let Some((profile, ..)) = profiles.get(&version) else { continue };
+            let upgradable = Upgradable::new(self.kind, profile, self.propers);
+            if upgradable.custom_format_cutoff_not_met(profile.format_score(&formats)) {
+                out.entry(version).or_default().insert(file);
+            }
+        }
+        Ok(out)
+    }
+}
+
 impl Pipeline {
-    /// Everything of a media type that is wanted, or of the titles in `only`, and the titles
-    /// it is part of. It comes in the order of the titles and their items.
+    /// Everything of a media type that is wanted, or of the titles in `only`, and the versions
+    /// it is wanted in. It comes in the order of the titles, their versions and their items.
     async fn wants(
         &self,
         media_type: &str,
         cutoff: bool,
         monitored: bool,
         only: Option<&[i64]>,
-    ) -> Result<(Vec<Title>, Vec<Want>)> {
+    ) -> Result<(Vec<Tracked>, Vec<Want>)> {
         let kind = self.handler(media_type)?.kind();
         let decision = self.core().settings().get::<DecisionSettings>();
         let now = Utc::now();
-        let library = self.core().library();
-        let mut titles = match only {
-            Some(ids) => library.titles(ids).await?,
-            None => library.all_titles(media_type).await?,
-        };
-        titles.retain(|title| title.media_type == media_type);
-        let titles = Arc::new(titles);
-        let ids: Vec<i64> = titles.iter().map(|t| t.id).collect();
         let db = self.core().db();
-        // Only the cutoff asks what a file is like; otherwise what it holds will do.
-        let mut unmet = HashSet::new();
-        let files: HashMap<i64, Vec<Holding>> = if cutoff {
-            let files = Arc::new(self.core().files().of_titles(&ids).await?);
-            let profiles = self.releases().quality_profiles(media_type).await?;
-            let formats = FileFormats::load(self.core(), media_type).await?;
-            let (titles, shared) = (titles.clone(), files.clone());
-            let propers = decision.download_propers_and_repacks;
-            unmet = tokio::task::spawn_blocking(move || {
-                files_short_of_cutoff(kind, &titles, &shared, &profiles, &formats, propers, monitored)
-            })
-            .await
-            .map_err(|error| Error::Internal(error.to_string()))?;
-            let holding =
-                |f: &MediaFile| Holding { id: f.id, version_id: f.version_id, item_ids: f.item_ids.clone() };
-            files.iter().map(|(title, files)| (*title, files.iter().map(holding).collect())).collect()
-        } else {
-            rows::holdings(db, &ids).await?
-        };
-        let mut out = Vec::new();
-        match searched_item(kind) {
-            None => {
-                for (index, title) in titles.iter().enumerate() {
-                    let title_files = files.get(&title.id).map(Vec::as_slice).unwrap_or_default();
-                    for version in title.versions.iter().filter(|v| v.monitored == monitored) {
-                        let of_version: Vec<i64> =
-                            title_files.iter().filter(|f| f.version_id == version.id).map(|f| f.id).collect();
-                        let wanted = if cutoff {
-                            of_version.iter().any(|id| unmet.contains(id))
-                        } else {
-                            of_version.is_empty()
-                        };
-                        if !wanted {
-                            continue;
-                        }
-                        let available = match kind {
-                            ReleaseKind::Movie => movie_availability(title, version)
-                                .is_available(now, decision.availability_delay),
-                            _ => true,
-                        };
-                        out.push(Want {
-                            title: index,
-                            version_id: version.id,
-                            item: None,
-                            parent: None,
-                            files: of_version,
-                            date: title_release(title).map(|d| d.date_naive()),
-                            available,
-                        });
-                    }
-                }
-            }
-            Some(item_kind) => {
-                let exclusive: Vec<String> = library
-                    .registry()
-                    .get(media_type)
-                    .map(|d| d.item_kinds.iter().filter(|k| k.exclusive).map(|k| k.id.clone()).collect())
-                    .unwrap_or_default();
-                // The items of a title that can have nothing wanted are not read.
-                let may_want = |title: &Title| {
-                    if cutoff {
-                        files.get(&title.id).is_some_and(|f| f.iter().any(|f| unmet.contains(&f.id)))
-                    } else {
-                        !monitored || title.versions.iter().any(|v| v.monitored)
-                    }
-                };
-                let asked: Vec<(usize, &Title)> =
-                    titles.iter().enumerate().filter(|(_, title)| may_want(title)).collect();
-                let items_of =
-                    WantedItems { item_kind, exclusive: &exclusive, unmet: &unmet, cutoff, monitored, now };
-                // Episodes have nothing below them, so the seasons need not be read.
-                let only_kind = (kind == ReleaseKind::Episode).then_some(item_kind);
-                for chunk in asked.chunks(rows::AT_A_TIME) {
-                    let chunk_titles: Vec<&Title> = chunk.iter().map(|(_, title)| *title).collect();
-                    let items = rows::nodes(db, &chunk_titles, only_kind, item_dates).await?;
-                    for (index, title) in chunk {
-                        let Some(items) = items.get(&title.id) else { continue };
-                        let title_files = files.get(&title.id).map(Vec::as_slice).unwrap_or_default();
-                        items_of.of(*index, title, items, title_files, &mut out);
-                    }
-                }
-            }
+        let item_kind = searched_item(kind);
+        // What is monitored is so in a version that is. An item that is not can be of either.
+        let which = (monitored || item_kind.is_none()).then_some(monitored);
+        let without_files = item_kind.is_none() && !cutoff;
+        let mut versions = rows::versions(db, media_type, only, which, without_files).await?;
+        let mut cutoffs = None;
+        if cutoff {
+            let decides = Cutoffs {
+                kind,
+                propers: decision.download_propers_and_repacks,
+                profiles: self.releases().quality_profiles(media_type).await?,
+                formats: FileFormats::load(self.core(), media_type).await?,
+            };
+            versions.retain(|version| decides.profile_of(version).is_some());
+            cutoffs = Some(decides);
         }
-        let titles = Arc::unwrap_or_clone(titles);
-        Ok((titles, out))
+        let exclusive: Vec<String> = self
+            .core()
+            .library()
+            .registry()
+            .get(media_type)
+            .map(|d| d.item_kinds.iter().filter(|k| k.exclusive).map(|k| k.id.clone()).collect())
+            .unwrap_or_default();
+        let mut out = Vec::new();
+        // A part of the versions at a time, so that little of a large library is in memory.
+        for (part, some) in versions.chunks(rows::AT_A_TIME).enumerate() {
+            let short = match &cutoffs {
+                Some(cutoffs) => Some(cutoffs.short(db, some).await?),
+                None => None,
+            };
+            // Each with its place among all of them. Of a version without a file that falls short
+            // nothing can be wanted.
+            let asked: Vec<(usize, &Tracked)> = (part * rows::AT_A_TIME..)
+                .zip(some)
+                .filter(|(_, v)| short.as_ref().is_none_or(|short| short.contains_key(&v.version_id)))
+                .collect();
+            if asked.is_empty() {
+                continue;
+            }
+            let version_ids: Vec<i64> = asked.iter().map(|(_, version)| version.version_id).collect();
+            let files = rows::holdings(db, media_file::Column::VersionId, &version_ids).await?;
+            let files_of =
+                |version: &Tracked| files.get(&version.version_id).map(Vec::as_slice).unwrap_or_default();
+            let Some(item_kind) = item_kind else {
+                let dates = rows::title_dates(db, &version_ids).await?;
+                for (place, version) in asked {
+                    let files: Vec<i64> = files_of(version).iter().map(|file| file.id).collect();
+                    // A file may have come since the versions were read.
+                    if !cutoff && !files.is_empty() {
+                        continue;
+                    }
+                    let Some((film, own)) = dates.get(&version.version_id) else { continue };
+                    out.push(Want {
+                        version: place,
+                        item: None,
+                        parent: None,
+                        files,
+                        date: title_release(film).map(|date| date.date_naive()),
+                        available: movie_availability(film, own)
+                            .is_available(now, decision.availability_delay),
+                    });
+                }
+                continue;
+            };
+            let parts = rows::parts(db, &version_ids, item_kind, monitored).await?;
+            // Episodes have nothing below them, and what lies below an item matters only where
+            // there are files.
+            let mut below = Below::default();
+            if kind != ReleaseKind::Episode {
+                let with_files = asked.iter().filter(|(_, version)| !files_of(version).is_empty());
+                let (title_ids, version_ids): (HashSet<i64>, Vec<i64>) =
+                    with_files.map(|(_, version)| (version.title_id, version.version_id)).unzip();
+                let title_ids: Vec<i64> = title_ids.into_iter().collect();
+                below = rows::below_items_of(db, &title_ids, &version_ids, &exclusive).await?;
+            }
+            let mut found = Vec::new();
+            for (place, version) in asked {
+                let Some(parts) = parts.get(&version.version_id) else { continue };
+                let short = short.as_ref().and_then(|short| short.get(&version.version_id));
+                let wanted = wanted_parts(version.version_id, parts, files_of(version), &below, short);
+                found.extend(wanted.into_iter().map(|(part, files)| Want {
+                    version: place,
+                    item: Some(part.id),
+                    parent: part.parent_id,
+                    files,
+                    date: None,
+                    available: false,
+                }));
+            }
+            let item_ids: Vec<i64> = found.iter().filter_map(|want| want.item).collect();
+            let dates = rows::item_dates(db, &item_ids, item_dates).await?;
+            for want in &mut found {
+                let dates = want.item.and_then(|id| dates.get(&id).copied().flatten());
+                want.date = dates.map(|(day, _)| day);
+                want.available = dates.is_some_and(|(_, from)| from <= now);
+            }
+            out.extend(found.into_iter().filter(|want| cutoff || want.available));
+        }
+        Ok((versions, out))
     }
 
     /// The entries for some of what is wanted, with the titles, items and files they name.
-    async fn entries(&self, titles: &[Title], wants: &[Want]) -> Result<Vec<WantedEntry>> {
+    async fn entries(&self, versions: &[Tracked], wants: &[Want]) -> Result<Vec<WantedEntry>> {
         let mut title_ids: Vec<i64> =
-            wants.iter().filter_map(|w| titles.get(w.title)).map(|t| t.id).collect();
+            wants.iter().filter_map(|w| versions.get(w.version)).map(|v| v.title_id).collect();
         title_ids.sort_unstable();
         title_ids.dedup();
+        let titles = self.core().library().titles(&title_ids).await?;
+        let titles: HashMap<i64, Title> = titles.into_iter().map(|title| (title.id, title)).collect();
         let files = self.core().files().of_titles(&title_ids).await?;
         let item_ids: Vec<i64> = wants.iter().filter_map(|w| w.item).collect();
         let items = rows::items(self.core().db(), &item_ids).await?;
         let mut out = Vec::new();
         for want in wants {
-            let Some(title) = titles.get(want.title) else { continue };
-            let Some(version) = title.versions.iter().find(|v| v.id == want.version_id) else { continue };
+            let Some(tracked) = versions.get(want.version) else { continue };
+            // What is not there any more left the library while the list was made.
+            let Some(title) = titles.get(&tracked.title_id) else { continue };
+            let Some(version) = title.versions.iter().find(|v| v.id == tracked.version_id) else { continue };
             // An item that two versions want is in the list twice.
             let item = match want.item {
                 Some(id) => match items.get(&id) {
                     Some(item) => Some(item.clone()),
-                    // It left the library while the list was made.
                     None => continue,
                 },
                 None => None,
@@ -537,9 +574,9 @@ impl Pipeline {
 
     async fn wanted(&self, query: &WantedQuery, cutoff: bool) -> Result<Page<WantedEntry>> {
         let paging = Paging::new(query.page, query.page_size)?;
-        let (titles, mut wants) = self.wants(&query.media_type, cutoff, query.monitored, None).await?;
+        let (versions, mut wants) = self.wants(&query.media_type, cutoff, query.monitored, None).await?;
         match query.sort_key.as_str() {
-            "title" => wants.sort_by_key(|w| titles.get(w.title).map(|t| t.sort_name.as_str())),
+            "title" => wants.sort_by_key(|w| versions.get(w.version).map(|v| v.sort_name.as_str())),
             _ => wants.sort_by_key(|w| w.date),
         }
         if !query.ascending {
@@ -549,7 +586,7 @@ impl Pipeline {
         let from = usize::try_from(paging.offset()).unwrap_or(usize::MAX).min(wants.len());
         let size = usize::try_from(paging.page_size()).unwrap_or(usize::MAX);
         let to = from.saturating_add(size).min(wants.len());
-        let records = self.entries(&titles, wants.get(from..to).unwrap_or_default()).await?;
+        let records = self.entries(&versions, wants.get(from..to).unwrap_or_default()).await?;
         Ok(paging.page_of(total, records))
     }
 
@@ -607,7 +644,7 @@ impl Pipeline {
             .core()
             .service::<ReleaseSearch>()
             .ok_or_else(|| Error::Internal("the release search is not running".into()))?;
-        let (found, mut wants) = self.wants(media_type, cutoff, true, titles).await?;
+        let (versions, mut wants) = self.wants(media_type, cutoff, true, titles).await?;
         // The newest first.
         wants.sort_by_key(|w| w.date);
         wants.reverse();
@@ -619,21 +656,22 @@ impl Pipeline {
         let mut requests: Vec<(String, SearchRequest)> = Vec::new();
         let mut grouped: std::collections::HashMap<(i64, i64, i64), usize> = std::collections::HashMap::new();
         for want in wants.iter().filter(|w| w.available) {
-            let Some(title) = found.get(want.title) else { continue };
+            let Some(version) = versions.get(want.version) else { continue };
+            let (title_id, version_id) = (version.title_id, version.version_id);
             if let Some(parent) = want.parent
-                && let Some(index) = grouped.get(&(title.id, want.version_id, parent))
+                && let Some(index) = grouped.get(&(title_id, version_id, parent))
             {
                 requests[*index].1.item_ids.extend(want.item);
                 continue;
             }
             if let Some(parent) = want.parent {
-                grouped.insert((title.id, want.version_id, parent), requests.len());
+                grouped.insert((title_id, version_id, parent), requests.len());
             }
             requests.push((
-                title.name.clone(),
+                version.title.clone(),
                 SearchRequest {
-                    title_id: title.id,
-                    version_id: Some(want.version_id),
+                    title_id,
+                    version_id: Some(version_id),
                     item_ids: want.item.into_iter().collect(),
                     protocol: None,
                 },
@@ -739,7 +777,7 @@ impl Pipeline {
                 continue;
             }
             let title_ids: Vec<i64> = titles.iter().map(|t| t.id).collect();
-            let files = rows::holdings(db, &title_ids).await?;
+            let files = rows::holdings(db, media_file::Column::TitleId, &title_ids).await?;
             let items = rows::items(db, &item_ids).await?;
             let below = rows::below(db, &item_ids).await?;
             for title in &titles {
