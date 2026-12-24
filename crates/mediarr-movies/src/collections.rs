@@ -642,6 +642,8 @@ impl Collections {
         }
         let rows = entity::Entity::find().all(self.core.db().conn()).await?;
         let mut refreshed = 0;
+        let mut failed = 0;
+        let mut first = String::new();
         let mut stopped = String::new();
         for (index, row) in rows.iter().enumerate() {
             if ctx.is_cancelled() {
@@ -654,11 +656,22 @@ impl Collections {
             match self.refresh(row.id).await {
                 Ok(_) => refreshed += 1,
                 Err(error) => {
-                    tracing::warn!(collection = %row.title, %error, "a collection could not be refreshed")
+                    tracing::warn!(collection = %row.title, %error, "a collection could not be refreshed");
+                    failed += 1;
+                    // One reason stands for all: mostly they fail because TMDB does not answer.
+                    if first.is_empty() {
+                        first = format!("{}: {error}", row.title);
+                    }
                 }
             }
         }
-        Ok(format!("Refreshed {refreshed} collections, removed {removed}{stopped}"))
+        let done = format!("Refreshed {refreshed} collections, removed {removed}{stopped}");
+        if failed == 0 {
+            return Ok(done);
+        }
+        let more = if failed > 1 { format!("; and {} more", failed - 1) } else { String::new() };
+        let message = format!("{done}. Not refreshed: {first}{more}");
+        if refreshed == 0 { Err(Error::unavailable(message)) } else { Ok(message) }
     }
 
     pub async fn delete(&self, id: i64) -> Result<()> {
