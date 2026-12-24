@@ -44,9 +44,11 @@ The usual path is: [prepare](#before-you-start), [dry run](#the-dry-run),
    refuses, for the whole process, anything but reading from those hosts, and the wizard and
    the command line can name an install by its entry (`RADARR`, `RADARR_2`) instead of
    repeating its address and key. In Docker, put the file in `/config` and set
-   `MEDIARR_LIVE_ENV=/config/.env.live`. Outside safe mode the file also shuts off every
-   address on your network that it does not list, so it has to go at the
-   [cutover](#cutting-over).
+   `MEDIARR_LIVE_ENV=/config/.env.live`. List the services by IP address, or by a name that
+   the machine or container Mediarr runs in can look up: while a listed name has no address,
+   Mediarr refuses requests to public addresses too, and no metadata arrives. Outside safe mode
+   the file also shuts off every address on your network that it does not list, so it has to go
+   at the [cutover](#cutting-over).
 
 ### What can be read how
 

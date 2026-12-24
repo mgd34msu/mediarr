@@ -433,10 +433,19 @@ file `MEDIARR_LIVE_ENV` names. It reads them when it starts.
 **While such a file is there, what it does not list is refused too.** Outside safe mode Mediarr
 then sends no request to an address on this machine or on a private network that no file lists:
 not to download clients, media servers, indexers or a FlareSolverr you set up in Mediarr itself.
-A listed service can only be read from, whatever Mediarr is set up to do with it, and public
-addresses are not affected. So the file is for trying Mediarr beside existing installs. To let
-Mediarr take over, remove every such file, and `MEDIARR_LIVE_ENV` with it (a variable that names
-a file that is not there stops the start), then restart.
+A listed service can only be read from, whatever Mediarr is set up to do with it. Public
+addresses are not affected as long as every listed host name can be looked up. So the file is for
+trying Mediarr beside existing installs. To let Mediarr take over, remove every such file, and
+`MEDIARR_LIVE_ENV` with it (a variable that names a file that is not there stops the start), then
+restart.
+
+**List the services by IP address**, or by a name that the machine or container Mediarr runs in can
+look up. While a listed name has no address, Mediarr cannot tell that service from any other and
+refuses every request that does not go to another listed service: to public addresses too, and in
+safe mode too. Metadata, indexers and import lists then all fail, and System › Logs has
+`the address of this protected service cannot be looked up`, with the name of the entry as `guard`.
+Names that often have no address are those of containers on another Docker network, those only
+your desktop knows, and those of machines that are switched off.
 
 ```sh
 # Address and key of each service; a second install gets _2, _3 ...
