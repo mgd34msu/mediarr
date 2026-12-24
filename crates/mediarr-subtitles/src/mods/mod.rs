@@ -375,13 +375,13 @@ fn apply_whole(doc: &mut SubDoc, m: &Mod) {
         }
         ModId::ShiftOffset => doc.shift(m.offset_ms("h", "m", "s", "ms")),
         ModId::TwoPointFit => {
-            doc.shift(-m.offset_ms("rh", "rm", "rs", "rms"));
+            // In one step: a line before the first reference point passes through times
+            // below zero on the way, which a step of its own would cut off.
+            let reference = m.offset_ms("rh", "rm", "rs", "rms");
+            let wanted = m.offset_ms("oh", "om", "os", "oms");
             let (from, to) = (m.num("from"), m.num("to"));
-            if from > 0.0 && to > 0.0 {
-                let ratio = from / to;
-                doc.transform(|t| (t as f64 * ratio).round() as i64);
-            }
-            doc.shift(m.offset_ms("oh", "om", "os", "oms"));
+            let ratio = if from > 0.0 && to > 0.0 { from / to } else { 1.0 };
+            doc.transform(|t| ((t - reference) as f64 * ratio).round() as i64 + wanted);
         }
         _ => {}
     }
