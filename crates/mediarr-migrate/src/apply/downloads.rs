@@ -9,6 +9,7 @@
 //! first install keeps it.
 
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::Arc;
 
 use mediarr_core::events::Action;
@@ -27,6 +28,7 @@ use super::fields::{Numbered, numbered};
 use super::{free_name, rank, refusal};
 use crate::ctx::Ctx;
 use crate::model::SourceApp;
+use crate::paths::CLIENT_FOLDERS;
 use crate::source::SourceData;
 use crate::value as v;
 
@@ -668,6 +670,21 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData, all: &[&SourceData]) -> Re
             Some(settings) => v::unfilled(kind.fields.iter().map(|f| f.key.as_str()), &hidden, settings),
             None => Vec::new(),
         };
+        for key in CLIENT_FOLDERS {
+            let Some(folder) = v::s(&input.settings, key).filter(|folder| !folder.is_empty()) else {
+                continue;
+            };
+            if !ctx.core.fs().exists(Path::new(&folder)).await {
+                ctx.tally.unmapped(
+                    &src.key,
+                    area.clone(),
+                    *key,
+                    Some(folder),
+                    "this folder is not on this machine, so nothing reaches the client through it; give a \
+                     folder mapping or change it in the settings of the client",
+                );
+            }
+        }
         if ctx.dry_run {
             let stored = current.map(|c| &c.settings);
             let check = |settings: &Value| match complete(&kind.fields, settings, stored) {

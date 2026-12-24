@@ -1,6 +1,7 @@
 //! Notifications, import lists and import list exclusions.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::path::Path;
 use std::sync::Arc;
 
 use mediarr_core::events::Action;
@@ -25,6 +26,7 @@ use super::library::int_choice;
 use super::{counterpart, free_name, name_for, refusal};
 use crate::ctx::Ctx;
 use crate::model::SourceApp;
+use crate::paths::SCRIPT_KIND;
 use crate::source::SourceData;
 use crate::value as v;
 
@@ -389,6 +391,19 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             }
             None => Vec::new(),
         };
+        if kind.id == SCRIPT_KIND
+            && let Some(script) = v::s(&input.settings, "path").filter(|script| !script.is_empty())
+            && !ctx.core.fs().exists(Path::new(&script)).await
+        {
+            ctx.tally.unmapped(
+                &src.key,
+                format!("notification: {name}"),
+                "path",
+                Some(script),
+                "this script is not on this machine, so it is not run; give a folder mapping or change it in \
+                 the settings of the notification",
+            );
+        }
         if ctx.dry_run {
             let stored = current.as_ref().map(|n| &n.settings);
             let check = |settings: &Value| {
