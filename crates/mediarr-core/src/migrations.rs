@@ -19,6 +19,7 @@ macro_rules! migration {
     };
 }
 
+mod command_name_index;
 mod command_run;
 mod extra_file_indexes;
 mod history_download_id;
@@ -40,6 +41,7 @@ pub fn all() -> Vec<Box<dyn MigrationTrait>> {
         Box::new(extra_file_indexes::ExtraFileIndexes),
         Box::new(history_download_id::HistoryDownloadId),
         Box::new(sigma_keys::SigmaKeys),
+        Box::new(command_name_index::CommandNameIndex),
     ]
 }
 
