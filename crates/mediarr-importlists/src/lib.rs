@@ -19,6 +19,8 @@ use mediarr_core::scheduler::TaskDefinition;
 use mediarr_db::sea_orm_migration::MigrationTrait;
 use mediarr_http::{GuardError, Policy, WebContent};
 
+mod albums;
+mod anime;
 pub mod entity;
 pub mod error;
 pub mod exclusions;
@@ -27,12 +29,14 @@ pub mod health;
 pub mod kinds;
 pub mod migrations;
 pub mod model;
+mod removal;
 pub mod service;
 pub mod settings;
 pub mod store;
 pub mod sync;
 pub mod tasks;
 
+pub use albums::AlbumAdder;
 pub use error::{Error, Result};
 pub use model::{ImportListUse, ListKind};
 pub use service::ImportLists;
@@ -48,20 +52,30 @@ pub fn extension() -> Arc<dyn Extension> {
 /// The public sites the lists read, for the HTTP policy of safe mode, where only what is
 /// named is reachable. Addresses a person types in (an RSS feed, a custom list, their own
 /// programs) are not among them: in safe mode those lists cannot be read.
+///
+/// Where an access token runs out, the one address that renews it is named too, for without
+/// it a list would stop being read.
 pub fn hosts() -> std::result::Result<Policy, GuardError> {
     let mut policy = Policy::new();
     for (label, host) in [
-        ("Trakt", "api.trakt.tv"),
         ("Simkl", "api.simkl.com"),
         ("IMDb pages", "www.imdb.com"),
         ("IMDb feeds", "rss.imdb.com"),
         ("StevenLu's lists", "popular-movies-data.stevenlu.com"),
         ("Last.fm", "ws.audioscrobbler.com"),
         ("Spotify", "api.spotify.com"),
-        ("Spotify sign-in", "accounts.spotify.com"),
     ] {
         policy.allow_web_content(label, WebContent::host(host))?;
     }
+    for (label, host, sign_in) in
+        [("Trakt", "api.trakt.tv", "/oauth/token"), ("Spotify sign-in", "accounts.spotify.com", "/api/token")]
+    {
+        policy.allow_web_content(label, WebContent::host(host).login(sign_in))?;
+    }
+    policy.allow_web_content(
+        "Anime ids of AniList and MyAnimeList",
+        WebContent::host("raw.githubusercontent.com").under("/Fribb/anime-lists"),
+    )?;
     Ok(policy)
 }
 
@@ -87,14 +101,7 @@ impl Extension for ImportListsExtension {
             })
             .collect();
         let lists = ImportLists::new(service::Parts {
-            db: core.db().clone(),
-            events: core.events().clone(),
-            settings: core.settings().clone(),
-            http: core.http().clone(),
-            fs: core.fs().clone(),
-            library: core.library().clone(),
-            root_folders: core.root_folders().clone(),
-            recycle: core.recycle_bin().clone(),
+            core: core.clone(),
             gateway: core.service::<mediarr_metadata::Gateway>(),
             media,
         });

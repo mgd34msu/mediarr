@@ -7,7 +7,7 @@ use mediarr_http::allowlist::services;
 use serde_json::{Value, json};
 
 use super::util::{self, int, string};
-use super::{ActionOutcome, Context, Fetched, Implementation, MAX_ITEMS, Source};
+use super::{ActionOutcome, Context, Fetched, Implementation, Source};
 use crate::error::{Error, Result};
 use crate::fields::{Field, text, texts};
 use crate::model::{ListItem, ListKind, ListType};
@@ -164,7 +164,7 @@ fn client(cx: &Context, s: &Value, program: &Program) -> Result<(HttpClient, Str
     let http = cx
         .http
         .for_service(&format!("import list {}", program.name.to_lowercase()), &base, services::arr())
-        .map_err(|e| Error::from_http(&format!("the other {}", program.name), e))?;
+        .map_err(|e| cx.failed(&format!("the other {}", program.name), e))?;
     Ok((http, base))
 }
 
@@ -237,7 +237,7 @@ impl Source for Radarr {
                 })
             })
             .collect();
-        Ok(Fetched::of(util::capped(items, MAX_ITEMS)))
+        Ok(Fetched::of(items))
     }
 
     async fn action(&self, cx: &Context, name: &str, s: &Value, _query: &Value) -> Result<ActionOutcome> {

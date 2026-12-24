@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 /// What a list is made of, which decides the media types it can add to. Each media type that
@@ -77,6 +78,12 @@ pub const ALBUM_LINK: &str = "musicbrainzAlbum";
 /// The link a music list's item names its album by, when only the title is known.
 pub const ALBUM_TITLE: &str = "albumTitle";
 
+/// Whether a link says which title an item is, rather than which of the title's albums a
+/// list named: albums of different artists share a name.
+pub fn identifies(scheme: &str) -> bool {
+    !matches!(scheme, ALBUM_LINK | ALBUM_TITLE)
+}
+
 /// A MusicBrainz id, written the one way MusicBrainz writes them.
 pub fn mbid_of(text: &str) -> Option<String> {
     let id = text.trim().to_ascii_lowercase();
@@ -120,9 +127,15 @@ pub struct ListItem {
     pub year: Option<i32>,
     /// Ids at other providers, by provider: `tvdb`, `tvmaze`, `mal`, `anilist`.
     pub others: BTreeMap<String, String>,
+    /// Other names the title goes by, for finding it at the providers.
+    pub names: Vec<String>,
     /// Whether each part of the title is monitored, by its number (a series' seasons), when
     /// the list says: the title is added with these monitored and the others not.
     pub parts: Vec<(i32, bool)>,
+    /// When the metadata providers were last asked for the title and did not know it.
+    pub asked_at: Option<DateTime<Utc>>,
+    /// The providers that could not be asked then, because they had no key.
+    pub asked_without: Vec<String>,
 }
 
 impl ListItem {
@@ -162,6 +175,11 @@ impl ListItem {
         links
     }
 
+    /// The links that say which title this is.
+    pub fn identifiers(&self) -> BTreeMap<String, String> {
+        self.links().into_iter().filter(|(scheme, _)| identifies(scheme)).collect()
+    }
+
     /// The item as the store keeps it: from its ids by provider.
     pub fn from_links(
         links: &std::collections::HashMap<String, String>,
@@ -180,7 +198,7 @@ impl ListItem {
             title,
             year,
             others,
-            parts: Vec::new(),
+            ..Self::default()
         }
     }
 
@@ -204,6 +222,16 @@ impl ListItem {
                 self.others.insert(ALBUM_TITLE.into(), title.trim().to_string());
             }
             None => {}
+        }
+        self
+    }
+
+    /// The item with the other names it goes by.
+    pub fn with_names(mut self, names: impl IntoIterator<Item = String>) -> Self {
+        for name in names {
+            if !name.is_empty() && name != self.title && !self.names.contains(&name) {
+                self.names.push(name);
+            }
         }
         self
     }

@@ -3,20 +3,20 @@
 //! library is in [`crate::sync`].
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use chrono::{DateTime, Utc};
+use mediarr_core::Core;
 use mediarr_core::events::{Action, EventBus};
 use mediarr_core::media::library::Library;
-use mediarr_core::recycle::RecycleBin;
 use mediarr_core::root_folders::RootFolders;
 use mediarr_core::settings::SettingsStore;
-use mediarr_db::Db;
 use mediarr_fs::Fs;
 use mediarr_http::HttpClient;
 use mediarr_metadata::Gateway;
 use serde_json::{Map, Value};
 
+use crate::albums::AlbumAdder;
 use crate::error::{Error, Result};
 use crate::exclusions::{ExclusionInput, ExclusionView, Exclusions};
 use crate::fields::{self, Field};
@@ -24,6 +24,7 @@ use crate::kinds::{self, Context, Implementation};
 use crate::model::{ListItem, ListKind, ListType};
 use crate::settings::ImportListSettings;
 use crate::store::{self, Checked, ListInput, ListView, Store, Stored};
+use crate::sync::{CARRIED, SCHEMES};
 
 /// The event resource of import lists.
 pub const RESOURCE: &str = "importList";
@@ -54,6 +55,8 @@ pub struct MediaView {
     pub label: String,
     pub kind: ListKind,
     pub monitor_options: Vec<MonitorOption>,
+    /// Settings its lists have besides those of a version; their values go into `versionData`.
+    pub add_fields: Vec<Field>,
 }
 
 /// A kind of import list, as the interface offers it.
@@ -149,35 +152,34 @@ pub struct ListedTitle {
 }
 
 pub(crate) struct Inner {
+    pub(crate) core: Core,
     pub(crate) events: EventBus,
     pub(crate) settings: SettingsStore,
     pub(crate) http: HttpClient,
     pub(crate) fs: Fs,
     pub(crate) library: Library,
     pub(crate) root_folders: RootFolders,
-    pub(crate) recycle: RecycleBin,
     pub(crate) gateway: Option<Arc<Gateway>>,
     pub(crate) media: Vec<MediaUse>,
     pub(crate) store: Store,
     pub(crate) exclusions: Exclusions,
     pub(crate) started_at: DateTime<Utc>,
+    /// The ids anime have at the metadata providers.
+    pub(crate) anime: crate::anime::Shelf,
+    /// Held while a list's sign-in is renewed.
+    pub(crate) renewing: Arc<tokio::sync::Mutex<()>>,
     /// Held while the lists are being read.
     pub(crate) syncing: tokio::sync::Mutex<()>,
     /// Sign-ins that come back to Mediarr's address.
     pub(crate) callbacks: crate::kinds::Callbacks,
+    /// Who adds albums to artists, by media type.
+    pub(crate) album_adders: RwLock<HashMap<String, Arc<dyn AlbumAdder>>>,
 }
 
 /// What the service is built from.
 #[derive(Debug)]
 pub struct Parts {
-    pub db: Db,
-    pub events: EventBus,
-    pub settings: SettingsStore,
-    pub http: HttpClient,
-    pub fs: Fs,
-    pub library: Library,
-    pub root_folders: RootFolders,
-    pub recycle: RecycleBin,
+    pub core: Core,
     pub gateway: Option<Arc<Gateway>>,
     pub media: Vec<MediaUse>,
 }
@@ -243,28 +245,42 @@ pub struct BulkChange {
 
 impl ImportLists {
     pub fn new(parts: Parts) -> Self {
+        let core = parts.core;
         Self {
             inner: Arc::new(Inner {
-                store: Store::new(parts.db.clone()),
-                exclusions: Exclusions::new(parts.db.clone(), parts.events.clone()),
-                events: parts.events,
-                settings: parts.settings,
-                http: parts.http,
-                fs: parts.fs,
-                library: parts.library,
-                root_folders: parts.root_folders,
-                recycle: parts.recycle,
+                store: Store::new(core.db().clone()),
+                exclusions: Exclusions::new(core.db().clone(), core.events().clone()),
+                events: core.events().clone(),
+                settings: core.settings().clone(),
+                http: core.http().clone(),
+                fs: core.fs().clone(),
+                library: core.library().clone(),
+                root_folders: core.root_folders().clone(),
+                core,
                 gateway: parts.gateway,
                 media: parts.media,
                 started_at: mediarr_db::now(),
+                anime: crate::anime::Shelf::default(),
+                renewing: Arc::default(),
                 syncing: tokio::sync::Mutex::default(),
                 callbacks: crate::kinds::Callbacks::default(),
+                album_adders: RwLock::default(),
             }),
         }
     }
 
     pub fn exclusions(&self) -> &Exclusions {
         &self.inner.exclusions
+    }
+
+    /// Lets a media type's module add the albums its lists name of artists it has.
+    pub fn set_album_adder(&self, media_type: &str, adder: Arc<dyn AlbumAdder>) {
+        let mut adders = self.inner.album_adders.write().unwrap_or_else(|e| e.into_inner());
+        adders.insert(media_type.to_string(), adder);
+    }
+
+    pub(crate) fn album_adder(&self, media_type: &str) -> Option<Arc<dyn AlbumAdder>> {
+        self.inner.album_adders.read().unwrap_or_else(|e| e.into_inner()).get(media_type).cloned()
     }
 
     pub(crate) fn store(&self) -> &Store {
@@ -330,6 +346,7 @@ impl ImportLists {
                     .iter()
                     .map(|(value, label)| MonitorOption { value: (*value).into(), label: (*label).into() })
                     .collect(),
+                add_fields: fields::add_fields(m.kind),
             })
             .collect();
         let kinds = kinds::all()
@@ -409,6 +426,7 @@ impl ImportLists {
             object @ Value::Object(_) => object.clone(),
             _ => return Err(Error::invalid("versionData must be an object")),
         };
+        fields::check_add_fields(media.kind, &version_data).map_err(Error::invalid)?;
         let settings = store::check_settings(&kind, &(kind.fields)(), &input.settings, stored)?;
         Ok((kind, Checked { name, settings, monitor, version_data }))
     }
@@ -426,7 +444,7 @@ impl ImportLists {
         self.inner.events.allow_change()?;
         let stored = self.inner.store.get(id).await?;
         let (_, checked) = self.prepare(&input, Some(&stored.row.settings)).await?;
-        self.inner.store.update(id, &input, checked).await?;
+        self.inner.store.update(id, &input, checked, &stored.row.settings).await?;
         let view = self.list(id).await?;
         self.inner.events.publish(RESOURCE, Action::Updated, Some(id), &view);
         Ok(view)
@@ -439,17 +457,25 @@ impl ImportLists {
         Ok(())
     }
 
+    /// Deletes several lists, or none when one of them is not there.
     pub async fn delete_many(&self, ids: &[i64]) -> Result<()> {
         for id in ids {
-            self.delete(*id).await?;
+            self.inner.store.get(*id).await?;
+        }
+        for id in ids {
+            match self.delete(*id).await {
+                // Named twice, or deleted by someone else meanwhile.
+                Ok(()) | Err(Error::NotFound(_)) => {}
+                Err(error) => return Err(error),
+            }
         }
         Ok(())
     }
 
-    /// Changes several lists in one go.
+    /// Changes several lists in one go: none of them when the change is refused for one.
     pub async fn bulk_update(&self, change: BulkChange) -> Result<Vec<ListView>> {
         self.inner.events.allow_change()?;
-        let mut views = Vec::new();
+        let mut changes = Vec::new();
         for id in &change.ids {
             let stored = self.inner.store.get(*id).await?;
             let mut version_data = stored.row.version_data.as_object().cloned().unwrap_or_default();
@@ -482,14 +508,29 @@ impl ImportLists {
                 settings: stored.row.settings.clone(),
                 tags,
             };
-            views.push(self.update(*id, input).await?);
+            self.prepare(&input, Some(&stored.row.settings)).await.map_err(|error| match error {
+                Error::Invalid(why) => Error::Invalid(format!("{}: {why}", stored.row.name)),
+                error => error,
+            })?;
+            changes.push((*id, input));
+        }
+        let mut views = Vec::new();
+        for (id, input) in changes {
+            views.push(self.update(id, input).await?);
         }
         Ok(views)
     }
 
     // ----- tests and actions ---------------------------------------------------------------
 
-    pub(crate) fn context(&self, name: &str, media_type: &str, last_sync: Option<DateTime<Utc>>) -> Context {
+    /// What a list is read with. `saved` is the list as it is stored, when it is.
+    pub(crate) fn context(
+        &self,
+        name: &str,
+        media_type: &str,
+        saved: Option<&Stored>,
+        last_sync: Option<DateTime<Utc>>,
+    ) -> Context {
         Context {
             http: self.inner.http.clone(),
             gateway: self.inner.gateway.clone(),
@@ -504,6 +545,12 @@ impl ImportLists {
                 .unwrap_or(ListKind::Movie),
             last_sync,
             safe_mode: self.safe_mode(),
+            saved: saved.map(|list| kinds::signin::SavedList {
+                store: self.inner.store.clone(),
+                id: list.row.id,
+                refresh_token: fields::text(&list.row.settings, "refreshToken").to_string(),
+            }),
+            renewing: self.inner.renewing.clone(),
             callbacks: self.inner.callbacks.clone(),
         }
     }
@@ -543,7 +590,7 @@ impl ImportLists {
             }
             Err(other) => return Err(other),
         };
-        let cx = self.context(&input.name, &input.media_type, None);
+        let cx = self.context(&input.name, &input.media_type, stored.as_ref(), None);
         let mut failures = Vec::new();
         let mut count = 0;
         match (kind.source)().fetch(&cx, &settings).await {
@@ -556,8 +603,16 @@ impl ImportLists {
                         warning: true,
                     });
                 }
+                if let Some(why) = fetched.incomplete {
+                    failures.push(TestFailure {
+                        field: None,
+                        message: format!("Not all of the import list can be read: {why}."),
+                        warning: true,
+                    });
+                }
                 if let Some(id) = id {
-                    self.inner.store.record_success(id, false).await?;
+                    self.inner.store.record_success(id).await?;
+                    self.status_changed();
                 }
             }
             Err(error) => {
@@ -571,11 +626,17 @@ impl ImportLists {
                         .store
                         .record_failure(id, &error.to_string(), retry_of(&error), self.inner.started_at)
                         .await?;
+                    self.status_changed();
                 }
             }
         }
         let ok = failures.iter().all(|f| f.warning);
         Ok(TestOutcome { id, name: Some(input.name), ok, failures, count })
+    }
+
+    /// Tells whoever shows or checks the lists that one was found to work or to fail.
+    fn status_changed(&self) {
+        self.inner.events.publish(RESOURCE, Action::Sync, None, &Value::Object(Map::new()));
     }
 
     /// Tests a saved list.
@@ -636,6 +697,7 @@ impl ImportLists {
         let cx = self.context(
             stored.as_ref().map(|s| s.row.name.as_str()).unwrap_or("new list"),
             media_type,
+            stored.as_ref(),
             None,
         );
         let outcome = (kind.source)().action(&cx, name, &settings, query).await?;
@@ -654,51 +716,74 @@ impl ImportLists {
             .map(|l| l.row.id)
             .collect();
         let items = self.inner.store.items().await?;
-        let tmdb = self.inner.library.links_of(media_type, "tmdb").await?;
-        let imdb = self.inner.library.links_of(media_type, "imdb").await?;
+        let kind = self.kind_of(media_type);
+        let primary = kind.primary();
         let excluded = self.inner.exclusions.set(media_type).await?;
-        let mut grouped: HashMap<String, ListedTitle> = HashMap::new();
-        let mut order: Vec<String> = Vec::new();
+        let mut grouped: Vec<ListedTitle> = Vec::new();
+        // The entry that holds each id, or each name of a title without one.
+        let mut known: HashMap<String, usize> = HashMap::new();
         for row in items.into_iter().filter(|i| enabled.contains(&i.list_id)) {
             let links: BTreeMap<String, String> = store::links_of(&row.links).into_iter().collect();
-            let key = links
-                .get("tmdb")
-                .map(|v| format!("tmdb:{v}"))
-                .or_else(|| links.get("imdb").map(|v| format!("imdb:{v}")))
-                .unwrap_or_else(|| format!("title:{}", row.title.to_lowercase()));
-            match grouped.get_mut(&key) {
-                Some(listed) => {
+            // Nothing can be done with a title that could not be identified.
+            if links.is_empty() {
+                continue;
+            }
+            let mut keys: Vec<String> = SCHEMES
+                .iter()
+                .filter_map(|scheme| links.get(*scheme).map(|id| format!("{scheme}:{id}")))
+                .collect();
+            if keys.is_empty() {
+                // The year of a music list's entry is its album's, not the artist's.
+                let year = if kind == ListKind::Music { None } else { row.year };
+                keys.push(format!("title:{}:{}", row.title.to_lowercase(), year.unwrap_or(0)));
+            }
+            // Two titles that differ at the provider they are added by are two, whatever
+            // other id they share.
+            let found = keys.iter().filter_map(|key| known.get(key).copied()).find(|at| {
+                let listed = grouped[*at].links.get(primary);
+                listed.zip(links.get(primary)).is_none_or(|(a, b)| a == b)
+            });
+            let at = match found {
+                Some(at) => {
+                    let listed = &mut grouped[at];
                     if !listed.lists.contains(&row.list_id) {
                         listed.lists.push(row.list_id);
                     }
                     for (source, value) in links {
                         listed.links.entry(source).or_insert(value);
                     }
+                    at
                 }
                 None => {
-                    let found: Option<&i64> = links
-                        .get("tmdb")
-                        .and_then(|v| tmdb.get(v))
-                        .or_else(|| links.get("imdb").and_then(|v| imdb.get(v)));
-                    let title_id: Option<i64> = found.copied();
-                    order.push(key.clone());
-                    grouped.insert(
-                        key,
-                        ListedTitle {
-                            media_type: media_type.to_string(),
-                            is_excluded: excluded.contains(&links),
-                            links,
-                            title: row.title,
-                            year: row.year,
-                            lists: vec![row.list_id],
-                            is_existing: title_id.is_some(),
-                            title_id,
-                        },
-                    );
+                    grouped.push(ListedTitle {
+                        media_type: media_type.to_string(),
+                        is_excluded: false,
+                        links,
+                        title: row.title,
+                        year: row.year,
+                        lists: vec![row.list_id],
+                        is_existing: false,
+                        title_id: None,
+                    });
+                    grouped.len() - 1
                 }
+            };
+            for key in keys {
+                known.entry(key).or_insert(at);
             }
         }
-        Ok(order.into_iter().filter_map(|key| grouped.remove(&key)).collect())
+        let mut library = Vec::new();
+        for scheme in std::iter::once(primary).chain(CARRIED.into_iter().filter(|s| *s != primary)) {
+            library.push((scheme, self.inner.library.links_of(media_type, scheme).await?));
+        }
+        for listed in &mut grouped {
+            listed.title_id = library
+                .iter()
+                .find_map(|(scheme, ids)| listed.links.get(*scheme).and_then(|id| ids.get(id)).copied());
+            listed.is_existing = listed.title_id.is_some();
+            listed.is_excluded = excluded.contains(&listed.links);
+        }
+        Ok(grouped)
     }
 
     /// The stored titles of one list.
@@ -711,7 +796,11 @@ impl ImportLists {
             .into_iter()
             .map(|row| {
                 let links = store::links_of(&row.links);
-                ListItem::from_links(&links, row.title, row.year)
+                let mut item = ListItem::from_links(&links, row.title, row.year);
+                item.parts = row.parts.and_then(|p| serde_json::from_value(p).ok()).unwrap_or_default();
+                item.asked_at = row.asked_at;
+                item.asked_without = store::strings_of(row.asked_without);
+                item
             })
             .collect())
     }

@@ -4,8 +4,8 @@ use mediarr_http::ReadAllowlist;
 use serde_json::Value;
 
 use super::util::{self, int, string};
-use super::{Context, Fetched, Implementation, MAX_ITEMS, Source};
-use crate::error::{Error, Result};
+use super::{Context, Fetched, Implementation, Source};
+use crate::error::Result;
 use crate::fields::{Field, flag, number, text};
 use crate::model::{ListItem, ListKind, ListType};
 
@@ -62,15 +62,15 @@ impl Source for CouchPotato {
         let http = cx
             .http
             .for_service("import list couchpotato", &service, allow)
-            .map_err(|e| Error::from_http("CouchPotato", e))?;
+            .map_err(|e| cx.failed("CouchPotato", e))?;
         let status = if flag(s, "onlyActive") { "?status=active" } else { "" };
         let url = format!("{}/api/{}/movie.list/{status}", base(s), text(s, "apiKey"));
         let answer = cx.json_with(&http, &url, &[("accept", "application/json")]).await?;
-        if int(&answer["total"]).unwrap_or(0) == 0 {
+        if int(&answer["total"]) == Some(0) {
             return Ok(Fetched::default());
         }
         let mut items = Vec::new();
-        for movie in answer["movies"].as_array().into_iter().flatten() {
+        for movie in util::entries("CouchPotato", &answer, &["movies"])? {
             let (Some(kind), Some(releases)) = (movie["type"].as_str(), movie["releases"].as_array()) else {
                 continue;
             };
@@ -85,17 +85,16 @@ impl Source for CouchPotato {
                 continue;
             }
             let item = ListItem {
-                others: Default::default(),
-                parts: Vec::new(),
                 tmdb_id: int(&movie["info"]["tmdb_id"]).filter(|id| *id > 0),
                 imdb_id: util::imdb_id(&string(&movie["info"]["imdb"])),
                 title: string(&movie["title"]),
                 year: int(&movie["info"]["year"]).map(|y| y as i32),
+                ..ListItem::default()
             };
             if item.is_valid() {
                 items.push(item);
             }
         }
-        Ok(Fetched::of(util::capped(items, MAX_ITEMS)))
+        Ok(Fetched::of(items))
     }
 }

@@ -11,7 +11,7 @@
 use serde_json::Value;
 
 use super::util::{self, string};
-use super::{Context, Fetched, Implementation, MAX_ITEMS, Source, hours};
+use super::{Context, Fetched, Implementation, Source, hours};
 use crate::error::{Error, Result};
 use crate::fields::{Field, number, text};
 use crate::model::{ListItem, ListKind, ListType};
@@ -103,20 +103,22 @@ impl Source for StevenLu {
         let answer = cx.json(&url, &[("accept", "application/json")]).await?;
         let entries =
             answer.as_array().ok_or_else(|| Error::fetch("the list is not a JSON list of movies"))?;
-        let items = entries
+        let items: Vec<ListItem> = entries
             .iter()
             .filter_map(|entry| {
                 let item = ListItem {
-                    others: Default::default(),
-                    parts: Vec::new(),
                     tmdb_id: None,
                     imdb_id: util::imdb_id(&string(&entry["imdb_id"])),
                     title: string(&entry["title"]),
                     year: None,
+                    ..ListItem::default()
                 };
                 item.is_valid().then_some(item)
             })
             .collect();
-        Ok(Fetched::of(util::capped(items, MAX_ITEMS)))
+        if items.is_empty() && !entries.is_empty() {
+            return Err(Error::fetch("no entry of the list has a title or an IMDb id"));
+        }
+        Ok(Fetched::of(items))
     }
 }

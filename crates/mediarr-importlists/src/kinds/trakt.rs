@@ -7,10 +7,11 @@
 //! directly with Trakt. The tokens it gives are kept in the list's settings and renewed from
 //! the refresh token before they run out, as upstream does.
 
-use chrono::{DateTime, Duration as Span, Utc};
+use mediarr_core::text::fold;
 use serde_json::{Map, Value, json};
 
-use super::util::{self, int, string};
+use super::signin::{self, Renewal, tokens_of};
+use super::util::{int, string};
 use super::{ActionOutcome, Context, Fetched, Implementation, Source, hours};
 use crate::error::{Error, Result};
 use crate::fields::{Field, text};
@@ -18,6 +19,8 @@ use crate::model::{ListItem, ListKind, ListType};
 
 const API: &str = "https://api.trakt.tv";
 const INFO: &str = "https://trakt.tv";
+/// How long an access token is good when Trakt does not say: a day, in seconds.
+const LIFETIME: i64 = 24 * 3600;
 
 fn common(auth_required_help: &str) -> Vec<Field> {
     vec![
@@ -144,7 +147,7 @@ pub const POPULAR: Implementation = Implementation {
             Field::text(
                 "certification",
                 "Certification",
-                "Filter movies by certifications, separated by commas (NR, G, PG, PG-13, R, NC-17).",
+                "Filter by certifications, separated by commas: NR, G, PG, PG-13, R, NC-17 for movies, NR, TV-Y, TV-Y7, TV-G, TV-PG, TV-14, TV-MA for series. As it is set at first, it lets every series through.",
                 "NR,G,PG,PG-13,R,NC-17",
             ),
             Field::text("genres", "Genres", "Filter movies by Trakt genre slugs, separated by commas.", ""),
@@ -202,12 +205,13 @@ enum Variant {
 
 struct Trakt(Variant);
 
-/// A list name as Trakt writes it in an address: other characters than letters, digits and
-/// underscores become a dash, dashes are not repeated or kept at the ends.
+/// A list name as Trakt writes it in an address: letters lose their accents, other characters
+/// than letters, digits and underscores become a dash, dashes are not repeated or kept at the
+/// ends.
 pub fn slug(name: &str) -> String {
     let mut out = String::new();
     let mut dash = false;
-    for c in name.trim().chars().flat_map(char::to_lowercase) {
+    for c in fold(name.trim()).chars() {
         if c.is_ascii_alphanumeric() || c == '_' {
             if dash && !out.is_empty() {
                 out.push('-');
@@ -243,24 +247,45 @@ fn headers<'a>(client_id: &'a str, bearer: &'a str) -> Vec<(&'a str, &'a str)> {
     headers
 }
 
-impl Trakt {
-    /// Settings with a new access token when the one held is about to run out. `None` when
-    /// it is fine or there is nothing to renew it with.
-    async fn renewed(cx: &Context, s: &Value) -> Result<Option<Value>> {
-        let (access, refresh) = (text(s, "accessToken"), text(s, "refreshToken"));
-        if access.is_empty() || refresh.is_empty() {
-            return Ok(None);
-        }
-        let expires = DateTime::parse_from_rfc3339(text(s, "expires")).map(|d| d.with_timezone(&Utc)).ok();
-        if expires.is_some_and(|e| e > Utc::now() + Span::minutes(5)) {
-            return Ok(None);
-        }
+/// The certifications a movie and a series can have.
+const MOVIE_CERTIFICATIONS: [&str; 6] = ["NR", "G", "PG", "PG-13", "R", "NC-17"];
+const SERIES_CERTIFICATIONS: [&str; 7] = ["NR", "TV-Y", "TV-Y7", "TV-G", "TV-PG", "TV-14", "TV-MA"];
+
+/// The certifications a chart is filtered by, as Trakt writes them; none to not filter it.
+/// The setting starts with all those of movies. Hardly any series has one, so for series
+/// that means no filter.
+fn certifications(s: &Value, kind: ListKind) -> String {
+    let given: Vec<String> = text(s, "certification")
+        .split(',')
+        .map(|c| c.trim().to_uppercase())
+        .filter(|c| !c.is_empty())
+        .collect();
+    if kind == ListKind::Series
+        && given.len() == MOVIE_CERTIFICATIONS.len()
+        && MOVIE_CERTIFICATIONS.iter().all(|c| given.iter().any(|g| g == c))
+    {
+        return String::new();
+    }
+    given.join(",").to_lowercase()
+}
+
+/// How many titles are asked for.
+fn limit_of(s: &Value) -> i64 {
+    crate::fields::number(s, "limit").clamp(1, 1000)
+}
+
+/// The sign-in at Trakt.
+struct SignIn;
+
+#[async_trait::async_trait]
+impl Renewal for SignIn {
+    async fn renew(&self, cx: &Context, s: &Value) -> Result<Option<Map<String, Value>>> {
         let (client_id, secret) = (text(s, "clientId"), text(s, "clientSecret"));
         if secret.is_empty() {
             return Ok(None);
         }
         let body = json!({
-            "refresh_token": refresh,
+            "refresh_token": text(s, "refreshToken"),
             "client_id": client_id,
             "client_secret": secret,
             "redirect_uri": "urn:ietf:wg:oauth:2.0:oob",
@@ -272,19 +297,13 @@ impl Trakt {
             tracing::warn!(list = %cx.name, %status, "Trakt did not renew the access token");
             return Ok(None);
         }
-        let mut out = s.clone();
-        let map = out.as_object_mut().ok_or_else(|| Error::Internal("settings are not an object".into()))?;
-        map.insert("accessToken".into(), string(&answer["access_token"]).into());
-        if !string(&answer["refresh_token"]).is_empty() {
-            map.insert("refreshToken".into(), string(&answer["refresh_token"]).into());
-        }
-        let seconds = int(&answer["expires_in"]).unwrap_or(7_776_000);
-        map.insert("expires".into(), (Utc::now() + Span::seconds(seconds)).to_rfc3339().into());
-        Ok(Some(out))
+        Ok(tokens_of(&answer, LIFETIME))
     }
+}
 
+impl Trakt {
     fn path(&self, s: &Value, kind: ListKind) -> String {
-        let limit = crate::fields::number(s, "limit").clamp(1, 1000);
+        let limit = limit_of(s);
         let segment = kind.segment();
         match self.0 {
             Variant::List => format!(
@@ -327,15 +346,13 @@ impl Trakt {
                     _ => "popular",
                 };
                 let mut query = String::new();
-                for (name, key, lower) in [
-                    ("years", "years", false),
-                    ("genres", "genres", true),
-                    ("ratings", "rating", false),
-                    ("certifications", "certification", true),
+                for (name, value) in [
+                    ("years", text(s, "years").to_string()),
+                    ("genres", text(s, "genres").to_lowercase()),
+                    ("ratings", text(s, "rating").to_string()),
+                    ("certifications", certifications(s, kind)),
                 ] {
-                    let value = text(s, key);
                     if !value.is_empty() {
-                        let value = if lower { value.to_lowercase() } else { value.to_string() };
                         query.push_str(&format!(
                             "&{name}={}",
                             url::form_urlencoded::byte_serialize(value.as_bytes()).collect::<String>()
@@ -364,12 +381,11 @@ fn parse(answer: &Value, kind: ListKind) -> Vec<ListItem> {
                         return None;
                     }
                     let item = ListItem {
-                        others: Default::default(),
-                        parts: Vec::new(),
                         tmdb_id: int(&ids["tmdb"]).filter(|id| *id > 0),
                         imdb_id: Some(string(&ids["imdb"])).filter(|id| !id.is_empty()),
                         title: string(&movie["title"]),
                         year: int(&movie["year"]).map(|y| y as i32),
+                        ..ListItem::default()
                     }
                     .with("tvdb", int(&ids["tvdb"]))
                     .with("trakt", int(&ids["trakt"]).filter(|_| kind == ListKind::Series));
@@ -429,8 +445,9 @@ impl Source for Trakt {
                 let certification = text(s, "certification");
                 if !certification.is_empty()
                     && !certification.split(',').all(|c| {
-                        ["NR", "G", "PG", "PG-13", "R", "NC-17"]
+                        MOVIE_CERTIFICATIONS
                             .iter()
+                            .chain(&SERIES_CERTIFICATIONS)
                             .any(|k| k.eq_ignore_ascii_case(c.trim()))
                     })
                 {
@@ -445,8 +462,7 @@ impl Source for Trakt {
     }
 
     async fn fetch(&self, cx: &Context, s: &Value) -> Result<Fetched> {
-        let renewed = Self::renewed(cx, s).await?;
-        let s = renewed.as_ref().unwrap_or(s);
+        let (s, _) = &signin::current(cx, s, SignIn).await?;
         let access = text(s, "accessToken");
         let bearer = if access.is_empty() { String::new() } else { format!("Bearer {access}") };
         let url = format!("{API}/{}", self.path(s, cx.kind));
@@ -454,10 +470,14 @@ impl Source for Trakt {
         if !answer.is_array() {
             return Err(Error::fetch("Trakt did not answer with a list"));
         }
+        // As many entries as were asked for: the list likely has more. A chart has no end.
+        let limit = limit_of(s);
+        let full = self.0 != Variant::Popular
+            && answer.as_array().is_some_and(|entries| i64::try_from(entries.len()) == Ok(limit));
         Ok(Fetched {
-            items: util::capped(parse(&answer, cx.kind), super::MAX_ITEMS),
-            settings: renewed,
-            unchanged: false,
+            items: parse(&answer, cx.kind),
+            incomplete: full.then(|| format!("only {limit} of its titles are read, the limit set for it")),
+            ..Fetched::default()
         })
     }
 
@@ -513,14 +533,8 @@ impl Source for Trakt {
                             .await
                             .map(|v| string(&v["user"]["ids"]["slug"]))
                             .unwrap_or_default();
-                        let seconds = int(&answer["expires_in"]).unwrap_or(7_776_000);
-                        let mut settings = Map::new();
-                        settings.insert("accessToken".into(), access.into());
-                        settings.insert("refreshToken".into(), string(&answer["refresh_token"]).into());
-                        settings.insert(
-                            "expires".into(),
-                            (Utc::now() + Span::seconds(seconds)).to_rfc3339().into(),
-                        );
+                        let mut settings = tokens_of(&answer, LIFETIME)
+                            .ok_or_else(|| Error::fetch("Trakt gave no access token"))?;
                         settings.insert("authUser".into(), user.into());
                         Ok(ActionOutcome::signed_in(settings))
                     }

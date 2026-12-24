@@ -96,6 +96,7 @@ impl Source for AniList {
         let airing: Vec<&str> =
             MEDIA_STATUSES.iter().filter(|(key, ..)| flag(s, key)).map(|(_, _, name)| *name).collect();
         let mut items = Vec::new();
+        let mut more = false;
         for page in 1..=PAGES {
             let body = json!({
                 "query": QUERY,
@@ -115,37 +116,31 @@ impl Source for AniList {
                     if said.is_empty() { String::new() } else { format!(": {said}") }
                 )));
             }
-            let entries = answer["data"]["Page"]["mediaList"].as_array().cloned().unwrap_or_default();
-            for entry in &entries {
+            for entry in util::entries("AniList", &answer, &["data", "Page", "mediaList"])? {
                 let media = &entry["media"];
                 // Films are not series.
                 if string(&media["format"]) == "MOVIE" || !airing.contains(&string(&media["status"]).as_str())
                 {
                     continue;
                 }
-                let title =
-                    [&media["title"]["userPreferred"], &media["title"]["english"], &media["title"]["romaji"]]
-                        .into_iter()
-                        .map(string)
-                        .find(|t| !t.is_empty())
-                        .unwrap_or_default();
+                let names = ["userPreferred", "english", "romaji"].map(|name| string(&media["title"][name]));
                 let item = ListItem {
-                    title,
+                    title: names.iter().find(|name| !name.is_empty()).cloned().unwrap_or_default(),
                     year: int(&media["startDate"]["year"]).map(|y| y as i32),
                     ..ListItem::default()
                 }
                 .with("anilist", int(&media["id"]))
-                .with("mal", int(&media["idMal"]));
+                .with("mal", int(&media["idMal"]))
+                .with_names(names);
                 if item.is_valid() {
                     items.push(item);
                 }
             }
-            if answer["data"]["Page"]["pageInfo"]["hasNextPage"].as_bool() != Some(true)
-                || items.len() >= MAX_ITEMS
-            {
+            more = answer["data"]["Page"]["pageInfo"]["hasNextPage"].as_bool() == Some(true);
+            if !more || items.len() >= MAX_ITEMS {
                 break;
             }
         }
-        Ok(Fetched::of(util::capped(items, MAX_ITEMS)))
+        Ok(Fetched::paged(items, more))
     }
 }

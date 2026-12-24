@@ -29,6 +29,10 @@ use crate::model::{
 pub const FORMAT_LINK: &str = "customFormat";
 /// Link kind of quality profiles.
 pub const PROFILE_LINK: &str = "qualityProfile";
+/// Link kind, and the one entry, of what was last written to the quality sizes.
+pub const SIZES_LINK: &str = "qualitySizes";
+/// The same for the naming settings.
+pub const NAMING_LINK: &str = "naming";
 
 /// The fields of a profile that can be pinned besides the scores.
 pub const PROFILE_FIELDS: [&str; 7] = [
@@ -51,7 +55,7 @@ pub enum Work {
         input: CustomFormatInput,
         snapshot: Value,
     },
-    /// Deletes a custom format the sync created.
+    /// Deletes a custom format the sync created and nothing scores.
     DeleteFormat {
         trash_id: String,
         id: Option<i64>,
@@ -64,9 +68,12 @@ pub enum Work {
     },
     Sizes {
         changes: Vec<QualityDefinitionInput>,
+        snapshot: Value,
     },
+    /// Without a configuration only what counts as written is noted.
     Naming {
-        config: NamingConfig,
+        config: Option<NamingConfig>,
+        snapshot: Value,
     },
     /// Nothing to write.
     Nothing,
@@ -427,17 +434,40 @@ pub fn plan(cx: &Context<'_>, problems: &mut Vec<String>) -> Vec<Planned> {
 
     // ----- custom formats ---------------------------------------------------------------------
     let mut wanted: BTreeSet<String> = BTreeSet::new();
+    // What the guide no longer has of what was picked. Which formats came with it is not
+    // known any more, so none counts as unused until the picks say what to use instead.
+    let mut gone: Vec<String> = Vec::new();
     for selection in &cx.selection.profiles {
-        if cx.guide.profile(&selection.trash_id).is_none() {
-            problems.push(format!("{}: the guide has no profile {}", cx.media_type, selection.trash_id));
+        let Some(profile) = cx.guide.profile(&selection.trash_id) else {
+            gone.push(format!("profile {}", selection.trash_id));
             continue;
-        }
+        };
+        let groups = selection.groups.iter().filter(|id| cx.guide.group(id).is_none());
+        gone.extend(groups.map(|id| format!("format group {id} (picked for {})", profile.name)));
+        let formats = selection.formats.iter().map(|id| id.to_ascii_lowercase());
+        let formats = formats.filter(|id| !cx.guide.formats.contains_key(id));
+        gone.extend(formats.map(|id| format!("custom format {id} (picked for {})", profile.name)));
         wanted.extend(formats_of(cx.guide, selection));
+    }
+    let incomplete = !gone.is_empty();
+    problems.extend(gone.into_iter().map(|what| format!("{}: the guide has no {what}", cx.media_type)));
+    if incomplete {
+        problems.push(format!(
+            "{}: no custom format is deleted and no score is taken away until the picks no longer name what \
+             the guide lacks",
+            cx.media_type
+        ));
     }
     // The local id of each wanted format: linked, else adopted by name, else none yet.
     let mut format_ids: HashMap<String, Option<i64>> = HashMap::new();
-    let linked_ids: BTreeSet<i64> =
-        cx.links.iter().filter(|l| l.kind == FORMAT_LINK).map(|l| l.local_id).collect();
+    // A format linked to an entry that is no longer picked can be taken over by another: the
+    // guide replaces formats by new ones of the same name.
+    let linked_ids: BTreeSet<i64> = cx
+        .links
+        .iter()
+        .filter(|l| l.kind == FORMAT_LINK && wanted.contains(&l.trash_id))
+        .map(|l| l.local_id)
+        .collect();
     for trash_id in &wanted {
         let Some(guide_format) = cx.guide.formats.get(trash_id) else {
             problems.push(format!("{}: the guide has no custom format {trash_id}", cx.media_type));
@@ -451,9 +481,45 @@ pub fn plan(cx: &Context<'_>, problems: &mut Vec<String>) -> Vec<Planned> {
             Err(error) => problems.push(format!("{}: {}: {error}", cx.media_type, guide_format.name)),
         }
     }
-    if cx.settings.delete_removed_formats {
+    // ----- quality profiles -------------------------------------------------------------------
+    for selection in &cx.selection.profiles {
+        let Some(guide_profile) = cx.guide.profile(&selection.trash_id) else { continue };
+        match plan_profile(
+            cx,
+            selection,
+            guide_profile,
+            link_of(PROFILE_LINK, &guide_profile.trash_id),
+            &format_ids,
+            incomplete,
+        ) {
+            Ok(planned) => out.push(planned),
+            Err(error) => problems.push(format!("{}: {}: {error}", cx.media_type, guide_profile.name)),
+        }
+    }
+
+    // ----- formats no longer used -------------------------------------------------------------
+    if cx.settings.delete_removed_formats && !incomplete {
+        // Formats another entry of the guide has from now on.
+        let taken: BTreeSet<i64> = format_ids.values().copied().flatten().collect();
         for link in cx.links.iter().filter(|l| l.kind == FORMAT_LINK && !wanted.contains(&l.trash_id)) {
+            if taken.contains(&link.local_id) {
+                continue;
+            }
             let local = cx.formats.iter().find(|f| f.id == link.local_id);
+            // The profiles of this sync that take its score away, which has to happen first.
+            let mut requires = Vec::new();
+            if let Some(local) = local {
+                if !is_ours(cx, link, local) {
+                    continue;
+                }
+                let scored = cx.profiles.iter().filter(|p| scores(p, local.id));
+                let resetting: Vec<Option<&String>> =
+                    scored.map(|p| resets(&out, p.id, &link.trash_id)).collect();
+                if resetting.iter().any(Option::is_none) {
+                    continue;
+                }
+                requires.extend(resetting.into_iter().flatten().cloned());
+            }
             let name = local
                 .map(|f| f.name.clone())
                 .or_else(|| link.snapshot.get("name").and_then(Value::as_str).map(str::to_string))
@@ -469,25 +535,10 @@ pub fn plan(cx: &Context<'_>, problems: &mut Vec<String>) -> Vec<Planned> {
                     local_id: local.map(|f| f.id),
                     changes: Vec::new(),
                     kept: Vec::new(),
-                    requires: Vec::new(),
+                    requires,
                 },
                 work: Work::DeleteFormat { trash_id: link.trash_id.clone(), id: local.map(|f| f.id) },
             });
-        }
-    }
-
-    // ----- quality profiles -------------------------------------------------------------------
-    for selection in &cx.selection.profiles {
-        let Some(guide_profile) = cx.guide.profile(&selection.trash_id) else { continue };
-        match plan_profile(
-            cx,
-            selection,
-            guide_profile,
-            link_of(PROFILE_LINK, &guide_profile.trash_id),
-            &format_ids,
-        ) {
-            Ok(planned) => out.push(planned),
-            Err(error) => problems.push(format!("{}: {}: {error}", cx.media_type, guide_profile.name)),
         }
     }
 
@@ -508,6 +559,35 @@ pub fn plan(cx: &Context<'_>, problems: &mut Vec<String>) -> Vec<Planned> {
     out
 }
 
+/// Whether a linked format is still what the sync made: created by it, not taken over from
+/// the user, and, with local edits kept, not changed since.
+fn is_ours(cx: &Context<'_>, link: &link::Model, format: &CustomFormat) -> bool {
+    let written = &link.snapshot;
+    written["created"] == true
+        && (!cx.settings.keep_local_edits
+            || (written["name"] == format.name.as_str()
+                && serde_json::to_value(&format.specifications)
+                    .is_ok_and(|s| s == written["specifications"])
+                && written["includeCustomFormatWhenRenaming"] == format.include_custom_format_when_renaming))
+}
+
+/// Whether a profile gives a custom format a score.
+pub(crate) fn scores(profile: &QualityProfile, format: i64) -> bool {
+    profile.format_items.iter().any(|f| f.format == format && f.score != 0)
+}
+
+/// The item of the plan that takes a format's score in this profile away, if one does.
+fn resets<'a>(planned: &'a [Planned], profile_id: i64, trash_id: &str) -> Option<&'a String> {
+    planned.iter().find_map(|p| match &p.work {
+        Work::Profile { id: Some(id), target, .. }
+            if *id == profile_id && target.removed.iter().any(|r| r == trash_id) =>
+        {
+            Some(&p.item.key)
+        }
+        _ => None,
+    })
+}
+
 fn plan_format(
     cx: &Context<'_>,
     guide_format: &GuideFormat,
@@ -520,7 +600,11 @@ fn plan_format(
     let local = linked_local.or_else(|| {
         cx.formats.iter().find(|f| f.name.eq_ignore_ascii_case(&draft.name) && !linked_ids.contains(&f.id))
     });
-    let snapshot = linked_local.and(link).map(|l| &l.snapshot);
+    // What the sync wrote to it, under this entry of the guide or one no longer picked.
+    let held = local.and_then(|f| cx.links.iter().find(|l| l.kind == FORMAT_LINK && l.local_id == f.id));
+    let snapshot = held.map(|l| &l.snapshot);
+    // Whether the sync made the format, and may delete it, or took over one of the user's.
+    let created = local.is_none() || snapshot.is_some_and(|s| s["created"] == true);
     let key = format!("{}/format/{}", cx.media_type, guide_format.trash_id);
     let guide_specs = serde_json::to_value(&draft.specifications).map_err(|e| e.to_string())?;
     let mut item = TrashPlanItem {
@@ -554,6 +638,7 @@ fn plan_format(
             "name": draft.name,
             "specifications": guide_specs,
             "includeCustomFormatWhenRenaming": draft.include_custom_format_when_renaming,
+            "created": created,
         });
         return Ok(Planned {
             work: Work::Format {
@@ -640,6 +725,7 @@ fn plan_format(
         "name": name,
         "specifications": specs.written,
         "includeCustomFormatWhenRenaming": include_written,
+        "created": created,
     });
     Ok(Planned {
         work: Work::Format {
@@ -658,6 +744,7 @@ fn plan_profile(
     guide: &GuideProfile,
     link: Option<&link::Model>,
     format_ids: &HashMap<String, Option<i64>>,
+    incomplete: bool,
 ) -> Result<Planned, String> {
     let kind = cx.kind;
     let linked_local = link.and_then(|l| cx.profiles.iter().find(|p| p.id == l.local_id));
@@ -872,7 +959,10 @@ fn plan_profile(
         let id = format_ids.get(trash_id).copied().flatten().or_else(|| {
             cx.links.iter().find(|l| l.kind == FORMAT_LINK && l.trash_id == trash_id).map(|l| l.local_id)
         });
-        Some(id.and_then(|id| local.format_items.iter().find(|f| f.format == id)).map_or(0, |f| f.score))
+        // A format that is not there has no score of the user's: the guide's applies when it
+        // is created (again).
+        let id = id.filter(|id| cx.formats.iter().any(|f| f.id == *id))?;
+        Some(local.format_items.iter().find(|f| f.format == id).map_or(0, |f| f.score))
     };
     let mut scores = BTreeMap::new();
     let mut snapshot_scores = serde_json::Map::new();
@@ -897,13 +987,20 @@ fn plan_profile(
         );
         let score = as_i32(decided.target.clone(), guide_score);
         // On a new profile a score of 0 is no change worth listing.
-        if local.is_some() || score != 0 {
+        if local_value.is_some() || score != 0 {
             item.changes.extend(decided.change);
         }
         item.kept.extend(decided.kept);
         scores.insert(trash_id.clone(), score);
         snapshot_scores.insert(trash_id.clone(), decided.written);
-        if format_ids.get(trash_id).copied().flatten().is_none() {
+        // Applying the profile finds its formats by their links, so one that is only there
+        // by name has to be linked along with it.
+        let id = format_ids.get(trash_id).copied().flatten();
+        let linked = cx
+            .links
+            .iter()
+            .any(|l| l.kind == FORMAT_LINK && l.trash_id == *trash_id && Some(l.local_id) == id);
+        if !linked {
             item.requires.push(format!("{}/format/{trash_id}", cx.media_type));
         }
     }
@@ -911,6 +1008,16 @@ fn plan_profile(
     if let Some(previous) = snap("scores").and_then(Value::as_object) {
         for (trash_id, before) in previous {
             if wanted.contains(trash_id) {
+                continue;
+            }
+            // Its format can be the one another entry of the guide has from now on.
+            let held = cx.links.iter().find(|l| l.kind == FORMAT_LINK && l.trash_id == *trash_id);
+            if held.is_some_and(|l| format_ids.values().any(|id| *id == Some(l.local_id))) {
+                continue;
+            }
+            if incomplete {
+                // Remembered as written, to be taken away once the picks are whole again.
+                snapshot_scores.insert(trash_id.clone(), before.clone());
                 continue;
             }
             let label = format!(
@@ -982,12 +1089,25 @@ fn size_text(min: Option<f64>, preferred: Option<f64>, max: Option<f64>) -> Stri
     format!("{} / {} / {}", one(min), one(preferred), one(max))
 }
 
-fn same_size(a: Option<f64>, b: Option<f64>) -> bool {
-    match (a, b) {
-        (Some(a), Some(b)) => (a - b).abs() < 0.001,
-        (None, None) => true,
-        _ => false,
-    }
+/// A quality's sizes as the sync compares them.
+fn size_value(min: Option<f64>, preferred: Option<f64>, max: Option<f64>) -> Value {
+    let round = |v: Option<f64>| v.map(|v| (v * 1000.0).round() / 1000.0);
+    json!([round(min), round(preferred), round(max)])
+}
+
+fn size_value_text(value: &Value) -> String {
+    size_text(value[0].as_f64(), value[1].as_f64(), value[2].as_f64())
+}
+
+/// What the sync noted as written under a link without a guide entry of its own.
+fn written_before<'a>(cx: &'a Context<'_>, kind: &str) -> Option<&'a serde_json::Map<String, Value>> {
+    cx.links.iter().find(|l| l.kind == kind).and_then(|l| l.snapshot.as_object())
+}
+
+/// Until what is there has been noted as written, a change by hand could not be told from an
+/// older value of the guide, so noting it is something to apply.
+fn link_change(guide_id: Option<&str>) -> TrashFieldChange {
+    change("link", "Linked to the guide", None, Some(guide_id.unwrap_or("naming").to_string()))
 }
 
 fn plan_sizes(cx: &Context<'_>, sizes_id: &str) -> Planned {
@@ -1005,6 +1125,9 @@ fn plan_sizes(cx: &Context<'_>, sizes_id: &str) -> Planned {
         requires: Vec::new(),
     };
     let mut changes = Vec::new();
+    let before = written_before(cx, SIZES_LINK);
+    let mut written = before.cloned().unwrap_or_default();
+    let mut unrecorded = false;
     if let Some(sizes) = cx.guide.sizes(sizes_id) {
         item.name = format!("Quality sizes: {}", sizes.name);
         for size in &sizes.qualities {
@@ -1038,18 +1161,23 @@ fn plan_sizes(cx: &Context<'_>, sizes_id: &str) -> Planned {
             {
                 preferred = Some(m);
             }
-            if same_size(local.min_size, min)
-                && same_size(local.max_size, max)
-                && same_size(local.preferred_size, preferred)
-            {
-                continue;
-            }
-            item.changes.push(change(
-                format!("size:{}", local.quality_name),
-                local.quality_name.clone(),
-                Some(size_text(local.min_size, local.preferred_size, local.max_size)),
-                Some(size_text(min, preferred, max)),
-            ));
+            let key = local.quality.to_string();
+            let last = before.and_then(|b| b.get(&key));
+            unrecorded |= last.is_none();
+            let decided = decide(
+                &format!("size:{}", local.quality_name),
+                &local.quality_name,
+                Some(&size_value(local.min_size, local.preferred_size, local.max_size)),
+                &size_value(min, preferred, max),
+                None,
+                last,
+                cx.settings.keep_local_edits,
+                &size_value_text,
+            );
+            item.kept.extend(decided.kept);
+            written.insert(key, decided.written);
+            let Some(changed) = decided.change else { continue };
+            item.changes.push(changed);
             changes.push(QualityDefinitionInput {
                 quality: local.quality,
                 title: local.title.clone(),
@@ -1059,10 +1187,18 @@ fn plan_sizes(cx: &Context<'_>, sizes_id: &str) -> Planned {
             });
         }
     }
-    if !changes.is_empty() {
+    if item.changes.is_empty() && unrecorded {
+        item.changes.push(link_change(Some(sizes_id)));
+    }
+    if !item.changes.is_empty() {
         item.action = PlanAction::Update;
     }
-    Planned { item, work: if changes.is_empty() { Work::Nothing } else { Work::Sizes { changes } } }
+    let work = if item.changes.is_empty() {
+        Work::Nothing
+    } else {
+        Work::Sizes { changes, snapshot: Value::Object(written) }
+    };
+    Planned { item, work }
 }
 
 fn plan_naming(cx: &Context<'_>, problems: &mut Vec<String>) -> Planned {
@@ -1079,15 +1215,30 @@ fn plan_naming(cx: &Context<'_>, problems: &mut Vec<String>) -> Planned {
         kept: Vec::new(),
         requires: Vec::new(),
     };
+    let before = written_before(cx, NAMING_LINK);
+    let mut written = before.cloned().unwrap_or_default();
+    let mut unrecorded = false;
+    let mut rewrites = false;
+    let mut weigh = |key: &str,
+                     field: &str,
+                     label: &str,
+                     local: Option<Value>,
+                     guide: Value,
+                     item: &mut TrashPlanItem| {
+        let last = before.and_then(|b| b.get(key));
+        unrecorded |= last.is_none();
+        let keep = cx.settings.keep_local_edits;
+        let decided = decide(field, label, local.as_ref(), &guide, None, last, keep, &shown);
+        item.kept.extend(decided.kept);
+        written.insert(key.to_string(), decided.written);
+        let changes = decided.change.is_some();
+        item.changes.extend(decided.change);
+        rewrites |= changes;
+        changes
+    };
     if let Some(rename) = cx.selection.rename
-        && config.rename != rename
+        && weigh("rename", "rename", "Rename files", Some(json!(config.rename)), json!(rename), &mut item)
     {
-        item.changes.push(change(
-            "rename",
-            "Rename files",
-            Some(shown(&json!(config.rename))),
-            Some(shown(&json!(rename))),
-        ));
         config.rename = rename;
     }
     for (slot, preset) in &cx.selection.naming {
@@ -1103,18 +1254,22 @@ fn plan_naming(cx: &Context<'_>, problems: &mut Vec<String>) -> Planned {
             continue;
         };
         let target = field(&mut config);
-        if target.as_deref() != Some(format.as_str()) {
-            item.changes.push(change(
-                format!("naming:{slot}"),
-                format!("{label} ({preset})"),
-                target.clone(),
-                Some(format.clone()),
-            ));
+        let local = target.clone().map(Value::String);
+        let name = format!("naming:{slot}");
+        if weigh(slot, &name, &format!("{label} ({preset})"), local, json!(format), &mut item) {
             *target = Some(format.clone());
         }
+    }
+    if item.changes.is_empty() && unrecorded {
+        item.changes.push(link_change(None));
     }
     if !item.changes.is_empty() {
         item.action = PlanAction::Update;
     }
-    Planned { work: if item.changes.is_empty() { Work::Nothing } else { Work::Naming { config } }, item }
+    let work = if item.changes.is_empty() {
+        Work::Nothing
+    } else {
+        Work::Naming { config: rewrites.then_some(config), snapshot: Value::Object(written) }
+    };
+    Planned { work, item }
 }

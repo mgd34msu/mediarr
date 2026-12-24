@@ -29,6 +29,7 @@ pub mod musicbrainz;
 pub mod plex;
 pub mod radarr;
 pub mod rss;
+pub mod signin;
 pub mod simkl;
 pub mod spotify;
 pub mod stevenlu;
@@ -36,14 +37,16 @@ pub mod tmdb;
 pub mod trakt;
 pub mod util;
 
-/// The most titles one list gives (upstream `MaxNumResultsPerQuery`).
+/// After how many titles a service that answers in pages is asked for no further page
+/// (upstream `MaxNumResultsPerQuery`). What an answer holds is kept whole.
 pub const MAX_ITEMS: usize = 1000;
 
 /// How long one request to a service may take.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// The largest answer that is read.
-const LARGEST_BODY: usize = 32 * 1024 * 1024;
+/// The largest answer that is read. Another Radarr answers with all it knows of each of its
+/// movies, a few ten thousand bytes for one.
+const LARGEST_BODY: usize = 256 * 1024 * 1024;
 
 /// What a list needs to read itself.
 #[derive(Debug, Clone)]
@@ -58,8 +61,25 @@ pub struct Context {
     /// When the list was last read in full.
     pub last_sync: Option<DateTime<Utc>>,
     pub safe_mode: bool,
+    /// The saved list this is for; none for a list that is still a form.
+    pub saved: Option<signin::SavedList>,
+    /// Held while a sign-in is renewed.
+    pub renewing: Arc<tokio::sync::Mutex<()>>,
     /// Where the answers of sign-ins that come back to Mediarr's address wait.
     pub callbacks: Callbacks,
+}
+
+impl Context {
+    /// The error of a request that did not get through. In safe mode a refused request was
+    /// refused for that reason.
+    pub fn failed(&self, what: &str, error: mediarr_http::Error) -> Error {
+        match error {
+            mediarr_http::Error::Refused { reason, .. } if self.safe_mode => {
+                Error::SafeMode(format!("a request to {what} that is not allowed here ({reason})"))
+            }
+            error => Error::from_http(what, error),
+        }
+    }
 }
 
 /// How long a sign-in that comes back to Mediarr's address is waited for.
@@ -176,7 +196,7 @@ impl Context {
     ) -> Result<(StatusCode, Value)> {
         let what = host_of(url);
         let request = Request::post(url).and_then(|r| r.form(form));
-        let request = request.map_err(|e| Error::from_http(&what, e))?;
+        let request = request.map_err(|e| self.failed(&what, e))?;
         let (status, retry, text) = self.send_request(&self.http, request, url, headers, None).await?;
         if status == StatusCode::TOO_MANY_REQUESTS {
             return Err(Error::RateLimited { retry_after: retry });
@@ -202,7 +222,7 @@ impl Context {
         json: Option<&Value>,
     ) -> Result<(StatusCode, Duration, String)> {
         let what = host_of(url);
-        let request = request.map_err(|e| Error::from_http(&what, e))?;
+        let request = request.map_err(|e| self.failed(&what, e))?;
         self.send_request(http, request, url, headers, json).await
     }
 
@@ -217,12 +237,12 @@ impl Context {
         let what = host_of(url);
         let mut request = request.timeout(REQUEST_TIMEOUT);
         for (name, value) in headers {
-            request = request.header(name, value).map_err(|e| Error::from_http(&what, e))?;
+            request = request.header(name, value).map_err(|e| self.failed(&what, e))?;
         }
         if let Some(body) = json {
-            request = request.json(body).map_err(|e| Error::from_http(&what, e))?;
+            request = request.json(body).map_err(|e| self.failed(&what, e))?;
         }
-        let mut response = http.execute(request).await.map_err(|e| Error::from_http(&what, e))?;
+        let mut response = http.execute(request).await.map_err(|e| self.failed(&what, e))?;
         let status = response.status();
         let retry = response
             .headers()
@@ -241,10 +261,12 @@ impl Context {
                     bytes.extend_from_slice(&chunk);
                 }
                 Ok(None) => break,
-                Err(error) => return Err(Error::from_http(&what, error)),
+                Err(error) => return Err(self.failed(&what, error)),
             }
         }
-        Ok((status, retry, String::from_utf8_lossy(&bytes).into_owned()))
+        let body = String::from_utf8(bytes)
+            .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned());
+        Ok((status, retry, body))
     }
 }
 
@@ -289,16 +311,34 @@ pub fn parse_json(url: &str, body: &str) -> Result<Value> {
 #[derive(Debug, Clone, Default)]
 pub struct Fetched {
     pub items: Vec<ListItem>,
-    /// Settings that changed while reading (a token that was renewed), to be stored.
-    pub settings: Option<Value>,
     /// Nothing changed at the service since the last time: the titles stored for the list
     /// are still right.
     pub unchanged: bool,
+    /// Why the titles read are not all the list holds, when they are not.
+    pub incomplete: Option<String>,
 }
 
 impl Fetched {
     pub fn of(items: Vec<ListItem>) -> Self {
-        Self { items, settings: None, unchanged: false }
+        Self { items, ..Self::default() }
+    }
+
+    /// As [`Fetched::of`], of a list that comes in pages, with whether there were more pages
+    /// than are read.
+    pub fn paged(items: Vec<ListItem>, more: bool) -> Self {
+        let incomplete = more.then(|| format!("it is longer than the {} titles that were read", items.len()));
+        Self { items, incomplete, ..Self::default() }
+    }
+
+    /// As [`Fetched::of`], of a list with `unusable` entries that lack the `id` its titles are
+    /// known by.
+    pub fn without(items: Vec<ListItem>, unusable: usize, id: &str) -> Self {
+        let incomplete = match unusable {
+            0 => None,
+            1 => Some(format!("one of its entries has no {id}")),
+            many => Some(format!("{many} of its entries have no {id}")),
+        };
+        Self { items, incomplete, ..Self::default() }
     }
 }
 

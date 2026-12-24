@@ -11,10 +11,11 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use chrono::{DateTime, Duration as Span, Utc};
+use mediarr_http::StatusCode;
 use serde_json::{Map, Value, json};
 
-use super::util::{self, int, string};
+use super::signin::{self, Renewal, tokens_of};
+use super::util::{self, string};
 use super::{ActionOutcome, Context, Fetched, Implementation, MAX_ITEMS, Source, hours};
 use crate::error::{Error, Result};
 use crate::fields::{Field, text, texts};
@@ -76,7 +77,7 @@ fn fields(variant: Variant) -> Vec<Field> {
         out.push(Field::multi_from_action(
             "playlistIds",
             "Playlists",
-            "The playlists whose artists and albums are read.",
+            "The playlists whose artists and albums are read. Spotify gives the contents only of playlists you own or collaborate on.",
             "getPlaylists",
         ));
     }
@@ -125,69 +126,101 @@ fn basic(s: &Value) -> String {
     format!("Basic {}", BASE64.encode(format!("{}:{}", text(s, "clientId"), text(s, "clientSecret"))))
 }
 
-/// The settings a token answer gives, into `map`.
-fn store_tokens(map: &mut Map<String, Value>, answer: &Value) {
-    map.insert("accessToken".into(), string(&answer["access_token"]).into());
-    if !string(&answer["refresh_token"]).is_empty() {
-        map.insert("refreshToken".into(), string(&answer["refresh_token"]).into());
+/// How long an access token is good when Spotify does not say, in seconds.
+const LIFETIME: i64 = 3600;
+
+/// The sign-in at Spotify.
+struct SignIn;
+
+#[async_trait::async_trait]
+impl Renewal for SignIn {
+    async fn renew(&self, cx: &Context, s: &Value) -> Result<Option<Map<String, Value>>> {
+        let auth = basic(s);
+        let (status, answer) = cx
+            .post_form(
+                &format!("{ACCOUNTS}/api/token"),
+                &[("authorization", auth.as_str()), ("accept", "application/json")],
+                &[("grant_type", "refresh_token"), ("refresh_token", text(s, "refreshToken"))],
+            )
+            .await?;
+        if !status.is_success() {
+            return Err(Error::fetch(format!(
+                "Spotify did not renew the sign-in ({status}); sign in to Spotify again"
+            )));
+        }
+        Ok(tokens_of(&answer, LIFETIME))
     }
-    let seconds = int(&answer["expires_in"]).unwrap_or(3600);
-    map.insert("expires".into(), (Utc::now() + Span::seconds(seconds)).to_rfc3339().into());
 }
 
-/// Settings with a new access token when the one held is about to run out.
-async fn renewed(cx: &Context, s: &Value) -> Result<Option<Value>> {
-    let refresh = text(s, "refreshToken");
-    if refresh.is_empty() {
-        return Err(Error::invalid("sign in to Spotify first"));
+/// What is wrong with the application the user registered at Spotify, as far as it shows.
+fn application_problems(s: &Value) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (key, what) in [("clientId", "the client id"), ("clientSecret", "the client secret")] {
+        if text(s, key).is_empty() {
+            out.push((key.into(), format!("must be {what} of your Spotify application")));
+        }
     }
-    let expires = DateTime::parse_from_rfc3339(text(s, "expires")).map(|d| d.with_timezone(&Utc)).ok();
-    if !text(s, "accessToken").is_empty() && expires.is_some_and(|e| e > Utc::now() + Span::minutes(5)) {
-        return Ok(None);
+    if let Err(error) = util::web_address("redirectUri", text(s, "redirectUri")) {
+        out.push(error);
+    } else if !text(s, "redirectUri").trim_end_matches('/').ends_with("/importlist/callback") {
+        out.push(("redirectUri".into(), "must end with /api/v1/importlist/callback".into()));
     }
-    let auth = basic(s);
-    let (status, answer) = cx
-        .post_form(
-            &format!("{ACCOUNTS}/api/token"),
-            &[("authorization", auth.as_str()), ("accept", "application/json")],
-            &[("grant_type", "refresh_token"), ("refresh_token", refresh)],
-        )
-        .await?;
-    if !status.is_success() {
-        return Err(Error::fetch(format!(
-            "Spotify did not renew the sign-in ({status}); sign in to Spotify again"
-        )));
-    }
-    let mut out = s.clone();
-    let map = out.as_object_mut().ok_or_else(|| Error::Internal("settings are not an object".into()))?;
-    store_tokens(map, &answer);
-    Ok(Some(out))
+    out
 }
 
-/// Every page of a Spotify list: `items` at `list` (dotted), the next page at `next`.
-async fn pages(cx: &Context, token: &str, first: String, list: &str) -> Result<Vec<Value>> {
+/// Asks Spotify for `address`, answered with the status and the body, whatever the status.
+async fn ask(cx: &Context, token: &str, address: &str) -> Result<(StatusCode, Value)> {
     let bearer = format!("Bearer {token}");
-    let headers = [("authorization", bearer.as_str()), ("accept", "application/json")];
+    cx.get_json_status(address, &[("authorization", bearer.as_str()), ("accept", "application/json")]).await
+}
+
+fn refused() -> Error {
+    Error::fetch("Spotify refused the request: sign in to Spotify again")
+}
+
+/// Why Spotify did not give a playlist. It refuses the contents of one the user has no part
+/// in, or says that it is not there.
+async fn withheld(cx: &Context, token: &str, id: &str) -> Error {
+    let named = ask(cx, token, &format!("{API}/playlists/{id}?fields=name")).await;
+    let name = named.map(|(_, playlist)| string(&playlist["name"])).unwrap_or_default();
+    let name = if name.is_empty() { id.to_string() } else { name };
+    Error::fetch(format!(
+        "Spotify does not give the contents of the playlist \"{name}\": it gives only those of playlists you own or collaborate on. Leave the playlist out of this list, or copy its tracks into one of your own"
+    ))
+}
+
+/// The pages of a Spotify list: `items` at `list` (dotted), the next page at `next`. With
+/// whether there were more pages than are read. Nothing when
+/// Spotify does not give the list to this user.
+async fn pages(cx: &Context, token: &str, first: String, list: &str) -> Result<Option<(Vec<Value>, bool)>> {
     let mut out = Vec::new();
     let mut next = Some(first);
     let mut read = 0;
     while let Some(address) = next.take() {
         if read == PAGES || out.len() >= MAX_ITEMS * 4 {
-            break;
+            return Ok(Some((out, true)));
         }
         read += 1;
         if !address.starts_with(API) {
             return Err(Error::fetch("Spotify sent a next page outside its API"));
         }
-        let answer = cx.json(&address, &headers).await?;
+        let (status, answer) = ask(cx, token, &address).await?;
+        if matches!(status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND) {
+            return Ok(None);
+        }
+        if !status.is_success() {
+            let said = string(&answer["error"]["message"]);
+            let said = if said.is_empty() { said } else { format!(": {said}") };
+            return Err(Error::fetch(format!("Spotify answered with {status}{said}")));
+        }
         let mut page = &answer;
         for part in list.split('.').filter(|p| !p.is_empty()) {
             page = &page[part];
         }
-        out.extend(page["items"].as_array().into_iter().flatten().cloned());
+        out.extend(util::entries("Spotify", page, &["items"])?.iter().cloned());
         next = page["next"].as_str().map(str::to_string);
     }
-    Ok(out)
+    Ok(Some((out, false)))
 }
 
 /// The MusicBrainz artist a Spotify artist page is linked to, through the gateway.
@@ -226,37 +259,41 @@ fn album_item(album: &Value, fallback_artist: Option<&Value>) -> Option<ListItem
 #[async_trait::async_trait]
 impl Source for Spotify {
     fn validate(&self, s: &Value) -> Vec<(String, String)> {
-        let mut out = Vec::new();
-        for (key, what) in [("clientId", "the client id"), ("clientSecret", "the client secret")] {
-            if text(s, key).is_empty() {
-                out.push((key.into(), format!("must be {what} of your Spotify application")));
-            }
-        }
-        if let Err(error) = util::web_address("redirectUri", text(s, "redirectUri")) {
-            out.push(error);
-        } else if !text(s, "redirectUri").trim_end_matches('/').ends_with("/importlist/callback") {
-            out.push(("redirectUri".into(), "must end with /api/v1/importlist/callback".into()));
+        let mut out = application_problems(s);
+        let chosen = texts(s, "playlistIds");
+        if self.0 == Variant::Playlist
+            && (chosen.is_empty() || !chosen.iter().all(|id| id.chars().all(|c| c.is_ascii_alphanumeric())))
+        {
+            out.push(("playlistIds".into(), "must be at least one of your playlists".into()));
         }
         out
     }
 
     async fn fetch(&self, cx: &Context, s: &Value) -> Result<Fetched> {
-        let renewed = renewed(cx, s).await?;
-        let current = renewed.as_ref().unwrap_or(s);
-        let token = text(current, "accessToken").to_string();
+        if text(s, "refreshToken").is_empty() {
+            return Err(Error::fetch("sign in to Spotify first"));
+        }
+        let (s, _) = &signin::current(cx, s, SignIn).await?;
+        let token = text(s, "accessToken").to_string();
         let mut items: Vec<ListItem> = Vec::new();
+        let mut more = false;
         match self.0 {
             Variant::Playlist => {
-                for id in texts(current, "playlistIds") {
-                    if !id.chars().all(|c| c.is_ascii_alphanumeric()) {
-                        continue;
-                    }
+                let chosen = texts(s, "playlistIds");
+                if chosen.is_empty() {
+                    return Err(Error::fetch("no playlist is chosen"));
+                }
+                for id in chosen.iter().filter(|id| id.chars().all(|c| c.is_ascii_alphanumeric())) {
                     let first = format!(
-                        "{API}/playlists/{id}/tracks?limit=100&fields=next,items(track(name,artists(id,name),album(id,name,release_date,artists(id,name))))"
+                        "{API}/playlists/{id}/items?limit=100&fields=next,items(item(name,artists(id,name),album(id,name,release_date,artists(id,name))))"
                     );
-                    for entry in pages(cx, &token, first, "").await? {
+                    let Some((entries, longer)) = pages(cx, &token, first, "").await? else {
+                        return Err(withheld(cx, &token, id).await);
+                    };
+                    more |= longer;
+                    for entry in entries {
                         // A track can be gone from Spotify, and then is null.
-                        let track = &entry["track"];
+                        let track = &entry["item"];
                         let fallback = track["artists"].as_array().and_then(|a| a.first());
                         if let Some(item) = album_item(&track["album"], fallback) {
                             items.push(item);
@@ -266,7 +303,9 @@ impl Source for Spotify {
             }
             Variant::FollowedArtists => {
                 let first = format!("{API}/me/following?type=artist&limit=50");
-                for artist in pages(cx, &token, first, "artists").await? {
+                let (artists, longer) = pages(cx, &token, first, "artists").await?.ok_or_else(refused)?;
+                more = longer;
+                for artist in artists {
                     let name = string(&artist["name"]);
                     if !name.trim().is_empty() {
                         items
@@ -276,7 +315,9 @@ impl Source for Spotify {
             }
             Variant::SavedAlbums => {
                 let first = format!("{API}/me/albums?limit=50");
-                for saved in pages(cx, &token, first, "").await? {
+                let (albums, longer) = pages(cx, &token, first, "").await?.ok_or_else(refused)?;
+                more = longer;
+                for saved in albums {
                     if let Some(item) = album_item(&saved["album"], None) {
                         items.push(item);
                     }
@@ -301,13 +342,13 @@ impl Source for Spotify {
                 item.others.insert("musicbrainz".into(), mbid.clone());
             }
         }
-        Ok(Fetched { items: util::capped(items, MAX_ITEMS), settings: renewed, unchanged: false })
+        Ok(Fetched::paged(items, more))
     }
 
     async fn action(&self, cx: &Context, name: &str, s: &Value, query: &Value) -> Result<ActionOutcome> {
         match name {
             "startAuth" => {
-                if !self.validate(s).is_empty() {
+                if !application_problems(s).is_empty() {
                     return Err(Error::invalid(
                         "enter the client id, client secret and redirect URI of your Spotify application first",
                     ));
@@ -345,7 +386,8 @@ impl Source for Spotify {
                     return Err(Error::invalid("the sign-in ran out; start it again"));
                 };
                 if let Some(error) = reply.error {
-                    return Err(Error::fetch(format!("Spotify did not sign in: {error}")));
+                    // Asking again cannot help: what Spotify sent back is used up.
+                    return Err(Error::invalid(format!("Spotify did not sign in: {error}")));
                 }
                 let code = reply.code.unwrap_or_default();
                 let auth = basic(s);
@@ -361,34 +403,44 @@ impl Source for Spotify {
                     )
                     .await?;
                 if !status.is_success() {
-                    return Err(Error::fetch(format!(
+                    let why = format!(
                         "Spotify did not finish the sign-in ({status}); check the client id, secret and redirect URI"
-                    )));
+                    );
+                    return Err(if status.is_client_error() {
+                        Error::invalid(why)
+                    } else {
+                        Error::fetch(why)
+                    });
                 }
-                let mut settings = Map::new();
-                store_tokens(&mut settings, &answer);
+                let settings = tokens_of(&answer, LIFETIME)
+                    .ok_or_else(|| Error::fetch("Spotify gave no access token"))?;
                 Ok(ActionOutcome::signed_in(settings))
             }
             "getPlaylists" => {
                 if text(s, "refreshToken").is_empty() {
                     return Ok(ActionOutcome::data(json!({ "options": [] })));
                 }
-                let renewed = renewed(cx, s).await?;
-                let current = renewed.as_ref().unwrap_or(s);
-                let token = text(current, "accessToken").to_string();
-                let lists = pages(cx, &token, format!("{API}/me/playlists?limit=50"), "").await?;
+                let (s, unsaved) = &signin::current(cx, s, SignIn).await?;
+                let token = text(s, "accessToken").to_string();
+                let first = format!("{API}/me/playlists?limit=50");
+                let (lists, _) = pages(cx, &token, first, "").await?.ok_or_else(refused)?;
                 let mut options: Vec<(String, String)> = lists
                     .iter()
-                    .map(|p| (string(&p["id"]), string(&p["name"])))
+                    .map(|p| {
+                        let name = string(&p["name"]);
+                        // One whose contents Spotify does not give says nothing of them.
+                        let given = p["items"].is_object() || p["tracks"].is_object();
+                        let name =
+                            if given { name } else { format!("{name} (contents not given by Spotify)") };
+                        (string(&p["id"]), name)
+                    })
                     .filter(|(id, _)| !id.is_empty())
                     .collect();
                 options.sort_by_key(|(_, n)| n.to_lowercase());
                 let mut outcome = ActionOutcome::data(json!({
                     "options": options.into_iter().map(|(v, n)| json!({ "value": v, "name": n })).collect::<Vec<_>>()
                 }));
-                if let Some(Value::Object(map)) = renewed {
-                    outcome.settings = map;
-                }
+                outcome.settings = unsaved.clone();
                 Ok(outcome)
             }
             other => Err(Error::invalid(format!("this kind of list has no action named {other}"))),

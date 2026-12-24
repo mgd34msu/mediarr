@@ -12,11 +12,13 @@ use chrono::{DateTime, Duration as Span, Utc};
 use mediarr_core::tags::replace_links;
 use mediarr_db::Db;
 use mediarr_db::sea_orm::ActiveValue::Set;
-use mediarr_db::sea_orm::sea_query::OnConflict;
-use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
-use serde_json::Value;
+use mediarr_db::sea_orm::sea_query::{Expr, OnConflict};
+use mediarr_db::sea_orm::{
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder,
+};
+use serde_json::{Map, Value};
 
-use crate::entity::{item, list, status};
+use crate::entity::{asked_album, item, list, status};
 use crate::error::{Error, Result};
 use crate::fields::{self, Field};
 use crate::kinds::Implementation;
@@ -49,6 +51,10 @@ pub struct Health {
     pub disabled_till: Option<DateTime<Utc>>,
     #[schema(required = true)]
     pub last_error: Option<String>,
+    /// Why the titles that are known of the list are not all it holds, when they are not.
+    /// Until they are, titles of the library are not handled as being on no list.
+    #[schema(required = true)]
+    pub incomplete: Option<String>,
 }
 
 /// An import list, as the API gives it out: secrets masked.
@@ -194,6 +200,7 @@ impl Stored {
                 last_failure: status.and_then(|s| s.most_recent_failure),
                 disabled_till: status.and_then(|s| s.disabled_till),
                 last_error: status.filter(|s| s.escalation_level > 0).and_then(|s| s.last_error.clone()),
+                incomplete: status.and_then(|s| s.incomplete.clone()),
             },
             created_at: self.row.created_at,
             updated_at: self.row.updated_at,
@@ -227,6 +234,9 @@ pub fn check_settings(
     }
     Ok(settings)
 }
+
+/// The settings that hold a list's sign-in and change when it is renewed.
+const SIGN_IN: [&str; 3] = ["accessToken", "refreshToken", "expires"];
 
 #[derive(Debug, Clone)]
 pub struct Store {
@@ -315,12 +325,17 @@ impl Store {
             .await
     }
 
-    pub async fn update(&self, id: i64, input: &ListInput, checked: Checked) -> Result<()> {
+    /// Changes a list. With other settings it is another list: what is stored of its titles is
+    /// forgotten, and it counts as not read yet.
+    ///
+    /// `before` is the settings as they were when the change was made: a sign-in that was
+    /// renewed since then, and that the change leaves alone, stays as it is now.
+    pub async fn update(&self, id: i64, input: &ListInput, checked: Checked, before: &Value) -> Result<()> {
         let now = mediarr_db::now();
         let input = input.clone();
         self.db
             .write(|txn| {
-                let (checked, input) = (checked.clone(), input.clone());
+                let (mut checked, input, before) = (checked.clone(), input.clone(), before.clone());
                 async move {
                     let row = list::Entity::find_by_id(id)
                         .one(&*txn)
@@ -348,6 +363,23 @@ impl Store {
                             checked.name
                         )));
                     }
+                    if checked.settings["refreshToken"] == before["refreshToken"]
+                        && row.settings["refreshToken"] != before["refreshToken"]
+                        && let Some(map) = checked.settings.as_object_mut()
+                    {
+                        for key in SIGN_IN {
+                            map.insert(key.into(), row.settings[key].clone());
+                        }
+                    }
+                    if !same_reading(&checked.settings, &row.settings) {
+                        item::Entity::delete_many().filter(item::Column::ListId.eq(id)).exec(&*txn).await?;
+                        status::Entity::update_many()
+                            .col_expr(status::Column::LastSync, Expr::value(None::<DateTime<Utc>>))
+                            .col_expr(status::Column::Incomplete, Expr::value(None::<String>))
+                            .filter(status::Column::ListId.eq(id))
+                            .exec(&*txn)
+                            .await?;
+                    }
                     let mut active: list::ActiveModel = row.into();
                     active.name = Set(checked.name);
                     active.name_key = Set(name_key);
@@ -368,13 +400,39 @@ impl Store {
             .await
     }
 
-    /// Stores settings a reading changed (a renewed token), leaving all else as it is.
-    pub async fn put_settings(&self, id: i64, settings: Value) -> Result<()> {
-        let Some(row) = list::Entity::find_by_id(id).one(self.db.conn()).await? else { return Ok(()) };
-        let mut active: list::ActiveModel = row.into();
-        active.settings = Set(settings);
-        active.update(self.db.conn()).await?;
-        Ok(())
+    /// The settings of the list's sign-in as they are now.
+    pub async fn tokens(&self, id: i64) -> Result<Option<Map<String, Value>>> {
+        let row = list::Entity::find_by_id(id).one(self.db.conn()).await?;
+        Ok(row.map(|row| {
+            SIGN_IN
+                .iter()
+                .filter_map(|key| Some((key.to_string(), row.settings.get(*key)?.clone())))
+                .collect()
+        }))
+    }
+
+    /// Stores what the renewal of the list's sign-in gave, leaving all else as it is. `spent`
+    /// is the renewal token it was made with: when the list holds another one by now, it was
+    /// signed in anew and keeps that. Says whether the tokens were stored.
+    pub async fn put_tokens(&self, id: i64, spent: &str, tokens: &Map<String, Value>) -> Result<bool> {
+        self.db
+            .write(|txn| {
+                let (spent, tokens) = (spent.to_string(), tokens.clone());
+                async move {
+                    let Some(row) = list::Entity::find_by_id(id).one(&*txn).await? else { return Ok(false) };
+                    let mut settings = row.settings.clone();
+                    let Some(map) = settings.as_object_mut() else { return Ok(false) };
+                    if map.get("refreshToken").and_then(Value::as_str) != Some(spent.as_str()) {
+                        return Ok(false);
+                    }
+                    map.extend(tokens);
+                    let mut active: list::ActiveModel = row.into();
+                    active.settings = Set(settings);
+                    active.update(&*txn).await?;
+                    Ok::<_, Error>(true)
+                }
+            })
+            .await
     }
 
     pub async fn delete(&self, id: i64) -> Result<()> {
@@ -392,31 +450,14 @@ impl Store {
             .await
     }
 
-    /// Records that the list was read: one step back from being left alone, and the time.
-    pub async fn record_success(&self, id: i64, synced: bool) -> Result<()> {
-        let now = mediarr_db::now();
-        let before = status::Entity::find_by_id(id).one(self.db.conn()).await?;
-        let mut level = before.as_ref().map(|s| s.escalation_level).unwrap_or(0);
-        let mut error = before.as_ref().and_then(|s| s.last_error.clone());
-        let mut till = before.as_ref().and_then(|s| s.disabled_till);
-        if level > 0 {
-            level -= 1;
-            till = None;
-            if level == 0 {
-                error = None;
-            }
-        }
-        let last_sync = if synced { Some(now) } else { before.as_ref().and_then(|s| s.last_sync) };
-        let row = status::ActiveModel {
-            list_id: Set(id),
-            initial_failure: Set(before.as_ref().and_then(|s| s.initial_failure)),
-            most_recent_failure: Set(before.as_ref().and_then(|s| s.most_recent_failure)),
-            escalation_level: Set(level),
-            disabled_till: Set(till),
-            last_error: Set(error),
-            last_sync: Set(last_sync),
-        };
-        self.upsert_status(row).await
+    /// Records that the list answered, without its titles being stored (a test).
+    pub async fn record_success(&self, id: i64) -> Result<()> {
+        self.db
+            .write(|txn| async move {
+                let row = answered(&*txn, id).await?;
+                put_status(&*txn, row).await
+            })
+            .await
     }
 
     /// Records that the list failed, and how long it is to be left alone: `retry` when the
@@ -461,38 +502,32 @@ impl Store {
             escalation_level: Set(level),
             disabled_till: Set(disabled_till),
             last_error: Set(Some(error.chars().take(2000).collect())),
-            last_sync: Set(before.and_then(|s| s.last_sync)),
+            last_sync: Set(before.as_ref().and_then(|s| s.last_sync)),
+            incomplete: Set(before.and_then(|s| s.incomplete)),
         };
-        self.upsert_status(row).await
+        put_status(self.db.conn(), row).await
     }
 
-    async fn upsert_status(&self, row: status::ActiveModel) -> Result<()> {
-        status::Entity::insert(row)
-            .on_conflict(
-                OnConflict::column(status::Column::ListId)
-                    .update_columns([
-                        status::Column::InitialFailure,
-                        status::Column::MostRecentFailure,
-                        status::Column::EscalationLevel,
-                        status::Column::DisabledTill,
-                        status::Column::LastError,
-                        status::Column::LastSync,
-                    ])
-                    .to_owned(),
-            )
-            .exec_without_returning(self.db.conn())
-            .await?;
-        Ok(())
-    }
-
-    /// Makes what the list returned the titles stored for it.
-    pub async fn replace_items(&self, list_id: i64, media_type: &str, items: &[ListItem]) -> Result<()> {
-        let media_type = media_type.to_string();
+    /// Makes what the list returned the titles stored for it and records that it was read,
+    /// with why the titles are not all it holds, when they are not. Nothing is stored, and
+    /// the answer is false, when the list was changed or deleted while it was read: the
+    /// titles are not those of the list as it is now.
+    pub async fn put_reading(
+        &self,
+        list: &Stored,
+        items: &[ListItem],
+        incomplete: Option<String>,
+    ) -> Result<bool> {
+        let (list_id, media_type, read_as) = (list.row.id, &list.row.media_type, list.row.updated_at);
         let items = items.to_vec();
         self.db
             .write(|txn| {
-                let (media_type, items) = (media_type.clone(), items.clone());
+                let (media_type, items, incomplete) = (media_type.clone(), items.clone(), incomplete.clone());
                 async move {
+                    let row = list::Entity::find_by_id(list_id).one(&*txn).await?;
+                    if row.is_none_or(|row| row.updated_at != read_as) {
+                        return Ok(false);
+                    }
                     item::Entity::delete_many().filter(item::Column::ListId.eq(list_id)).exec(&*txn).await?;
                     for chunk in items.chunks(200) {
                         let rows = chunk.iter().map(|i| item::ActiveModel {
@@ -502,14 +537,35 @@ impl Store {
                             title: Set(i.title.clone()),
                             year: Set(i.year),
                             parts: Set((!i.parts.is_empty()).then(|| serde_json::json!(i.parts))),
+                            asked_at: Set(i.asked_at),
+                            asked_without: Set(
+                                (!i.asked_without.is_empty()).then(|| serde_json::json!(i.asked_without))
+                            ),
                             ..Default::default()
                         });
                         item::Entity::insert_many(rows).exec_without_returning(&*txn).await?;
                     }
-                    Ok::<_, Error>(())
+                    let mut status = answered(&*txn, list_id).await?;
+                    status.last_sync = Set(Some(mediarr_db::now()));
+                    status.incomplete = Set(incomplete);
+                    put_status(&*txn, status).await?;
+                    Ok::<_, Error>(true)
                 }
             })
             .await
+    }
+
+    /// Whether a list has had its say about this album of the library.
+    pub async fn album_asked(&self, item_id: i64) -> Result<bool> {
+        Ok(asked_album::Entity::find_by_id(item_id).one(self.db.conn()).await?.is_some())
+    }
+
+    pub async fn set_album_asked(&self, item_id: i64) -> Result<()> {
+        asked_album::Entity::insert(asked_album::ActiveModel { item_id: Set(item_id) })
+            .on_conflict(OnConflict::column(asked_album::Column::ItemId).do_nothing().to_owned())
+            .exec_without_returning(self.db.conn())
+            .await?;
+        Ok(())
     }
 
     /// Every stored title of the lists, by list.
@@ -524,6 +580,67 @@ impl Store {
             .all(self.db.conn())
             .await?)
     }
+}
+
+/// The status of a list that has just answered: one step back from being left alone.
+async fn answered(db: &impl ConnectionTrait, id: i64) -> Result<status::ActiveModel> {
+    let before = status::Entity::find_by_id(id).one(db).await?;
+    let mut level = before.as_ref().map(|s| s.escalation_level).unwrap_or(0);
+    let mut error = before.as_ref().and_then(|s| s.last_error.clone());
+    let mut till = before.as_ref().and_then(|s| s.disabled_till);
+    if level > 0 {
+        level -= 1;
+        till = None;
+        if level == 0 {
+            error = None;
+        }
+    }
+    Ok(status::ActiveModel {
+        list_id: Set(id),
+        initial_failure: Set(before.as_ref().and_then(|s| s.initial_failure)),
+        most_recent_failure: Set(before.as_ref().and_then(|s| s.most_recent_failure)),
+        escalation_level: Set(level),
+        disabled_till: Set(till),
+        last_error: Set(error),
+        last_sync: Set(before.as_ref().and_then(|s| s.last_sync)),
+        incomplete: Set(before.and_then(|s| s.incomplete)),
+    })
+}
+
+async fn put_status(db: &impl ConnectionTrait, row: status::ActiveModel) -> Result<()> {
+    status::Entity::insert(row)
+        .on_conflict(
+            OnConflict::column(status::Column::ListId)
+                .update_columns([
+                    status::Column::InitialFailure,
+                    status::Column::MostRecentFailure,
+                    status::Column::EscalationLevel,
+                    status::Column::DisabledTill,
+                    status::Column::LastError,
+                    status::Column::LastSync,
+                    status::Column::Incomplete,
+                ])
+                .to_owned(),
+        )
+        .exec_without_returning(db)
+        .await?;
+    Ok(())
+}
+
+/// Whether two states of a list's settings read the same titles. When a sign-in runs out has
+/// no part in it.
+fn same_reading(a: &Value, b: &Value) -> bool {
+    let but_expiry = |settings: &Value| {
+        let mut map = settings.as_object().cloned().unwrap_or_default();
+        map.remove("expires");
+        map
+    };
+    but_expiry(a) == but_expiry(b)
+}
+
+/// A stored list of texts; none when nothing is stored.
+pub fn strings_of(value: Option<Value>) -> Vec<String> {
+    value.and_then(|value| serde_json::from_value(value).ok()).unwrap_or_default()
 }
 
 /// The identifiers of a stored item or exclusion, by provider.

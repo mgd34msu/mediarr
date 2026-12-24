@@ -17,6 +17,7 @@ mediarr-core.workspace = true
 mediarr-db.workspace = true
 mediarr-fs.workspace = true
 mediarr-http.workspace = true
+mediarr-import.workspace = true
 mediarr-metadata.workspace = true
 regex.workspace = true
 roxmltree.workspace = true

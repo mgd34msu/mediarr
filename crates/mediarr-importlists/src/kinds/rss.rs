@@ -4,7 +4,7 @@
 use serde_json::Value;
 
 use super::util::{self, FeedItem};
-use super::{Context, Fetched, Implementation, MAX_ITEMS, Source, hours};
+use super::{Context, Fetched, Implementation, Source, hours};
 use crate::error::Result;
 use crate::fields::{Field, text};
 use crate::model::{ListItem, ListKind, ListType};
@@ -40,14 +40,7 @@ pub fn movies(feed: Vec<FeedItem>) -> Vec<ListItem> {
             }
             let (title, year) = util::split_year(&item.title);
             let imdb_id = util::imdb_id(&item.link).or_else(|| util::imdb_id(&item.guid));
-            let item = ListItem {
-                others: Default::default(),
-                parts: Vec::new(),
-                tmdb_id: None,
-                imdb_id,
-                title,
-                year,
-            };
+            let item = ListItem { tmdb_id: None, imdb_id, title, year, ..ListItem::default() };
             item.is_valid().then_some(item)
         })
         .collect()
@@ -62,6 +55,6 @@ impl Source for RssList {
     async fn fetch(&self, cx: &Context, s: &Value) -> Result<Fetched> {
         let body =
             cx.text(text(s, "link"), &[("accept", "application/rss+xml, application/xml, text/xml")]).await?;
-        Ok(Fetched::of(util::capped(movies(util::feed_items(&body)?), MAX_ITEMS)))
+        Ok(Fetched::of(movies(util::feed_items(&body)?)))
     }
 }

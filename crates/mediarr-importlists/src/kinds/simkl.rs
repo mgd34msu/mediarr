@@ -8,8 +8,8 @@
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value, json};
 
-use super::util::{self, int, string};
-use super::{ActionOutcome, Context, Fetched, Implementation, MAX_ITEMS, Source, hours};
+use super::util::{int, string};
+use super::{ActionOutcome, Context, Fetched, Implementation, Source, hours};
 use crate::error::{Error, Result};
 use crate::fields::{Field, text};
 use crate::model::{ListItem, ListKind, ListType};
@@ -76,12 +76,11 @@ fn parse(answer: &Value, kind: ListKind) -> Vec<ListItem> {
     let mut push = |props: &Value| {
         let ids = &props["ids"];
         let item = ListItem {
-            others: Default::default(),
-            parts: Vec::new(),
             tmdb_id: int(&ids["tmdb"]).filter(|id| *id > 0),
             imdb_id: Some(string(&ids["imdb"])).filter(|id| !id.is_empty()),
             title: string(&props["title"]),
             year: int(&props["year"]).map(|y| y as i32),
+            ..ListItem::default()
         }
         .with("tvdb", int(&ids["tvdb"]))
         .with("mal", int(&ids["mal"]))
@@ -157,7 +156,12 @@ impl Source for Simkl {
         };
         let url = format!("{API}/sync/all-items/{}/{list}", if anime { "anime" } else { cx.kind.segment() });
         let answer = cx.json(&url, &headers(client_id, &bearer)).await?;
-        Ok(Fetched::of(util::capped(parse(&answer, cx.kind), MAX_ITEMS)))
+        // Simkl answers with `null` or an empty object when there is nothing.
+        let nothing = answer.is_null() || answer.as_object().is_some_and(Map::is_empty);
+        if !nothing && !["anime", "movies", "shows"].iter().any(|key| answer[*key].is_array()) {
+            return Err(Error::fetch("Simkl answered with something that is not a list of titles"));
+        }
+        Ok(Fetched::of(parse(&answer, cx.kind)))
     }
 
     async fn action(&self, cx: &Context, name: &str, s: &Value, query: &Value) -> Result<ActionOutcome> {

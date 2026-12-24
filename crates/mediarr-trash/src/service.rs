@@ -9,7 +9,7 @@ use mediarr_core::announce::Body;
 use mediarr_core::events::{Action, EventBus};
 use mediarr_core::paging::{Page, Paging};
 use mediarr_core::scheduler::Scheduler;
-use mediarr_core::settings::SettingsStore;
+use mediarr_core::settings::{Section, SettingsStore};
 use mediarr_core::{Error, Result};
 use mediarr_db::Db;
 use mediarr_db::sea_orm::ActiveValue::Set;
@@ -25,7 +25,9 @@ use tokio::sync::{Mutex, RwLock};
 use crate::entity::{cache, history, link, pin, preview, selection};
 use crate::guide::{App, Guide, Origin};
 use crate::model::*;
-use crate::plan::{self, Context, FORMAT_LINK, PROFILE_FIELDS, PROFILE_LINK, Planned, Work};
+use crate::plan::{
+    self, Context, FORMAT_LINK, NAMING_LINK, PROFILE_FIELDS, PROFILE_LINK, Planned, SIZES_LINK, Work,
+};
 use crate::source::{self, Head};
 
 /// Name of the scheduled command.
@@ -60,6 +62,9 @@ struct Inner {
     loaded: RwLock<Option<Loaded>>,
     /// One sync at a time.
     applying: Mutex<()>,
+    /// How often what a preview is made of was changed here, held while a preview is stored
+    /// or discarded, so that one worked out before a change is not kept after it.
+    changes: Mutex<u64>,
 }
 
 /// The guide sync, put into the core under its type.
@@ -95,6 +100,7 @@ impl Trash {
                 bundled: std::sync::OnceLock::new(),
                 loaded: RwLock::new(None),
                 applying: Mutex::new(()),
+                changes: Mutex::new(0),
             }),
         }
     }
@@ -137,8 +143,12 @@ impl Trash {
             .interval_minutes
             .checked_mul(60)
             .ok_or_else(|| Error::invalid("that interval is too long"))?;
-        self.inner.parts.settings.set(&settings).await?;
+        settings.validate().map_err(Error::invalid)?;
+        // The interval first: the task refuses one outside its limits, and then nothing of
+        // what was sent may be saved.
         self.inner.parts.scheduler.set_interval(COMMAND, interval).await?;
+        self.inner.parts.settings.set(&settings).await?;
+        self.discard_preview().await?;
         self.settings_view().await
     }
 
@@ -372,10 +382,14 @@ impl Trash {
         let half = guide
             .app(app)
             .ok_or_else(|| Error::conflict("the guide in use has nothing for this media type"))?;
+        // What was picked already may have left the guide since. It can be saved again as it
+        // is, or the other picks could not be changed; the sync says what is missing.
+        let (before, _) = self.selection_of(media_type).await?;
         let mut seen = std::collections::BTreeSet::new();
         for profile in &mut selection.profiles {
             profile.trash_id = profile.trash_id.trim().to_ascii_lowercase();
-            if half.profile(&profile.trash_id).is_none() {
+            let had = before.profiles.iter().find(|p| p.trash_id == profile.trash_id);
+            if had.is_none() && half.profile(&profile.trash_id).is_none() {
                 return Err(Error::invalid(format!("the guide has no profile {}", profile.trash_id)));
             }
             if !seen.insert(profile.trash_id.clone()) {
@@ -391,7 +405,7 @@ impl Trash {
             profile.groups.sort();
             profile.groups.dedup();
             for group in &profile.groups {
-                if half.group(group).is_none() {
+                if half.group(group).is_none() && !had.is_some_and(|p| p.groups.contains(group)) {
                     return Err(Error::invalid(format!("the guide has no format group {group}")));
                 }
             }
@@ -399,7 +413,7 @@ impl Trash {
             profile.formats.sort();
             profile.formats.dedup();
             for format in &profile.formats {
-                if !half.formats.contains_key(format) {
+                if !half.formats.contains_key(format) && !had.is_some_and(|p| p.formats.contains(format)) {
                     return Err(Error::invalid(format!("the guide has no custom format {format}")));
                 }
             }
@@ -407,25 +421,22 @@ impl Trash {
         let names: Vec<String> = selection
             .profiles
             .iter()
-            .map(|p| {
-                p.name
-                    .clone()
-                    .or_else(|| half.profile(&p.trash_id).map(|g| g.name.clone()))
-                    .unwrap_or_default()
-                    .to_lowercase()
-            })
+            .filter_map(|p| p.name.clone().or_else(|| half.profile(&p.trash_id).map(|g| g.name.clone())))
+            .map(|name| name.to_lowercase())
             .collect();
         if names.iter().enumerate().any(|(i, n)| names[..i].contains(n)) {
             return Err(Error::invalid("two picked profiles would have the same name"));
         }
         if let Some(sizes) = &selection.quality_sizes
             && half.sizes(sizes).is_none()
+            && before.quality_sizes.as_ref() != Some(sizes)
         {
             return Err(Error::invalid(format!("the guide has no quality size preset {sizes}")));
         }
         for (slot, preset) in &selection.naming {
             if plan::naming_slot(slot).is_none()
                 || !half.naming.iter().any(|s| &s.slot == slot && s.options.contains_key(preset))
+                    && before.naming.get(slot) != Some(preset)
             {
                 return Err(Error::invalid(format!("the guide has no {slot} naming preset {preset:?}")));
             }
@@ -459,6 +470,7 @@ impl Trash {
                 }
             })
             .await?;
+        self.discard_preview().await?;
         let view =
             TrashMediaSelectionView { media_type: media_type.to_string(), selection, updated_at: Some(now) };
         self.inner.parts.events.publish("trashSelection", Action::Updated, None, &view);
@@ -560,6 +572,7 @@ impl Trash {
             .await?
             .ok_or_else(|| Error::not_found(format!("pinned value {id}")))?;
         let view = Self::override_view(row);
+        self.discard_preview().await?;
         self.inner.parts.events.publish("trashOverride", Action::Created, Some(id), &view);
         Ok(view)
     }
@@ -576,22 +589,29 @@ impl Trash {
             .filter(link::Column::MediaType.eq(media.media_type.clone()))
             .all(self.db().conn())
             .await?;
-        let profile_id = links
-            .iter()
-            .find(|l| l.kind == PROFILE_LINK && l.trash_id == profile)
-            .map(|l| l.local_id)
-            .ok_or_else(|| {
-                Error::invalid("that profile has not been synced yet, so give the value to keep")
-            })?;
+        // What a sync would write to. Before the first one nothing is linked, and the plan
+        // takes over a profile or format of the same name. The link counts for what is no
+        // longer picked.
+        let (planned, _) = self.planned(false).await?;
+        let local_of = |kind: PlanKind, link_kind: &str, trash_id: &str| {
+            planned
+                .iter()
+                .map(|p| &p.item)
+                .filter(|i| i.media_type == media.media_type && i.kind == kind)
+                .find(|i| i.trash_id.as_deref().is_some_and(|id| id.eq_ignore_ascii_case(trash_id)))
+                .and_then(|i| i.local_id)
+                .or_else(|| {
+                    links.iter().find(|l| l.kind == link_kind && l.trash_id == trash_id).map(|l| l.local_id)
+                })
+        };
+        let profile_id = local_of(PlanKind::QualityProfile, PROFILE_LINK, profile).ok_or_else(|| {
+            Error::invalid("Mediarr does not have that profile yet, so give the value to keep")
+        })?;
         let local = self.releases().quality_profile(profile_id).await?;
         if let Some(trash_id) = score_of {
-            let format = links
-                .iter()
-                .find(|l| l.kind == FORMAT_LINK && l.trash_id == trash_id)
-                .map(|l| l.local_id)
-                .ok_or_else(|| {
-                    Error::invalid("that custom format has not been synced yet, so give the score to keep")
-                })?;
+            let format = local_of(PlanKind::CustomFormat, FORMAT_LINK, trash_id).ok_or_else(|| {
+                Error::invalid("Mediarr does not have that custom format yet, so give the score to keep")
+            })?;
             return Ok(json!(local.format_items.iter().find(|f| f.format == format).map_or(0, |f| f.score)));
         }
         plan::profile_value(media.kind, &local, field)
@@ -609,6 +629,7 @@ impl Trash {
                 Ok::<_, Error>(())
             })
             .await?;
+        self.discard_preview().await?;
         self.inner.parts.events.deleted("trashOverride", id);
         Ok(())
     }
@@ -623,7 +644,13 @@ impl Trash {
         let mut all = Vec::new();
         for (media, app) in self.media_types() {
             let (selection, _) = self.selection_of(&media.media_type).await?;
-            if selection == TrashMediaSelection::default() {
+            let links = link::Entity::find()
+                .filter(link::Column::MediaType.eq(media.media_type.clone()))
+                .order_by_asc(link::Column::Id)
+                .all(self.db().conn())
+                .await?;
+            // With nothing picked any more there can still be formats of the sync to delete.
+            if selection == TrashMediaSelection::default() && !to_delete(&settings, &links) {
                 continue;
             }
             let Some(half) = guide.app(app) else {
@@ -635,10 +662,6 @@ impl Trash {
             let profiles = releases.quality_profiles(&media.media_type).await?;
             let definitions = releases.definitions(&media.media_type).await?;
             let naming = releases.naming(&media.media_type).await?;
-            let links = link::Entity::find()
-                .filter(link::Column::MediaType.eq(media.media_type.clone()))
-                .all(self.db().conn())
-                .await?;
             let pins = pin::Entity::find()
                 .filter(pin::Column::MediaType.eq(media.media_type.clone()))
                 .all(self.db().conn())
@@ -672,12 +695,27 @@ impl Trash {
 
     /// Works out what a sync would do and keeps it as the preview.
     pub async fn preview(&self, refresh: bool, trigger: &str) -> Result<TrashSyncPlan> {
+        let seen = *self.inner.changes.lock().await;
         let (_, plan) = self.planned(refresh).await?;
-        self.store_preview(&plan, trigger).await?;
+        self.store_preview(&plan, trigger, seen).await?;
         Ok(plan)
     }
 
-    async fn store_preview(&self, plan: &TrashSyncPlan, trigger: &str) -> Result<()> {
+    /// Forgets the stored preview: it no longer says what a sync would do. The next look
+    /// works it out again.
+    async fn discard_preview(&self) -> Result<()> {
+        let mut changes = self.inner.changes.lock().await;
+        *changes += 1;
+        preview::Entity::delete_many().exec(self.db().conn()).await?;
+        Ok(())
+    }
+
+    /// Keeps a plan as the preview, unless something changed since `seen` was noted.
+    async fn store_preview(&self, plan: &TrashSyncPlan, trigger: &str, seen: u64) -> Result<()> {
+        let changes = self.inner.changes.lock().await;
+        if *changes != seen {
+            return Ok(());
+        }
         let value = serde_json::to_value(plan).map_err(json_error)?;
         let trigger = trigger.to_string();
         let pending = plan.pending;
@@ -714,12 +752,23 @@ impl Trash {
 
     /// Applies the plan items with the given keys, with what they require; every item when no
     /// key is given. The plan is worked out again first, so what is applied is what is true
-    /// now. Every apply is recorded.
+    /// now; a request that names the preview it was made from is refused when that is no
+    /// longer it. Every apply is recorded.
     pub async fn apply(&self, request: TrashApplyRequest, trigger: &str) -> Result<TrashSyncRecord> {
         self.inner.parts.events.allow_change()?;
         let _one = self.inner.applying.lock().await;
         let started_at = mediarr_db::now();
+        let seen = *self.inner.changes.lock().await;
         let (planned, plan) = self.planned(false).await?;
+        if let Some(shown_at) = request.previewed_at {
+            let shown = self.last_preview().await?;
+            if !shown.is_some_and(|s| s.generated_at == shown_at && waiting(&s) == waiting(&plan)) {
+                self.store_preview(&plan, "manual", seen).await?;
+                return Err(Error::conflict(
+                    "What a sync would change is no longer what the preview showed. Look at it again.",
+                ));
+            }
+        }
         let by_key: HashMap<&str, &Planned> = planned.iter().map(|p| (p.item.key.as_str(), p)).collect();
         let mut chosen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         if request.keys.is_empty() {
@@ -770,8 +819,9 @@ impl Trash {
         let summary = summary_of(&results);
         let record = self.record(started_at, trigger, &plan.guide, results, applied, failed, summary).await?;
         // The preview no longer says what is true.
+        let seen = *self.inner.changes.lock().await;
         if let Ok((_, fresh)) = self.planned(false).await {
-            self.store_preview(&fresh, "afterApply").await?;
+            self.store_preview(&fresh, "afterApply", seen).await?;
         }
         self.inner.parts.events.publish("trashHistory", Action::Created, Some(record.id), &record);
         Ok(record)
@@ -840,6 +890,11 @@ impl Trash {
                 if let Some(id) = id
                     && releases.custom_format(*id).await.is_ok()
                 {
+                    // The profile that was to give up its score may not have been written.
+                    let profiles = releases.quality_profiles(media_type).await?;
+                    if let Some(profile) = profiles.iter().find(|p| plan::scores(p, *id)) {
+                        return Err(Error::conflict(format!("the profile {} still scores it", profile.name)));
+                    }
                     releases.delete_custom_formats(&[*id]).await?;
                 }
                 self.unlink(media_type, FORMAT_LINK, trash_id).await
@@ -898,13 +953,17 @@ impl Trash {
                 };
                 self.link(media_type, PROFILE_LINK, trash_id, profile.id, target.snapshot.clone()).await
             }
-            Work::Sizes { changes } => {
-                releases.update_definitions(media_type, changes.clone()).await?;
-                Ok(())
+            Work::Sizes { changes, snapshot } => {
+                if !changes.is_empty() {
+                    releases.update_definitions(media_type, changes.clone()).await?;
+                }
+                self.link(media_type, SIZES_LINK, SIZES_LINK, 0, snapshot.clone()).await
             }
-            Work::Naming { config } => {
-                releases.set_naming(media_type, config.clone()).await?;
-                Ok(())
+            Work::Naming { config, snapshot } => {
+                if let Some(config) = config {
+                    releases.set_naming(media_type, config.clone()).await?;
+                }
+                self.link(media_type, NAMING_LINK, NAMING_LINK, 0, snapshot.clone()).await
             }
         }
     }
@@ -1018,8 +1077,18 @@ impl Trash {
     /// auto-apply is on. A notification tells about what is waiting or what was done.
     pub async fn scheduled(&self) -> Result<String> {
         let settings = self.settings();
+        let mut picked = false;
+        for (media, _) in self.media_types() {
+            picked |= self.selection_of(&media.media_type).await?.0 != TrashMediaSelection::default();
+        }
+        let links = link::Entity::find().all(self.db().conn()).await?;
+        if !picked && !to_delete(&settings, &links) {
+            return Ok("Nothing is picked from the guide".into());
+        }
         let before = self.last_preview().await?.map(|plan| waiting(&plan));
-        let plan = self.preview(true, "scheduled").await?;
+        // GitHub is asked only while something is picked: what is no longer used is deleted
+        // without a newer guide.
+        let plan = self.preview(picked, "scheduled").await?;
         if plan.pending == 0 {
             return Ok(format!("Nothing to change ({})", guide_label(&plan.guide)));
         }
@@ -1066,8 +1135,14 @@ impl Trash {
     }
 }
 
-/// What a preview has waiting, to tell one preview from the next.
-fn waiting(plan: &TrashSyncPlan) -> Vec<(String, Vec<TrashFieldChange>)> {
+/// Whether formats the sync linked may be waiting to be deleted as unused.
+fn to_delete(settings: &TrashSettings, links: &[link::Model]) -> bool {
+    settings.delete_removed_formats && links.iter().any(|l| l.kind == FORMAT_LINK)
+}
+
+/// What a preview has waiting, by key, to tell one preview from the next: the order of the
+/// items says nothing.
+fn waiting(plan: &TrashSyncPlan) -> BTreeMap<String, Vec<TrashFieldChange>> {
     plan.items
         .iter()
         .filter(|i| i.action != PlanAction::Unchanged)

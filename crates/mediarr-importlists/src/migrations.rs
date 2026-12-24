@@ -6,7 +6,102 @@ use mediarr_db::sea_orm_migration::prelude::*;
 use mediarr_db::sea_orm_migration::schema::*;
 
 pub fn all() -> Vec<Box<dyn MigrationTrait>> {
-    vec![Box::new(Lists), Box::new(Items), Box::new(Exclusions), Box::new(ItemParts)]
+    vec![
+        Box::new(Lists),
+        Box::new(Items),
+        Box::new(Exclusions),
+        Box::new(ItemParts),
+        Box::new(WholeLists),
+        Box::new(AskedAlbums),
+        Box::new(AskedWithout),
+    ]
+}
+
+/// Which metadata providers had no key when the others did not know a title.
+#[derive(Debug)]
+pub struct AskedWithout;
+
+impl MigrationName for AskedWithout {
+    fn name(&self) -> &str {
+        "importlists_0007_asked_without"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for AskedWithout {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.alter_table(
+            Table::alter().table("import_list_item").add_column(json_binary_null("asked_without")).to_owned(),
+        )
+        .await
+    }
+}
+
+/// The albums of the library that lists have had their say about.
+#[derive(Debug)]
+pub struct AskedAlbums;
+
+impl MigrationName for AskedAlbums {
+    fn name(&self) -> &str {
+        "importlists_0006_asked_albums"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for AskedAlbums {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.create_table(
+            Table::create().table("import_list_album").col(big_integer("item_id").primary_key()).to_owned(),
+        )
+        .await
+    }
+}
+
+/// Whether what is stored for a list is all the list holds, and which of its titles the
+/// metadata providers do not know.
+#[derive(Debug)]
+pub struct WholeLists;
+
+impl MigrationName for WholeLists {
+    fn name(&self) -> &str {
+        "importlists_0005_whole_lists"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for WholeLists {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.alter_table(
+            Table::alter().table("import_list_status").add_column(text_null("incomplete")).to_owned(),
+        )
+        .await?;
+        m.alter_table(
+            Table::alter()
+                .table("import_list_item")
+                .add_column(timestamp_with_time_zone_null("asked_at"))
+                .to_owned(),
+        )
+        .await?;
+        // What is stored until now can lack titles without saying so: every list counts as
+        // not read yet. The errors kept can name the address that was asked, with its key.
+        m.exec_stmt(
+            Query::update()
+                .table("import_list_status")
+                .value("last_sync", Expr::null())
+                .value("last_error", Expr::null())
+                .to_owned(),
+        )
+        .await?;
+        // Artists can be stored under the id of another who has an album of the same name,
+        // and what is stored is where a later reading takes the ids from.
+        m.exec_stmt(
+            Query::delete()
+                .from_table("import_list_item")
+                .and_where(Expr::col("media_type").eq("artist"))
+                .to_owned(),
+        )
+        .await
+    }
 }
 
 /// What a list says of the monitoring of a title's parts (another Sonarr's seasons).

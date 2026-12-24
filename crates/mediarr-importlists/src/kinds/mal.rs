@@ -78,13 +78,14 @@ impl Source for MyAnimeList {
         };
         let headers = [("x-mal-client-id", text(s, "clientId")), ("accept", "application/json")];
         let mut url = format!(
-            "{API}/users/{}/animelist?fields=start_season,media_type&limit=1000&nsfw=true{status}",
+            "{API}/users/{}/animelist?fields=start_season,media_type,alternative_titles&limit=1000&nsfw=true{status}",
             text(s, "username")
         );
         let mut items = Vec::new();
+        let mut more = true;
         for _ in 0..10 {
             let answer = cx.json(&url, &headers).await?;
-            for entry in answer["data"].as_array().into_iter().flatten() {
+            for entry in util::entries("MyAnimeList", &answer, &["data"])? {
                 let node = &entry["node"];
                 // Films are not series.
                 if string(&node["media_type"]) == "movie" {
@@ -95,16 +96,20 @@ impl Source for MyAnimeList {
                     year: int(&node["start_season"]["year"]).map(|y| y as i32),
                     ..ListItem::default()
                 }
-                .with("mal", int(&node["id"]));
+                .with("mal", int(&node["id"]))
+                .with_names([string(&node["alternative_titles"]["en"])]);
                 if item.is_valid() {
                     items.push(item);
                 }
             }
             match answer["paging"]["next"].as_str() {
                 Some(next) if next.starts_with(API) && items.len() < MAX_ITEMS => url = next.to_string(),
-                _ => break,
+                next => {
+                    more = next.is_some();
+                    break;
+                }
             }
         }
-        Ok(Fetched::of(util::capped(items, MAX_ITEMS)))
+        Ok(Fetched::paged(items, more))
     }
 }

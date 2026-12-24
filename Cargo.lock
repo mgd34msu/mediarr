@@ -2933,6 +2933,7 @@ dependencies = [
  "mediarr-db",
  "mediarr-fs",
  "mediarr-http",
+ "mediarr-import",
  "mediarr-metadata",
  "regex",
  "roxmltree",

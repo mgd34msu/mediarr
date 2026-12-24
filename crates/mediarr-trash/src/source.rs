@@ -229,7 +229,8 @@ fn pax_records(data: &[u8]) -> Vec<(String, String)> {
         else {
             break;
         };
-        if length == 0 || at + length > data.len() {
+        // The length counts its own digits and the space after them.
+        if length <= space || length > data.len() - at {
             break;
         }
         let record = &data[at + space + 1..at + length];

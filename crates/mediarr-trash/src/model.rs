@@ -33,7 +33,8 @@ pub struct TrashSettings {
     pub auto_apply: bool,
     /// Values changed in Mediarr since the sync last wrote them are kept as they are.
     pub keep_local_edits: bool,
-    /// Custom formats the sync created and no picked profile uses any more are deleted.
+    /// Custom formats the sync created and no picked profile uses any more are deleted, when
+    /// no quality profile scores them and they were not changed in Mediarr.
     pub delete_removed_formats: bool,
     /// A notification is sent when the scheduled sync finds something to change.
     pub notify: bool,
@@ -411,6 +412,11 @@ pub struct TrashApplyRequest {
     /// Keys of the plan items to apply, with what they require; all of them when empty.
     #[serde(default)]
     pub keys: Vec<String>,
+    /// `generatedAt` of the preview these were chosen from. When given, nothing is applied
+    /// unless a sync would still change exactly what that preview showed.
+    #[serde(default)]
+    #[schema(required = false)]
+    pub previewed_at: Option<DateTime<Utc>>,
 }
 
 /// How applying one item went.
