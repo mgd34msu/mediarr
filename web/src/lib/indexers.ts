@@ -345,6 +345,7 @@ export interface CaptchaAnswer {
 export interface IndexerDraft {
   name: string;
   enable: boolean;
+  redirect: boolean;
   priority: number;
   appProfileId: number | null;
   tags: number[];
@@ -358,6 +359,7 @@ export function draftOf(source: IndexerSchema | IndexerResource): IndexerDraft {
   return {
     name: source.name,
     enable: added ? source.enable : true,
+    redirect: added && source.redirect,
     priority: added ? source.priority : 25,
     appProfileId: added ? source.appProfileId : null,
     tags: added ? source.tags : [],
@@ -376,8 +378,7 @@ export function inputOf(
     implementation: source.implementation,
     definition: source.definition ?? null,
     enable: draft.enable,
-    // The form does not offer it: what an indexer has stays.
-    redirect: "id" in source && source.redirect,
+    redirect: draft.redirect,
     priority: draft.priority,
     appProfileId: draft.appProfileId,
     fields,
