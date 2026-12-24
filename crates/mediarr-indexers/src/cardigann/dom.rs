@@ -66,10 +66,14 @@ impl Dom {
     }
 
     /// Reads an XML document; one that is not well formed is read as HTML instead, which
-    /// keeps whatever structure it has, as lenient parsers do.
+    /// keeps whatever structure it has, as lenient parsers do. So is one that declares
+    /// entities, which the HTML reader leaves as they are written.
     pub fn parse_xml(text: &str) -> Self {
         let options = roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };
-        let Ok(doc) = roxmltree::Document::parse_with_options(text, options) else {
+        let parsed = (!declares_entities(text))
+            .then(|| roxmltree::Document::parse_with_options(text, options).ok())
+            .flatten();
+        let Some(doc) = parsed else {
             let mut dom = Self::parse_html(text);
             dom.html = false;
             return dom;
@@ -250,6 +254,12 @@ impl Dom {
             }
         }
     }
+}
+
+/// Whether an XML document declares entities of its own. Every use of one is written out in
+/// full, so a small answer can grow to gigabytes; no feed needs them.
+pub(crate) fn declares_entities(xml: &str) -> bool {
+    xml.contains("<!ENTITY")
 }
 
 fn escape(s: &str) -> String {
