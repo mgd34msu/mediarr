@@ -116,7 +116,8 @@ type Planners = Arc<std::sync::RwLock<HashMap<String, Arc<dyn SearchPlanner>>>>;
 #[schema(as = ReleaseSearchRequest)]
 pub struct SearchRequest {
     pub title_id: i64,
-    /// The version releases are for; the title's first version when left out.
+    /// The version releases are for. Left out, a search that grabs is for every monitored
+    /// version, an interactive one for the title's first.
     #[serde(default)]
     pub version_id: Option<i64>,
     /// Episodes or albums of the title; empty searches for the whole title.
@@ -583,7 +584,10 @@ impl ReleaseSearch {
     /// Searches the indexers and decides on every release; best first.
     pub async fn interactive(&self, request: &SearchRequest) -> Result<Vec<SearchedRelease>> {
         let source = DecisionSource::InteractiveSearch;
-        let (ctx, decisions, _) = self.search(request, source, true).await?;
+        let detail = self.core.library().get_title(request.title_id).await?;
+        let version = pick_version(&detail, request.version_id)?;
+        let (mut decided, _) = self.search(request, &detail, &[version], source, true).await?;
+        let Some((ctx, decisions)) = decided.pop() else { return Ok(Vec::new()) };
         let target = grab_target(&ctx);
         let now = Utc::now();
         let mut out = Vec::with_capacity(decisions.len());
@@ -636,9 +640,13 @@ impl ReleaseSearch {
         request: &SearchRequest,
         source: DecisionSource,
     ) -> Result<AutomaticSearchResult> {
-        let (ctx, decisions, found) = self.search(request, source, false).await?;
+        let detail = self.core.library().get_title(request.title_id).await?;
+        let versions = versions_to_grab(&detail, request)?;
+        let (decided, found) = self.search(request, &detail, &versions, source, false).await?;
         let mut result = AutomaticSearchResult { found, ..Default::default() };
-        self.grab_best(&ctx, &decisions, source, &mut result).await?;
+        for (ctx, decisions) in decided {
+            self.grab_best(&ctx, &decisions, source, &mut result).await?;
+        }
         Ok(result)
     }
 
@@ -1074,61 +1082,67 @@ impl ReleaseSearch {
         })
     }
 
-    /// The decision context, the prioritised decisions and how many releases were found.
+    /// Searches the indexers once for all of the versions and decides for each on its own,
+    /// best first; with how many releases were found.
     async fn search(
         &self,
         request: &SearchRequest,
+        detail: &TitleDetail,
+        versions: &[&Version],
         source: DecisionSource,
         interactive: bool,
-    ) -> Result<(DecisionContext, Vec<Decision>, usize)> {
-        let detail = self.core.library().get_title(request.title_id).await?;
+    ) -> Result<(Vec<(DecisionContext, Vec<Decision>)>, usize)> {
         let media_type = detail.title.media_type.clone();
         let kind = self.releases.kind_of(&media_type)?;
-        let version = pick_version(&detail, request.version_id)?;
         for id in &request.item_ids {
             if !detail.items.iter().any(|i| i.id == *id) {
                 return Err(Error::invalid(format!("item {id} is not of title {}", detail.title.id)));
             }
         }
         let planner = self.planner(&media_type);
-        let asked = planner
-            .as_ref()
-            .and_then(|p| p.expand(&detail, version.id, &request.item_ids))
-            .unwrap_or_else(|| request.item_ids.clone());
-        let scope = planner
-            .as_ref()
-            .and_then(|p| p.scope(&detail, &asked))
-            .unwrap_or_else(|| scope_of(kind, &detail, &asked));
         let user_invoked =
             matches!(source, DecisionSource::UserInvokedSearch | DecisionSource::InteractiveSearch);
         // A person who searches for one episode or album wants it, monitored or not.
         let one_item = matches!(request.item_ids.as_slice(), [id]
             if detail.items.iter().any(|i| i.id == *id && i.kind != "season"));
-        let criteria = SearchCriteria {
-            title_id: detail.title.id,
-            scope: scope.clone(),
-            user_invoked,
-            interactive,
-            monitored_only: !(interactive || user_invoked && one_item),
-            item_ids: asked.clone(),
-        };
-        let ctx = self.context(kind, &detail, version, source, Some(criteria)).await?;
+        let mut planned = Vec::with_capacity(versions.len());
+        let mut queries: Vec<SearchQuery> = Vec::new();
+        for version in versions {
+            let asked = planner
+                .as_ref()
+                .and_then(|p| p.expand(detail, version.id, &request.item_ids))
+                .unwrap_or_else(|| request.item_ids.clone());
+            let scope = planner
+                .as_ref()
+                .and_then(|p| p.scope(detail, &asked))
+                .unwrap_or_else(|| scope_of(kind, detail, &asked));
+            let criteria = SearchCriteria {
+                title_id: detail.title.id,
+                scope: scope.clone(),
+                user_invoked,
+                interactive,
+                monitored_only: !(interactive || user_invoked && one_item),
+                item_ids: asked.clone(),
+            };
+            let ctx = self.context(kind, detail, version, source, Some(criteria)).await?;
+            let wanted = planner
+                .as_ref()
+                .and_then(|p| p.queries(detail, &scope, &asked, interactive))
+                .filter(|q| !q.is_empty())
+                .unwrap_or_else(|| vec![query_of(kind, detail, &scope, &asked, interactive)]);
+            for mut query in wanted {
+                query.protocol = request.protocol;
+                if !queries.contains(&query) {
+                    queries.push(query);
+                }
+            }
+            planned.push((ctx, scope, asked));
+        }
         let usage = self
             .uses
             .get(&media_type)
             .cloned()
             .ok_or_else(|| Error::invalid(format!("{media_type} does not search indexers")))?;
-        let queries = planner
-            .as_ref()
-            .and_then(|p| p.queries(&detail, &scope, &asked, interactive))
-            .filter(|q| !q.is_empty())
-            .unwrap_or_else(|| vec![query_of(kind, &detail, &scope, &asked, interactive)])
-            .into_iter()
-            .map(|mut query| {
-                query.protocol = request.protocol;
-                query
-            })
-            .collect::<Vec<_>>();
         let mode = if interactive { SearchMode::Interactive } else { SearchMode::Automatic };
         let indexers = self.indexers()?;
         // Each search on its own; a release more than one of them found counts once.
@@ -1156,20 +1170,31 @@ impl ReleaseSearch {
         let found = releases.len();
         let known: HashMap<i64, IndexerResource> =
             indexers.for_use(&usage).await?.into_iter().map(|i| (i.id, i)).collect();
-        let mut candidates = Vec::with_capacity(found);
-        let mut unmapped = Vec::new();
         let names = self.names.of(kind, &detail.title, planner.as_deref());
-        for resource in releases {
-            match self.candidate(&ctx, &detail, &names, &scope, &asked, resource, &known, planner.as_deref())
-            {
-                Ok(candidate) => candidates.push(candidate),
-                Err(rejected) => unmapped.push(*rejected),
+        let mut decided = Vec::with_capacity(planned.len());
+        for (ctx, scope, asked) in planned {
+            let mut candidates = Vec::with_capacity(found);
+            let mut unmapped = Vec::new();
+            for resource in releases.iter().cloned() {
+                match self.candidate(
+                    &ctx,
+                    detail,
+                    &names,
+                    &scope,
+                    &asked,
+                    resource,
+                    &known,
+                    planner.as_deref(),
+                ) {
+                    Ok(candidate) => candidates.push(candidate),
+                    Err(rejected) => unmapped.push(*rejected),
+                }
             }
+            let mut decisions = prioritize(evaluate(&ctx, candidates).await, &ctx);
+            decisions.extend(unmapped);
+            decided.push((ctx, decisions));
         }
-        let mut decisions = evaluate(&ctx, candidates).await;
-        decisions = prioritize(decisions, &ctx);
-        decisions.extend(unmapped);
-        Ok((ctx, decisions, found))
+        Ok((decided, found))
     }
 
     /// Everything the engine reads about the title.
@@ -1340,6 +1365,25 @@ fn pick_version(detail: &TitleDetail, version_id: Option<i64>) -> Result<&Versio
             .min_by_key(|v| v.position)
             .ok_or_else(|| Error::invalid("the title has no version")),
     }
+}
+
+/// The versions a search that grabs is for: the one named, else every monitored one (of those,
+/// for a single item, the ones that monitor it, when any does), else the first.
+fn versions_to_grab<'a>(detail: &'a TitleDetail, request: &SearchRequest) -> Result<Vec<&'a Version>> {
+    if request.version_id.is_none() {
+        let mut versions: Vec<&Version> = detail.title.versions.iter().filter(|v| v.monitored).collect();
+        if let [id] = request.item_ids.as_slice()
+            && let Some(item) = detail.items.iter().find(|i| i.id == *id)
+            && versions.iter().any(|v| item.monitored_in.contains(&v.id))
+        {
+            versions.retain(|v| item.monitored_in.contains(&v.id));
+        }
+        if !versions.is_empty() {
+            versions.sort_by_key(|v| v.position);
+            return Ok(versions);
+        }
+    }
+    Ok(vec![pick_version(detail, request.version_id)?])
 }
 
 // ----- the title as the engine reads it -------------------------------------------------------
