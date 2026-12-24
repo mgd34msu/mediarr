@@ -119,7 +119,7 @@ interface LibraryVersion {
 
 /**
  * The versions the library has of a title. The answer names them when the server can delete the
- * files of some of them alone; undefined means that deleting takes the whole title.
+ * files of some of them alone; undefined means that they go together or not at all.
  */
 function libraryVersions(title: DiscoverTitle): LibraryVersion[] | undefined {
   return (title as DiscoverTitle & { libraryVersions?: LibraryVersion[] }).libraryVersions;
@@ -473,7 +473,7 @@ function ManageTitle({ title, name, inLibrary }: { title: DiscoverTitle; name: s
   const [status, setStatus] = useState<MediaAvailability>("available");
   const [fourK, setFourK] = useState(false);
   const [confirm, setConfirm] = useState<"clear" | "files" | null>(null);
-  // What deleting the files takes and leaves: every version, unless the server tells them apart.
+  // What deleting the files takes and leaves, when the server tells the versions apart.
   const held = libraryVersions(title);
   const namesOf = (is4k: boolean) => (held ?? []).filter((one) => one.is4k === is4k).map((one) => one.name).join(", ");
   const going = namesOf(fourK);
@@ -531,7 +531,7 @@ function ManageTitle({ title, name, inLibrary }: { title: DiscoverTitle; name: s
       </div>
       <ConfirmDialog
         open={confirm !== null}
-        title={confirm !== "files" ? t("Clear requests and marks?") : staying !== "" ? t("Delete the files?") : t("Delete the files of every version?")}
+        title={confirm !== "files" ? t("Clear requests and marks?") : held === undefined || staying !== "" ? t("Delete the files?") : t("Delete the files of every version?")}
         confirmLabel={confirm === "files" ? t("Delete") : t("Clear")}
         destructive
         onConfirm={() => {
@@ -546,7 +546,9 @@ function ManageTitle({ title, name, inLibrary }: { title: DiscoverTitle; name: s
             ? t("Every request for {name} and every status set by hand are removed. The library and the blocklist stay.", { name })
             : staying !== ""
               ? t("This part of {name} is deleted from the library with its files and no longer tracked: {versions}. This stays: {others}.", { name, versions: going, others: staying })
-              : t("The files of {name} are deleted from the library in every version, and it is no longer tracked.", { name })}
+              : held === undefined
+                ? t("The files of {name} are deleted from the library, and it is no longer tracked. Its versions cannot be deleted one by one here: either all of them go, or nothing is deleted.", { name })
+                : t("The files of {name} are deleted from the library in every version, and it is no longer tracked.", { name })}
         </p>
       </ConfirmDialog>
     </section>

@@ -2715,6 +2715,7 @@
   "The files in it are listed with the title each one is likely of, and what would keep it from being imported.": "The files in it are listed with the title each one is likely of, and what would keep it from being imported.",
   "The files of {name} ({versions}) were deleted": "The files of {name} ({versions}) were deleted",
   "The files of {name} are deleted from the library in every version, and it is no longer tracked.": "The files of {name} are deleted from the library in every version, and it is no longer tracked.",
+  "The files of {name} are deleted from the library, and it is no longer tracked. Its versions cannot be deleted one by one here: either all of them go, or nothing is deleted.": "The files of {name} are deleted from the library, and it is no longer tracked. Its versions cannot be deleted one by one here: either all of them go, or nothing is deleted.",
   "The files of {name} were deleted": "The files of {name} were deleted",
   "The files were not deleted.": "The files were not deleted.",
   "The files were not imported.": "The files were not imported.",
