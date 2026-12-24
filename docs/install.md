@@ -54,6 +54,7 @@ docker run -d --name mediarr \
   -v /srv/mediarr:/config \
   -v /srv/data:/data \
   --restart unless-stopped \
+  --stop-timeout 45 \
   ghcr.io/mgd34msu/mediarr:latest
 ```
 
@@ -66,7 +67,8 @@ The image:
   when that is set (set the URL base in the environment, not only in `config.toml`, for the
   health check to find it);
 - stops cleanly on `docker stop`: running commands get time to end and the database is
-  closed. Allow it up to 45 seconds (`--stop-timeout 45`) for large libraries.
+  closed. Docker waits 10 seconds before it kills a container, which is too short: give it 45,
+  with `--stop-timeout 45` as above or `stop_grace_period: 45s` in a compose file.
 
 ### User, group and file mode
 

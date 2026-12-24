@@ -129,7 +129,7 @@ TMDB and TVmaze.
 **Container image**, for linux/amd64 and linux/arm64:
 
 ```sh
-docker run -d --name mediarr -p 7979:7979 \
+docker run -d --name mediarr -p 7979:7979 --stop-timeout 45 \
   -e PUID=1000 -e PGID=1000 \
   -v /srv/mediarr:/config -v /srv/data:/data \
   ghcr.io/mgd34msu/mediarr:latest
