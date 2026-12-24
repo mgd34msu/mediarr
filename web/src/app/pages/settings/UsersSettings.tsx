@@ -233,7 +233,9 @@ interface SecretState {
 
 /** The OpenID Connect client secret: kept apart from the sign-in settings, never shown. */
 function OidcSecret() {
-  const state = useQuery({ queryKey: ["settings/authSecrets"], queryFn: ({ signal }) => apiGet<SecretState>("/system/oidc/secret", signal) });
+  // The key is one longer than that of the section of settings itself, whose document is
+  // another: a page that showed that one would be given this answer, and could save it.
+  const state = useQuery({ queryKey: ["settings/authSecrets", "state"], queryFn: ({ signal }) => apiGet<SecretState>("/system/oidc/secret", signal) });
   const [secret, setSecret] = useState("");
   const save = useAction((value: string) => apiPut<SecretState>("/system/oidc/secret", { password: value }), {
     refresh: ["settings/authSecrets", "authStatus"],
