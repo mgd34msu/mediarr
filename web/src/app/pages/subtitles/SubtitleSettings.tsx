@@ -929,7 +929,11 @@ function Sync({ draft, edit }: { draft: SubtitleSettings; edit: Edit }) {
         <Switch label={t("Golden-section search")} checked={sync.gss} onChange={(v) => edit((d) => void (d.sync.gss = v))} />
         <NumberField label={t("Largest offset (seconds)")} value={sync.maxOffsetSeconds} onChange={(v) => edit((d) => void (d.sync.maxOffsetSeconds = v))} />
         <NumberField label={t("Syncs at once")} value={sync.concurrentSyncs} onChange={(v) => edit((d) => void (d.sync.concurrentSyncs = v))} />
-        <Switch label={t("Keep the aligner's working files")} checked={sync.debug} onChange={(v) => edit((d) => void (d.sync.debug = v))} />
+        {/* Only ffsubsync has working files to keep; of the other programs the setting logs what
+            they print, and the built-in aligner has nothing to do with it. */}
+        {sync.engine === "builtin" ? null : (
+          <Switch label={sync.engine === "ffsubsync" ? t("Keep the aligner's working files") : t("Log what the aligner prints")} checked={sync.debug} onChange={(v) => edit((d) => void (d.sync.debug = v))} />
+        )}
       </Group>
       <Group title={t("Quality checks")} help={t("A sync that does not pass these is not kept.")}>
         <NumberField label={t("Lowest score")} step={0.01} value={sync.qualityMinScore} onChange={(v) => edit((d) => void (d.sync.qualityMinScore = v))} />
