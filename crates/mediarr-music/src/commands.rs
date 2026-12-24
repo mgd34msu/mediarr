@@ -67,7 +67,7 @@ struct Tally {
 }
 
 impl Tally {
-    fn count<T>(&mut self, what: &str, id: i64, outcome: mediarr_core::Result<T>) {
+    fn count<T, E: std::fmt::Display>(&mut self, what: &str, id: i64, outcome: std::result::Result<T, E>) {
         match outcome {
             Ok(_) => self.done += 1,
             Err(error) => {
@@ -97,6 +97,17 @@ impl Tally {
             0 => Ok(Some(format!("{done} {files} files"))),
             _ if asked == 1 => Err(self.error.unwrap_or_default()),
             failed => Ok(Some(format!("{done} {files} files, {failed} artists failed"))),
+        }
+    }
+
+    /// The answer of a command that searched for `things`, with the releases it `grabbed`.
+    fn of_searches(self, things: &str, grabbed: usize) -> Outcome {
+        match (self.failed, self.error) {
+            (1, Some(error)) if self.done == 0 && grabbed == 0 => Err(error),
+            (0, _) => Ok(Some(format!("Searched for {} {things}, grabbed {grabbed}", self.done))),
+            (failed, _) => {
+                Ok(Some(format!("Searched for {} {things}, grabbed {grabbed}, {failed} failed", self.done)))
+            }
         }
     }
 }
@@ -196,10 +207,12 @@ impl CommandHandler for RefreshAlbum {
         if ctx.trigger == Trigger::Manual {
             self.0.end_covers_rest();
         }
-        for id in ids(&body, "albumIds", "albumId") {
+        let wanted = ids(&body, "albumIds", "albumId");
+        for (index, &id) in wanted.iter().enumerate() {
             if ctx.is_cancelled() {
                 break;
             }
+            report(ctx, "Refreshing albums", index, wanted.len(), 10).await;
             let refreshed = async {
                 let (detail, album) = self.0.album_detail(id).await?;
                 self.0.refresh_album(detail.title.id, album.id, false).await
@@ -436,40 +449,56 @@ impl CommandHandler for ArtistSearch {
     async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
         let search = search(&self.0)?;
         let mut grabbed = 0;
+        let mut tally = Tally::default();
         let wanted = artist_ids(&body);
-        let now = chrono::Utc::now();
-        for (index, id) in wanted.iter().enumerate() {
+        for (index, &id) in wanted.iter().enumerate() {
             if ctx.is_cancelled() {
                 break;
             }
             report(ctx, "Searching for artists", index, wanted.len(), 10).await;
-            let detail = self.0.library().get_title(*id).await.map_err(|e| e.to_string())?;
-            for version in
-                detail.title.versions.iter().filter(|v| v.monitored || ctx.trigger == Trigger::Manual)
-            {
-                let albums: Vec<i64> = data::albums(&detail)
-                    .iter()
-                    .filter(|a| a.monitored_in.contains(&version.id))
-                    .filter(|a| data::release_date(a).is_some_and(|d| d <= now))
-                    .map(|a| a.id)
-                    .collect();
-                if albums.is_empty() {
-                    continue;
-                }
-                let request = SearchRequest {
-                    title_id: *id,
-                    version_id: Some(version.id),
-                    item_ids: albums,
-                    protocol: None,
-                };
-                match search.automatic(&request, source(ctx)).await {
-                    Ok(result) => grabbed += result.grabbed.len(),
-                    Err(error) if wanted.len() == 1 => return Err(error.to_string()),
-                    Err(error) => tracing::warn!(id, %error, "an artist could not be searched for"),
-                }
+            let searched = self.search_for(ctx, &search, id, &mut grabbed).await;
+            tally.count("searching for an artist", id, searched);
+        }
+        tally.of_searches("artists", grabbed)
+    }
+}
+
+impl ArtistSearch {
+    /// Searches for one artist in each of its versions and adds what was found to `grabbed`. The
+    /// first error comes once all of them were searched for.
+    async fn search_for(
+        &self,
+        ctx: &CommandContext,
+        search: &ReleaseSearch,
+        id: i64,
+        grabbed: &mut usize,
+    ) -> mediarr_core::Result<()> {
+        let detail = self.0.library().get_title(id).await?;
+        let now = chrono::Utc::now();
+        let mut failed = None;
+        for version in detail.title.versions.iter().filter(|v| v.monitored || ctx.trigger == Trigger::Manual)
+        {
+            let albums: Vec<i64> = data::albums(&detail)
+                .iter()
+                .filter(|a| a.monitored_in.contains(&version.id))
+                .filter(|a| data::release_date(a).is_some_and(|d| d <= now))
+                .map(|a| a.id)
+                .collect();
+            if albums.is_empty() {
+                continue;
+            }
+            let request = SearchRequest {
+                title_id: id,
+                version_id: Some(version.id),
+                item_ids: albums,
+                protocol: None,
+            };
+            match search.automatic(&request, source(ctx)).await {
+                Ok(result) => *grabbed += result.grabbed.len(),
+                Err(error) => failed = failed.or(Some(error)),
             }
         }
-        Ok(Some(format!("Searched for {} artists, grabbed {grabbed}", wanted.len())))
+        failed.map_or(Ok(()), Err)
     }
 }
 
@@ -495,20 +524,31 @@ impl CommandHandler for AlbumSearch {
         let search = search(&self.0)?;
         let found = self.0.library().titles_of_items(&wanted).await.map_err(|e| e.to_string())?;
         let mut by_title: BTreeMap<i64, Vec<i64>> = BTreeMap::new();
-        for id in &wanted {
-            let Some((_, title_id, kind)) = found.iter().find(|(item, ..)| item == id) else {
-                return Err(format!("there is no album {id}"));
-            };
-            if kind != "album" {
-                return Err(format!("item {id} is not an album"));
+        let mut tally = Tally::default();
+        for &id in &wanted {
+            match found.iter().find(|(item, ..)| *item == id) {
+                Some((_, title_id, kind)) if kind == "album" => {
+                    by_title.entry(*title_id).or_default().push(id);
+                }
+                Some(_) => return Err(format!("item {id} is not an album")),
+                // Removed from the library since the search was asked for.
+                None => {
+                    tally.count::<(), _>("searching for an album", id, Err(format!("there is no album {id}")))
+                }
             }
-            by_title.entry(*title_id).or_default().push(*id);
         }
         let mut grabbed = 0;
         let mut searched = 0;
-        let mut failed = None;
-        for (title_id, items) in by_title {
-            let detail = self.0.library().get_title(title_id).await.map_err(|e| e.to_string())?;
+        'titles: for (title_id, items) in by_title {
+            let detail = match self.0.library().get_title(title_id).await {
+                Ok(detail) => detail,
+                Err(error) => {
+                    for item in items {
+                        tally.count::<(), _>("searching for an album", item, Err(&error));
+                    }
+                    continue;
+                }
+            };
             let versions = &detail.title.versions;
             let any_monitored = versions.iter().any(|v| v.monitored);
             let versions: Vec<i64> = versions
@@ -518,10 +558,11 @@ impl CommandHandler for AlbumSearch {
                 .collect();
             for item in items {
                 if ctx.is_cancelled() {
-                    break;
+                    break 'titles;
                 }
                 report(ctx, "Searching for albums", searched, wanted.len(), 10).await;
                 searched += 1;
+                let mut failed = None;
                 for &version_id in &versions {
                     let request = SearchRequest {
                         title_id,
@@ -531,18 +572,13 @@ impl CommandHandler for AlbumSearch {
                     };
                     match search.automatic(&request, source(ctx)).await {
                         Ok(result) => grabbed += result.grabbed.len(),
-                        Err(error) => {
-                            tracing::warn!(item, version_id, %error, "an album could not be searched for");
-                            failed.get_or_insert(error);
-                        }
+                        Err(error) => failed = failed.or(Some(error)),
                     }
                 }
+                tally.count("searching for an album", item, failed.map_or(Ok(()), Err));
             }
         }
-        match failed {
-            Some(error) if wanted.len() == 1 && grabbed == 0 => Err(error.to_string()),
-            _ => Ok(Some(format!("Searched for {} albums, grabbed {grabbed}", wanted.len()))),
-        }
+        tally.of_searches("albums", grabbed)
     }
 }
 
