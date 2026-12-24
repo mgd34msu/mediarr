@@ -13,6 +13,7 @@ use utoipa::ToSchema;
 
 use crate::announce::{file_info, item_infos, title_info};
 use crate::pipeline::{Pipeline, is_skipped_folder, pick_version};
+use crate::turns::Work;
 
 /// What a scan of a version's folder found.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, ToSchema)]
@@ -60,11 +61,16 @@ async fn files_below(pipeline: &Pipeline, root: &Path) -> Result<Vec<PathBuf>> {
 impl Pipeline {
     /// Scans the folder of every version of a title.
     pub async fn rescan_title(&self, title_id: i64) -> Result<Vec<ScanResult>> {
-        let detail = self.core().library().get_title(title_id).await?;
-        let mut out = Vec::new();
-        for version in &detail.title.versions {
-            out.push(self.rescan_version(&detail, version).await?);
-        }
+        let out = self
+            .for_title(title_id, Work::Scanning, async {
+                let detail = self.core().library().get_title(title_id).await?;
+                let mut out = Vec::new();
+                for version in &detail.title.versions {
+                    out.push(self.scan_version(&detail, version).await?);
+                }
+                Ok(out)
+            })
+            .await?;
         if let Err(error) = self.core().apply_auto_tags(&[title_id]).await {
             tracing::debug!(%error, "auto tags could not be applied after a scan");
         }
@@ -73,7 +79,20 @@ impl Pipeline {
 
     /// Scans the folder of one version: records media files that are not recorded yet,
     /// forgets those no longer there and analyses again those analysed by an older analysis.
+    /// The title is read again first: files are only ever forgotten because of what is in the
+    /// folder the version has now.
     pub async fn rescan_version(&self, detail: &TitleDetail, version: &Version) -> Result<ScanResult> {
+        self.for_title(detail.title.id, Work::Scanning, async {
+            let detail = self.core().library().get_title(detail.title.id).await?;
+            let version = pick_version(&detail, Some(version.id))?;
+            self.scan_version(&detail, &version).await
+        })
+        .await
+    }
+
+    /// Scans the folder of one version. The caller has the turn of the title and has read
+    /// `detail` in it.
+    async fn scan_version(&self, detail: &TitleDetail, version: &Version) -> Result<ScanResult> {
         let handler = self.handler(&detail.title.media_type)?;
         let kind = handler.kind();
         let settings = self.settings();
