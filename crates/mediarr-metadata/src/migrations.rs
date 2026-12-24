@@ -6,7 +6,7 @@ use mediarr_db::sea_orm_migration::prelude::*;
 use mediarr_db::sea_orm_migration::schema::*;
 
 pub fn all() -> Vec<Box<dyn MigrationTrait>> {
-    vec![Box::new(Cache), Box::new(Images), Box::new(Providers)]
+    vec![Box::new(Cache), Box::new(Images), Box::new(Providers), Box::new(CacheSizes)]
 }
 
 #[derive(Debug)]
@@ -144,6 +144,35 @@ impl MigrationTrait for Providers {
                 .col(timestamp_with_time_zone_null("last_error_at"))
                 .col(text_null("last_error"))
                 .col(timestamp_with_time_zone("updated_at"))
+                .to_owned(),
+        )
+        .await
+    }
+}
+
+/// The sizes of the answers, where they can be added up without reading the answers: a column
+/// stored after a long text is found by reading all of the text.
+#[derive(Debug)]
+pub struct CacheSizes;
+
+impl MigrationName for CacheSizes {
+    fn name(&self) -> &str {
+        "metadata_0004_cache_sizes"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for CacheSizes {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.create_index(
+            Index::create()
+                .name("ix_metadata_cache_sizes")
+                .table("metadata_cache")
+                .col("provider")
+                .col("class")
+                .col("found")
+                .col("expires_at")
+                .col("size")
                 .to_owned(),
         )
         .await
