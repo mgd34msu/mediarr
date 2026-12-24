@@ -286,35 +286,43 @@ fn title_nearness(tagged: &str, name: &str) -> f64 {
     nearest
 }
 
-/// What a word in the title of an album says of its recordings, when it says that they are
+/// What the words in the title of an album say of its recordings, when they say that they are
 /// not those of the studio album of that name.
-fn recording_kind(word: &str) -> Option<&'static str> {
-    match word {
-        "live" | "vivo" | "unplugged" => Some("live"),
-        "demo" | "demos" => Some("demo"),
-        "remixes" => Some("remix"),
-        "acoustic" => Some("acoustic"),
-        "instrumental" | "instrumentals" => Some("instrumental"),
-        "karaoke" => Some("karaoke"),
-        _ => None,
-    }
+fn recording_kinds(title: &str) -> Vec<&'static str> {
+    words(title)
+        .iter()
+        .filter_map(|word| match word.as_str() {
+            "live" | "vivo" | "unplugged" => Some("live"),
+            "demo" | "demos" => Some("demo"),
+            "remixes" => Some("remix"),
+            "acoustic" => Some("acoustic"),
+            "instrumental" | "instrumentals" => Some("instrumental"),
+            "karaoke" => Some("karaoke"),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether two titles name the same album, one of them perhaps with what a shop or a list adds
+/// to it: `Stone Garden (Remastered)`, but not `Stone Garden (Live)`.
+pub fn same_title(written: &str, name: &str) -> bool {
+    title_nearness(written, name) >= 1.0 && recording_kinds(written) == recording_kinds(name)
 }
 
 /// Whether the title in the tags says that the files are other recordings than the album's:
 /// `Stone Garden (Live)` is not the studio album, although its songs and their order may be
 /// the same, and its files must not be replaced by those of the studio album.
 fn other_recordings(detail: &TitleDetail, tagged: &str, album: &Item) -> bool {
-    let kinds = |text: &str| words(text).iter().filter_map(|w| recording_kind(w)).collect::<Vec<_>>();
-    let told = kinds(tagged);
+    let told = recording_kinds(tagged);
     if told.is_empty() {
         return false;
     }
     let types: Vec<String> =
         data::strings(&album.data, "secondaryTypes").iter().map(|t| t.to_lowercase()).collect();
-    let mut known = kinds(&album.name);
+    let mut known = recording_kinds(&album.name);
     for release in data::releases_of(detail, album.id) {
-        known.extend(kinds(&release.name));
-        known.extend(kinds(&data::text(&release.data, "disambiguation").unwrap_or_default()));
+        known.extend(recording_kinds(&release.name));
+        known.extend(recording_kinds(&data::text(&release.data, "disambiguation").unwrap_or_default()));
     }
     told.iter().any(|kind| !known.contains(kind) && !types.iter().any(|t| t == kind))
 }

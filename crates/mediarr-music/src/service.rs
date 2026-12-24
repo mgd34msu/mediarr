@@ -106,6 +106,42 @@ impl NewItemMonitor {
     }
 }
 
+/// The MusicBrainz ids of the albums the add options name in `albumsToMonitor`, as album items
+/// keep them: named by id (plain or behind `musicbrainz:`), as `{ "id": ... }`, or, by an import
+/// list that knows no more, as `{ "title": ... }`. `albums` are the artist's, by id and title;
+/// of several with the same title the first is meant.
+fn named_albums<'a>(options: &Value, albums: impl Iterator<Item = (String, &'a str)> + Clone) -> Vec<String> {
+    // An import list names the albums it holds whatever it is set to monitor.
+    let from_list = options.get("addMethod").and_then(Value::as_str) == Some("importList");
+    if from_list && options.get("monitor").and_then(Value::as_str) != Some("specificAlbum") {
+        return Vec::new();
+    }
+    let mut out: Vec<String> = Vec::new();
+    for named in options.get("albumsToMonitor").and_then(Value::as_array).into_iter().flatten() {
+        let id = named.as_str().or_else(|| named.get("id").and_then(Value::as_str)).map(str::trim);
+        let found = match (id.filter(|id| !id.is_empty()), named.get("title").and_then(Value::as_str)) {
+            (Some(id), _) => {
+                let id = id.to_ascii_lowercase();
+                Some(id.strip_prefix("musicbrainz:").map(str::to_string).unwrap_or(id))
+            }
+            (None, Some(title)) => {
+                let written = crate::identify::clean(title);
+                let found = albums
+                    .clone()
+                    .find(|(_, name)| crate::identify::clean(name) == written)
+                    .or_else(|| albums.clone().find(|(_, name)| crate::identify::same_title(title, name)));
+                if found.is_none() {
+                    tracing::info!(album = title, "MusicBrainz lists no album of the artist by this name");
+                }
+                found.map(|(id, _)| id)
+            }
+            (None, None) => None,
+        };
+        out.extend(found.filter(|id| !out.contains(id)));
+    }
+    out
+}
+
 fn meta_error(error: mediarr_metadata::Error) -> Error {
     match error {
         mediarr_metadata::Error::NotFound(what) => Error::not_found(what),
@@ -446,11 +482,17 @@ impl ArtistService {
         }
         let options = if request.options.is_object() { request.options.clone() } else { json!({}) };
         let monitor = MonitorType::of(&options);
-        let albums_to_monitor: Vec<String> = data::strings(&options, "albumsToMonitor");
         let profile = match data::int(&options, "metadataProfileId") {
             Some(id) => self.profiles.get(id).await?,
             None => self.profiles.default_profile().await?,
         };
+        // Where an album and a single have the same title, the one the profile keeps is meant.
+        let kept = Self::kept_albums(&artist, &profile, &[]);
+        let known = kept.into_iter().chain(&artist.albums);
+        let albums_to_monitor = named_albums(
+            &options,
+            known.filter_map(|a| data::foreign_of(&a.ids).map(|id| (id, a.title.as_str()))),
+        );
         let folder = match &request.folder {
             Some(folder) if !folder.trim().is_empty() => folder.trim().to_string(),
             _ => self.folder_name(&artist).await?,
@@ -469,11 +511,15 @@ impl ArtistService {
                 .get("monitorNewItems")
                 .and_then(Value::as_str)
                 .and_then(NewItemMonitor::parse)
-                .unwrap_or(if albums_to_monitor.is_empty() {
-                    NewItemMonitor::All
-                } else {
-                    NewItemMonitor::None
-                });
+                .unwrap_or(
+                    if albums_to_monitor.is_empty()
+                        && options.get("monitor").and_then(Value::as_str) != Some("specificAlbum")
+                    {
+                        NewItemMonitor::All
+                    } else {
+                        NewItemMonitor::None
+                    },
+                );
             version_data["monitorNewItems"] = json!(new_items);
         }
         let mut title_data = data::title_data(&artist);
@@ -805,26 +851,11 @@ impl ArtistService {
     async fn finish_add(&self, title_id: i64, options: &Value) -> Result<()> {
         let detail = self.detail(title_id).await?;
         let monitor = MonitorType::of(options);
-        // Albums are named by MusicBrainz id, plain or as stored, or by an import list that
-        // only knows them by title.
         let albums = data::albums(&detail);
-        let mut albums_to_monitor: Vec<String> = Vec::new();
-        for named in options.get("albumsToMonitor").and_then(Value::as_array).into_iter().flatten() {
-            let id = named.as_str().or_else(|| named.get("id").and_then(Value::as_str));
-            let found = match (id, named.get("title").and_then(Value::as_str)) {
-                (Some(id), _) if id.starts_with("musicbrainz:") => Some(id.to_string()),
-                (Some(id), _) => Some(format!("musicbrainz:{id}")),
-                (None, Some(title)) => {
-                    let wanted = crate::identify::clean(title);
-                    albums
-                        .iter()
-                        .find(|a| crate::identify::clean(&a.name) == wanted)
-                        .and_then(|a| a.foreign_id.clone())
-                }
-                _ => None,
-            };
-            albums_to_monitor.extend(found);
-        }
+        let albums_to_monitor = named_albums(
+            options,
+            albums.iter().filter_map(|a| a.foreign_id.clone().map(|id| (id, a.name.as_str()))),
+        );
         for version in &detail.title.versions {
             self.apply_monitoring(title_id, version.id, monitor, &albums_to_monitor).await?;
         }
