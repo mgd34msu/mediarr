@@ -11,13 +11,15 @@ use futures_util::FutureExt;
 use mediarr_core::events::Action;
 use mediarr_db::sea_orm::sea_query::Expr;
 use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, Set};
+use mediarr_import::local::is_media;
+use mediarr_releases::ReleaseKind;
 use serde_json::{Value, json};
 
 use crate::embedded::{self, Probe};
 use crate::entity::{file, history, probe, wanted};
 use crate::error::{Error, ProviderError, Result};
 use crate::format::{SubDoc, SubFormat, encoding};
-use crate::language::{Language, SubLang, parse_file_name};
+use crate::language::{Language, SubLang, is_named_for, parse_file_name};
 use crate::media::{MediaKind, SubtitleMedia};
 use crate::model::*;
 use crate::mods::{self, Mod};
@@ -281,6 +283,13 @@ impl Subtitles {
         }
         let beside = media.path.parent().map(Path::to_path_buf).unwrap_or_default();
         let mut listed = fs.read_dir(&beside).await.ok()?;
+        // Videos beside this one whose longer names start with its name: theirs are not ours.
+        let longer: Vec<String> = listed
+            .iter()
+            .filter(|e| e.is_file && is_media(ReleaseKind::Movie, &e.path))
+            .filter_map(|e| e.path.file_stem().map(|s| s.to_string_lossy().into_owned()))
+            .filter(|other| other.len() > stem.len() && other.starts_with(&stem))
+            .collect();
         let folder = output::folder_for(&media.path, settings);
         if folder != beside {
             listed.extend(fs.read_dir(&folder).await.unwrap_or_default());
@@ -289,7 +298,10 @@ impl Subtitles {
         for entry in listed.into_iter().filter(|e| e.is_file) {
             let name = entry.file_name.to_string_lossy().into_owned();
             let by_text = may_be_subtitle_file(&name);
-            if !(by_text || is_subtitle_file(&name)) || !name.starts_with(&stem) {
+            if !(by_text || is_subtitle_file(&name))
+                || !is_named_for(&stem, &name)
+                || longer.iter().any(|other| is_named_for(other, &name))
+            {
                 continue;
             }
             let size = fs.metadata(&entry.path).await.map(|m| m.len()).unwrap_or(0);

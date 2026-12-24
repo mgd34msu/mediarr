@@ -410,6 +410,58 @@ pub const HI_MARKS: &[&str] = &["hi", "sdh", "cc"];
 /// Words that mark a subtitle file as forced.
 pub const FORCED_MARKS: &[&str] = &["forced", "foreign"];
 
+/// Words that say which of a video's subtitles a file is, besides its language and marks.
+const FILE_TAGS: &[&str] = &[
+    "default",
+    "full",
+    "normal",
+    "embedded",
+    "custom",
+    "sub",
+    "subs",
+    "subtitle",
+    "subtitles",
+    "dialog",
+    "dialogue",
+    "signs",
+    "songs",
+    "commentary",
+    "ai",
+    "machine",
+    "translated",
+    "utf8",
+    "utf-8",
+    "latin",
+    "america",
+    "american",
+    "european",
+    "canadian",
+    "castilian",
+];
+
+/// Whether a subtitle file is named for this video: the video's name, then nothing or a dot and
+/// words that say which subtitle it is (`Movie.en.hi.srt`). A name that only starts the same
+/// (`Movie 2.en.srt`, `Movie - 4K.en.srt`, `Movie.Returns.en.srt`) is another video's.
+pub fn is_named_for(video_stem: &str, file_name: &str) -> bool {
+    let without_ext = file_name.rsplit_once('.').map(|(head, _)| head).unwrap_or(file_name);
+    let Some(rest) = without_ext.strip_prefix(video_stem) else { return false };
+    if !rest.is_empty() && !rest.starts_with('.') {
+        return false;
+    }
+    let rest = rest.to_lowercase();
+    let mut told = false;
+    rest.split(['.', '_', ' ', '[', ']', '(', ')']).filter(|t| !t.is_empty() && *t != "-").all(|token| {
+        let says = FORCED_MARKS.contains(&token)
+            || HI_MARKS.contains(&token)
+            || custom_suffix(token).is_some()
+            || Language::parse(token).is_some();
+        // A number is a second copy after the language (`.en.2`), else part of another title.
+        let copy = told && token.len() <= 2 && token.bytes().all(|b| b.is_ascii_digit());
+        told |= says;
+        says || copy || FILE_TAGS.contains(&token)
+    })
+}
+
 /// What the end of a subtitle file name says about it, given the name of the video it belongs
 /// to: `Movie.en.hi.srt` is English for the hearing impaired. Bazarr reads the same tokens.
 pub fn parse_file_name(video_stem: &str, file_name: &str) -> Option<SubLang> {
