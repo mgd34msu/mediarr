@@ -19,7 +19,8 @@ use crate::entity::{api_key, request, request_item, session, user, watchlist};
 use crate::error::{Error, Result};
 use crate::model::{
     UserBulkChange, UserChange, UserCreate, UserDetail, UserImport, UserImportCandidate, UserListQuery,
-    UserPage, UserPasswordChange, UserPreferences, UserProfileChange, UserQuotaStatus, UserType,
+    UserMediaDefaults, UserPage, UserPasswordChange, UserPreferences, UserProfileChange, UserQuotaStatus,
+    UserType,
 };
 use crate::permissions;
 use crate::service::{Identity, Users};
@@ -263,12 +264,38 @@ impl Users {
     /// Whether an account other than `except` already holds the email with this key. Two
     /// accounts must never share an address: a password reset, Plex or single sign-on by email
     /// would otherwise act on whichever account the engine returned first.
-    async fn email_in_use(&self, key: &str, except: Option<i64>) -> Result<bool> {
+    pub(crate) async fn email_in_use(&self, key: &str, except: Option<i64>) -> Result<bool> {
         let mut query = user::Entity::find().filter(user::Column::EmailKey.eq(key.to_string()));
         if let Some(id) = except {
             query = query.filter(user::Column::Id.ne(id));
         }
         Ok(query.one(self.conn()).await?.is_some())
+    }
+
+    /// Refuses request defaults whose quality profile, root folder or tag ids no title of that
+    /// media type can have: every request a user with such a default made would then fail at
+    /// placement. Only ids that differ from the stored defaults are checked, so a root folder or
+    /// profile removed since does not keep the user from changing something else.
+    async fn check_default_ids(
+        &self,
+        given: &std::collections::BTreeMap<String, UserMediaDefaults>,
+        stored: &std::collections::BTreeMap<String, UserMediaDefaults>,
+    ) -> Result<()> {
+        for (media_type, want) in given {
+            let had = stored.get(media_type).cloned().unwrap_or_default();
+            let fresh = |pairs: [(Option<i64>, Option<i64>); 2]| -> Vec<i64> {
+                pairs.into_iter().filter(|(new, old)| new != old).filter_map(|(new, _)| new).collect()
+            };
+            let profiles =
+                fresh([(want.profile_id, had.profile_id), (want.four_k_profile_id, had.four_k_profile_id)]);
+            let root_folders = fresh([
+                (want.root_folder_id, had.root_folder_id),
+                (want.four_k_root_folder_id, had.four_k_root_folder_id),
+            ]);
+            let tags: Vec<i64> = want.tags.iter().filter(|id| !had.tags.contains(id)).copied().collect();
+            self.check_given(media_type, &profiles, &root_folders, &tags).await?;
+        }
+        Ok(())
     }
 
     pub async fn create_user(&self, input: UserCreate, by: &Identity) -> Result<UserDetail> {
@@ -398,6 +425,7 @@ impl Users {
         }
         if let Some(preferences) = &change.preferences {
             check_preferences(preferences)?;
+            self.check_default_ids(&preferences.defaults, &Self::preferences_of(&row).defaults).await?;
             active.settings = Set(serde_json::to_value(preferences).unwrap_or_default());
         }
         active.updated_at = Set(mediarr_db::now());
@@ -468,9 +496,13 @@ impl Users {
         // Request defaults (profile, root folder, tags) decide where a request goes, the same
         // choice the advanced-request permission guards per request, so only a user who may make
         // that choice may set their own defaults; the rest keep whatever was stored for them.
+        let stored_defaults = stored.defaults.clone();
         if !me.has_any(&[permissions::REQUEST_ADVANCED, permissions::MANAGE_REQUESTS]) {
             preferences.defaults = stored.defaults;
         }
+        // A chosen default must name a real quality profile, root folder and tags of its media
+        // type; only ids that changed from the stored ones are checked.
+        self.check_default_ids(&preferences.defaults, &stored_defaults).await?;
         let stored_email_key = row.email_key.clone();
         let mut active: user::ActiveModel = row.into();
         if let Some(name) = change.display_name {
