@@ -44,6 +44,7 @@ pub(crate) fn series(core: &Core) -> Result<Arc<SeriesService>, ApiError> {
         answers::OtherSite,
         answers::NotFound,
         answers::Conflict,
+        super::metadata::Unavailable,
         answers::Internal
     )
 )]
@@ -297,6 +298,7 @@ pub async fn set_scene(
         answers::OtherSite,
         answers::NotFound,
         answers::Conflict,
+        super::metadata::Unavailable,
         answers::Internal
     )
 )]

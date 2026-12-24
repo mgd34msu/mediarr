@@ -97,6 +97,7 @@ async fn with_formats(core: &Core, mut files: Vec<MediaFile>) -> Result<Vec<Medi
         answers::BodyTooLarge,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        super::metadata::Unavailable,
         answers::Internal
     )
 )]
