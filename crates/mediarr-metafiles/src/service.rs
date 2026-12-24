@@ -614,13 +614,14 @@ impl MetadataFiles {
                 }
                 // On a disk that ignores upper and lower case both names can be one file.
                 if !inner.fs.is_one_place(from, Path::new(&target)).await {
-                    self.keep_what_is_there(&target, &rendered, extras).await?;
+                    self.keep_what_is_there(version.id, &target, &rendered).await?;
                 }
                 inner.fs.rename(from, Path::new(&target)).await?;
                 moved_here = true;
             }
+            let now = inner.files.extras_of_version(version.id).await?;
             if let Some(clash) =
-                extras.iter().find(|e| e.relative_path == rendered.relative_path && e.id != existing.id)
+                now.iter().find(|e| e.relative_path == rendered.relative_path && e.id != existing.id)
             {
                 inner.files.remove_extra(clash.id).await?;
             }
@@ -635,7 +636,7 @@ impl MetadataFiles {
             inner.fs.create_dir_all(parent).await?;
         }
         if !moved_here {
-            self.keep_what_is_there(&target, &rendered, extras).await?;
+            self.keep_what_is_there(version.id, &target, &rendered).await?;
         }
         tracing::debug!(path = %target, "writing a metadata file");
         inner.fs.write_atomic(Path::new(&target), rendered.contents.as_bytes()).await?;
@@ -676,7 +677,7 @@ impl MetadataFiles {
         if unchanged {
             return Ok(());
         }
-        self.keep_what_is_there(&target, &rendered, extras).await?;
+        self.keep_what_is_there(version.id, &target, &rendered).await?;
         tracing::debug!(path = %target, "writing a metadata file");
         inner.fs.write_atomic(Path::new(&target), rendered.contents.as_bytes()).await?;
         inner
@@ -698,13 +699,10 @@ impl MetadataFiles {
 
     /// A file at `target` that no writer wrote, one kept by hand or by another program, is
     /// renamed to `<name>-orig` before it is written over (upstream's `RenameOtherExtraFile`).
-    async fn keep_what_is_there(
-        &self,
-        target: &str,
-        rendered: &Rendered,
-        extras: &[ExtraFile],
-    ) -> Result<()> {
+    async fn keep_what_is_there(&self, version_id: i64, target: &str, rendered: &Rendered) -> Result<()> {
         let inner = &self.inner;
+        // Asked anew: another writer with a file of the same name may have just written it.
+        let extras = inner.files.extras_of_version(version_id).await?;
         let recorded = || extras.iter().filter(|e| e.relative_path == rendered.relative_path);
         let written_here = recorded().any(|e| {
             e.kind == ExtraKind::Metadata
