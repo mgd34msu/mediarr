@@ -191,7 +191,7 @@ pub async fn apply(
     ctx.flush().await?;
 
     for src in all.iter().filter(|s| is(s, ARR)) {
-        step!(ctx, src, "title", library::library(ctx, src));
+        step!(ctx, src, "title", library::library(ctx, src, &all));
     }
     ctx.flush().await?;
     for src in all.iter().filter(|s| is(s, ARR)) {

@@ -1021,7 +1021,8 @@ fn parent_of(record: &Value, keys: &[&str]) -> Option<i64> {
     keys.iter().find_map(|k| v::i(record, k)).filter(|i| *i > 0)
 }
 
-pub async fn library(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
+/// Brings over the titles of an install. `all` are the installs of the run.
+pub async fn library(ctx: &mut Ctx, src: &SourceData, all: &[&SourceData]) -> Result<()> {
     let Some(app) = src.app.filter(|a| a.media_type().is_some()) else { return Ok(()) };
     let media_type = app.media_type().unwrap_or_default();
     let titles = src.list("title");
@@ -1188,16 +1189,28 @@ pub async fn library(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         }
     }
     for ((parent, other), count) in std::mem::take(&mut lib.taken) {
+        let me = &src.key;
+        let advice = if all.iter().any(|s| s.key == other) {
+            format!(
+                "When {parent} is another folder at {me} than at {other}, import {me} in a run of its own, with its \
+                 own folder mapping for it. That also puts right the titles only {me} has there."
+            )
+        } else {
+            // Of an earlier run, so this can be that install under another name.
+            format!(
+                "They are there from an earlier import of {other}. When {me} is that same install, import it under \
+                 the name it had then, {other}. When it is another one that keeps its titles in another folder, \
+                 import it in a run of its own, with a folder mapping to where that folder is on this machine."
+            )
+        };
         ctx.tally.unmapped(
-            &src.key,
+            me,
             "library",
             parent.clone(),
             Some(format!("{count} titles")),
             format!(
                 "{other} has the same titles in {parent}, and what is in one folder is one version of a title: these \
-                 titles were left out. When {parent} is another folder at {} than at {other}, import {} in a run of \
-                 its own, with its own folder mapping for it. That also puts right the titles only {} has there.",
-                src.key, src.key, src.key
+                 titles were left out. {advice}"
             ),
         );
     }
