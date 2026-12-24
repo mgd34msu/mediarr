@@ -2,7 +2,7 @@
 //! copy of that for availability and watch status, and asking them to look at a folder after
 //! an import.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
@@ -118,6 +118,87 @@ pub struct TitleWatches {
     /// When the servers themselves last saw it played. This knows of what was started and not
     /// finished, which the accounts' history may not.
     pub last_played_at: Option<DateTime<Utc>>,
+}
+
+/// What the accounts of the media servers watched of the films, or of the series, as it was
+/// when [`MediaServers::watch_history`] read it.
+#[derive(Debug, Default)]
+pub struct WatchHistory {
+    /// As [`TitleWatches::unread`], for every title.
+    unread: Vec<String>,
+    /// The enabled servers.
+    servers: HashMap<i64, ServerHistory>,
+    items: Vec<item::Model>,
+    /// Where in `items` an id is, by the kind of id and the id.
+    by_id: HashMap<(usize, String), Vec<usize>>,
+}
+
+#[derive(Debug, Default)]
+struct ServerHistory {
+    name: String,
+    /// It is set to sync watch status, and what was watched on it was read. Only then is
+    /// there anything below.
+    read: bool,
+    accounts: Vec<account::Model>,
+    /// By the server's id of the film or series, then by account.
+    watches: HashMap<String, HashMap<String, watch::Model>>,
+    /// The episodes of each series its seasons add up to.
+    episodes: HashMap<String, i32>,
+}
+
+impl WatchHistory {
+    /// What every account of the servers that have the title watched of it. Only servers set
+    /// to sync watch status count; the rest are left out.
+    pub fn of(&self, ids: &TitleIds) -> TitleWatches {
+        // Such a server is named whether or not it is known to have the title: a server that
+        // could not be read has titles nobody knows of.
+        let mut out = TitleWatches { unread: self.unread.clone(), ..TitleWatches::default() };
+        let found: BTreeSet<usize> = [&ids.tmdb, &ids.tvdb, &ids.imdb, &ids.musicbrainz]
+            .into_iter()
+            .enumerate()
+            .filter_map(|(scheme, id)| self.by_id.get(&(scheme, id.clone()?)))
+            .flatten()
+            .copied()
+            .collect();
+        for entry in found.into_iter().filter_map(|at| self.items.get(at)) {
+            let Some(server) = self.servers.get(&entry.server_id) else { continue };
+            out.on_servers.push(server.name.clone());
+            if !server.read {
+                continue;
+            }
+            // A server that names nobody who could have watched has not said that nobody did.
+            if server.accounts.is_empty() {
+                out.unread.push(server.name.clone());
+                continue;
+            }
+            out.watch_known = true;
+            out.last_played_at = out.last_played_at.max(entry.last_played_at);
+            let watches = server.watches.get(&entry.external_id);
+            let episodes = server.episodes.get(&entry.external_id).copied().unwrap_or(0);
+            for account in &server.accounts {
+                let seen = watches.and_then(|w| w.get(&account.external_id));
+                let plays = seen.map(|w| w.plays).unwrap_or(0);
+                let children = seen.map(|w| w.watched_children).unwrap_or(0);
+                let complete = if entry.kind == "show" {
+                    let total = if episodes > 0 { episodes } else { entry.child_count };
+                    total > 0 && children >= total
+                } else {
+                    plays > 0
+                };
+                out.accounts.push(AccountWatch {
+                    server_id: entry.server_id,
+                    server_name: server.name.clone(),
+                    account_id: account.external_id.clone(),
+                    account_name: account.name.clone(),
+                    plays,
+                    watched_children: children,
+                    complete,
+                    last_played_at: seen.and_then(|w| w.last_played_at),
+                });
+            }
+        }
+        out
+    }
 }
 
 /// What the service is built from.
@@ -1076,73 +1157,53 @@ impl MediaServers {
             .collect())
     }
 
-    /// What every account of the servers that have the title watched of it. Only servers set
-    /// to sync watch status count; the rest are left out.
-    pub async fn watched(&self, ids: &TitleIds, kind: MediaServerLibraryKind) -> Result<TitleWatches> {
-        // Such a server is named whether or not it is known to have the title: a server that
-        // could not be read has titles nobody knows of.
-        let mut out = TitleWatches { unread: self.unread_histories().await?, ..TitleWatches::default() };
-        for (row, entry) in self.items_of(ids, kind).await? {
-            out.on_servers.push(row.name.clone());
-            if !row.sync_watch_status || row.watch_synced_at.is_none() {
-                continue;
+    /// What the accounts of the servers watched of films, or of series: for asking it about
+    /// each of many titles.
+    pub async fn watch_history(&self, kind: MediaServerLibraryKind) -> Result<WatchHistory> {
+        let db = self.inner.db.conn();
+        let mut history = WatchHistory { unread: self.unread_histories().await?, ..WatchHistory::default() };
+        let top = match kind {
+            MediaServerLibraryKind::Movie => "movie",
+            MediaServerLibraryKind::Show => "show",
+            MediaServerLibraryKind::Artist => "artist",
+            MediaServerLibraryKind::Mixed | MediaServerLibraryKind::Other => return Ok(history),
+        };
+        let rows = server::Entity::find().filter(server::Column::Enabled.eq(true)).all(db).await?;
+        for row in rows {
+            let read = row.sync_watch_status && row.watch_synced_at.is_some();
+            let mut server = ServerHistory { name: row.name, read, ..ServerHistory::default() };
+            if read {
+                server.accounts =
+                    account::Entity::find().filter(account::Column::ServerId.eq(row.id)).all(db).await?;
+                for watch in watch::Entity::find().filter(watch::Column::ServerId.eq(row.id)).all(db).await? {
+                    let of_item = server.watches.entry(watch.item_external_id.clone()).or_default();
+                    of_item.insert(watch.account_id.clone(), watch);
+                }
+                // Episodes of a series: Plex counts them in `leafCount`, Jellyfin with seasons.
+                if kind == MediaServerLibraryKind::Show {
+                    let seasons = item::Entity::find()
+                        .filter(item::Column::ServerId.eq(row.id))
+                        .filter(item::Column::Kind.eq("season"))
+                        .all(db)
+                        .await?;
+                    for season in seasons {
+                        let Some(show) = season.parent_external_id else { continue };
+                        *server.episodes.entry(show).or_default() += season.child_count;
+                    }
+                }
             }
-            let accounts = account::Entity::find()
-                .filter(account::Column::ServerId.eq(row.id))
-                .all(self.inner.db.conn())
-                .await?;
-            // A server that names nobody who could have watched has not said that nobody did.
-            if accounts.is_empty() {
-                out.unread.push(row.name.clone());
-                continue;
-            }
-            out.watch_known = true;
-            out.last_played_at = out.last_played_at.max(entry.last_played_at);
-            let watches: HashMap<String, watch::Model> = watch::Entity::find()
-                .filter(watch::Column::ServerId.eq(row.id))
-                .filter(watch::Column::ItemExternalId.eq(entry.external_id.clone()))
-                .all(self.inner.db.conn())
-                .await?
-                .into_iter()
-                .map(|w| (w.account_id.clone(), w))
-                .collect();
-            // Episodes of a series: Plex counts them in `leafCount`, Jellyfin with seasons.
-            let episodes = if entry.kind == "show" {
-                item::Entity::find()
-                    .filter(item::Column::ServerId.eq(row.id))
-                    .filter(item::Column::ParentExternalId.eq(entry.external_id.clone()))
-                    .filter(item::Column::Kind.eq("season"))
-                    .all(self.inner.db.conn())
-                    .await?
-                    .iter()
-                    .map(|season| season.child_count)
-                    .sum::<i32>()
-            } else {
-                0
-            };
-            for account in accounts {
-                let seen = watches.get(&account.external_id);
-                let plays = seen.map(|w| w.plays).unwrap_or(0);
-                let children = seen.map(|w| w.watched_children).unwrap_or(0);
-                let complete = if entry.kind == "show" {
-                    let total = if episodes > 0 { episodes } else { entry.child_count };
-                    total > 0 && children >= total
-                } else {
-                    plays > 0
-                };
-                out.accounts.push(AccountWatch {
-                    server_id: row.id,
-                    server_name: row.name.clone(),
-                    account_id: account.external_id,
-                    account_name: account.name,
-                    plays,
-                    watched_children: children,
-                    complete,
-                    last_played_at: seen.and_then(|w| w.last_played_at),
-                });
+            history.servers.insert(row.id, server);
+        }
+        history.items = item::Entity::find().filter(item::Column::Kind.eq(top)).all(db).await?;
+        for (at, entry) in history.items.iter().enumerate() {
+            let ids = [&entry.tmdb_id, &entry.tvdb_id, &entry.imdb_id, &entry.musicbrainz_id];
+            for (scheme, id) in ids.into_iter().enumerate() {
+                if let Some(id) = id {
+                    history.by_id.entry((scheme, id.clone())).or_default().push(at);
+                }
             }
         }
-        Ok(out)
+        Ok(history)
     }
 
     /// Takes the title out of the collections of every enabled server that has it. Says, per

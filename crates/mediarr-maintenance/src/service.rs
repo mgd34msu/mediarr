@@ -1375,6 +1375,15 @@ impl Maintenance {
             let ids: Vec<i64> = titles.iter().map(|t| t.id).collect();
             let files = self.core().files().of_titles(&ids).await?;
             let requests = self.requests(&ids).await?;
+            let history = match &servers {
+                Some(servers) => Some(
+                    servers
+                        .watch_history(server_kind(&media_type))
+                        .await
+                        .map_err(|e| Error::Internal(e.to_string()))?,
+                ),
+                None => None,
+            };
             let (no_files, no_requests) = (Vec::new(), Vec::new());
             for title in &titles {
                 let mut facts = TitleFacts {
@@ -1390,13 +1399,7 @@ impl Maintenance {
                 if let Some(rating) = &conditions.rating {
                     rated |= cleanup::rating_of(title, &rating.source).is_some();
                 }
-                if let Some(servers) = &servers {
-                    facts.watches = servers
-                        .watched(&ids_of(title), server_kind(&media_type))
-                        .await
-                        .map_err(|e| Error::Internal(e.to_string()))
-                        .map(Some)?;
-                }
+                facts.watches = history.as_ref().map(|history| history.of(&ids_of(title)));
                 let Some(reasons) = cleanup::matches(conditions, input.combine, &facts, now) else {
                     continue;
                 };
