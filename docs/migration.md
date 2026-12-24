@@ -100,6 +100,27 @@ A download client that is already in Mediarr with the same kind and name (one ad
 or reached under another address) is taken as the same client: it keeps the connection it has
 here and only gains what it lacks, such as a category for another media type.
 
+### Installs that use the same folder name
+
+Two installs in Docker often both call their library `/movies`, although these are different
+folders on the host. In one run Mediarr cannot tell them apart, because a
+[folder mapping](#folder-mappings) for `/movies` holds for every install of the run. A title
+whose folder another install of the same application already brought in is then skipped for the
+second install, and the report says so. Import such installs in **runs of their own**, each with
+its own mapping:
+
+```sh
+mediarr --data-dir /var/lib/mediarr migrate --map-folder /movies=/srv/media/movies \
+  --from radarr=http://192.168.1.10:7878,KEY --from prowlarr=http://192.168.1.10:9696,KEY
+mediarr --data-dir /var/lib/mediarr migrate --map-folder /movies=/srv/media/movies-4k \
+  --from radarr-4k=http://192.168.1.10:7879,KEY --from prowlarr=http://192.168.1.10:9696,KEY
+```
+
+In the wizard, import the first install, then change the installs and the mapping and import
+again. Give each install the same instance name every time, and add Prowlarr to every run when
+the installs get their indexers from it, so that those are not imported a second time. To bring
+in recent changes later, repeat all of the runs.
+
 ## Folder mappings
 
 An install usually runs on another machine or in a container, and names its folders as it sees
@@ -108,6 +129,10 @@ on this machine, as *their folder* = *folder here*: `/smbshares/movies` = `/mnt/
 path read from the installs (titles, root folders, files) goes through the mappings before
 anything is imported; the innermost matching folder wins, and a path no mapping covers is kept
 as it is. Windows folders are matched without regard to case or slash direction.
+
+The mappings of a run hold for all of its installs, and a folder can be mapped only once. Installs
+that use the same name for different folders need
+[runs of their own](#installs-that-use-the-same-folder-name).
 
 A title whose folder no root folder here contains (a disk this machine does not have) is still
 imported, without a root folder, at its path. It is attached to a root folder as soon as one
