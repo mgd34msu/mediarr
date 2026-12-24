@@ -358,9 +358,17 @@ pub fn router(core: Core) -> Router {
     // While changes are not accepted (a backup being loaded, and after that until the
     // restart), every request that would change something is refused, whichever it is.
     let api = api::router()
-        // Closest to the handler: once a change is allowed and who asks is known, run it to the
-        // end even if the caller's connection drops, so a long move or import is never left
-        // half done.
+        // Closest to the handler, and inside the task `finish_changes` runs it in: a request
+        // somebody is waiting for gives up after a short while when it needs a title whose files
+        // are being moved, renamed, scanned, deleted or imported, answering with a conflict that
+        // names the title instead of holding the request until that long work is over. It must
+        // sit inside `finish_changes`: the task that one spawns would not otherwise carry the
+        // mark that tells the title's turn that a person is waiting.
+        .layer(axum::middleware::from_fn(|request: axum::extract::Request, next: axum::middleware::Next| {
+            mediarr_import::answering_a_person(next.run(request))
+        }))
+        // Once a change is allowed and who asks is known, run it to the end even if the caller's
+        // connection drops, so a long move or import is never left half done.
         .layer(axum::middleware::from_fn(api::finish_changes))
         .layer(axum::middleware::from_fn_with_state(
             core.clone(),
