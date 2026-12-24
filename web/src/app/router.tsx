@@ -1,4 +1,4 @@
-import { type AnyRoute, createRootRoute, createRoute, createRouter, lazyRouteComponent, redirect, type SearchSchemaInput, stripSearchParams } from "@tanstack/react-router";
+import { type AnyRoute, createRootRoute, createRoute, createRouter, redirect, type SearchSchemaInput, stripSearchParams } from "@tanstack/react-router";
 import type { ComponentType } from "react";
 import { urlBase } from "@/lib/api";
 import { useUiSettings } from "@/lib/uiSettings";
@@ -7,10 +7,12 @@ import { useCan } from "@/lib/auth";
 import { t } from "@/lib/i18n";
 import { Loading } from "@/ui/feedback";
 import { AuthGate } from "./AuthGate";
+import { lazyPage } from "./lazyPage";
 import { Dashboard } from "./pages/Dashboard";
 import { browseSearchFrom } from "./pages/discover/browseSearch";
 import { DiscoverPage } from "./pages/discover/Discover";
 import { NotFound } from "./pages/NotFound";
+import { PageError } from "./pages/PageError";
 import { subtitleTabFrom } from "./pages/subtitles/settingsTabs";
 import { ActivitySection, IndexersSection, SettingsSection, SystemSection, WantedSection } from "./sections";
 
@@ -44,30 +46,30 @@ const discover = createRoute({ getParentRoute: () => root, path: "discover", com
 const discoverList = createRoute({
   getParentRoute: () => root,
   path: "discover/list",
-  component: lazyRouteComponent(() => import("./pages/discover/Browse"), "DiscoverListPage"),
+  component: lazyPage(() => import("./pages/discover/Browse"), "DiscoverListPage"),
   validateSearch: (search: Record<string, unknown>) => browseSearchFrom(search),
 });
 const discoverSearch = createRoute({
   getParentRoute: () => root,
   path: "discover/search",
-  component: lazyRouteComponent(() => import("./pages/discover/Browse"), "DiscoverSearchPage"),
+  component: lazyPage(() => import("./pages/discover/Browse"), "DiscoverSearchPage"),
   validateSearch: (search: { q?: string } & SearchSchemaInput) => ({ q: textFrom(search.q) }),
   search: { middlewares: [stripSearchParams({ q: "" })] },
 });
 const discoverTitle = createRoute({
   getParentRoute: () => root,
   path: "discover/title/$mediaType/$id",
-  component: lazyRouteComponent(() => import("./pages/discover/TitleRequest"), "TitleRequestPage"),
+  component: lazyPage(() => import("./pages/discover/TitleRequest"), "TitleRequestPage"),
   validateSearch: (search: { source?: string } & SearchSchemaInput) => ({ source: textFrom(search.source) }),
   search: { middlewares: [stripSearchParams({ source: "" })] },
 });
-const discoverPerson = createRoute({ getParentRoute: () => root, path: "discover/person/$id", component: lazyRouteComponent(() => import("./pages/discover/Browse"), "PersonPage") });
-const discoverCollection = createRoute({ getParentRoute: () => root, path: "discover/collection/$id", component: lazyRouteComponent(() => import("./pages/discover/Browse"), "CollectionPage") });
+const discoverPerson = createRoute({ getParentRoute: () => root, path: "discover/person/$id", component: lazyPage(() => import("./pages/discover/Browse"), "PersonPage") });
+const discoverCollection = createRoute({ getParentRoute: () => root, path: "discover/collection/$id", component: lazyPage(() => import("./pages/discover/Browse"), "CollectionPage") });
 
 const requests = createRoute({
   getParentRoute: () => root,
   path: "requests",
-  component: lazyRouteComponent(() => import("./pages/requests/Requests"), "RequestsPage"),
+  component: lazyPage(() => import("./pages/requests/Requests"), "RequestsPage"),
   validateSearch: (search: { page?: number; filter?: string; sort?: string; mine?: boolean } & SearchSchemaInput) => ({
     page: pageFrom(search.page),
     filter: textFrom(search.filter) || "all",
@@ -79,7 +81,7 @@ const requests = createRoute({
 const issues = createRoute({
   getParentRoute: () => root,
   path: "issues",
-  component: lazyRouteComponent(() => import("./pages/requests/Issues"), "IssuesPage"),
+  component: lazyPage(() => import("./pages/requests/Issues"), "IssuesPage"),
   validateSearch: (search: { page?: number; filter?: string; sort?: string } & SearchSchemaInput) => ({
     page: pageFrom(search.page),
     filter: textFrom(search.filter) || "open",
@@ -87,11 +89,11 @@ const issues = createRoute({
   }),
   search: { middlewares: [stripSearchParams({ page: 1, filter: "open", sort: "added" })] },
 });
-const issue = createRoute({ getParentRoute: () => root, path: "issues/$id", component: lazyRouteComponent(() => import("./pages/requests/Issues"), "IssuePage") });
+const issue = createRoute({ getParentRoute: () => root, path: "issues/$id", component: lazyPage(() => import("./pages/requests/Issues"), "IssuePage") });
 const users = createRoute({
   getParentRoute: () => root,
   path: "users",
-  component: lazyRouteComponent(() => import("./pages/users/Users"), "UsersPage"),
+  component: lazyPage(() => import("./pages/users/Users"), "UsersPage"),
   validateSearch: (search: { page?: number; q?: string; sort?: string } & SearchSchemaInput) => ({
     page: pageFrom(search.page),
     q: textFrom(search.q),
@@ -99,8 +101,8 @@ const users = createRoute({
   }),
   search: { middlewares: [stripSearchParams({ page: 1, q: "", sort: "created" })] },
 });
-const user = createRoute({ getParentRoute: () => root, path: "users/$id", component: lazyRouteComponent(() => import("./pages/users/UserEdit"), "UserEditPage") });
-const profile = createRoute({ getParentRoute: () => root, path: "profile", component: lazyRouteComponent(() => import("./pages/users/Profile"), "ProfilePage") });
+const user = createRoute({ getParentRoute: () => root, path: "users/$id", component: lazyPage(() => import("./pages/users/UserEdit"), "UserEditPage") });
+const profile = createRoute({ getParentRoute: () => root, path: "profile", component: lazyPage(() => import("./pages/users/Profile"), "ProfilePage") });
 
 const system = createRoute({ getParentRoute: () => root, path: "system", component: SystemSection });
 const systemIndex = createRoute({
@@ -110,14 +112,14 @@ const systemIndex = createRoute({
     throw redirect({ to: "/system/status", replace: true });
   },
 });
-const status = createRoute({ getParentRoute: () => system, path: "status", component: lazyRouteComponent(() => import("./pages/system/Status"), "StatusPage") });
-const health = createRoute({ getParentRoute: () => system, path: "health", component: lazyRouteComponent(() => import("./pages/system/Health"), "HealthPage") });
-const tasks = createRoute({ getParentRoute: () => system, path: "tasks", component: lazyRouteComponent(() => import("./pages/system/Tasks"), "TasksPage") });
-const queue = createRoute({ getParentRoute: () => system, path: "queue", component: lazyRouteComponent(() => import("./pages/system/Queue"), "QueuePage") });
+const status = createRoute({ getParentRoute: () => system, path: "status", component: lazyPage(() => import("./pages/system/Status"), "StatusPage") });
+const health = createRoute({ getParentRoute: () => system, path: "health", component: lazyPage(() => import("./pages/system/Health"), "HealthPage") });
+const tasks = createRoute({ getParentRoute: () => system, path: "tasks", component: lazyPage(() => import("./pages/system/Tasks"), "TasksPage") });
+const queue = createRoute({ getParentRoute: () => system, path: "queue", component: lazyPage(() => import("./pages/system/Queue"), "QueuePage") });
 const logs = createRoute({
   getParentRoute: () => system,
   path: "logs",
-  component: lazyRouteComponent(() => import("./pages/system/Logs"), "LogsPage"),
+  component: lazyPage(() => import("./pages/system/Logs"), "LogsPage"),
   validateSearch: (search: { level?: LogLevel | ""; q?: string } & SearchSchemaInput) => ({
     level: levelFrom(search.level),
     q: textFrom(search.q),
@@ -125,10 +127,10 @@ const logs = createRoute({
   // What is not said in an address is everything.
   search: { middlewares: [stripSearchParams({ level: "" as const, q: "" })] },
 });
-const backups = createRoute({ getParentRoute: () => system, path: "backups", component: lazyRouteComponent(() => import("./pages/system/Backups"), "BackupsPage") });
-const parse = createRoute({ getParentRoute: () => system, path: "parse", component: lazyRouteComponent(() => import("./pages/system/Parse"), "ParsePage") });
-const updates = createRoute({ getParentRoute: () => system, path: "updates", component: lazyRouteComponent(() => import("./pages/system/Updates"), "UpdatesPage") });
-const subtitleProviders = createRoute({ getParentRoute: () => system, path: "subtitle-providers", component: lazyRouteComponent(() => import("./pages/subtitles/ProviderStatus"), "SubtitleProviderStatusPage") });
+const backups = createRoute({ getParentRoute: () => system, path: "backups", component: lazyPage(() => import("./pages/system/Backups"), "BackupsPage") });
+const parse = createRoute({ getParentRoute: () => system, path: "parse", component: lazyPage(() => import("./pages/system/Parse"), "ParsePage") });
+const updates = createRoute({ getParentRoute: () => system, path: "updates", component: lazyPage(() => import("./pages/system/Updates"), "UpdatesPage") });
+const subtitleProviders = createRoute({ getParentRoute: () => system, path: "subtitle-providers", component: lazyPage(() => import("./pages/subtitles/ProviderStatus"), "SubtitleProviderStatusPage") });
 
 const indexers = createRoute({ getParentRoute: () => root, path: "indexers", component: IndexersSection });
 const indexersIndex = createRoute({
@@ -138,13 +140,13 @@ const indexersIndex = createRoute({
     throw redirect({ to: "/indexers/list", replace: true });
   },
 });
-const indexerList = createRoute({ getParentRoute: () => indexers, path: "list", component: lazyRouteComponent(() => import("./pages/indexers/Indexers"), "IndexersPage") });
-const indexerSearch = createRoute({ getParentRoute: () => indexers, path: "search", component: lazyRouteComponent(() => import("./pages/indexers/Search"), "SearchPage") });
-const indexerStats = createRoute({ getParentRoute: () => indexers, path: "stats", component: lazyRouteComponent(() => import("./pages/indexers/Stats"), "StatsPage") });
-const indexerHistory = createRoute({ getParentRoute: () => indexers, path: "history", component: lazyRouteComponent(() => import("./pages/indexers/History"), "HistoryPage") });
-const indexerProxies = createRoute({ getParentRoute: () => indexers, path: "proxies", component: lazyRouteComponent(() => import("./pages/indexers/Proxies"), "ProxiesPage") });
-const indexerProfiles = createRoute({ getParentRoute: () => indexers, path: "profiles", component: lazyRouteComponent(() => import("./pages/indexers/AppProfiles"), "AppProfilesPage") });
-const indexerSettings = createRoute({ getParentRoute: () => indexers, path: "settings", component: lazyRouteComponent(() => import("./pages/indexers/Settings"), "IndexerSettingsPage") });
+const indexerList = createRoute({ getParentRoute: () => indexers, path: "list", component: lazyPage(() => import("./pages/indexers/Indexers"), "IndexersPage") });
+const indexerSearch = createRoute({ getParentRoute: () => indexers, path: "search", component: lazyPage(() => import("./pages/indexers/Search"), "SearchPage") });
+const indexerStats = createRoute({ getParentRoute: () => indexers, path: "stats", component: lazyPage(() => import("./pages/indexers/Stats"), "StatsPage") });
+const indexerHistory = createRoute({ getParentRoute: () => indexers, path: "history", component: lazyPage(() => import("./pages/indexers/History"), "HistoryPage") });
+const indexerProxies = createRoute({ getParentRoute: () => indexers, path: "proxies", component: lazyPage(() => import("./pages/indexers/Proxies"), "ProxiesPage") });
+const indexerProfiles = createRoute({ getParentRoute: () => indexers, path: "profiles", component: lazyPage(() => import("./pages/indexers/AppProfiles"), "AppProfilesPage") });
+const indexerSettings = createRoute({ getParentRoute: () => indexers, path: "settings", component: lazyPage(() => import("./pages/indexers/Settings"), "IndexerSettingsPage") });
 
 const settings = createRoute({ getParentRoute: () => root, path: "settings", component: SettingsSection });
 const settingsIndex = createRoute({
@@ -154,28 +156,28 @@ const settingsIndex = createRoute({
     throw redirect({ to: "/settings/general", replace: true });
   },
 });
-const general = createRoute({ getParentRoute: () => settings, path: "general", component: lazyRouteComponent(() => import("./pages/settings/General"), "GeneralSettingsPage") });
-const uiSettingsRoute = createRoute({ getParentRoute: () => settings, path: "ui", component: lazyRouteComponent(() => import("./pages/settings/UiSettings"), "UiSettingsPage") });
-const rootFolders = createRoute({ getParentRoute: () => settings, path: "root-folders", component: lazyRouteComponent(() => import("./pages/settings/RootFolders"), "RootFoldersPage") });
-const tags = createRoute({ getParentRoute: () => settings, path: "tags", component: lazyRouteComponent(() => import("./pages/settings/Tags"), "TagsPage") });
-const metadata = createRoute({ getParentRoute: () => settings, path: "metadata", component: lazyRouteComponent(() => import("./pages/settings/Metadata"), "MetadataSettingsPage") });
-const downloadClients = createRoute({ getParentRoute: () => settings, path: "download-clients", component: lazyRouteComponent(() => import("./pages/settings/DownloadClients"), "DownloadClientsPage") });
-const connect = createRoute({ getParentRoute: () => settings, path: "connect", component: lazyRouteComponent(() => import("./pages/settings/Connect"), "ConnectPage") });
-const importLists = createRoute({ getParentRoute: () => settings, path: "import-lists", component: lazyRouteComponent(() => import("./pages/settings/ImportLists"), "ImportListsPage") });
-const remotePathMappings = createRoute({ getParentRoute: () => settings, path: "remote-path-mappings", component: lazyRouteComponent(() => import("./pages/settings/RemotePathMappings"), "RemotePathMappingsPage") });
-const mediaManagement = createRoute({ getParentRoute: () => settings, path: "media-management", component: lazyRouteComponent(() => import("./pages/settings/MediaManagement"), "MediaManagementPage") });
-const profiles = createRoute({ getParentRoute: () => settings, path: "profiles", component: lazyRouteComponent(() => import("./pages/settings/Profiles"), "ProfilesPage") });
-const quality = createRoute({ getParentRoute: () => settings, path: "quality", component: lazyRouteComponent(() => import("./pages/settings/Quality"), "QualityPage") });
-const customFormats = createRoute({ getParentRoute: () => settings, path: "custom-formats", component: lazyRouteComponent(() => import("./pages/settings/CustomFormats"), "CustomFormatsPage") });
-const mediaServers = createRoute({ getParentRoute: () => settings, path: "media-servers", component: lazyRouteComponent(() => import("./pages/settings/MediaServers"), "MediaServersPage") });
-const usersSettings = createRoute({ getParentRoute: () => settings, path: "users", component: lazyRouteComponent(() => import("./pages/settings/UsersSettings"), "UsersSettingsPage") });
-const trashGuides = createRoute({ getParentRoute: () => settings, path: "trash-guides", component: lazyRouteComponent(() => import("./pages/settings/TrashGuides"), "TrashGuidesPage") });
-const maintenanceRules = createRoute({ getParentRoute: () => settings, path: "maintenance", component: lazyRouteComponent(() => import("./pages/settings/MaintenanceRules"), "MaintenanceRulesPage") });
-const migration = createRoute({ getParentRoute: () => settings, path: "migration", component: lazyRouteComponent(() => import("./pages/settings/Migration"), "MigrationPage") });
+const general = createRoute({ getParentRoute: () => settings, path: "general", component: lazyPage(() => import("./pages/settings/General"), "GeneralSettingsPage") });
+const uiSettingsRoute = createRoute({ getParentRoute: () => settings, path: "ui", component: lazyPage(() => import("./pages/settings/UiSettings"), "UiSettingsPage") });
+const rootFolders = createRoute({ getParentRoute: () => settings, path: "root-folders", component: lazyPage(() => import("./pages/settings/RootFolders"), "RootFoldersPage") });
+const tags = createRoute({ getParentRoute: () => settings, path: "tags", component: lazyPage(() => import("./pages/settings/Tags"), "TagsPage") });
+const metadata = createRoute({ getParentRoute: () => settings, path: "metadata", component: lazyPage(() => import("./pages/settings/Metadata"), "MetadataSettingsPage") });
+const downloadClients = createRoute({ getParentRoute: () => settings, path: "download-clients", component: lazyPage(() => import("./pages/settings/DownloadClients"), "DownloadClientsPage") });
+const connect = createRoute({ getParentRoute: () => settings, path: "connect", component: lazyPage(() => import("./pages/settings/Connect"), "ConnectPage") });
+const importLists = createRoute({ getParentRoute: () => settings, path: "import-lists", component: lazyPage(() => import("./pages/settings/ImportLists"), "ImportListsPage") });
+const remotePathMappings = createRoute({ getParentRoute: () => settings, path: "remote-path-mappings", component: lazyPage(() => import("./pages/settings/RemotePathMappings"), "RemotePathMappingsPage") });
+const mediaManagement = createRoute({ getParentRoute: () => settings, path: "media-management", component: lazyPage(() => import("./pages/settings/MediaManagement"), "MediaManagementPage") });
+const profiles = createRoute({ getParentRoute: () => settings, path: "profiles", component: lazyPage(() => import("./pages/settings/Profiles"), "ProfilesPage") });
+const quality = createRoute({ getParentRoute: () => settings, path: "quality", component: lazyPage(() => import("./pages/settings/Quality"), "QualityPage") });
+const customFormats = createRoute({ getParentRoute: () => settings, path: "custom-formats", component: lazyPage(() => import("./pages/settings/CustomFormats"), "CustomFormatsPage") });
+const mediaServers = createRoute({ getParentRoute: () => settings, path: "media-servers", component: lazyPage(() => import("./pages/settings/MediaServers"), "MediaServersPage") });
+const usersSettings = createRoute({ getParentRoute: () => settings, path: "users", component: lazyPage(() => import("./pages/settings/UsersSettings"), "UsersSettingsPage") });
+const trashGuides = createRoute({ getParentRoute: () => settings, path: "trash-guides", component: lazyPage(() => import("./pages/settings/TrashGuides"), "TrashGuidesPage") });
+const maintenanceRules = createRoute({ getParentRoute: () => settings, path: "maintenance", component: lazyPage(() => import("./pages/settings/MaintenanceRules"), "MaintenanceRulesPage") });
+const migration = createRoute({ getParentRoute: () => settings, path: "migration", component: lazyPage(() => import("./pages/settings/Migration"), "MigrationPage") });
 const subtitleSettings = createRoute({
   getParentRoute: () => settings,
   path: "subtitles",
-  component: lazyRouteComponent(() => import("./pages/subtitles/SubtitleSettings"), "SubtitleSettingsPage"),
+  component: lazyPage(() => import("./pages/subtitles/SubtitleSettings"), "SubtitleSettingsPage"),
   validateSearch: (search: { tab?: string } & SearchSchemaInput) => ({ tab: subtitleTabFrom(search.tab) }),
   search: { middlewares: [stripSearchParams({ tab: "general" as const })] },
 });
@@ -191,18 +193,18 @@ const activityIndex = createRoute({
 const activityQueue = createRoute({
   getParentRoute: () => activity,
   path: "queue",
-  component: lazyRouteComponent(() => import("./pages/activity/Queue"), "ActivityQueuePage"),
+  component: lazyPage(() => import("./pages/activity/Queue"), "ActivityQueuePage"),
 });
 const activityBlocklist = createRoute({
   getParentRoute: () => activity,
   path: "blocklist",
-  component: lazyRouteComponent(() => import("./pages/activity/Blocklist"), "ActivityBlocklistPage"),
+  component: lazyPage(() => import("./pages/activity/Blocklist"), "ActivityBlocklistPage"),
 });
 
 const activityHistory = createRoute({
   getParentRoute: () => activity,
   path: "history",
-  component: lazyRouteComponent(() => import("./pages/activity/History"), "ActivityHistoryPage"),
+  component: lazyPage(() => import("./pages/activity/History"), "ActivityHistoryPage"),
   validateSearch: (search: { eventType?: string } & SearchSchemaInput) => ({ eventType: textFrom(search.eventType) }),
   search: { middlewares: [stripSearchParams({ eventType: "" })] },
 });
@@ -210,7 +212,7 @@ const activityHistory = createRoute({
 const activitySubtitles = createRoute({
   getParentRoute: () => activity,
   path: "subtitles",
-  component: lazyRouteComponent(() => import("./pages/subtitles/SubtitleHistory"), "SubtitleHistoryPage"),
+  component: lazyPage(() => import("./pages/subtitles/SubtitleHistory"), "SubtitleHistoryPage"),
   validateSearch: (search: { kind?: string; action?: string; provider?: string } & SearchSchemaInput) => ({
     kind: textFrom(search.kind),
     action: textFrom(search.action),
@@ -222,7 +224,7 @@ const activitySubtitles = createRoute({
 const calendar = createRoute({
   getParentRoute: () => root,
   path: "calendar",
-  component: lazyRouteComponent(() => import("./pages/Calendar"), "CalendarPage"),
+  component: lazyPage(() => import("./pages/Calendar"), "CalendarPage"),
   validateSearch: (search: { month?: string } & SearchSchemaInput) => ({ month: /^\d{4}-\d{2}$/.test(textFrom(search.month)) ? textFrom(search.month) : "" }),
   search: { middlewares: [stripSearchParams({ month: "" })] },
 });
@@ -239,28 +241,28 @@ const wantedSearch = (search: { mediaType?: string } & SearchSchemaInput) => ({ 
 const wantedMissing = createRoute({
   getParentRoute: () => wanted,
   path: "missing",
-  component: lazyRouteComponent(() => import("./pages/wanted/Wanted"), "WantedMissingPage"),
+  component: lazyPage(() => import("./pages/wanted/Wanted"), "WantedMissingPage"),
   validateSearch: wantedSearch,
   search: { middlewares: [stripSearchParams({ mediaType: "" })] },
 });
 const wantedCutoff = createRoute({
   getParentRoute: () => wanted,
   path: "cutoff",
-  component: lazyRouteComponent(() => import("./pages/wanted/Wanted"), "WantedCutoffPage"),
+  component: lazyPage(() => import("./pages/wanted/Wanted"), "WantedCutoffPage"),
   validateSearch: wantedSearch,
   search: { middlewares: [stripSearchParams({ mediaType: "" })] },
 });
 const wantedSubtitles = createRoute({
   getParentRoute: () => wanted,
   path: "subtitles",
-  component: lazyRouteComponent(() => import("./pages/subtitles/WantedSubtitles"), "WantedSubtitlesPage"),
+  component: lazyPage(() => import("./pages/subtitles/WantedSubtitles"), "WantedSubtitlesPage"),
   validateSearch: (search: { kind?: string } & SearchSchemaInput) => ({ kind: textFrom(search.kind) }),
   search: { middlewares: [stripSearchParams({ kind: "" })] },
 });
 const manualImport = createRoute({
   getParentRoute: () => wanted,
   path: "manual-import",
-  component: lazyRouteComponent(() => import("./pages/wanted/ManualImport"), "ManualImportPage"),
+  component: lazyPage(() => import("./pages/wanted/ManualImport"), "ManualImportPage"),
   validateSearch: (search: { folder?: string; downloadId?: string } & SearchSchemaInput) => ({ folder: textFrom(search.folder), downloadId: textFrom(search.downloadId) }),
   search: { middlewares: [stripSearchParams({ folder: "", downloadId: "" })] },
 });
@@ -270,27 +272,27 @@ const manualImport = createRoute({
 const area = createRoute({
   getParentRoute: () => root,
   path: "$area",
-  component: lazyRouteComponent(() => import("./pages/Library"), "LibraryPage"),
+  component: lazyPage(() => import("./pages/Library"), "LibraryPage"),
   validateSearch: (search: { q?: string } & SearchSchemaInput) => ({ q: textFrom(search.q) }),
   search: { middlewares: [stripSearchParams({ q: "" })] },
 });
-const title = createRoute({ getParentRoute: () => root, path: "$area/$titleId", component: lazyRouteComponent(() => import("./pages/TitleDetail"), "TitleDetailPage") });
+const title = createRoute({ getParentRoute: () => root, path: "$area/$titleId", component: lazyPage(() => import("./pages/TitleDetail"), "TitleDetailPage") });
 // What the metadata providers know, for titles that are not in the library yet.
 const find = createRoute({
   getParentRoute: () => root,
   path: "$area/search",
-  component: lazyRouteComponent(() => import("./pages/MetadataSearch"), "MetadataSearchPage"),
+  component: lazyPage(() => import("./pages/MetadataSearch"), "MetadataSearchPage"),
   validateSearch: (search: { q?: string; scope?: "title" | "item" } & SearchSchemaInput) => ({
     q: textFrom(search.q),
     scope: search.scope === "item" ? ("item" as const) : ("title" as const),
   }),
   search: { middlewares: [stripSearchParams({ q: "", scope: "title" as const })] },
 });
-const collections = createRoute({ getParentRoute: () => root, path: "$area/collections", component: lazyRouteComponent(() => import("./pages/movies/Collections"), "CollectionsPage") });
-const importExisting = createRoute({ getParentRoute: () => root, path: "$area/import", component: lazyRouteComponent(() => import("./pages/title/ImportExisting"), "ImportExistingPage") });
-const itemPass = createRoute({ getParentRoute: () => root, path: "$area/pass", component: lazyRouteComponent(() => import("./pages/title/ItemPass"), "ItemPassPage") });
-const found = createRoute({ getParentRoute: () => root, path: "$area/metadata/$source/$id", component: lazyRouteComponent(() => import("./pages/MetadataDetail"), "MetadataTitlePage") });
-const album = createRoute({ getParentRoute: () => root, path: "$area/album/$source/$id", component: lazyRouteComponent(() => import("./pages/MetadataDetail"), "MetadataAlbumPage") });
+const collections = createRoute({ getParentRoute: () => root, path: "$area/collections", component: lazyPage(() => import("./pages/movies/Collections"), "CollectionsPage") });
+const importExisting = createRoute({ getParentRoute: () => root, path: "$area/import", component: lazyPage(() => import("./pages/title/ImportExisting"), "ImportExistingPage") });
+const itemPass = createRoute({ getParentRoute: () => root, path: "$area/pass", component: lazyPage(() => import("./pages/title/ItemPass"), "ItemPassPage") });
+const found = createRoute({ getParentRoute: () => root, path: "$area/metadata/$source/$id", component: lazyPage(() => import("./pages/MetadataDetail"), "MetadataTitlePage") });
+const album = createRoute({ getParentRoute: () => root, path: "$area/album/$source/$id", component: lazyPage(() => import("./pages/MetadataDetail"), "MetadataAlbumPage") });
 
 const routeTree = root.addChildren([
   home,
@@ -370,6 +372,8 @@ export function makeRouter(basepath: string = urlBase()) {
     scrollRestoration: true,
     defaultPreload: "intent",
     defaultNotFoundComponent: NotFound,
+    // Without one, a mistake in drawing a page would take the navigation away with it.
+    defaultErrorComponent: PageError,
     // Pages are fetched as they are first visited; a slow fetch shows that it is coming.
     defaultPendingComponent: PageLoading,
     defaultPendingMs: 300,
