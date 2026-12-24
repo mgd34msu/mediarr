@@ -274,7 +274,7 @@ impl Pipeline {
         self.analyze_again(&kept, &mut result).await?;
         self.record_unknown(detail, version, &kept, &found, &mut result).await?;
         let now_recorded = self.core().files().of_version(version.id).await?;
-        crate::extras::discover_extras(self, &version.path, &now_recorded, &found).await;
+        crate::extras::discover_extras(self, version, &now_recorded, &found, &others).await;
         for reason in &result.skipped {
             tracing::debug!(title = %detail.title.name, reason, "a file is not recorded");
         }

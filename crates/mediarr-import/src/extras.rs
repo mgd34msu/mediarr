@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use mediarr_core::files::{ExtraKind, MediaFile, NewExtraFile, relative_to};
+use mediarr_core::media::library::Version;
 use mediarr_fs::{Entry, Fs};
 use mediarr_releases::ReleaseKind;
 use mediarr_releases::parser::model::ParsedEpisode;
@@ -408,27 +409,65 @@ pub async fn delete_extras_of(pipeline: &Pipeline, file: &MediaFile) {
     }
 }
 
-/// Records extra files found beside the media files of a version during a scan.
-pub async fn discover_extras(
+/// Whether an extra file is of another one of `videos` than of `owner`: it is named for that one,
+/// or it lies where others are and `owner` is not.
+fn is_of_another(owner: &Path, extra: &Path, videos: &[&Path]) -> bool {
+    let name = extra.file_name().unwrap_or_default().to_string_lossy();
+    let named_for = videos
+        .iter()
+        .chain([&owner])
+        .filter(|video| video.parent() == extra.parent() && suffix_after(&stem_of(video), &name).is_some())
+        .max_by_key(|video| stem_of(video).len());
+    if let Some(video) = named_for {
+        return *video != owner;
+    }
+    for folder in extra.ancestors().skip(1) {
+        if owner.parent() == Some(folder) {
+            return false;
+        }
+        if videos.iter().any(|video| video.parent() == Some(folder)) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Records extra files found beside the media files of a version during a scan. `found` is what
+/// is the version's own in its folder; what is recorded of the folders `others`, which are other
+/// titles', is forgotten, and so is what belongs to a video that is not recorded: the extras of a
+/// file are deleted with it.
+pub(crate) async fn discover_extras(
     pipeline: &Pipeline,
-    version_path: &str,
+    version: &Version,
     files: &[MediaFile],
     found: &[PathBuf],
+    others: &HashSet<PathBuf>,
 ) {
     let settings = pipeline.settings();
     let wanted = settings.extra_extensions();
-    let known: Vec<String> = match pipeline
-        .core()
-        .files()
-        .extras_of_version(files.first().map(|f| f.version_id).unwrap_or_default())
-        .await
-    {
-        Ok(extras) => extras.into_iter().map(|e| e.path).collect(),
-        Err(_) => return,
-    };
+    let store = pipeline.core().files();
+    let Ok(extras) = store.extras_of_version(version.id).await else { return };
+    let videos: Vec<&Path> = found
+        .iter()
+        .map(PathBuf::as_path)
+        .filter(|path| is_media(ReleaseKind::Movie, path) || is_media(ReleaseKind::Music, path))
+        .collect();
+    let mut known = HashSet::new();
+    for extra in extras {
+        let path = PathBuf::from(&extra.path);
+        let owner = files.iter().find(|file| Some(file.id) == extra.media_file_id);
+        let is_strange = path.parent().is_some_and(|folder| others.contains(folder))
+            || owner.is_some_and(|file| is_of_another(Path::new(&file.path), &path, &videos));
+        if extra.consumer.is_none() && is_strange {
+            match store.remove_extra(extra.id).await {
+                Ok(()) => continue,
+                Err(error) => tracing::warn!(%error, "the record of an extra file could not be removed"),
+            }
+        }
+        known.insert(path);
+    }
     for path in found {
-        let display = path.display().to_string();
-        if known.contains(&display) {
+        if known.contains(path) {
             continue;
         }
         let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
@@ -443,23 +482,20 @@ pub async fn discover_extras(
         let owner = files
             .iter()
             .filter(|f| named_for(Path::new(&f.path)))
-            .max_by_key(|f| stem_of(Path::new(&f.path)).len());
-        // The only file of a version has every extra that is not named for another video.
-        let owner = owner.or_else(|| {
-            let of_another =
-                found.iter().any(|video| is_media(ReleaseKind::Movie, video) && named_for(video));
-            // Nor one of another episode, also when that episode's video is not there.
-            let of_another = of_another
-                || files.len() == 1 && {
-                    let video = stem_of(Path::new(&files[0].path));
-                    let ours = mediarr_releases::parser::parse(ReleaseKind::Episode, &video).episode;
-                    ours.is_some_and(|ours| is_same_episode(&ours, &name) == Some(false))
-                };
-            (files.len() == 1 && !of_another).then(|| &files[0])
-        });
+            .max_by_key(|f| stem_of(Path::new(&f.path)).len())
+            // The only file of a version has every extra that is not named for another video.
+            .or_else(|| files.first().filter(|_| files.len() == 1))
+            .filter(|f| !is_of_another(Path::new(&f.path), path, &videos));
         let Some(owner) = owner else { continue };
-        let Some(relative) = relative_to(version_path, path) else { continue };
+        // Nor one of another episode, also when that episode's video is not there.
         let stem = stem_of(Path::new(&owner.path));
+        if !named_for(Path::new(&owner.path))
+            && let Some(ours) = mediarr_releases::parser::parse(ReleaseKind::Episode, &stem).episode
+            && is_same_episode(&ours, &name) == Some(false)
+        {
+            continue;
+        }
+        let Some(relative) = relative_to(&version.path, path) else { continue };
         let suffix = rest_after(&stem, &name).unwrap_or_default();
         let (language, tags) = if subtitle { subtitle_language(suffix) } else { (None, Vec::new()) };
         let new = NewExtraFile {
@@ -473,7 +509,7 @@ pub async fn discover_extras(
             language_tags: tags,
             hash: None,
         };
-        if let Err(error) = pipeline.core().files().put_extra(new).await {
+        if let Err(error) = store.put_extra(new).await {
             tracing::debug!(%error, "an extra file found on disk could not be recorded");
         }
     }
