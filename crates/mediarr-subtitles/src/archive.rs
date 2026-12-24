@@ -304,10 +304,13 @@ const CHINESE_MARKS: &str = "简簡繁体體中英双雙语語字幕日第集季
 /// A name from a Chinese site. GBK and Big5 accept much of each other's bytes; the reading
 /// with more of the usual marks is the right one, and GBK is the more common of the two.
 fn chinese_name(raw: &[u8]) -> Option<String> {
-    if let Ok(name) = std::str::from_utf8(raw) {
+    // A Chinese character has three bytes in UTF-8. Without one, the name can be a lone mark in
+    // another encoding: the bytes of 簡 in Big5 are those of `²`.
+    let sure = |name: &&str| name.is_ascii() || name.chars().any(|c| c.len_utf8() > 2);
+    if let Some(name) = std::str::from_utf8(raw).ok().filter(sure) {
         return Some(name.to_string());
     }
-    [encoding_rs::GB18030, encoding_rs::BIG5]
+    [encoding_rs::UTF_8, encoding_rs::GB18030, encoding_rs::BIG5]
         .into_iter()
         .filter_map(|encoding| encoding.decode_without_bom_handling_and_without_replacement(raw))
         .map(|name| (name.chars().filter(|c| CHINESE_MARKS.contains(*c)).count(), name.into_owned()))
