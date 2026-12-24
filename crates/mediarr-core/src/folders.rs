@@ -94,8 +94,10 @@ pub struct Links {
 struct Target {
     /// As it is written in the link.
     written: PathBuf,
-    /// With every further link followed; nothing as long as what is there does not answer.
-    real: Option<PathBuf>,
+    /// With every further link followed. As long as what is there does not answer: where the
+    /// link led when it last did, or else as it is written.
+    place: PathBuf,
+    answered: bool,
 }
 
 impl Links {
@@ -108,18 +110,16 @@ impl Links {
     /// Whether one of them may lead to `real`, a path in which links were followed. One that
     /// leads to something that does not answer may lead anywhere.
     pub fn may_lead_to(&self, real: &Path) -> bool {
-        self.targets.values().any(|target| target.real.as_deref().is_none_or(|found| found == real))
+        self.targets.values().any(|target| !target.answered || target.place == real)
     }
 
-    /// Where the link at `path` leads, as far as that is known: when what is there did not
-    /// answer, the place as it is written in the link.
+    /// Where the link at `path` leads, as far as that is known.
     pub fn target(&self, path: &Path) -> Option<&Path> {
-        self.targets.get(path).map(|target| target.real.as_ref().unwrap_or(&target.written).as_path())
+        self.targets.get(path).map(|target| target.place.as_path())
     }
 
     fn unanswered(&self) -> Vec<PathBuf> {
-        let open = self.targets.iter().filter(|(_, target)| target.real.is_none());
-        open.map(|(path, _)| path.clone()).collect()
+        self.targets.iter().filter(|(_, target)| !target.answered).map(|(path, _)| path.clone()).collect()
     }
 }
 
@@ -288,7 +288,13 @@ impl Folders {
                 for link in read {
                     let name = link.path.file_name().map(|name| name.to_string_lossy()).unwrap_or_default();
                     links.names.insert(order_key(&name));
-                    links.targets.insert(link.path, Target { written: link.written, real: None });
+                    let last = known.as_ref().and_then(|(_, links)| links.targets.get(&link.path));
+                    let place = match last {
+                        Some(last) if last.written == link.written => last.place.clone(),
+                        _ => link.written.clone(),
+                    };
+                    let target = Target { written: link.written, place, answered: false };
+                    links.targets.insert(link.path, target);
                 }
                 Arc::new(links)
             }
@@ -297,7 +303,8 @@ impl Folders {
         if !unanswered.is_empty() {
             for (path, real) in self.real_of_each_until(end, unanswered).await {
                 if let Some(target) = Arc::make_mut(&mut links).targets.get_mut(&path) {
-                    target.real = Some(real);
+                    target.place = real;
+                    target.answered = true;
                 }
             }
         }
