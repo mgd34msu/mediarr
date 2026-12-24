@@ -8,13 +8,14 @@ import { formatBytes } from "@/lib/format";
 import { manualImportQuery } from "@/lib/library";
 import { libraryQuery, mediaTypesQuery, titleQuery } from "@/lib/queries";
 import { useAction } from "@/lib/useAction";
-import { Button } from "@/ui/Button";
+import { Button, IconButton } from "@/ui/Button";
 import { type Column, DataList } from "@/ui/DataList";
 import { Dialog } from "@/ui/Dialog";
 import { Badge, EmptyState } from "@/ui/feedback";
 import { SelectField, Switch, TextField } from "@/ui/form";
 import { SearchBox } from "@/ui/SearchBox";
 import { t } from "@/lib/i18n";
+import { FileDetails, itemsText, type Picked } from "./FileDetails";
 
 /** A title of the library, picked by searching for it. */
 function TitlePicker({ onPick, onClose }: { onPick: (title: Title) => void; onClose: () => void }) {
@@ -64,12 +65,36 @@ function TitlePicker({ onPick, onClose }: { onPick: (title: Title) => void; onCl
 interface Choice {
   titleId: number | null;
   titleName: string | null;
+  mediaType: string | null;
 }
 
 /** A version picked for a file. It counts for as long as the file has the title the version is of. */
 interface VersionChoice {
   titleId: number;
   versionId: number;
+}
+
+/**
+ * A file of the folder, with what the server made of it for each media type that could hold
+ * it: it lists a video once for films and once for series.
+ */
+interface FileRow {
+  path: string;
+  readings: ManualImportCandidate[];
+  /** The reading to start from: one that knows the title and what of it the file holds, if any does. */
+  first: ManualImportCandidate;
+}
+
+function fileRows(list: ManualImportCandidate[]): FileRow[] {
+  const byPath = new Map<string, ManualImportCandidate[]>();
+  for (const candidate of list) byPath.set(candidate.path, [...(byPath.get(candidate.path) ?? []), candidate]);
+  return [...byPath].flatMap(([path, readings]) => {
+    const first =
+      readings.find((reading) => reading.titleId !== null && !reading.rejections.some((rejection) => rejection.reason === "unknownItems")) ??
+      readings.find((reading) => reading.titleId !== null) ??
+      readings[0];
+    return first ? [{ path, readings, first }] : [];
+  });
 }
 
 /** Files of a folder or a download, imported by hand into the titles they are of. */
@@ -79,59 +104,97 @@ export function ManualImportPage() {
   const [folder, setFolder] = useState(view.folder);
   const [filterExisting, setFilterExisting] = useState(true);
   const candidates = useQuery(manualImportQuery({ folder: view.folder, downloadId: view.downloadId, filterExistingFiles: filterExisting }));
+  const types = useQuery(mediaTypesQuery());
   const [selected, setSelected] = useState<Set<string | number>>(() => new Set());
   const [choices, setChoices] = useState<Record<string, Choice>>({});
   const [versionChoices, setVersionChoices] = useState<Record<string, VersionChoice>>({});
-  const [picking, setPicking] = useState<string | null>(null);
+  const [picks, setPicks] = useState<Record<string, Picked>>({});
+  /** The files a title is being picked for, and those whose details are being set. */
+  const [picking, setPicking] = useState<string[] | null>(null);
+  const [setting, setSetting] = useState<string[] | null>(null);
   const [pickedMode, setMode] = useState<ImportMode | null>(null);
   // A download's client says whether its files must stay; nothing says so of a folder, so
   // whether they are moved or left there is for the person to say.
   const mode = view.downloadId !== "" ? (pickedMode ?? "auto") : pickedMode === "auto" ? null : pickedMode;
   const [results, setResults] = useState<ImportFileResult[] | null>(null);
 
-  const choiceOf = (candidate: ManualImportCandidate): Choice => choices[candidate.path] ?? { titleId: candidate.titleId, titleName: candidate.titleName };
-  const titleIds = [...new Set((candidates.data ?? []).flatMap((candidate) => choiceOf(candidate).titleId ?? []))];
+  const rows = fileRows(candidates.data ?? []);
+  const choiceOf = (row: FileRow): Choice =>
+    choices[row.path] ?? { titleId: row.first.titleId, titleName: row.first.titleName, mediaType: row.first.titleId === null ? null : row.first.mediaType };
+  const titleIds = [...new Set(rows.flatMap((row) => choiceOf(row).titleId ?? []))];
   const titles = useQueries({ queries: titleIds.map((id) => titleQuery(id)) });
   const titleOf = new Map(titleIds.map((id, index) => [id, titles[index]]));
-  /**
-   * The version a file goes to: the one picked, else the one the server proposes, else the only
-   * one there is. Null when nobody has said which of several it is, and while the versions are
-   * not known: an import takes the place of the file a version has, so it is never guessed.
-   */
-  const versionOf = (candidate: ManualImportCandidate): number | null => {
-    const { titleId } = choiceOf(candidate);
-    const versions = (titleId === null ? undefined : titleOf.get(titleId)?.data?.versions) ?? [];
-    const picked = versionChoices[candidate.path];
-    const said = picked !== undefined && picked.titleId === titleId ? picked.versionId : titleId === candidate.titleId ? candidate.versionId : null;
-    if (versions.some((version) => version.id === said)) return said;
-    return versions.length === 1 ? (versions[0]?.id ?? null) : null;
+
+  /** What a file is taken to be: what a person set, else what the server read. */
+  const resolve = (row: FileRow) => {
+    const { titleId, titleName, mediaType } = choiceOf(row);
+    // What the server read for the media type of the title; a film's quality is not a series'.
+    const reading = row.readings.find((candidate) => candidate.mediaType === mediaType) ?? row.first;
+    const sameType = mediaType === null || reading.mediaType === mediaType;
+    const sameTitle = titleId !== null && reading.titleId === titleId;
+    const picked = picks[row.path] ?? {};
+    const title = titleId === null ? undefined : titleOf.get(titleId);
+    const versions = title?.data?.versions ?? [];
+    // The version a file goes to: the one picked, else the one the server proposes, else the
+    // only one there is. Null when nobody has said which of several it is, and while the
+    // versions are not known: an import takes the place of the file a version has, so it is
+    // never guessed.
+    const chosenVersion = versionChoices[row.path];
+    const said = chosenVersion !== undefined && chosenVersion.titleId === titleId ? chosenVersion.versionId : sameTitle ? reading.versionId : null;
+    const versionId = versions.some((version) => version.id === said) ? said : versions.length === 1 ? (versions[0]?.id ?? null) : null;
+    // Never an empty list, which the server takes to be every file of the title: null has it
+    // read the name, and refuse the file when the name does not say.
+    const known = picked.items !== undefined && picked.items.titleId === titleId ? picked.items.ids : sameTitle ? reading.itemIds : [];
+    const itemIds = known.length > 0 ? known : null;
+    const pickedQuality = picked.quality !== undefined && picked.quality.mediaType === mediaType ? picked.quality : undefined;
+    // Whether anything differs from what the server supposed when it listed the file. What it
+    // said then, what the file holds and what is in its way, does not count any more.
+    const changed = !sameTitle ? titleId !== null : (versionId !== null && versionId !== reading.versionId) || Object.keys(picked).length > 0;
+    return {
+      path: row.path,
+      name: reading.name,
+      relativePath: reading.relativePath,
+      size: reading.size,
+      titleId,
+      titleName,
+      title,
+      type: types.data?.find((candidate) => candidate.id === mediaType),
+      versionId,
+      itemIds,
+      sameTitle,
+      changed,
+      picked,
+      // The quality as chosen, or as read for the title's media type; null when neither is known.
+      qualityId: pickedQuality?.id ?? (sameType ? reading.quality.quality : null),
+      pickedQuality: pickedQuality === undefined ? null : { ...reading.quality, quality: pickedQuality.id },
+      qualityName: pickedQuality?.name ?? reading.qualityName,
+      languages: picked.languages ?? reading.languages,
+      releaseGroup: picked.releaseGroup ?? reading.releaseGroup,
+      rejections: reading.rejections,
+      reading,
+    };
   };
-  /**
-   * Whether the file goes somewhere else than the server supposed when it listed it. What it
-   * said then, which items the file holds and what is in its way, does not count any more.
-   */
-  const changed = (candidate: ManualImportCandidate): boolean => {
-    const versionId = versionOf(candidate);
-    return choiceOf(candidate).titleId !== candidate.titleId || (versionId !== null && versionId !== candidate.versionId);
-  };
-  const chosen = (candidates.data ?? []).filter((candidate) => selected.has(candidate.path) && versionOf(candidate) !== null);
+  type Resolved = ReturnType<typeof resolve>;
+  const files = rows.map(resolve);
+  const ticked = files.filter((file) => selected.has(file.path));
+  const chosen = ticked.filter((file) => file.titleId !== null && file.versionId !== null);
   const run = useAction(
     () =>
       apiPost<ImportFileResult[]>("/manualimport", {
         importMode: mode,
-        files: chosen.map((candidate) => ({
-          path: candidate.path,
-          folderName: candidate.folderName,
-          titleId: choiceOf(candidate).titleId,
-          versionId: versionOf(candidate),
-          // Never an empty list, which the server takes to be every file of the title: null has
-          // it read the name, and refuse the file when the name does not say.
-          itemIds: changed(candidate) || candidate.itemIds.length === 0 ? null : candidate.itemIds,
-          quality: candidate.quality,
-          languages: candidate.languages,
-          releaseGroup: candidate.releaseGroup,
-          edition: candidate.edition,
-          downloadId: candidate.downloadId,
+        files: chosen.map((file) => ({
+          path: file.path,
+          folderName: file.reading.folderName,
+          titleId: file.titleId,
+          versionId: file.versionId,
+          itemIds: file.itemIds,
+          // Only what a person set. The rest the server reads again, and knows more by then:
+          // the quality of an audio file from the file itself, say.
+          quality: file.pickedQuality,
+          languages: file.picked.languages ?? null,
+          releaseGroup: file.picked.releaseGroup ?? null,
+          edition: file.reading.edition,
+          downloadId: file.reading.downloadId,
         })),
       }),
     {
@@ -145,15 +208,38 @@ export function ManualImportPage() {
     },
   );
 
+  /** What the details of the files in `setting` start from, and what they have in common. */
+  const settingFiles = files.filter((file) => setting?.includes(file.path));
+  const shared = <Value,>(value: (file: Resolved) => Value): Value | undefined => {
+    const all = new Set(settingFiles.map(value));
+    return all.size === 1 ? [...all][0] : undefined;
+  };
+  const apply = (changes: Map<string, Picked>, versionId: number | null) => {
+    setPicks((all) => {
+      const next = { ...all };
+      for (const [path, change] of changes) {
+        if (Object.keys(change).length > 0) next[path] = { ...next[path], ...change };
+      }
+      return next;
+    });
+    if (versionId !== null) {
+      const titleId = shared((file) => file.titleId);
+      if (titleId !== undefined && titleId !== null) {
+        setVersionChoices((all) => ({ ...all, ...Object.fromEntries(settingFiles.map((file) => [file.path, { titleId, versionId }])) }));
+      }
+    }
+    setSelected((all) => new Set([...all, ...changes.keys()]));
+    setSetting(null);
+  };
+
   // The column is there when a title among the files has several versions, or its versions could not be read.
   const asksVersion = titles.some((title) => (title.data ? title.data.versions.length > 1 : title.error !== null));
-  const versionColumn: Column<ManualImportCandidate> = {
+  const versionColumn: Column<Resolved> = {
     id: "version",
     header: t("Version"),
-    cell: (candidate) => {
-      const { titleId } = choiceOf(candidate);
+    cell: (file) => {
+      const { titleId, title, versionId } = file;
       if (titleId === null) return null;
-      const title = titleOf.get(titleId);
       const versions = title?.data?.versions;
       if (versions === undefined) {
         return title?.error ? (
@@ -165,17 +251,16 @@ export function ManualImportPage() {
           </span>
         ) : null;
       }
-      const versionId = versionOf(candidate);
       if (versions.length === 1) return versions[0]?.name;
       return (
         <select
-          aria-label={t("{titleLabel} for {name}", { titleLabel: t("Version"), name: candidate.name })}
-          aria-invalid={(selected.has(candidate.path) && versionId === null) || undefined}
+          aria-label={t("{titleLabel} for {name}", { titleLabel: t("Version"), name: file.name })}
+          aria-invalid={(selected.has(file.path) && versionId === null) || undefined}
           className="min-h-11 rounded-lg border border-line bg-surface px-2 aria-invalid:border-danger"
           value={versionId ?? ""}
           onChange={(event) => {
-            setVersionChoices({ ...versionChoices, [candidate.path]: { titleId, versionId: Number(event.target.value) } });
-            setSelected(new Set([...selected, candidate.path]));
+            setVersionChoices({ ...versionChoices, [file.path]: { titleId, versionId: Number(event.target.value) } });
+            setSelected(new Set([...selected, file.path]));
           }}
         >
           {versionId === null ? (
@@ -192,18 +277,36 @@ export function ManualImportPage() {
       );
     },
   };
-  const columns: Column<ManualImportCandidate>[] = [
+  // What of its title each file holds, for media types whose titles have parts.
+  const kindsShown = [...new Set(files.flatMap((file) => (file.type && file.type.itemKinds.length > 0 ? [file.type] : [])))];
+  const holdsColumn: Column<Resolved> = {
+    id: "holds",
+    header: kindsShown.length === 1 ? ((kindsShown[0]?.itemKinds.some((kind) => kind.exclusive) ? kindsShown[0].itemKinds[0]?.label : kindsShown[0]?.itemKinds.at(-1)?.plural) ?? "") : t("Holds"),
+    cell: (file) => {
+      const { type, itemIds } = file;
+      if (!type || type.itemKinds.length === 0) return null;
+      const unknown = file.sameTitle && file.rejections.some((rejection) => rejection.reason === "unknownItems");
+      const text = itemIds === null ? "" : itemsText(file.title?.data?.items ?? [], itemIds, type);
+      return (
+        <Button variant="quiet" onClick={() => setSetting([file.path])} aria-label={t("Choose what {name} holds", { name: file.name })}>
+          {text || (unknown ? t("Not known: choose") : t("From the file name"))}
+        </Button>
+      );
+    },
+  };
+  const columns: Column<Resolved>[] = [
     {
       id: "file",
       header: t("File"),
       primary: true,
-      cell: (candidate) => (
-        <span className="min-w-0">
-          <span className="block wrap-anywhere">{candidate.relativePath}</span>
-          {changed(candidate) ? (
+      cell: (file) => (
+        // Never narrower than this; with many columns the table scrolls sideways instead.
+        <span className="block min-w-48">
+          <span className="block wrap-anywhere">{file.relativePath}</span>
+          {file.changed ? (
             <span className="block text-sm text-ink-muted">{t("Checked again when it is imported.")}</span>
           ) : (
-            candidate.rejections.map((rejection) => (
+            file.rejections.map((rejection) => (
               <span key={rejection.reason + rejection.message} className={`block text-sm ${rejection.kind === "permanent" ? "text-danger" : "text-warn"}`}>
                 {rejection.message}
               </span>
@@ -215,20 +318,18 @@ export function ManualImportPage() {
     {
       id: "title",
       header: t("Title"),
-      cell: (candidate) => {
-        const choice = choiceOf(candidate);
-        return (
-          <Button variant="quiet" onClick={() => setPicking(candidate.path)}>
-            {choice.titleName ?? t("Choose a title")}
-          </Button>
-        );
-      },
+      cell: (file) => (
+        <Button variant="quiet" onClick={() => setPicking([file.path])}>
+          {file.titleName ?? t("Choose a title")}
+        </Button>
+      ),
     },
+    ...(kindsShown.length > 0 ? [holdsColumn] : []),
     ...(asksVersion ? [versionColumn] : []),
-    { id: "quality", header: t("Quality"), cell: (candidate) => <Badge tone="accent">{candidate.qualityName}</Badge> },
-    { id: "languages", header: t("Languages"), wideOnly: true, cell: (candidate) => candidate.languages.join(", ") },
-    { id: "group", header: t("Group"), wideOnly: true, cell: (candidate) => candidate.releaseGroup ?? "" },
-    { id: "size", header: t("Size"), align: "end", cell: (candidate) => formatBytes(candidate.size) },
+    { id: "quality", header: t("Quality"), cell: (file) => <Badge tone="accent">{file.qualityName}</Badge> },
+    { id: "languages", header: t("Languages"), wideOnly: true, cell: (file) => file.languages.join(", ") },
+    { id: "group", header: t("Group"), wideOnly: true, cell: (file) => file.releaseGroup ?? "" },
+    { id: "size", header: t("Size"), align: "end", cell: (file) => formatBytes(file.size) },
   ];
 
   const submit = (event: FormEvent) => {
@@ -277,18 +378,32 @@ export function ManualImportPage() {
                   </Button>
                 </div>
               </div>
+              {ticked.length > 1 ? (
+                <div role="region" aria-label={t("Chosen files")} className="mb-3 flex flex-wrap items-center gap-3 rounded-xl border border-line bg-surface-raised p-3">
+                  <span className="text-sm">{t("{size} chosen", { size: ticked.length })}</span>
+                  <Button onClick={() => setPicking(ticked.map((file) => file.path))}>{t("Choose a title")}</Button>
+                  <Button icon="edit" onClick={() => setSetting(ticked.map((file) => file.path))}>
+                    {t("Set for all of them")}
+                  </Button>
+                </div>
+              ) : null}
               {list.length === 0 ? (
                 <EmptyState icon="folder" title={t("No media files here")}>
                   {t("Nothing in this folder looks like a file of the library.")}
                 </EmptyState>
               ) : (
-                <DataList
-                  label={t("Files")}
-                  columns={columns}
-                  rows={list}
-                  rowKey={(candidate) => candidate.path}
-                  selection={{ selected, onChange: setSelected, label: (candidate) => t("Import {name}", { name: candidate.name }) }}
-                />
+                // Cut off here: what the table hides for screen readers is placed out of its
+                // scrolling box, and would make the whole page scroll sideways.
+                <div className="relative overflow-x-clip">
+                  <DataList
+                    label={t("Files")}
+                    columns={columns}
+                    rows={files}
+                    rowKey={(file) => file.path}
+                    selection={{ selected, onChange: setSelected, label: (file) => t("Import {name}", { name: file.name }) }}
+                    actions={(file) => <IconButton icon="edit" label={t("Set what {name} is", { name: file.name })} disabled={file.titleId === null} onClick={() => setSetting([file.path])} />}
+                  />
+                </div>
               )}
               {results ? (
                 <ul className="mt-6 flex flex-col gap-2">
@@ -313,10 +428,27 @@ export function ManualImportPage() {
         <TitlePicker
           onClose={() => setPicking(null)}
           onPick={(title) => {
-            setChoices({ ...choices, [picking]: { titleId: title.id, titleName: title.name } });
-            setSelected(new Set([...selected, picking]));
+            setChoices({ ...choices, ...Object.fromEntries(picking.map((path) => [path, { titleId: title.id, titleName: title.name, mediaType: title.mediaType }])) });
+            setSelected(new Set([...selected, ...picking]));
             setPicking(null);
           }}
+        />
+      ) : null}
+      {setting && settingFiles.length > 0 ? (
+        <FileDetails
+          files={settingFiles.map((file) => ({
+            path: file.path,
+            name: file.name,
+            itemIds: file.itemIds,
+            versionId: file.versionId,
+            qualityId: file.qualityId,
+            languages: file.languages,
+            releaseGroup: file.releaseGroup,
+          }))}
+          title={titleOf.get(shared((file) => file.titleId) ?? 0)?.data}
+          type={shared((file) => file.type)}
+          onApply={apply}
+          onClose={() => setSetting(null)}
         />
       ) : null}
     </>
