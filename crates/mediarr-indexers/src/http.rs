@@ -1,5 +1,5 @@
-//! Requests to indexers: through Mediarr's guarded HTTP client, at most one at a time per site
-//! within the indexer's rate limit, never to a host the Servarr projects run, and in the text
+//! Requests to indexers: through Mediarr's guarded HTTP client, each indexer's one after the
+//! other within its rate limit, never to a host the Servarr projects run, and in the text
 //! encoding of the site.
 
 use std::collections::HashMap;
@@ -198,23 +198,33 @@ impl HttpResponse {
     }
 }
 
-/// When each site may next be asked.
+/// When each indexer may next ask at a host. Many can stand behind one address, as those of
+/// Jackett and Prowlarr do: each is a site of its own and waits for its own requests only.
 #[derive(Debug, Default)]
 struct Pace {
-    next: Mutex<HashMap<String, Instant>>,
+    /// By host and saved indexer; without an indexer, what settings that are not saved asked.
+    next: Mutex<HashMap<(String, Option<i64>), Instant>>,
 }
 
 impl Pace {
-    /// Waits until the site may be asked, and books the next turn.
-    async fn wait(&self, host: &str, interval: Duration) {
+    /// Waits until the indexer may ask at the host, and books its next turn. The settings of an
+    /// indexer that is not saved can be those of any other: they and all others wait for each
+    /// other.
+    async fn wait(&self, host: &str, indexer: Option<i64>, interval: Duration) {
         if interval.is_zero() {
             return;
         }
         let at = {
             let Ok(mut next) = self.next.lock() else { return };
             let now = Instant::now();
-            let at = next.get(host).copied().filter(|t| *t > now).unwrap_or(now);
-            next.insert(host.to_string(), at + interval);
+            next.retain(|_, free| *free > now);
+            let at = next
+                .iter()
+                .filter(|((at, by), _)| at == host && (indexer.is_none() || by.is_none() || *by == indexer))
+                .map(|(_, free)| *free)
+                .max()
+                .unwrap_or(now);
+            next.insert((host.to_string(), indexer), at + interval);
             at
         };
         tokio::time::sleep_until(at).await;
@@ -432,7 +442,8 @@ impl Route {
 /// What the clients of one indexer share.
 #[derive(Debug, Clone, Default)]
 struct Shared {
-    /// The one thing the clients of all indexers share: two indexers of a site take turns.
+    /// The one thing the clients of all indexers share: a new client of an indexer, as after a
+    /// change of its password, keeps to the turns of the one before.
     pace: Arc<Pace>,
     /// What FlareSolverr's browser got, and in safe mode every cookie: they belong to one
     /// indexer's account like the cookies its client keeps.
@@ -463,20 +474,35 @@ pub struct IndexerHttp {
     shared: Shared,
     held: Arc<Mutex<Held>>,
     via: Option<FlareSolverr>,
+    /// The saved indexer whose requests these are, whose turns they take.
+    indexer: Option<i64>,
 }
 
 impl IndexerHttp {
     pub fn new(client: HttpClient) -> Self {
         let route = Route::new(client);
-        Self { plain: route.clone(), route, shared: Shared::default(), held: Arc::default(), via: None }
+        Self {
+            plain: route.clone(),
+            route,
+            shared: Shared::default(),
+            held: Arc::default(),
+            via: None,
+            indexer: None,
+        }
     }
 
     /// A client for one indexer: it sends with `client`, which has a cookie store of its own,
-    /// and takes its turns at a site together with all the others.
+    /// and keeps to the turns all clients have booked.
     pub fn for_account(&self, client: HttpClient) -> Self {
         let route = Route::new(client);
         let shared = Shared { pace: self.shared.pace.clone(), ..Shared::default() };
-        Self { plain: route.clone(), route, shared, held: Arc::default(), via: None }
+        Self { plain: route.clone(), route, shared, held: Arc::default(), via: None, indexer: None }
+    }
+
+    /// The same client, taking the turns of a saved indexer; those of nobody in particular
+    /// without one.
+    pub fn of_indexer(&self, indexer: Option<i64>) -> Self {
+        Self { indexer, ..self.clone() }
     }
 
     /// The same client, asking FlareSolverr to get past a site's challenge.
@@ -640,7 +666,7 @@ impl IndexerHttp {
     ) -> Result<HttpResponse, HttpError> {
         let request_url = prepared.url.clone();
         let host = request_url.host_str().unwrap_or("").to_string();
-        self.shared.pace.wait(&host, rate_limit).await;
+        self.shared.pace.wait(&host, self.indexer, rate_limit).await;
         let client = route.client_for(&request_url)?;
         let started = Instant::now();
         let response = client.execute(prepared).await.map_err(classify)?;

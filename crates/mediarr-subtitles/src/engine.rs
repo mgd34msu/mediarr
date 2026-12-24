@@ -98,6 +98,16 @@ pub(crate) enum Reached {
     AllPaused,
 }
 
+/// A media file that lacks subtitles, as the wanted search goes through them.
+#[derive(Debug)]
+struct WantedFile {
+    id: i64,
+    kind: Option<MediaKind>,
+    missing: Vec<SubLang>,
+    /// Whether it is time to search for one of them again.
+    due: bool,
+}
+
 /// What the providers answered.
 #[derive(Debug)]
 pub(crate) struct Answers {
@@ -1079,8 +1089,27 @@ impl Subtitles {
 
     // ----- providers --------------------------------------------------------------------------
 
-    /// The providers to ask for a video: enabled, not retired, not throttled, and with
-    /// subtitles of the video's kind. In order of priority.
+    /// The providers that are enabled and not retired. In order of priority.
+    fn switched_on(&self) -> Vec<Arc<dyn Provider>> {
+        let config = self.provider_settings();
+        // AnimeTosho needs the AniDB number of the episode, which only AniDB itself gives. The
+        // other anime providers go by what public lists say.
+        let anidb = self.settings().anidb.enabled;
+        let mut all: Vec<(i32, &'static str, Arc<dyn Provider>)> = providers::all()
+            .into_iter()
+            .filter_map(|p| {
+                let key = p.info().key;
+                let priority = config.providers.get(key).filter(|c| c.enabled)?.priority;
+                let works = !FORCED_OFF.contains(&key) && (anidb || !key.starts_with("animetosho"));
+                works.then_some((priority, key, p))
+            })
+            .collect();
+        all.sort_by_key(|(priority, key, _)| (*priority, *key));
+        all.into_iter().map(|(_, _, provider)| provider).collect()
+    }
+
+    /// The providers to ask for a video: switched on, not throttled, and with subtitles of the
+    /// video's kind. In order of priority.
     async fn usable(&self, kind: MediaKind) -> Result<(Vec<(Arc<dyn Provider>, Arc<Cx>)>, Vec<String>)> {
         let config = self.provider_settings();
         let settings = self.settings();
@@ -1089,26 +1118,13 @@ impl Subtitles {
         let throttled = self.inner.pool.throttled().await?;
         let mut out = Vec::new();
         let mut skipped = Vec::new();
-        let mut all: Vec<(i32, Arc<dyn Provider>)> = providers::all()
-            .into_iter()
-            .filter_map(|p| {
-                let key = p.info().key;
-                config.providers.get(key).filter(|c| c.enabled).map(|c| (c.priority, p))
-            })
-            .collect();
-        all.sort_by_key(|(priority, p)| (*priority, p.info().key));
-        for (_, provider) in all {
+        for provider in self.switched_on() {
             let info = provider.info();
-            if FORCED_OFF.contains(&info.key) || !info.kinds.contains(&kind) {
+            if !info.kinds.contains(&kind) {
                 continue;
             }
             if let Some(until) = throttled.get(info.key) {
                 skipped.push(format!("{} (until {})", info.name, until.format("%Y-%m-%d %H:%M")));
-                continue;
-            }
-            // AnimeTosho needs the AniDB number of the episode, which only AniDB itself gives. The
-            // other anime providers go by what public lists say.
-            if info.key.starts_with("animetosho") && !settings.anidb.enabled {
                 continue;
             }
             let cx = self.inner.pool.context(provider.as_ref(), &config, &settings, &secrets, &tools);
@@ -1127,12 +1143,9 @@ impl Subtitles {
     ) -> Result<Answers> {
         let settings = self.settings();
         let (usable, paused) = self.usable(video.kind).await?;
-        let asks = |info: &providers::ProviderInfo, l: &SubLang| {
-            info.has_language(&l.language) && info.has_variant(l)
-        };
         let reached = if usable.is_empty() && !paused.is_empty() {
             Reached::AllPaused
-        } else if usable.iter().any(|(p, _)| languages.iter().any(|l| asks(&p.info(), l))) {
+        } else if usable.iter().any(|(p, _)| languages.iter().any(|l| p.info().has(l))) {
             Reached::Asked
         } else {
             Reached::Nobody
@@ -1165,7 +1178,7 @@ impl Subtitles {
         let tasks = usable.into_iter().map(|(provider, cx)| {
             let video = video.clone();
             let info = provider.info();
-            let wanted: Vec<SubLang> = languages.iter().copied().filter(|l| asks(&info, l)).collect();
+            let wanted: Vec<SubLang> = languages.iter().copied().filter(|l| info.has(l)).collect();
             async move {
                 if wanted.is_empty() {
                     return (info, Ok((Vec::new(), wanted)));
@@ -1752,6 +1765,13 @@ impl Subtitles {
             return Ok((0, 0, Some(why)));
         }
         let settings = self.settings();
+        // What no provider has can still be translated from a subtitle that is there.
+        let translates = settings.translation.fallback_enabled;
+        let infos = || self.switched_on().iter().map(|p| p.info()).collect::<Vec<_>>();
+        let mut switched_on = infos();
+        if switched_on.is_empty() && !translates {
+            return Ok((0, 0, Some("No subtitle provider is switched on")));
+        }
         let mut select = wanted::Entity::find().order_by_asc(wanted::Column::MediaFileId);
         if let Some(kind) = kind {
             select = select.filter(wanted::Column::Kind.eq(kind.as_str()));
@@ -1760,36 +1780,63 @@ impl Subtitles {
         let delay = crate::settings::parse_period(&settings.adaptive_searching_delay).unwrap_or(21 * 86_400);
         let delta = crate::settings::parse_period(&settings.adaptive_searching_delta).unwrap_or(7 * 86_400);
         let now = Utc::now();
-        let mut files: Vec<i64> = Vec::new();
+        let mut files: Vec<WantedFile> = Vec::new();
         for row in rows {
+            let waits = settings.adaptive_searching
+                && row.first_search_at.is_some_and(|first| now - first > ChronoDuration::seconds(delay))
+                && row.last_search_at.is_some_and(|last| now - last < ChronoDuration::seconds(delta));
+            let language = Language::from_code2(&row.language).map(|language| SubLang {
+                language,
+                forced: row.forced,
+                hi: row.hi,
+            });
             // The rows are in the order of their files, and a large library has hundreds of
             // thousands of them.
-            if files.last() == Some(&row.media_file_id) {
-                continue;
+            if files.last().is_none_or(|file| file.id != row.media_file_id) {
+                files.push(WantedFile {
+                    id: row.media_file_id,
+                    kind: MediaKind::parse(&row.kind),
+                    missing: Vec::new(),
+                    due: false,
+                });
             }
-            if settings.adaptive_searching
-                && let (Some(first), Some(last)) = (row.first_search_at, row.last_search_at)
-                && now - first > ChronoDuration::seconds(delay)
-                && now - last < ChronoDuration::seconds(delta)
-            {
-                continue;
+            if let Some(file) = files.last_mut() {
+                file.missing.extend(language);
+                file.due |= !waits;
             }
-            files.push(row.media_file_id);
         }
+        files.retain(|file| file.due);
         let mut searched = 0;
         let mut downloaded = 0;
         let mut paused: Vec<MediaKind> = Vec::new();
         let mut unasked = false;
         let total = files.len();
-        for (done, id) in files.into_iter().enumerate() {
+        let mut said: Option<Instant> = None;
+        for (done, file) in files.into_iter().enumerate() {
             if ctx.is_cancelled() {
                 break;
             }
-            if done % 5 == 0 {
+            if said.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
                 ctx.progress(format!("Searching for missing subtitles: {done} of {total} media file(s)"))
                     .await;
+                said = Some(Instant::now());
+                // The search can take hours, and providers may be switched on or off meanwhile.
+                switched_on = infos();
             }
-            let Ok(media) = self.media(id).await else { continue };
+            if file.kind.is_some_and(|kind| paused.contains(&kind)) {
+                continue;
+            }
+            // Reading the media file and its folder takes long, and leads to nothing when there
+            // is nobody to ask.
+            let askable = switched_on.iter().any(|provider| {
+                file.kind.is_none_or(|kind| provider.kinds.contains(&kind))
+                    && file.missing.iter().any(|language| provider.has(language))
+            });
+            if !askable && !translates {
+                unasked = true;
+                continue;
+            }
+            let Ok(media) = self.media(file.id).await else { continue };
             if (settings.only_monitored && !media.monitored)
                 || Self::excluded(&settings, &media)
                 || paused.contains(&media.kind)

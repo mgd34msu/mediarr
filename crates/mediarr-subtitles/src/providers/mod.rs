@@ -311,6 +311,11 @@ impl ProviderInfo {
         (!wanted.forced || TELLS_FORCED.contains(&self.key))
             && (!wanted.hi || TELLS_HEARING_IMPAIRED.contains(&self.key))
     }
+
+    /// Whether it is asked for this language with its marks.
+    pub fn has(&self, wanted: &SubLang) -> bool {
+        self.has_language(&wanted.language) && self.has_variant(wanted)
+    }
 }
 
 /// A subtitle a provider found.

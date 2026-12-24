@@ -762,6 +762,41 @@ pub(crate) fn parse_episode_title(original_title: &str) -> Option<EpisodeParse> 
     None
 }
 
+re!(BRACKETED, CS, r"\[[^\[\]]+\]|\([^()]+\)|\{[^{}]+\}");
+// Extras and films that go by the name of a season, and packs that hold a part of one.
+re!(
+    NOT_A_WHOLE_SEASON,
+    I,
+    r"\b(?:specials?|ovas?|oads?|ovd|ncop|nced|movies?|films?|gekijouban)\b|\bvol(?:ume)?s?(?:\b|[ ._]?\d)|\b\d{1,3} ?[-~] ?\d{1,3}\b"
+);
+
+/// Sonarr's `ParseSeasonTitle`: what is left of the title without everything in brackets.
+pub(crate) fn parse_season_title(title: &str) -> Option<ParsedEpisode> {
+    let release_title = remove_file_extension(ReleaseKind::Episode, title);
+    if NOT_A_WHOLE_SEASON.is_match(&release_title) {
+        return None;
+    }
+    let series_title = DUPLICATE_SPACES.replace(&BRACKETED.replace(&release_title, " "), " ");
+    let series_title = series_title.trim().to_string();
+    // A bracket that is left means that the title was not told apart from the rest.
+    if series_title.is_empty() || series_title.contains(['[', ']', '(', ')', '{', '}']) {
+        return None;
+    }
+    Some(ParsedEpisode {
+        series_title_info: SeriesTitleInfo {
+            title: series_title.clone(),
+            title_without_year: series_title.clone(),
+            ..Default::default()
+        },
+        series_title,
+        // The first and only one of its name, as in a release that adds "S01" to such a name.
+        season_number: 1,
+        full_season: true,
+        is_season_title: true,
+        ..Default::default()
+    })
+}
+
 /// `ParseNumber`: digits of any script, or a number word.
 fn parse_number(value: &str) -> Option<i32> {
     let normalized: String = value.nfkc().collect();

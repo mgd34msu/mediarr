@@ -26,6 +26,10 @@ const PRIORITIES: [(&str, &str); 6] = [
     ("force", "Force"),
 ];
 
+/// How many downloads the history is asked about in one request: their ids are part of its
+/// address, and the history gives no more than its limit.
+const IDS_AT_ONCE: usize = 50;
+
 pub fn kind() -> ClientKind {
     ClientKind {
         id: "sabnzbd",
@@ -329,9 +333,11 @@ impl Sabnzbd {
         } else if categories.any_blank() {
             asked.push(Some("*".into()));
         }
+        let limit = self.history_limit();
         let mut out: Vec<ClientItem> = Vec::new();
         for category in asked {
-            for item in self.history_of(category.as_deref()).await? {
+            let filter = category.as_deref().map(|name| ("category", name));
+            for item in self.history_of(filter, limit).await? {
                 if !out.iter().any(|known| known.download_id == item.download_id) {
                     out.push(item);
                 }
@@ -340,11 +346,36 @@ impl Sabnzbd {
         Ok(out)
     }
 
-    async fn history_of(&self, category: Option<&str>) -> Result<Vec<ClientItem>> {
-        let limit = self.context.handling.download_client_history_limit.to_string();
+    /// The finished ones among these downloads, whatever category they are filed under.
+    async fn history_of_ids(&self, ids: &[&String]) -> Result<Vec<ClientItem>> {
+        let limit = self.history_limit().max(IDS_AT_ONCE);
+        let mut out = Vec::new();
+        for some in ids.chunks(IDS_AT_ONCE) {
+            let named = some.iter().map(|id| id.as_str()).collect::<Vec<_>>().join(",");
+            let mut found = self.history_of(Some(("nzo_ids", &named)), limit).await?;
+            // An old SABnzbd does not know the filter and answers with the newest of all
+            // categories: what it has under its default one is asked for by itself.
+            if found.iter().any(|item| !some.contains(&&item.download_id)) {
+                found.extend(self.history_of(Some(("category", "*")), limit).await?);
+            }
+            for item in found.into_iter().filter(|item| some.contains(&&item.download_id)) {
+                if !out.iter().any(|known: &ClientItem| known.download_id == item.download_id) {
+                    out.push(item);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn history_limit(&self) -> usize {
+        self.context.handling.download_client_history_limit as usize
+    }
+
+    async fn history_of(&self, filter: Option<(&str, &str)>, limit: usize) -> Result<Vec<ClientItem>> {
+        let limit = limit.to_string();
         let mut request = self.request("history")?.query(&[("start", "0"), ("limit", limit.as_str())]);
-        if let Some(category) = category {
-            request = request.query(&[("category", category)]);
+        if let Some(filter) = filter {
+            request = request.query(&[filter]);
         }
         let value = self.json(request).await?;
         let mut out = Vec::new();
@@ -484,16 +515,15 @@ impl DownloadClient for Sabnzbd {
         self.items_and(&[]).await
     }
 
-    /// SABnzbd files what is sent with a category it does not have under its default one.
+    /// SABnzbd files what is sent with a category it does not have under its default one, and a
+    /// script of its own or a person can file a download anew.
     async fn items_and(&self, sent: &[String]) -> Result<Vec<ClientItem>> {
         let mut all = self.queue().await?;
         all.extend(self.history().await?);
         let missing: Vec<&String> =
             sent.iter().filter(|id| !all.iter().any(|item| item.download_id == **id)).collect();
-        if !missing.is_empty() {
-            let elsewhere = self.history_of(Some("*")).await?;
-            all.extend(elsewhere.into_iter().filter(|item| missing.contains(&&item.download_id)));
-        }
+        let elsewhere = self.history_of_ids(&missing).await?;
+        all.extend(elsewhere);
         let ours = |item: &ClientItem| {
             self.takes(item.category.as_deref().unwrap_or("")) || sent.contains(&item.download_id)
         };

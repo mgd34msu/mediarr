@@ -96,6 +96,16 @@ pub fn parse(kind: ReleaseKind, title: &str) -> ParsedRelease {
     }
 }
 
+/// The title of a series release without any number, taken as that of one season: packs of anime
+/// are often named after the season's own title alone (Sonarr's `ParseSeasonTitle`). It is to be
+/// asked only for what [`parse`] finds no episodes in, and holds only when the series has a
+/// season of that name.
+pub fn parse_season_title(title: &str) -> Option<ParsedRelease> {
+    let episode = episode::parse_season_title(title)?;
+    let kind = ReleaseKind::Episode;
+    Some(ParsedRelease { episode: Some(episode), ..unparsed(kind, title, parse_details(title)) })
+}
+
 /// A title the kind's patterns do not read: the quality, languages and group still come from
 /// the whole title.
 fn unparsed(kind: ReleaseKind, title: &str, mut details: ReleaseDetails) -> ParsedRelease {
