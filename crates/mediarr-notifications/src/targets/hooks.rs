@@ -222,7 +222,7 @@ impl Env {
         self.title_var("Id", &title.id.to_string());
         self.title_var("Title", &title.name);
         self.title_var("Year", &title.year.map(|y| y.to_string()).unwrap_or_default());
-        self.title_var("OriginalLanguage", title.original_language.as_deref().unwrap_or(""));
+        self.title_var("OriginalLanguage", title.original_language_code.as_deref().unwrap_or(""));
         self.title_var("Genres", &title.genres.join("|"));
         let mut tags = title.tags.clone();
         tags.sort();
