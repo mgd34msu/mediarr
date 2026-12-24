@@ -17,6 +17,8 @@ mediarr-fs.workspace = true
 sea-orm.workspace = true
 sea-orm-migration.workspace = true
 serde_json.workspace = true
+# Not used by name: it gives the PostgreSQL connections of sea-orm their encryption.
+sqlx.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true

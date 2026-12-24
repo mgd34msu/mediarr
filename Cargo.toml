@@ -36,8 +36,13 @@ mediarr-maintenance = { path = "crates/mediarr-maintenance" }
 mediarr-migrate = { path = "crates/mediarr-migrate" }
 
 async-trait = "0.1"
-sea-orm = { version = "2", default-features = false, features = ["sqlx-sqlite", "sqlx-postgres", "runtime-tokio-rustls", "macros", "with-chrono", "with-json", "sqlite-use-returning-for-3_35"] }
-sea-orm-migration = { version = "2", default-features = false, features = ["sqlx-sqlite", "sqlx-postgres", "runtime-tokio-rustls"] }
+sea-orm = { version = "2", default-features = false, features = ["sqlx-sqlite", "sqlx-postgres", "runtime-tokio", "macros", "with-chrono", "with-json", "sqlite-use-returning-for-3_35"] }
+sea-orm-migration = { version = "2", default-features = false, features = ["sqlx-sqlite", "sqlx-postgres", "runtime-tokio"] }
+
+# Names what encrypts the connection to PostgreSQL: with its `runtime-tokio-rustls`, sea-orm takes
+# a second cryptography library for it. Certificates are checked against the system's store, as
+# those of web and mail servers are.
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-aws-lc-rs-native-roots"] }
 
 axum = { version = "0.8", features = ["ws", "macros"] }
 chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }

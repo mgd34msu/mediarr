@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
+use aws_lc_rs::{aead, hmac};
 use chrono::{DateTime, Utc};
 use mediarr_core::error::{Error, Result};
 use mediarr_core::events::{Action, EventBus};
@@ -17,7 +18,6 @@ use mediarr_db::sea_orm::sea_query::{Expr, OnConflict};
 use mediarr_db::sea_orm::{
     ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect,
 };
-use ring::{aead, hmac};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use sha1::Digest;

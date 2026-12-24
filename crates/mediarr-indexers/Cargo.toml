@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 async-trait.workspace = true
+aws-lc-rs = { version = "1.20", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 base64.workspace = true
 bytes.workspace = true
 chrono.workspace = true
@@ -20,7 +21,6 @@ mediarr-core.workspace = true
 mediarr-db.workspace = true
 mediarr-http.workspace = true
 regex.workspace = true
-ring = "0.17"
 roxmltree.workspace = true
 rust-embed.workspace = true
 scraper.workspace = true
