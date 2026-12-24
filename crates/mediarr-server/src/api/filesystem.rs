@@ -94,8 +94,32 @@ async fn entry_of(core: &Core, kind: EntryKind, path: &FsPath) -> Entry {
     }
 }
 
+/// The tops of the filesystems: `/`, or on Windows the drives that answer.
+async fn drives(core: &Core) -> Vec<Entry> {
+    let tops: Vec<String> = if cfg!(windows) {
+        // Every letter is asked at once: a network drive that is away can take long to say so.
+        let asked = ('A'..='Z').map(|letter| async move {
+            let top = format!("{letter}:\\");
+            core.fs().metadata(FsPath::new(&top)).await.is_ok().then_some(top)
+        });
+        futures_util::future::join_all(asked).await.into_iter().flatten().collect()
+    } else {
+        vec!["/".to_string()]
+    };
+    tops.into_iter()
+        .map(|top| Entry {
+            kind: EntryKind::Drive,
+            name: top.clone(),
+            path: top,
+            size: None,
+            last_modified: None,
+        })
+        .collect()
+}
+
 /// The folders, and with `includeFiles` the files, of a folder on the server. Without a path
-/// the filesystems are listed: the top of the filesystem and every root folder.
+/// the filesystems are listed: the top of the filesystem (on Windows every drive) and every
+/// root folder.
 #[utoipa::path(
     get,
     path = "/filesystem",
@@ -111,13 +135,7 @@ async fn entry_of(core: &Core, kind: EntryKind, path: &FsPath) -> Entry {
 )]
 pub async fn list(State(core): State<Core>, Query(query): Query<ListingQuery>) -> ApiResult<Listing> {
     if query.path.trim().is_empty() {
-        let mut directories = vec![Entry {
-            kind: EntryKind::Drive,
-            name: "/".into(),
-            path: "/".into(),
-            size: None,
-            last_modified: None,
-        }];
+        let mut directories = drives(&core).await;
         for folder in core.root_folders().list(None).await? {
             let path = PathBuf::from(&folder.path);
             let mut entry = entry_of(&core, EntryKind::Folder, &path).await;
