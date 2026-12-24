@@ -19,7 +19,7 @@
 //! Each change runs through [`mediarr_db::Db::write`], which keeps what a change read true
 //! until it has written, on both database engines.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use chrono::{DateTime, Utc};
@@ -645,6 +645,15 @@ impl Library {
             .await
     }
 
+    /// Whether [`Library::check_profile`] accepts the profile.
+    pub async fn profile_allowed(&self, media_type: &str, profile_id: i64) -> Result<bool> {
+        match self.check_profile(media_type, profile_id).await {
+            Ok(()) => Ok(true),
+            Err(Error::Invalid(_)) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     pub fn registry(&self) -> &MediaRegistry {
         &self.registry
     }
@@ -797,78 +806,11 @@ impl Library {
     /// Changes a version: its name, where it lives, whether it is monitored, its settings and
     /// its tags. Nothing on disk is moved: the version is told where its folder is.
     pub async fn update_version(&self, version_id: i64, change: VersionChange) -> Result<Version> {
-        let name = match change.name.as_deref() {
-            Some(name) => Some(named(
-                "the name of a version",
-                name,
-                VERSION_NAME_MAX,
-                "a version needs a name of at most 100 characters",
-            )?),
-            None => None,
-        };
-        let folder = given_folder(change.folder.as_deref())?;
-        if let Some(data) = &change.data {
-            text::json("the settings of a version", data)?;
-            if !data.is_object() {
-                return Err(Error::invalid("settings are given as an object"));
-            }
-        }
-        let (name, folder, change, hook) = (&name, &folder, &change, &self.profiles);
-        let promises = &self.promises;
-        let recording = promises.recording().await;
-        let title_id = self
-            .db
-            .write(|txn| async move {
-                let existing = find_version(&*txn, version_id).await?;
-                let title = find_title(&*txn, existing.title_id).await?;
-                let descriptor = self.registry.require(&title.media_type)?;
-                let mut active: title_version::ActiveModel = existing.clone().into();
-                if let Some(name) = name {
-                    active.name = Set(name.clone());
-                    active.name_key = Set(text::id_key(name));
-                }
-                if change.root_folder_id.is_some() || folder.is_some() {
-                    let (root, path) =
-                        place(&*txn, &title, &existing, change.root_folder_id, folder.as_deref()).await?;
-                    if path != existing.path {
-                        promises.check(&path, Some(version_id))?;
-                    }
-                    active.root_folder_id = Set(Some(root));
-                    active.path = Set(path);
-                }
-                if let Some(monitored) = change.monitored {
-                    active.monitored = Set(monitored);
-                }
-                if let Some(profile) = change.profile_id {
-                    let profile = resolve_profile(hook, &txn, &title.media_type, Some(profile)).await?;
-                    active.profile_id = Set(profile);
-                }
-                if let Some(given) = &change.data {
-                    // What is given replaces the stored setting of the same name; the rest
-                    // stays. The whole document is then checked as a new one would be.
-                    let mut merged = fields::stored_settings(&descriptor.version_fields, &existing.data);
-                    if let (Some(merged), Some(given)) = (merged.as_object_mut(), given.as_object()) {
-                        merged.extend(given.iter().map(|(key, value)| (key.clone(), value.clone())));
-                    }
-                    let data =
-                        fields::complete_settings(&descriptor.version_fields, &merged).map_err(Error::invalid)?;
-                    self.module(descriptor)?.check_version_data(&data).map_err(Error::invalid)?;
-                    active.data = Set(data);
-                }
-                let path = active.path.clone().unwrap();
-                active.update(&*txn).await.map_err(unique_as_conflict(|| {
-                    format!(
-                        "{} already has a version with that name, or the folder {path} is used by another version",
-                        title.name
-                    )
-                }))?;
-                if let Some(tags) = &change.tags {
-                    crate::tags::replace_links(&txn, VERSION_TAG_KIND, version_id, tags).await?;
-                }
-                touch(&txn, title.id).await?;
-                Ok::<_, Error>(title.id)
-            })
-            .await?;
+        let checked = CheckedChange::new(&change)?;
+        let checked = &checked;
+        let recording = self.promises.recording().await;
+        let title_id =
+            self.db.write(|txn| async move { self.change_version(&txn, version_id, checked).await }).await?;
         drop(recording);
         let title = self.announce(title_id).await?;
         title
@@ -876,6 +818,99 @@ impl Library {
             .into_iter()
             .find(|v| v.id == version_id)
             .ok_or_else(|| Error::not_found(format!("version {version_id}")))
+    }
+
+    /// [`Library::update_version`] for many versions, a few hundred to a write: one write for
+    /// each would take minutes for a large library. Versions that are gone are left out. A
+    /// refused change takes back the others of its write; those written before it stay.
+    pub async fn update_versions(&self, changes: &[(i64, VersionChange)]) -> Result<()> {
+        let checked = changes
+            .iter()
+            .map(|(version_id, change)| Ok((*version_id, CheckedChange::new(change)?)))
+            .collect::<Result<Vec<_>>>()?;
+        for chunk in checked.chunks(WRITE_TOGETHER) {
+            let recording = self.promises.recording().await;
+            let title_ids = self
+                .db
+                .write(|txn| async move {
+                    let mut title_ids = BTreeSet::new();
+                    for (version_id, change) in chunk {
+                        match self.change_version(&txn, *version_id, change).await {
+                            Ok(title_id) => {
+                                title_ids.insert(title_id);
+                            }
+                            Err(Error::NotFound(_)) => {}
+                            Err(error) => return Err(error),
+                        }
+                    }
+                    Ok::<_, Error>(title_ids)
+                })
+                .await?;
+            drop(recording);
+            for title_id in title_ids {
+                self.announce(title_id).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Changes one version within a write; gives the id of its title.
+    async fn change_version(
+        &self,
+        txn: &DatabaseTransaction,
+        version_id: i64,
+        checked: &CheckedChange<'_>,
+    ) -> Result<i64> {
+        let CheckedChange { name, folder, change } = checked;
+        let promises = &self.promises;
+        let existing = find_version(txn, version_id).await?;
+        let title = find_title(txn, existing.title_id).await?;
+        let descriptor = self.registry.require(&title.media_type)?;
+        let mut active: title_version::ActiveModel = existing.clone().into();
+        if let Some(name) = name {
+            active.name = Set(name.clone());
+            active.name_key = Set(text::id_key(name));
+        }
+        if change.root_folder_id.is_some() || folder.is_some() {
+            let (root, path) =
+                place(txn, &title, &existing, change.root_folder_id, folder.as_deref()).await?;
+            if path != existing.path {
+                promises.check(&path, Some(version_id))?;
+            }
+            active.root_folder_id = Set(Some(root));
+            active.path = Set(path);
+        }
+        if let Some(monitored) = change.monitored {
+            active.monitored = Set(monitored);
+        }
+        if let Some(profile) = change.profile_id {
+            let profile = resolve_profile(&self.profiles, txn, &title.media_type, Some(profile)).await?;
+            active.profile_id = Set(profile);
+        }
+        if let Some(given) = &change.data {
+            // What is given replaces the stored setting of the same name; the rest
+            // stays. The whole document is then checked as a new one would be.
+            let mut merged = fields::stored_settings(&descriptor.version_fields, &existing.data);
+            if let (Some(merged), Some(given)) = (merged.as_object_mut(), given.as_object()) {
+                merged.extend(given.iter().map(|(key, value)| (key.clone(), value.clone())));
+            }
+            let data =
+                fields::complete_settings(&descriptor.version_fields, &merged).map_err(Error::invalid)?;
+            self.module(descriptor)?.check_version_data(&data).map_err(Error::invalid)?;
+            active.data = Set(data);
+        }
+        let path = active.path.clone().unwrap();
+        active.update(txn).await.map_err(unique_as_conflict(|| {
+            format!(
+                "{} already has a version with that name, or the folder {path} is used by another version",
+                title.name
+            )
+        }))?;
+        if let Some(tags) = &change.tags {
+            crate::tags::replace_links(txn, VERSION_TAG_KIND, version_id, tags).await?;
+        }
+        touch(txn, title.id).await?;
+        Ok(title.id)
     }
 
     /// Stops tracking a version. The last version of a title cannot be removed; delete the
@@ -1166,6 +1201,34 @@ impl Library {
             })
             .await?;
         self.announce(title_id).await?;
+        Ok(())
+    }
+
+    /// [`Library::set_tags`] for many titles, a few hundred to a write. Titles that are gone
+    /// are left out.
+    pub async fn set_tags_of_many(&self, tags: &[(i64, Vec<i64>)]) -> Result<()> {
+        for chunk in tags.chunks(WRITE_TOGETHER) {
+            let title_ids = self
+                .db
+                .write(|txn| async move {
+                    let mut title_ids = Vec::new();
+                    for (title_id, tags) in chunk {
+                        match find_title(&*txn, *title_id).await {
+                            Ok(_) => {}
+                            Err(Error::NotFound(_)) => continue,
+                            Err(error) => return Err(error),
+                        }
+                        crate::tags::replace_links(&txn, TAG_KIND, *title_id, tags).await?;
+                        touch(&txn, *title_id).await?;
+                        title_ids.push(*title_id);
+                    }
+                    Ok::<_, Error>(title_ids)
+                })
+                .await?;
+            for title_id in title_ids {
+                self.announce(title_id).await?;
+            }
+        }
         Ok(())
     }
 
@@ -2270,6 +2333,38 @@ async fn monitored_in_first(txn: &DatabaseTransaction, title_id: i64) -> Result<
         .all(txn)
         .await?;
     Ok(Some(states.into_iter().map(|state| state.item_id).collect()))
+}
+
+/// How many titles or versions are written together.
+const WRITE_TOGETHER: usize = 200;
+
+/// A change to a version, with what can be checked without the database looked at.
+struct CheckedChange<'a> {
+    name: Option<String>,
+    folder: Option<String>,
+    change: &'a VersionChange,
+}
+
+impl<'a> CheckedChange<'a> {
+    fn new(change: &'a VersionChange) -> Result<Self> {
+        let name = match change.name.as_deref() {
+            Some(name) => Some(named(
+                "the name of a version",
+                name,
+                VERSION_NAME_MAX,
+                "a version needs a name of at most 100 characters",
+            )?),
+            None => None,
+        };
+        let folder = given_folder(change.folder.as_deref())?;
+        if let Some(data) = &change.data {
+            text::json("the settings of a version", data)?;
+            if !data.is_object() {
+                return Err(Error::invalid("settings are given as an object"));
+            }
+        }
+        Ok(Self { name, folder, change })
+    }
 }
 
 /// Gives each item its state in a version: monitored when it is among `like`, or without such
