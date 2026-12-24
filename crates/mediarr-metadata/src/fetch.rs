@@ -878,10 +878,12 @@ impl Session {
         }
         let mut failures: u32 = 0;
         loop {
-            let signed = if sign { self.runtime.provider.sign(self, ask.clone()).await? } else { ask.clone() };
+            let signed =
+                if sign { self.runtime.provider.sign(self, ask.clone()).await? } else { ask.clone() };
             self.wait(Duration::from_secs(120)).await?;
             // TMDB's lists of every title are large; they get the time they need.
-            let request = self.request(Request::get(signed.url.as_str()), &signed)?.timeout(Duration::from_secs(900));
+            let request =
+                self.request(Request::get(signed.url.as_str()), &signed)?.timeout(Duration::from_secs(900));
             let response = match self.shared.http.execute(request).await {
                 Ok(response) => response,
                 Err(error) => {

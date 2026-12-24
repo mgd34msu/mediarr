@@ -122,7 +122,10 @@ pub async fn open(overrides: &Overrides, modules: Vec<Arc<dyn MediaModule>>) -> 
 /// Opens the application as a start would (the data directory, the database and its
 /// migrations, every extension) and closes it again, serving nothing. A new program proves
 /// this way that it can take over before an update hands over to it.
-pub async fn check_start(overrides: &Overrides, modules: Vec<Arc<dyn MediaModule>>) -> Result<(), StartError> {
+pub async fn check_start(
+    overrides: &Overrides,
+    modules: Vec<Arc<dyn MediaModule>>,
+) -> Result<(), StartError> {
     let core = open(overrides, modules).await?;
     core.close().await;
     Ok(())

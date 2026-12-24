@@ -158,16 +158,14 @@ pub async fn request_settings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 if four_k {
                     defaults.insert("fourKEnabled".into(), json!(true));
                 }
-                for secret in ["apiKey"] {
-                    if v::get(server, secret).is_some() {
-                        ctx.tally.unmapped(
-                            &src.key,
-                            format!("request server: {}", v::name_of(server)),
-                            secret,
-                            None,
-                            "Mediarr sends requests to its own library; no connection to Radarr or Sonarr is needed",
-                        );
-                    }
+                if v::get(server, "apiKey").is_some() {
+                    ctx.tally.unmapped(
+                        &src.key,
+                        format!("request server: {}", v::name_of(server)),
+                        "apiKey",
+                        None,
+                        "Mediarr sends requests to its own library; no connection to Radarr or Sonarr is needed",
+                    );
                 }
             }
         }

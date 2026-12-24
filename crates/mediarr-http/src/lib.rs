@@ -72,8 +72,8 @@ pub mod cert;
 pub mod disposable;
 pub mod live_env;
 pub mod mail;
-pub mod ntp;
 pub mod network;
+pub mod ntp;
 pub mod policy;
 
 use std::sync::Arc;

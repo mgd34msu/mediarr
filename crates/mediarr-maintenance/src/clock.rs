@@ -97,7 +97,9 @@ impl HealthCheck for ClockCheck {
             }
             Err(error) => vec![HealthIssue::new(
                 Level::Notice,
-                format!("The clock could not be checked: {error}. The time server is set under Settings, General."),
+                format!(
+                    "The clock could not be checked: {error}. The time server is set under Settings, General."
+                ),
             )],
         }
     }

@@ -12,11 +12,11 @@ use mediarr_core::Core;
 use mediarr_core::commands::{Command, Priority, Trigger};
 use mediarr_metadata::fetch::ProviderStatus;
 use mediarr_metadata::gateway::{CacheStatistics, MediaSources, SettingsView, TestResult, Title};
+use mediarr_metadata::mirror::{CopyStatus, SYNC as COPY_SYNC};
 use mediarr_metadata::model::{
     Album, AnimeEntry, Artist, Credit, Freshness, Hit, Image, Movie, SceneName, SceneNumber, Series,
 };
 use mediarr_metadata::provider::Scope;
-use mediarr_metadata::mirror::{CopyStatus, SYNC as COPY_SYNC};
 use mediarr_metadata::tasks::{PURGE, PurgeRequest, REFRESH, RefreshRequest};
 use mediarr_metadata::{Error, Gateway};
 
@@ -727,7 +727,10 @@ pub async fn update_copy(
         answers::Internal
     )
 )]
-pub async fn delete_copy(State(core): State<Core>, Path(source): Path<String>) -> Result<StatusCode, ApiError> {
+pub async fn delete_copy(
+    State(core): State<Core>,
+    Path(source): Path<String>,
+) -> Result<StatusCode, ApiError> {
     gateway(&core)?.copies().delete(&source).await?;
     Ok(StatusCode::NO_CONTENT)
 }

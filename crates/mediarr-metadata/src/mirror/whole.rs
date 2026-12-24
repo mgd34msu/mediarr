@@ -7,11 +7,11 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 
 use super::Run;
-use mediarr_db::copy::Store;
 use crate::error::{Error, Result};
 use crate::fetch::{Ask, Mode};
 use crate::gateway::Gateway;
 use crate::providers::{animelists, thexem};
+use mediarr_db::copy::Store;
 
 pub(super) async fn answer(store: &Store, key: &str) -> Result<Option<(String, DateTime<Utc>)>> {
     Ok(store.doc(key).await?)
@@ -48,7 +48,8 @@ pub(super) async fn sync(gateway: &Arc<Gateway>, store: &Store, run: &Run<'_>) -
             let total = ids.len() as u64;
             let mut failed = 0;
             // An update that was stopped goes on from where it was: what it read is kept.
-            let since: DateTime<Utc> = match store.state("pass_started").await?.and_then(|at| at.parse().ok()) {
+            let since: DateTime<Utc> = match store.state("pass_started").await?.and_then(|at| at.parse().ok())
+            {
                 Some(at) => at,
                 None => {
                     let now = Utc::now();
@@ -68,7 +69,9 @@ pub(super) async fn sync(gateway: &Arc<Gateway>, store: &Store, run: &Run<'_>) -
                 match take(gateway, "thexem", store, &ask).await {
                     Ok(_) => {}
                     Err(Error::NotFound(_)) => {}
-                    Err(error @ (Error::Unreachable { .. } | Error::KeyRejected { .. })) => return Err(error),
+                    Err(error @ (Error::Unreachable { .. } | Error::KeyRejected { .. })) => {
+                        return Err(error);
+                    }
                     Err(error) => {
                         failed += 1;
                         tracing::debug!(id, %error, "TheXEM's numbering of a series could not be read");

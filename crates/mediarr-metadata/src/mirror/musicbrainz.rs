@@ -44,14 +44,19 @@ pub(super) async fn answer(copies: &Copies, settings: &MusicBrainzCopy, key: &st
         Ok(request) => request,
         Err(error) => return fail(Error::Internal(error.to_string())),
     };
-    let unreachable = |detail: String| Error::Unreachable { provider: "your MusicBrainz server".into(), detail };
+    let unreachable =
+        |detail: String| Error::Unreachable { provider: "your MusicBrainz server".into(), detail };
     let mut response = match client.execute(request).await {
         Ok(response) => response,
         Err(error) => return fail(unreachable(error.to_string())),
     };
     let status = response.status();
     if status.as_u16() == 404 {
-        return if only { Answer::Missing(format!("{rest} is not on your MusicBrainz server")) } else { Answer::Pass };
+        return if only {
+            Answer::Missing(format!("{rest} is not on your MusicBrainz server"))
+        } else {
+            Answer::Pass
+        };
     }
     if !status.is_success() {
         return fail(unreachable(format!("it answered {status}")));

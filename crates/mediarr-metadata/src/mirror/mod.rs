@@ -73,10 +73,7 @@ pub struct TmdbCopy {
 
 impl Default for TmdbCopy {
     fn default() -> Self {
-        Self {
-            mode: CopyMode::LocalFirst,
-            paused: false,
-        }
+        Self { mode: CopyMode::LocalFirst, paused: false }
     }
 }
 
@@ -609,7 +606,8 @@ impl Gateway {
         let outcome: Result<Option<String>> = async {
             let store = copies.store(source).await?;
             let ready = store.state("ready").await?.is_some();
-            let last: Option<DateTime<Utc>> = store.state("last_update").await?.and_then(|at| at.parse().ok());
+            let last: Option<DateTime<Utc>> =
+                store.state("last_update").await?.and_then(|at| at.parse().ok());
             // Copies are updated once a day. A start of the application, or a change of the
             // settings, also runs the update: it goes on with a fill that is not finished and
             // catches up a day that was missed, and leaves alone a copy updated today.
@@ -728,7 +726,11 @@ impl CommandHandler for SyncCommand {
         }
     }
 
-    async fn run(&self, ctx: &CommandContext, body: serde_json::Value) -> std::result::Result<Option<String>, String> {
+    async fn run(
+        &self,
+        ctx: &CommandContext,
+        body: serde_json::Value,
+    ) -> std::result::Result<Option<String>, String> {
         let body: SyncBody = if body.is_null() {
             SyncBody::default()
         } else {

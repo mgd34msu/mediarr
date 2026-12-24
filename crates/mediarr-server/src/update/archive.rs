@@ -102,7 +102,8 @@ pub async fn unpack(fs: &Fs, archive: &Path, into: &Path) -> Result<Unpacked, St
 }
 
 async fn unzip(fs: &Fs, file: mediarr_fs::ReadFile, into: &Path) -> Result<Unpacked, String> {
-    let limits = Limits { max_entries: MAX_ENTRIES, max_directory_bytes: 128 * 1024 * 1024, max_name_bytes: 4096 };
+    let limits =
+        Limits { max_entries: MAX_ENTRIES, max_directory_bytes: 128 * 1024 * 1024, max_name_bytes: 4096 };
     let mut zip = ZipReader::open(BufReader::new(file), limits).await.map_err(|e| e.to_string())?;
     let entries: Vec<(String, u64)> = zip.entries().iter().map(|e| (e.name.clone(), e.size)).collect();
     let mut done = Unpacked::default();
@@ -182,7 +183,10 @@ fn pax_path(data: &[u8]) -> Option<String> {
     path
 }
 
-async fn read_exact_or_end(reader: &mut (dyn AsyncRead + Unpin + Send), block: &mut [u8]) -> Result<bool, String> {
+async fn read_exact_or_end(
+    reader: &mut (dyn AsyncRead + Unpin + Send),
+    block: &mut [u8],
+) -> Result<bool, String> {
     let mut read = 0;
     while read < block.len() {
         let n = reader.read(&mut block[read..]).await.map_err(|e| e.to_string())?;
@@ -213,7 +217,11 @@ fn padded(size: u64) -> u64 {
     size.div_ceil(512) * 512
 }
 
-async fn untar(fs: &Fs, mut reader: Box<dyn AsyncRead + Unpin + Send>, into: &Path) -> Result<Unpacked, String> {
+async fn untar(
+    fs: &Fs,
+    mut reader: Box<dyn AsyncRead + Unpin + Send>,
+    into: &Path,
+) -> Result<Unpacked, String> {
     let reader: &mut (dyn AsyncRead + Unpin + Send) = &mut *reader;
     let mut done = Unpacked::default();
     let mut header = [0u8; 512];
@@ -255,7 +263,8 @@ async fn untar(fs: &Fs, mut reader: Box<dyn AsyncRead + Unpin + Send>, into: &Pa
             Some(name) => name,
             None => {
                 let base = text(&header[0..100]);
-                let prefix = if &header[257..262] == b"ustar" { text(&header[345..500]) } else { String::new() };
+                let prefix =
+                    if &header[257..262] == b"ustar" { text(&header[345..500]) } else { String::new() };
                 if prefix.is_empty() { base } else { format!("{prefix}/{base}") }
             }
         };
@@ -291,7 +300,9 @@ async fn untar(fs: &Fs, mut reader: Box<dyn AsyncRead + Unpin + Send>, into: &Pa
                 #[cfg(unix)]
                 if mode & 0o111 != 0 {
                     use std::os::unix::fs::PermissionsExt;
-                    fs.set_permissions(&dest, std::fs::Permissions::from_mode(0o755)).await.map_err(|e| e.to_string())?;
+                    fs.set_permissions(&dest, std::fs::Permissions::from_mode(0o755))
+                        .await
+                        .map_err(|e| e.to_string())?;
                 }
                 #[cfg(not(unix))]
                 let _ = mode;

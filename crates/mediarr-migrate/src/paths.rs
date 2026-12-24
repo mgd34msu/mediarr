@@ -29,7 +29,9 @@ pub fn check(given: Vec<FolderMapping>) -> Result<Vec<FolderMapping>, String> {
             continue;
         }
         if from.is_empty() || to.is_empty() {
-            return Err("a folder mapping needs both the install's folder and the folder on this machine".into());
+            return Err(
+                "a folder mapping needs both the install's folder and the folder on this machine".into()
+            );
         }
         if from.len() > 4096 || to.len() > 4096 {
             return Err("a folder in a folder mapping can be at most 4096 characters".into());

@@ -266,7 +266,8 @@ impl CommandHandler for MoviesSearch {
         let mut grabbed = 0;
         let movie_ids = ids(&body, "movieIds", "movieId");
         for id in &movie_ids {
-            let request = SearchRequest { title_id: *id, version_id: None, item_ids: Vec::new(), protocol: None };
+            let request =
+                SearchRequest { title_id: *id, version_id: None, item_ids: Vec::new(), protocol: None };
             match search.automatic(&request, source).await {
                 Ok(result) => grabbed += result.grabbed.len(),
                 Err(error) if movie_ids.len() == 1 => return Err(error.to_string()),

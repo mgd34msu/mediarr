@@ -498,7 +498,9 @@ impl Updater {
             return Err("no update is ready to install".into());
         };
         if !fs.exists(&program).await || sha256_of(fs, &program).await? != staged.sha256 {
-            return Err("the program that was prepared has changed or is gone; prepare the update again".into());
+            return Err(
+                "the program that was prepared has changed or is gone; prepare the update again".into()
+            );
         }
         if compare(&staged.version, RUNNING) == Comparison::Older && !allow_older {
             return Err(format!(
@@ -518,8 +520,12 @@ impl Updater {
         }
         let _ = fs.remove_file(&probe).await;
         let backup = self.core.backups().create(BackupKind::Update).await.map_err(|e| e.to_string())?;
-        write_json(fs, &self.paths.plan(), &Plan { sha256: staged.sha256.clone(), backup: Some(backup.name.clone()) })
-            .await?;
+        write_json(
+            fs,
+            &self.paths.plan(),
+            &Plan { sha256: staged.sha256.clone(), backup: Some(backup.name.clone()) },
+        )
+        .await?;
         tracing::warn!(from = RUNNING, to = %staged.version, backup = %backup.name, "installing an update; restarting");
         self.core.lifecycle().request(mediarr_core::host::StopRequest::Restart);
         Ok(format!(
@@ -584,10 +590,9 @@ impl Updater {
                 if !path.is_absolute() {
                     return Err("the archive is a full path on this machine".into());
                 }
-                let name = request
-                    .name
-                    .clone()
-                    .unwrap_or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+                let name = request.name.clone().unwrap_or_else(|| {
+                    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+                });
                 let found = self.open_archive(ctx, &path, request.sha256.as_deref()).await?;
                 (found, format!("archive {name}"), None)
             }
@@ -612,10 +617,7 @@ impl Updater {
             Comparison::Same => "the same version as",
             Comparison::Older => "older than",
         };
-        Ok(format!(
-            "Version {} is ready to install ({comparison} {RUNNING}, which runs).",
-            staged.version
-        ))
+        Ok(format!("Version {} is ready to install ({comparison} {RUNNING}, which runs).", staged.version))
     }
 
     async fn is_source(&self, dir: &Path) -> bool {
@@ -638,7 +640,8 @@ impl Updater {
             };
         }
         let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
-        let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+        let mut dirs: Vec<PathBuf> =
+            std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
         if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
             let home = PathBuf::from(home);
             dirs.push(home.join(".cargo").join("bin"));
@@ -660,7 +663,13 @@ impl Updater {
     }
 
     /// Runs one step, showing what it prints as it goes.
-    async fn step(&self, ctx: &CommandContext, title: &str, program: &Path, spec: Program) -> Result<(), String> {
+    async fn step(
+        &self,
+        ctx: &CommandContext,
+        title: &str,
+        program: &Path,
+        spec: Program,
+    ) -> Result<(), String> {
         self.say(format!("» {title}"));
         ctx.progress(title.to_string()).await;
         let (sender, mut lines) = tokio::sync::mpsc::unbounded_channel();
@@ -706,13 +715,34 @@ impl Updater {
         let here = dir.to_string_lossy().into_owned();
         if fs.exists(&dir.join(".git")).await {
             let wanted = if branch.is_empty() { "HEAD" } else { branch };
-            self.step(ctx, "git remote set-url", &git, Self::git_spec(&["-C", &here, "remote", "set-url", "origin", url]))
-                .await?;
-            self.step(ctx, "git fetch", &git, Self::git_spec(&["-C", &here, "fetch", "--depth", "1", "origin", wanted]))
-                .await?;
-            self.step(ctx, "git reset", &git, Self::git_spec(&["-C", &here, "reset", "--hard", "FETCH_HEAD"])).await?;
-            self.step(ctx, "git clean", &git, Self::git_spec(&["-C", &here, "clean", "-ffdx", "-e", "node_modules"]))
-                .await
+            self.step(
+                ctx,
+                "git remote set-url",
+                &git,
+                Self::git_spec(&["-C", &here, "remote", "set-url", "origin", url]),
+            )
+            .await?;
+            self.step(
+                ctx,
+                "git fetch",
+                &git,
+                Self::git_spec(&["-C", &here, "fetch", "--depth", "1", "origin", wanted]),
+            )
+            .await?;
+            self.step(
+                ctx,
+                "git reset",
+                &git,
+                Self::git_spec(&["-C", &here, "reset", "--hard", "FETCH_HEAD"]),
+            )
+            .await?;
+            self.step(
+                ctx,
+                "git clean",
+                &git,
+                Self::git_spec(&["-C", &here, "clean", "-ffdx", "-e", "node_modules"]),
+            )
+            .await
         } else {
             if fs.exists(dir).await {
                 fs.remove_dir_all(dir).await.map_err(|e| e.to_string())?;
@@ -726,7 +756,12 @@ impl Updater {
         }
     }
 
-    async fn pull_folder(&self, ctx: &CommandContext, settings: &UpdateSettings, dir: &Path) -> Result<(), String> {
+    async fn pull_folder(
+        &self,
+        ctx: &CommandContext,
+        settings: &UpdateSettings,
+        dir: &Path,
+    ) -> Result<(), String> {
         if !self.fs().exists(&dir.join(".git")).await {
             self.say("The folder is not a git checkout; it is built as it is.");
             return Ok(());
@@ -757,14 +792,23 @@ impl Updater {
         let here = dir.to_string_lossy().into_owned();
         let out = self
             .fs()
-            .run_program(&git, Self::git_spec(&["-C", &here, "rev-parse", "--short=12", "HEAD"]).timeout(Duration::from_secs(60)))
+            .run_program(
+                &git,
+                Self::git_spec(&["-C", &here, "rev-parse", "--short=12", "HEAD"])
+                    .timeout(Duration::from_secs(60)),
+            )
             .await
             .ok()?;
         let commit = out.stdout_text().trim().to_string();
         (out.success() && !commit.is_empty()).then_some(commit)
     }
 
-    async fn open_archive(&self, ctx: &CommandContext, path: &Path, expected: Option<&str>) -> Result<Found, String> {
+    async fn open_archive(
+        &self,
+        ctx: &CommandContext,
+        path: &Path,
+        expected: Option<&str>,
+    ) -> Result<Found, String> {
         let fs = self.fs();
         if !fs.exists(path).await {
             return Err(format!("{} does not exist", path.display()));
@@ -787,7 +831,11 @@ impl Updater {
             "Unpacked {} files ({} bytes){}.",
             unpacked.files,
             unpacked.bytes,
-            if unpacked.skipped > 0 { format!("; {} links were left out", unpacked.skipped) } else { String::new() }
+            if unpacked.skipped > 0 {
+                format!("; {} links were left out", unpacked.skipped)
+            } else {
+                String::new()
+            }
         ));
         // A program anywhere near the top wins over source; source is built.
         let mut level = vec![into.clone()];
@@ -819,7 +867,12 @@ impl Updater {
         }
     }
 
-    async fn build(&self, ctx: &CommandContext, settings: &UpdateSettings, root: &Path) -> Result<PathBuf, String> {
+    async fn build(
+        &self,
+        ctx: &CommandContext,
+        settings: &UpdateSettings,
+        root: &Path,
+    ) -> Result<PathBuf, String> {
         let bun = self.program("bun", &settings.bun).await?;
         let cargo = self.program("cargo", &settings.cargo).await?;
         let web = root.join("web");
@@ -900,12 +953,18 @@ impl Updater {
             .await
             .map_err(|e| format!("the new program could not be started: {e}"))?;
         if !out.success() {
-            return Err(format!("the new program did not start on this machine: {}", out.stderr_text().trim()));
+            return Err(format!(
+                "the new program did not start on this machine: {}",
+                out.stderr_text().trim()
+            ));
         }
         let printed = out.stdout_text();
         let version = printed.split_whitespace().last().unwrap_or_default().to_string();
         if semver::Version::parse(&version).is_err() {
-            return Err(format!("the new program does not say which version it is (it printed {:?})", printed.trim()));
+            return Err(format!(
+                "the new program does not say which version it is (it printed {:?})",
+                printed.trim()
+            ));
         }
         let sha256 = sha256_of(fs, &staged).await?;
         let size = fs.metadata(&staged).await.map(|m| m.len()).unwrap_or(0);
@@ -1067,7 +1126,8 @@ pub async fn on_restart(fs: &Fs, config: &Config) {
     let pending = match swap(fs, config, &paths, &plan).await {
         Ok(pending) => pending,
         Err(message) => {
-            let to = read_json::<Staged>(fs, &paths.staged_file()).await.map(|s| s.version).unwrap_or_default();
+            let to =
+                read_json::<Staged>(fs, &paths.staged_file()).await.map(|s| s.version).unwrap_or_default();
             record_failure(fs, &paths, &to, message).await;
             return;
         }
@@ -1085,7 +1145,8 @@ pub async fn on_restart(fs: &Fs, config: &Config) {
         Ok(out) if out.success() => None,
         Ok(out) => {
             let said = out.stderr_text();
-            let said = said.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or("").trim().to_string();
+            let said =
+                said.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or("").trim().to_string();
             Some(match out.status {
                 Some(code) if said.is_empty() => format!("the new version did not start (exit code {code})"),
                 Some(_) => format!("the new version did not start: {said}"),
@@ -1137,7 +1198,9 @@ async fn swap(fs: &Fs, config: &Config, paths: &Paths, plan: &Plan) -> Result<Pe
         DbConfig::Postgres { .. } => None,
     };
 
-    fs.copy(&program, &fresh).await.map_err(|e| format!("the new program could not be put beside the old one: {e}"))?;
+    fs.copy(&program, &fresh)
+        .await
+        .map_err(|e| format!("the new program could not be put beside the old one: {e}"))?;
     make_runnable(fs, &fresh).await?;
     if fs.exists(&previous).await {
         fs.remove_file(&previous).await.map_err(|e| e.to_string())?;

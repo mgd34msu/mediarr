@@ -261,10 +261,7 @@ impl Migrator {
                 Err(e) => last = format!("{scheme}: {e}"),
             }
         }
-        Err(Error::invalid(format!(
-            "{}: {given} answered neither on https nor on http ({last})",
-            out.key
-        )))
+        Err(Error::invalid(format!("{}: {given} answered neither on https nor on http ({last})", out.key)))
     }
 
     fn stored(&self, id: &str) -> Result<StoredPlan> {

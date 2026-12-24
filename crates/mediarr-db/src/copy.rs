@@ -23,7 +23,8 @@ use flate2::write::ZlibEncoder;
 use mediarr_fs::Fs;
 use sea_orm::sqlx::sqlite::{SqliteJournalMode, SqliteSynchronous};
 use sea_orm::{
-    ConnectOptions, ConnectionTrait, Database, DatabaseConnection, DbBackend, Statement, TransactionTrait, Value,
+    ConnectOptions, ConnectionTrait, Database, DatabaseConnection, DbBackend, Statement, TransactionTrait,
+    Value,
 };
 use serde_json::Value as Json;
 
@@ -164,7 +165,11 @@ fn like_prefix(prefix: &str) -> String {
     format!("{}%", prefix.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"))
 }
 
-async fn write_item<C: ConnectionTrait>(conn: &C, item: &Item, now: i64) -> std::result::Result<(), sea_orm::DbErr> {
+async fn write_item<C: ConnectionTrait>(
+    conn: &C,
+    item: &Item,
+    now: i64,
+) -> std::result::Result<(), sea_orm::DbErr> {
     let run = |sql: &str, values: Vec<Value>| conn.execute_raw(Store::statement(sql, values));
     let complete = if item.complete { 1 } else { 0 };
     run(
@@ -191,11 +196,10 @@ async fn write_item<C: ConnectionTrait>(conn: &C, item: &Item, now: i64) -> std:
         if name.is_empty() || !seen.insert(simple(name)) {
             continue;
         }
-        run("INSERT INTO name (kind, id, text) VALUES (?, ?, ?)", vec![
-            item.kind.into(),
-            item.id.clone().into(),
-            name.into(),
-        ])
+        run(
+            "INSERT INTO name (kind, id, text) VALUES (?, ?, ?)",
+            vec![item.kind.into(), item.id.clone().into(), name.into()],
+        )
         .await?;
     }
     run("DELETE FROM ext WHERE kind = ? AND id = ?", vec![item.kind.into(), item.id.clone().into()]).await?;
@@ -204,12 +208,10 @@ async fn write_item<C: ConnectionTrait>(conn: &C, item: &Item, now: i64) -> std:
         if value.is_empty() || value == "0" {
             continue;
         }
-        run("INSERT OR IGNORE INTO ext (kind, scheme, value, id) VALUES (?, ?, ?, ?)", vec![
-            item.kind.into(),
-            (*scheme).into(),
-            value.to_lowercase().into(),
-            item.id.clone().into(),
-        ])
+        run(
+            "INSERT OR IGNORE INTO ext (kind, scheme, value, id) VALUES (?, ?, ?, ?)",
+            vec![item.kind.into(), (*scheme).into(), value.to_lowercase().into(), item.id.clone().into()],
+        )
         .await?;
     }
     Ok(())
@@ -304,7 +306,10 @@ impl Store {
     }
 
     pub async fn remove_docs_under(&self, prefix: &str) -> Result<()> {
-        self.run("DELETE FROM doc WHERE key = ? OR key LIKE ? ESCAPE '\\'", vec![prefix.into(), like_prefix(prefix).into()])
+        self.run(
+            "DELETE FROM doc WHERE key = ? OR key LIKE ? ESCAPE '\\'",
+            vec![prefix.into(), like_prefix(prefix).into()],
+        )
         .await
     }
 
@@ -377,8 +382,12 @@ impl Store {
     }
 
     pub async fn item(&self, kind: &str, id: &str) -> Result<Option<(Json, bool)>> {
-        let rows =
-            self.rows("SELECT summary, complete FROM item WHERE kind = ? AND id = ?", vec![kind.into(), id.into()]).await?;
+        let rows = self
+            .rows(
+                "SELECT summary, complete FROM item WHERE kind = ? AND id = ?",
+                vec![kind.into(), id.into()],
+            )
+            .await?;
         let Some(row) = rows.first() else { return Ok(None) };
         let summary: String = row.try_get("", "summary").map_err(|e| store_error(&self.path, e))?;
         let complete: i64 = row.try_get("", "complete").map_err(|e| store_error(&self.path, e))?;
@@ -399,9 +408,8 @@ impl Store {
     }
 
     pub async fn item_count(&self) -> Result<(i64, i64)> {
-        let rows = self
-            .rows("SELECT COUNT(*) AS n, COALESCE(SUM(complete), 0) AS c FROM item", Vec::new())
-            .await?;
+        let rows =
+            self.rows("SELECT COUNT(*) AS n, COALESCE(SUM(complete), 0) AS c FROM item", Vec::new()).await?;
         let row = rows.first();
         Ok((
             row.and_then(|r| r.try_get::<i64>("", "n").ok()).unwrap_or(0),
@@ -528,7 +536,13 @@ impl Store {
 
     /// The items of a kind whose names hold the words, best first: how well a name matches,
     /// an exact name above all, and then how popular the item is.
-    pub async fn search(&self, kind: &str, words: &str, year: Option<i32>, limit: usize) -> Result<Vec<Found>> {
+    pub async fn search(
+        &self,
+        kind: &str,
+        words: &str,
+        year: Option<i32>,
+        limit: usize,
+    ) -> Result<Vec<Found>> {
         let Some(query) = match_query(words) else { return Ok(Vec::new()) };
         let rows = self
             .rows(

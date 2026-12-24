@@ -16,12 +16,12 @@ use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use url::Url;
 
-use mediarr_db::copy::{Batch, Item, Store};
 use super::{Run, body_of, pump};
 use crate::error::{Error, Result};
 use crate::fetch::{Ask, Mode, Session};
 use crate::gateway::Gateway;
 use crate::providers::tvmaze::{API, episodes_ask, show_ask};
+use mediarr_db::copy::{Batch, Item, Store};
 
 const SHOW: &str = "show";
 const AT_ONCE: usize = 8;
@@ -188,7 +188,8 @@ async fn index(session: &Session, store: &Store, run: &Run<'_>) -> Result<Option
                 }
                 item.complete = true;
                 if let Some((body, _)) = store.doc(&show_ask(&item.id)?.key()).await?
-                    && let Some(whole) = serde_json::from_str::<Value>(&body).ok().and_then(|s| item_of(&s, true))
+                    && let Some(whole) =
+                        serde_json::from_str::<Value>(&body).ok().and_then(|s| item_of(&s, true))
                 {
                     item.names = whole.names;
                 }
@@ -280,7 +281,8 @@ pub(super) async fn sync(gateway: &Arc<Gateway>, store: &Store, run: &Run<'_>) -
     let started = Utc::now().timestamp();
     let mut said = Vec::new();
     let since = store.state("changes_since").await?.and_then(|s| s.parse::<i64>().ok());
-    let whole_list = since.is_none_or(|at| started - at > 30 * 86_400) || store.state("index_page").await?.is_some();
+    let whole_list =
+        since.is_none_or(|at| started - at > 30 * 86_400) || store.state("index_page").await?.is_some();
     if whole_list {
         match index(&session, store, run).await? {
             Some(n) => said.push(format!("{n} shows listed")),

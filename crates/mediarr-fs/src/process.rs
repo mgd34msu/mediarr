@@ -207,8 +207,10 @@ impl Fs {
                 }
             }
         };
-        let out = forward(child.stdout.take().map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Unpin + Send>));
-        let err = forward(child.stderr.take().map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Unpin + Send>));
+        let out =
+            forward(child.stdout.take().map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Unpin + Send>));
+        let err =
+            forward(child.stderr.take().map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Unpin + Send>));
         let timeout = spec.timeout.unwrap_or(DEFAULT_TIMEOUT);
         let run = async {
             let ((), (), status) = tokio::join!(out, err, child.wait());

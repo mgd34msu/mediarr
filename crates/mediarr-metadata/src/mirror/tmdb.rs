@@ -24,12 +24,12 @@ use flate2::read::GzDecoder;
 use serde_json::{Value, json};
 use url::Url;
 
-use mediarr_db::copy::{Batch, Item, Store};
 use super::{Run, body_of, pump, today};
 use crate::error::{Error, Result};
 use crate::fetch::{Ask, Mode, Session};
 use crate::gateway::Gateway;
 use crate::providers::tmdb::{API, configuration_ask, movie_ask, season_ask, series_ask};
+use mediarr_db::copy::{Batch, Item, Store};
 
 const MOVIE: &str = "movie";
 const TV: &str = "tv";
@@ -153,7 +153,8 @@ pub(super) async fn answer(
     }
     let Some(rest) = key.strip_prefix(API) else { return Ok(None) };
     let Ok(url) = Url::parse(key) else { return Ok(None) };
-    let segments: Vec<&str> = rest.split('?').next().unwrap_or("").trim_start_matches('/').split('/').collect();
+    let segments: Vec<&str> =
+        rest.split('?').next().unwrap_or("").trim_start_matches('/').split('/').collect();
     let now = Utc::now();
     match segments.as_slice() {
         // The identifiers of a title at other sites, from its details.
@@ -174,8 +175,10 @@ pub(super) async fn answer(
                 Some("tvdb_id") => "tvdb",
                 _ => return Ok(None),
             };
-            let movies: Vec<Value> = store.by_external(MOVIE, scheme, value).await?.into_iter().map(|f| f.1).collect();
-            let series: Vec<Value> = store.by_external(TV, scheme, value).await?.into_iter().map(|f| f.1).collect();
+            let movies: Vec<Value> =
+                store.by_external(MOVIE, scheme, value).await?.into_iter().map(|f| f.1).collect();
+            let series: Vec<Value> =
+                store.by_external(TV, scheme, value).await?.into_iter().map(|f| f.1).collect();
             Ok(Some((
                 body_of(&json!({ "movie_results": movies, "tv_results": series, "person_results": [],
                     "tv_episode_results": [], "tv_season_results": [] })),
@@ -249,7 +252,11 @@ async fn read_title(session: &Session, kind: &'static str, id: &str) -> Result<B
         Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
         Err(Error::NotFound(_)) => {
             return Ok(Batch {
-                gone: vec![(kind, id.to_string(), vec![format!("{API}/{kind}/{id}?"), format!("{API}/{kind}/{id}/")])],
+                gone: vec![(
+                    kind,
+                    id.to_string(),
+                    vec![format!("{API}/{kind}/{id}?"), format!("{API}/{kind}/{id}/")],
+                )],
                 ..Batch::default()
             });
         }
@@ -263,8 +270,10 @@ async fn read_title(session: &Session, kind: &'static str, id: &str) -> Result<B
     })
     .await
     .map_err(|e| Error::Internal(e.to_string()))?;
-    let details = details
-        .map_err(|e| Error::Unexpected { provider: "TMDB".into(), detail: format!("the answer is not JSON: {e}") })?;
+    let details = details.map_err(|e| Error::Unexpected {
+        provider: "TMDB".into(),
+        detail: format!("the answer is not JSON: {e}"),
+    })?;
     let mut batch = Batch::default();
     if kind == TV {
         let numbers: Vec<i64> = details["seasons"]
@@ -307,7 +316,10 @@ async fn export(session: &Session, kind: &str) -> Result<(NaiveDate, Vec<u8>)> {
     }
     Err(Error::Unexpected {
         provider: "TMDB".into(),
-        detail: format!("its daily list of {kind} identifiers could not be found ({})", last.unwrap_or_default()),
+        detail: format!(
+            "its daily list of {kind} identifiers could not be found ({})",
+            last.unwrap_or_default()
+        ),
     })
 }
 
@@ -317,17 +329,23 @@ type Listed = (Vec<(String, String, f64, bool)>, HashSet<String>);
 
 /// Reads a daily list into the index; titles no longer listed are taken out.
 async fn index(session: &Session, store: &Store, run: &Run<'_>, kind: &'static str) -> Result<String> {
-    run.report(if kind == MOVIE { "reading TMDB's list of movies" } else { "reading TMDB's list of series" }, 0, 0);
+    run.report(
+        if kind == MOVIE { "reading TMDB's list of movies" } else { "reading TMDB's list of series" },
+        0,
+        0,
+    );
     let (day, gz) = export(session, kind).await?;
     let entries = tokio::task::spawn_blocking(move || -> Result<Listed> {
         let mut kept = Vec::new();
         let mut listed = HashSet::new();
         for line in BufReader::new(GzDecoder::new(gz.as_slice())).lines() {
-            let line = line.map_err(|e| Error::Unexpected { provider: "TMDB".into(), detail: e.to_string() })?;
+            let line =
+                line.map_err(|e| Error::Unexpected { provider: "TMDB".into(), detail: e.to_string() })?;
             let Ok(entry) = serde_json::from_str::<Value>(&line) else { continue };
             let Some(id) = entry["id"].as_i64() else { continue };
             listed.insert(id.to_string());
-            let name = entry["original_title"].as_str().or(entry["original_name"].as_str()).unwrap_or_default();
+            let name =
+                entry["original_title"].as_str().or(entry["original_name"].as_str()).unwrap_or_default();
             kept.push((
                 id.to_string(),
                 name.to_string(),
@@ -373,11 +391,20 @@ async fn changes(session: &Session, store: &Store, run: &Run<'_>, kind: &'static
                 .query("start_date", &from.to_string())
                 .query("end_date", &to.to_string())
                 .query("page", &page.to_string());
-            let listed: Value = serde_json::from_slice(&session.fetch_raw(&ask, true).await?).map_err(|e| {
-                Error::Unexpected { provider: "TMDB".into(), detail: format!("the list of changes is not JSON: {e}") }
-            })?;
+            let listed: Value =
+                serde_json::from_slice(&session.fetch_raw(&ask, true).await?).map_err(|e| {
+                    Error::Unexpected {
+                        provider: "TMDB".into(),
+                        detail: format!("the list of changes is not JSON: {e}"),
+                    }
+                })?;
             changed.extend(
-                listed["results"].as_array().into_iter().flatten().filter_map(|c| c["id"].as_i64()).map(|i| i.to_string()),
+                listed["results"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|c| c["id"].as_i64())
+                    .map(|i| i.to_string()),
             );
             let pages = listed["total_pages"].as_i64().unwrap_or(1);
             if page >= pages {

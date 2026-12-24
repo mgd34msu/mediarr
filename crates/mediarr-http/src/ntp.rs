@@ -173,5 +173,9 @@ async fn ask(address: SocketAddr) -> Result<ClockReading, String> {
     let t2 = from_ntp(stamp(32));
     let t3 = from_ntp(stamp(40));
     let t4 = unix_seconds(received_at);
-    Ok(ClockReading { offset: ((t2 - t1) + (t3 - t4)) / 2.0, round_trip: (t4 - t1) - (t3 - t2), server: address })
+    Ok(ClockReading {
+        offset: ((t2 - t1) + (t3 - t4)) / 2.0,
+        round_trip: (t4 - t1) - (t3 - t2),
+        server: address,
+    })
 }
