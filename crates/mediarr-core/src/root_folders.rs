@@ -839,6 +839,9 @@ impl RootFolders {
         candidates.extend(rows.into_iter().map(|r| (PathBuf::from(&r.path), r.name)));
         let mut measured = Vec::new();
         for (path, label) in candidates {
+            if !self.answers(&path).await {
+                continue;
+            }
             let space = self.within_limit(self.fs.disk_space(&path)).await;
             if let Some(Ok(space)) = space {
                 measured.push((path.display().to_string(), label, space));
@@ -859,18 +862,21 @@ impl RootFolders {
         within(self.probe_limit, work).await
     }
 
+    /// Whether the folder is there and answers. A share whose server is away keeps a thread of
+    /// the process for every look at it, so it is looked at through what remembers one that
+    /// does not answer, before anything else is asked of it.
+    async fn answers(&self, path: &Path) -> bool {
+        matches!(self.folders.state(path).await, Ok(FolderState::Empty | FolderState::Filled))
+    }
+
     /// Looks at one root folder on disk, within the time limit. What is in it is listed only
     /// when `list` is set: whether it can be read is told by reading one entry.
     async fn probe(&self, path: &Path, list: bool) -> Probe {
+        if !self.answers(path).await {
+            return Probe::default();
+        }
         let looked = self.within_limit(async {
-            let entries = if list {
-                self.fs.read_dir(path).await.ok()?
-            } else if matches!(self.fs.folder_state(path).await, Ok(FolderState::Empty | FolderState::Filled))
-            {
-                Vec::new()
-            } else {
-                return None;
-            };
+            let entries = if list { self.fs.read_dir(path).await.ok()? } else { Vec::new() };
             Some(Probe { accessible: true, entries, space: self.fs.disk_space(path).await.ok() })
         });
         looked.await.flatten().unwrap_or_default()
