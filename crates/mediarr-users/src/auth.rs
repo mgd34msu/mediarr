@@ -258,11 +258,19 @@ impl Users {
     }
 
     async fn by_external(&self, name: &str, create: bool) -> Result<Option<Identity>> {
-        let key = username_key(name);
-        let found = user::Entity::find()
-            .filter(user::Column::UsernameKey.eq(key.clone()).or(user::Column::EmailKey.eq(key)))
+        // The identifier a trusted proxy sends is matched against the user name first, which is
+        // unique, and only then against the email address, and that only when exactly one
+        // account carries it. Matching both at once with `.one()` could sign the visitor in as
+        // whichever account the engine happened to return first, since two accounts may share an
+        // email and the same key may be one account's name and another's address.
+        let found = match user::Entity::find()
+            .filter(user::Column::UsernameKey.eq(username_key(name)))
             .one(self.conn())
-            .await?;
+            .await?
+        {
+            Some(row) => Some(row),
+            None => self.user_by_email(name).await?,
+        };
         let user = match found {
             Some(row) => Self::usable(row)?,
             None if create => {
