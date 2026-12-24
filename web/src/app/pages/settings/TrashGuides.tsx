@@ -233,6 +233,64 @@ function toggle(list: string[], value: string, on: boolean): string[] {
   return on ? (list.includes(value) ? list : [...list, value]) : list.filter((item) => item !== value);
 }
 
+/** Something picked that the guide in use does not have, and the picks without it. */
+interface Gone {
+  key: string;
+  label: string;
+  without: (draft: SelectionDraft) => SelectionDraft;
+}
+
+/** What the server would refuse the picks for. None of it has a place in the editor below. */
+function goneFrom(catalog: TrashCatalog, draft: SelectionDraft): Gone[] {
+  const profiles = new Map(catalog.profiles.map((profile) => [profile.trashId, profile.name]));
+  const groups = new Set(catalog.groups.map((group) => group.trashId));
+  const formats = new Set(catalog.formats.map((format) => format.trashId));
+  const changed = (trashId: string, change: (pick: PickDraft) => PickDraft) => (current: SelectionDraft) => ({
+    ...current,
+    profiles: current.profiles.map((pick) => (pick.trashId === trashId ? change(pick) : pick)),
+  });
+  const gone: Gone[] = [];
+  for (const pick of draft.profiles) {
+    const guideName = profiles.get(pick.trashId);
+    if (guideName === undefined) {
+      gone.push({
+        key: pick.trashId,
+        label: t("The quality profile {name}", { name: pick.name ?? pick.trashId }),
+        without: (current) => ({ ...current, profiles: current.profiles.filter((other) => other.trashId !== pick.trashId) }),
+      });
+      continue;
+    }
+    const name = pick.name ?? guideName;
+    for (const id of pick.groups.filter((group) => !groups.has(group))) {
+      gone.push({
+        key: `${pick.trashId}-group-${id}`,
+        label: t("A format group picked for {name} ({id})", { name, id }),
+        without: changed(pick.trashId, (held) => ({ ...held, groups: held.groups.filter((group) => group !== id) })),
+      });
+    }
+    for (const id of pick.formats.filter((format) => !formats.has(format))) {
+      gone.push({
+        key: `${pick.trashId}-format-${id}`,
+        label: t("A custom format picked for {name} ({id})", { name, id }),
+        without: changed(pick.trashId, (held) => ({ ...held, formats: held.formats.filter((format) => format !== id) })),
+      });
+    }
+  }
+  if (draft.qualitySizes !== null && !catalog.qualitySizes.some((sizes) => sizes.trashId === draft.qualitySizes)) {
+    gone.push({ key: "sizes", label: t("The quality size preset {id}", { id: draft.qualitySizes }), without: (current) => ({ ...current, qualitySizes: null }) });
+  }
+  for (const [slot, preset] of Object.entries(draft.naming)) {
+    const offered = catalog.naming.find((entry) => entry.slot === slot);
+    if (offered?.options[preset] !== undefined) continue;
+    gone.push({
+      key: `naming-${slot}`,
+      label: t("The naming preset {preset} for {slot}", { preset, slot: offered?.label ?? slot }),
+      without: (current) => ({ ...current, naming: Object.fromEntries(Object.entries(current.naming).filter(([other]) => other !== slot)) }),
+    });
+  }
+  return gone;
+}
+
 function ProfilePick({
   catalog,
   profile,
@@ -344,9 +402,25 @@ function SelectionEditor({ catalog, saved: stored }: { catalog: TrashCatalog; sa
       return { ...current, profiles: pick ? [...rest, pick] : rest };
     });
   const dirty = JSON.stringify(draft) !== JSON.stringify(saved);
+  const gone = goneFrom(catalog, draft);
 
   return (
     <div className="flex flex-col gap-6">
+      {gone.length > 0 ? (
+        <Banner tone="warn" title={t("The guide no longer has some of what is picked")}>
+          <p>{t("The picks cannot be saved while they hold any of these. Remove them, then save.")}</p>
+          <ul className="mt-2 flex flex-col gap-2">
+            {gone.map((entry) => (
+              <li key={entry.key} className="flex flex-wrap items-center gap-2">
+                <span className="min-w-0 flex-1 wrap-anywhere">{entry.label}</span>
+                <Button aria-label={t("Remove {name}", { name: entry.label })} onClick={() => setDraft(entry.without)}>
+                  {t("Remove")}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </Banner>
+      ) : null}
       {grouped.map((group) => (
         <section key={group.name} aria-label={group.name} className="flex flex-col gap-2">
           <h3 className="font-semibold">{group.name}</h3>
