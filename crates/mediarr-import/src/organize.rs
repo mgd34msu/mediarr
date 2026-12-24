@@ -173,7 +173,7 @@ impl Pipeline {
                 tracing::warn!(%error, "the folder of a renamed file could not be created");
                 continue;
             }
-            if let Err(error) = moving::rename(fs, from, &target).await {
+            if let Err(error) = moving::rename_file(fs, from, &target).await {
                 tracing::warn!(file = %file.path, %error, "a file could not be renamed");
                 if error.is_safe_mode() {
                     return Err(error.into());

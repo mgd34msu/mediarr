@@ -57,6 +57,48 @@ pub(crate) async fn rename(fs: &Fs, from: &Path, to: &Path) -> std::result::Resu
     Ok(())
 }
 
+/// Renames a file, also into another folder. A link that says step by step where it leads is made
+/// anew then: from the new folder the same steps would lead elsewhere.
+pub(crate) async fn rename_file(fs: &Fs, from: &Path, to: &Path) -> std::result::Result<(), FsError> {
+    let (Some(old), Some(new)) = (from.parent(), to.parent()) else { return rename(fs, from, to).await };
+    let written = match fs.read_link(from).await {
+        Ok(written) if written.is_relative() && old != new => written,
+        _ => return rename(fs, from, to).await,
+    };
+    let (old, new) = (fs.real_path(old).await, fs.real_path(new).await);
+    if fs.is_one_place(&old, &new).await {
+        return rename(fs, from, to).await;
+    }
+    // The steps up go from where the folder really is.
+    let mut target = old;
+    let mut steps = written.components().peekable();
+    while let Some(step) = steps.next_if(|step| matches!(step, Component::ParentDir | Component::CurDir)) {
+        if step == Component::ParentDir {
+            target.pop();
+        }
+    }
+    target.extend(steps);
+    fs.symlink(&steps_between(&new, &target), to).await?;
+    if let Err(error) = fs.remove_file(from).await {
+        if let Err(left) = fs.remove_file(to).await {
+            tracing::warn!(file = %to.display(), error = %left, "a link that was made anew is there twice");
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// The way from a folder to a path, both whole and without links: up to what they have in common
+/// and down from there. The path itself when they have nothing in common, as on two drives.
+fn steps_between(folder: &Path, path: &Path) -> PathBuf {
+    let common = folder.components().zip(path.components()).take_while(|(a, b)| a == b).count();
+    if common == 0 {
+        return path.to_path_buf();
+    }
+    let up = folder.components().skip(common).map(|_| Component::ParentDir);
+    up.chain(path.components().skip(common)).collect()
+}
+
 async fn respell(fs: &Fs, from: &Path, to: &Path) -> std::result::Result<(), FsError> {
     // The ending stays, so that a file is still known for what it is if the program stops in between.
     let stem = to.file_stem().unwrap_or_default().to_string_lossy().into_owned();

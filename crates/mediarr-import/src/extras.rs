@@ -376,7 +376,7 @@ pub async fn rename_extras(pipeline: &Pipeline, old: &MediaFile, new_path: &Path
         if target == Path::new(&extra.path) {
             continue;
         }
-        if let Err(error) = moving::rename(fs, Path::new(&extra.path), &target).await {
+        if let Err(error) = moving::rename_file(fs, Path::new(&extra.path), &target).await {
             tracing::warn!(file = %extra.path, %error, "an extra file could not be renamed");
             continue;
         }
