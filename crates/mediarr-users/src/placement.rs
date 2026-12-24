@@ -167,7 +167,7 @@ impl Holding {
     }
 
     /// Whether the library was given a file of this form after a moment.
-    fn added_since(&self, moment: chrono::DateTime<chrono::Utc>) -> bool {
+    pub(crate) fn added_since(&self, moment: chrono::DateTime<chrono::Utc>) -> bool {
         self.versions.iter().filter_map(|version| version.newest_file).any(|added| added > moment)
     }
 
