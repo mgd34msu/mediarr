@@ -235,6 +235,9 @@ impl<'a> FolderMove<'a> {
                 )));
             }
             // The link is moved, not the folder it leads to.
+            if let Some(holder) = self.from.parent() {
+                self.check_may_empty(holder).await?;
+            }
             return self.carry_link(self.from.to_path_buf(), self.to.to_path_buf(), self.to).await;
         }
         if !is_there && !self.holds_links_to_remake().await {
@@ -309,6 +312,9 @@ impl<'a> FolderMove<'a> {
             if self.fs.is_one_place(&source, &target).await {
                 continue;
             }
+            if entries.iter().any(|entry| !entry.is_dir) {
+                self.check_may_empty(&source).await?;
+            }
             for entry in entries {
                 let to = target.join(&entry.file_name);
                 if entry.is_dir {
@@ -317,6 +323,32 @@ impl<'a> FolderMove<'a> {
                     self.carry_entry(entry, to).await?;
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Fails when files may not be taken out of a folder: a copy of them would only leave them in
+    /// both places. Between two disks the attempt to move one does not say so.
+    async fn check_may_empty(&self, folder: &Path) -> Result<()> {
+        let probe = mediarr_fs::temporary_beside(&folder.join("probe"));
+        match self.fs.create_new(&probe).await {
+            Ok(file) => {
+                drop(file);
+                self.fs.remove_file(&probe).await?;
+            }
+            Err(error)
+                if matches!(
+                    error.io_kind(),
+                    Some(ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem)
+                ) =>
+            {
+                return Err(Error::conflict(format!(
+                    "{} may not be changed, so its files cannot be moved to another folder: {error}",
+                    folder.display()
+                )));
+            }
+            // A full disk, for one, is a reason to move away from it.
+            Err(error) => tracing::debug!(%error, "whether a folder may be changed is not known"),
         }
         Ok(())
     }
