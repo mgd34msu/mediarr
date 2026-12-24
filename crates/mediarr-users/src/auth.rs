@@ -883,6 +883,14 @@ pub(crate) struct NewUser {
     pub media_server: Option<(String, String, String)>,
     pub permissions: i64,
     pub owner: bool,
+    /// The permission set was already checked against who is creating the user, so it may be
+    /// stored as it is, administrator included. Left false for accounts made by signing in,
+    /// whose permissions come from a stored default and must never include administrator.
+    pub permissions_checked: bool,
+    /// Store exactly this user name and let the database refuse a clash, rather than pick the
+    /// next free name. Set when someone types the name (creating a user by hand); left false
+    /// when signing in, where two accounts of one name should become `name` and `name2`.
+    pub exact_name: bool,
 }
 
 impl Users {
@@ -905,8 +913,19 @@ impl Users {
     }
 
     pub(crate) async fn insert_user(&self, new: NewUser) -> Result<user::Model> {
-        let username = self.free_username(&new.username).await?;
-        check_username(&username)?;
+        // A typed-in name is stored exactly, and a clash is left to the unique index, so that
+        // two requests for one name cannot both slip past a look-up and either create a second
+        // account under a changed name or fail with a bare database error. A name that comes
+        // from signing in keeps the old behaviour of picking the next free form.
+        let username = if new.exact_name {
+            let name = new.username.trim().to_string();
+            check_username(&name)?;
+            name
+        } else {
+            let name = self.free_username(&new.username).await?;
+            check_username(&name)?;
+            name
+        };
         let email = new.email.as_deref().map(str::trim).filter(|e| !e.is_empty()).map(str::to_string);
         if let Some(email) = &email {
             check_email(email)?;
@@ -914,7 +933,7 @@ impl Users {
         let now = mediarr_db::now();
         let preferences = serde_json::to_value(crate::model::UserPreferences::default()).unwrap_or_default();
         let plex_token = self.core().tokens().seal_optional(new.plex.as_ref().map(|p| p.2.as_str())).await?;
-        let row = user::ActiveModel {
+        let model = user::ActiveModel {
             username_key: Set(username_key(&username)),
             username: Set(username),
             email_key: Set(email.as_deref().map(username_key)),
@@ -931,7 +950,11 @@ impl Users {
             media_server_username: Set(new.media_server.as_ref().map(|m| m.2.clone())),
             permissions: Set(if new.owner {
                 permissions::ADMIN
+            } else if new.permissions_checked {
+                new.permissions
             } else {
+                // Accounts made by signing in (Plex, Jellyfin, single sign-on) never start as
+                // administrators, whatever a stored default permission set happens to hold.
                 new.permissions & !permissions::ADMIN
             }),
             is_owner: Set(new.owner),
@@ -941,9 +964,16 @@ impl Users {
             updated_at: Set(now),
             last_login_at: Set(None),
             ..Default::default()
-        }
-        .insert(self.conn())
-        .await?;
+        };
+        let row = match model.insert(self.conn()).await {
+            Ok(row) => row,
+            // The only unique index on the table besides the id is the one on the user name, so
+            // a unique violation here means the name was taken between the look-up and now.
+            Err(error) if new.exact_name && is_unique_violation(&error) => {
+                return Err(Error::conflict(format!("the user name {} is taken", new.username.trim())));
+            }
+            Err(error) => return Err(error.into()),
+        };
         self.core().events().publish(
             "user",
             mediarr_core::Action::Created,
@@ -981,4 +1011,14 @@ pub(crate) fn check_email(email: &str) -> Result<()> {
         })
         && !email.chars().any(|c| c.is_whitespace() || c.is_control());
     if valid { Ok(()) } else { Err(Error::invalid(format!("{email} is not an email address"))) }
+}
+
+/// Whether a database error is a unique-index violation: PostgreSQL reports it as SQLSTATE
+/// `23505`, SQLite as the constraint result code 19 in the low byte of its (possibly extended)
+/// code.
+fn is_unique_violation(error: &mediarr_db::sea_orm::DbErr) -> bool {
+    match mediarr_db::engine_code(error) {
+        Some(code) => code == "23505" || code.parse::<u32>().is_ok_and(|code| code & 0xff == 19),
+        None => false,
+    }
 }

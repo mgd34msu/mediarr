@@ -278,6 +278,12 @@ impl Users {
                 user_type: UserType::Local,
                 password_hash,
                 permissions,
+                // `grantable` has already decided the creator may grant these, administrator
+                // included, so they are stored as asked rather than silently stripped.
+                permissions_checked: true,
+                // The creator typed this name; store it as given and let a clash answer 409,
+                // rather than quietly create a second account under a changed name.
+                exact_name: true,
                 ..NewUser::default()
             })
             .await?;
