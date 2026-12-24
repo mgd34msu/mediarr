@@ -368,7 +368,7 @@ impl HealthCheck for FingerprintCheck {
     }
 
     fn triggers(&self) -> Vec<&'static str> {
-        vec!["settings", "metadataProvider"]
+        vec!["settings/music", "settings/metadata", "metadataProvider"]
     }
 
     async fn check(&self) -> Vec<HealthIssue> {
