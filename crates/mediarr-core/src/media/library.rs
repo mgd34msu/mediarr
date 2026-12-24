@@ -33,7 +33,9 @@ use mediarr_db::sea_orm::{
 
 use super::folders::{NAME_BYTES, Promises, candidates, fitting, name_length, names_used, refusal};
 use super::{MediaModule, MediaRegistry, MediaTypeDescriptor, fields};
-use crate::entity::{item, root_folder, title, title_link, title_sort, title_version, version_item};
+use crate::entity::{
+    item, media_file, root_folder, title, title_link, title_sort, title_version, version_item,
+};
 use crate::error::{Error, Result, unique_as_conflict};
 use crate::events::{Action, EventBus};
 use crate::folders::{Folders, Relation};
@@ -1126,8 +1128,7 @@ impl Library {
                 for id in order {
                     item::Entity::delete_many().filter(item::Column::Id.eq(id)).exec(&*txn).await?;
                 }
-                // The monitored one of a kind may be among those that went.
-                settle_exclusive(&txn, descriptor, title_id).await?;
+                replace_exclusive(&txn, descriptor, title_id, &all, &doomed).await?;
                 touch(&txn, title_id).await
             })
             .await?;
@@ -2478,6 +2479,95 @@ async fn settle_exclusive(
         }
         set_states(txn, version.id, &turn_on, true).await?;
         set_states(txn, version.id, &turn_off, false).await?;
+    }
+    Ok(())
+}
+
+/// After the items `gone` were removed from `all` items of a title: where the monitored one of
+/// an exclusive kind went, another one below the same parent takes its place. In each version
+/// that is the one with most items that a file of the version holds, of several the one with
+/// most items below it, and of those the first that was added: an album goes on with the
+/// release that is on disk, or else with the most complete one.
+///
+/// Where one is still monitored nothing changes. That there are several happens when items were
+/// moved below another parent, and who moved them says which one stays.
+async fn replace_exclusive(
+    txn: &DatabaseTransaction,
+    descriptor: &MediaTypeDescriptor,
+    title_id: i64,
+    all: &[item::Model],
+    gone: &HashSet<i64>,
+) -> Result<()> {
+    let kinds = exclusive_kinds(descriptor);
+    let mut groups: BTreeMap<(i64, &str), Vec<i64>> = all
+        .iter()
+        .filter(|item| gone.contains(&item.id) && kinds.contains(item.kind.as_str()))
+        .map(|item| ((item.parent_key, item.kind.as_str()), Vec::new()))
+        .collect();
+    if groups.is_empty() {
+        return Ok(());
+    }
+    let mut below: HashMap<i64, Vec<i64>> = HashMap::new();
+    for item in all.iter().filter(|item| !gone.contains(&item.id)) {
+        if let Some(group) = groups.get_mut(&(item.parent_key, item.kind.as_str())) {
+            group.push(item.id);
+        }
+        if let Some(parent) = item.parent_id {
+            below.entry(parent).or_default().push(item.id);
+        }
+    }
+    groups.retain(|_, members| !members.is_empty());
+    let mut holds: HashMap<i64, Vec<i64>> = HashMap::new();
+    for member in groups.values().flatten() {
+        let mut inside = below.get(member).cloned().unwrap_or_default();
+        let mut next = 0;
+        while let Some(id) = inside.get(next).copied() {
+            inside.extend(below.get(&id).into_iter().flatten());
+            next += 1;
+        }
+        holds.insert(*member, inside);
+    }
+    let versions =
+        title_version::Entity::find().filter(title_version::Column::TitleId.eq(title_id)).all(txn).await?;
+    let members: Vec<i64> = holds.keys().copied().collect();
+    for version in versions {
+        let mut on: HashSet<i64> = HashSet::new();
+        for chunk in members.chunks(500) {
+            let states: Vec<i64> = version_item::Entity::find()
+                .select_only()
+                .column(version_item::Column::ItemId)
+                .filter(version_item::Column::VersionId.eq(version.id))
+                .filter(version_item::Column::ItemId.is_in(chunk.iter().copied()))
+                .filter(version_item::Column::Monitored.eq(true))
+                .into_tuple()
+                .all(txn)
+                .await?;
+            on.extend(states);
+        }
+        let left: Vec<&Vec<i64>> =
+            groups.values().filter(|members| !members.iter().any(|id| on.contains(id))).collect();
+        if left.is_empty() {
+            continue;
+        }
+        let held: Vec<serde_json::Value> = media_file::Entity::find()
+            .select_only()
+            .column(media_file::Column::ItemIds)
+            .filter(media_file::Column::VersionId.eq(version.id))
+            .into_tuple()
+            .all(txn)
+            .await?;
+        let held: HashSet<i64> = held.iter().flat_map(crate::files::ids).collect();
+        let chosen: Vec<i64> = left
+            .into_iter()
+            .filter_map(|members| {
+                members.iter().copied().max_by_key(|id| {
+                    let inside = &holds[id];
+                    let on_disk = inside.iter().filter(|id| held.contains(id)).count();
+                    (on_disk, inside.len(), std::cmp::Reverse(*id))
+                })
+            })
+            .collect();
+        set_states(txn, version.id, &chosen, true).await?;
     }
     Ok(())
 }

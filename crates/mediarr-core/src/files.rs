@@ -187,7 +187,7 @@ fn strings(value: &serde_json::Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn ids(value: &serde_json::Value) -> Vec<i64> {
+pub(crate) fn ids(value: &serde_json::Value) -> Vec<i64> {
     value.as_array().map(|a| a.iter().filter_map(serde_json::Value::as_i64).collect()).unwrap_or_default()
 }
 
