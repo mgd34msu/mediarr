@@ -10,12 +10,12 @@ use std::collections::BTreeSet;
 
 use mediarr_db::Db;
 use mediarr_db::sea_orm::ActiveValue::Set;
-use mediarr_db::sea_orm::{ActiveModelTrait, EntityTrait, QueryOrder};
+use mediarr_db::sea_orm::{ActiveModelTrait, EntityTrait, QueryOrder, QuerySelect};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
 
-use crate::entity::auto_tag;
+use crate::entity::{auto_tag, tag};
 use crate::error::{Error, Result, unique_as_conflict};
 use crate::events::{Action, EventBus};
 use crate::media::library::{Library, Title};
@@ -418,9 +418,19 @@ impl AutoTagging {
         roots: &[(i64, String)],
         title_ids: &[i64],
     ) -> Result<usize> {
-        let rules = self.list().await?;
+        let mut rules = self.list().await?;
         if rules.is_empty() {
             return Ok(0);
+        }
+        // A rule that names a tag which is gone gives its other tags all the same.
+        let known: Vec<i64> = tag::Entity::find()
+            .select_only()
+            .column(tag::Column::Id)
+            .into_tuple()
+            .all(self.db.conn())
+            .await?;
+        for rule in &mut rules {
+            rule.tags.retain(|tag| known.contains(tag));
         }
         let mut changed = 0;
         for chunk in title_ids.chunks(200) {
