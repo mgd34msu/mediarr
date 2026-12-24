@@ -79,7 +79,7 @@ user and group you give:
 | `PGID` | `1000` | Group id Mediarr runs as (`id -g`). |
 | `UMASK` | `002` | File mode mask: `002` makes new files and folders group-writable, `022` only owner-writable. |
 | `EXTRA_GIDS` | none | More group ids, comma-separated, such as a group that owns the media but is not the main group. |
-| `TZ` | `Etc/UTC` | Time zone for schedules and log times, such as `Europe/Berlin`. |
+| `TZ` | `Etc/UTC` | Time zone for schedules, such as `Europe/Berlin`. Log times stay in UTC. |
 
 When `/config` does not belong to `PUID` yet (a new volume), it is given to `PUID:PGID`. Files
 inside it are not touched: after changing `PUID`, change their owner on the host

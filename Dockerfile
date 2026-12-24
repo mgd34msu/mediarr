@@ -93,7 +93,7 @@ RUN chmod 0755 /usr/local/bin/mediarr-entrypoint
 
 # The data directory is /config; the server listens on every address of the container.
 # PUID, PGID and UMASK say who the server runs as and how it creates files (see the
-# entrypoint). TZ sets the time zone of schedules and logs.
+# entrypoint). TZ sets the time zone of schedules; log times are always UTC.
 ENV MEDIARR_DATA_DIR=/config \
     MEDIARR_BIND=0.0.0.0 \
     MEDIARR_PORT=7979 \

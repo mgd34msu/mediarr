@@ -54,7 +54,7 @@ Other environment variables:
 |---|---|
 | `MEDIARR_LOG` | Console levels per component, for troubleshooting: levels separated by commas, each for everything (`debug`) or for one component (`mediarr_db=debug`), such as `warn,mediarr_indexers=debug`. A value that is not understood stops the start. |
 | `MEDIARR_LIVE_ENV` | Names a read-only services file. See [Read-only services](#read-only-services). |
-| `TZ` | Time zone of schedules and log times, where the system does not set one (containers). |
+| `TZ` | Time zone of schedules, such as the hour of the scheduled backup, where the system does not set one (containers). Log files and the console always write times in UTC, which end in `Z`. |
 | `PATH` | Where `ffprobe`, `ffmpeg` and `fpcalc` are looked for, unless their location is set in Settings. |
 | `MEDIARR_DB_CONNECT_LOG` | Development only: names a file where each database connection is recorded. An installation has no use for it. |
 
