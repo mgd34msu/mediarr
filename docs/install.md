@@ -37,6 +37,7 @@ Settings › Metadata.
 - [Building from source](#building-from-source)
 - [Updating](#updating)
   - [Updating in place](#updating-in-place)
+  - [Going back to an older version](#going-back-to-an-older-version)
 
 ## Docker
 
@@ -479,8 +480,8 @@ macOS 11 or newer (`MACOSX_DEPLOYMENT_TARGET`).
 
 Stop Mediarr, replace the binary (or the image), start it again. The database is upgraded on
 the first start of the new version. Make a backup first (System › Backups › Back up now), and
-keep the old binary and the backup until the new version runs well: going back to the older
-version means restoring the backup made before the upgrade.
+keep the old binary and the backup until the new version runs well: [going back to the older
+version](#going-back-to-an-older-version) needs both.
 
 ```sh
 # Docker Compose
@@ -522,7 +523,8 @@ database once (`mediarr --check-start`, which upgrades the database) before it t
 that check fails, or the new version later fails to start or exits three times before it is
 serving, Mediarr puts the old program back, along with the database copy, and starts it
 again. With PostgreSQL the database is not copied: if the old version then refuses the
-newer database, restore the update backup. System › Updates shows how the last update ended.
+newer database, and so does not start, [go back with the update
+backup](#going-back-to-an-older-version). System › Updates shows how the last update ended.
 
 The updater is off in three cases:
 
@@ -551,3 +553,44 @@ sudo systemctl daemon-reload && sudo systemctl restart mediarr
 The Rust toolchain and Bun must then be installed for the `mediarr` user (its home is its data
 directory, `/var/lib/mediarr`), or anywhere on the machine, with their paths set under
 Updates › Source.
+
+### Going back to an older version
+
+A newer version upgrades the database when it first starts, and an older one does not start on
+it: it stops with "the database was last used by a newer version of Mediarr" (and systemd or
+Docker start it over and over). There is then no System › Backups to restore from. Give the older
+version an empty database, and restore the backup made before the upgrade into that:
+
+1. Stop Mediarr (`sudo systemctl stop mediarr`, `docker compose stop mediarr`).
+2. Put the newer database aside, without deleting it.
+   - **SQLite:** in the [data directory](configuration.md#the-data-directory), move `mediarr.db`
+     into another folder, together with `mediarr.db-wal` and `mediarr.db-shm` where they exist.
+     Leave everything else where it is, `backups/` and `token.key` above all.
+   - **PostgreSQL:** rename the database and make an empty one under the old name, as an
+     administrator of the database server:
+
+     ```sql
+     ALTER DATABASE mediarr RENAME TO mediarr_newer;
+     CREATE DATABASE mediarr OWNER mediarr;
+     ```
+
+     With `MEDIARR_POSTGRES_SCHEMA`, rename that schema and create it again instead, inside the
+     database: `ALTER SCHEMA mediarr RENAME TO mediarr_newer;` and
+     `CREATE SCHEMA mediarr AUTHORIZATION mediarr;`. With the compose files:
+
+     ```sh
+     docker compose -f docker-compose.yml -f packaging/docker/docker-compose.postgres.yml \
+       exec mediarr-db psql -U mediarr -d postgres \
+       -c 'ALTER DATABASE mediarr RENAME TO mediarr_newer' -c 'CREATE DATABASE mediarr'
+     ```
+
+3. Put the older version in place (after a failed in-place update it is back already) and start
+   it.
+4. Create an owner account. Any name and password will do: the restore replaces the account with
+   those the backup holds.
+5. In System › Backups, restore the backup made before the upgrade. The backups in the data
+   directory are listed there, the one of an in-place update with the kind *update*. When you
+   had set another folder for backups, the empty database does not know it: upload the file.
+6. Restart Mediarr, and sign in as before.
+
+What changed after the backup was made is not in it.

@@ -120,7 +120,7 @@ The data directory belongs to Mediarr. It holds:
 | `mediarr.db` (with `-wal` and `-shm` files) | The SQLite database, unless PostgreSQL is used or `sqlite-path` points elsewhere. |
 | `config.toml` | The configuration file, when you write one here. |
 | `logs/` | Log files. Their level, size and how many are kept are set in Settings › General, Logging. |
-| `backups/` | Backups, in a folder per kind (`manual/`, `scheduled/`). The folder can be moved in Settings › General. |
+| `backups/` | Backups, in a folder per kind (`manual/`, `scheduled/`, `update/`). The folder can be moved in Settings › General. |
 | `cache/` and other folders | Metadata answers, artwork, subtitle and guide data Mediarr keeps to work offline and faster. They can be deleted while Mediarr is stopped; it fills them again. |
 | `copies/` | The [local copies](#local-copies) of metadata sources, one `SOURCE.sqlite` file each, unless another folder is set in Settings › Metadata. |
 | `updates/` | The cloned repository (`updates/source`) and the build output (`updates/target`) of [in-place updates](install.md#updating-in-place). |
