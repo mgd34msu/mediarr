@@ -1793,7 +1793,9 @@ fn season_match(s: &Subject<'_>) -> Check {
 
 fn season_pack_only(s: &Subject<'_>) -> Check {
     let Some(search) = &s.ctx.search else { return accept() };
-    if search.item_ids.len() == 1 {
+    // An RSS sync decides only on what waits since a search as that search did, and this rule
+    // was applied then, to what was asked for together.
+    if search.item_ids.len() == 1 || s.ctx.source == DecisionSource::Rss {
         return accept();
     }
     let days = s.c.indexer.season_search_maximum_single_episode_age;

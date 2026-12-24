@@ -37,7 +37,7 @@ use crate::kind::ReleaseKind;
 use crate::language::Language;
 use crate::parser::model::{ParsedAlbum, ParsedRelease};
 use crate::parser::{self, clean_title_for};
-use crate::pending::{NewPending, PendingReason, PendingStore, StoredGrab};
+use crate::pending::{NewPending, Pending, PendingReason, PendingStore, StoredGrab};
 use crate::service::Releases;
 
 /// How long releases found by an interactive search can be grabbed by their key.
@@ -918,13 +918,23 @@ impl ReleaseSearch {
                 // What waits for a version that is not monitored (any more), or is no longer
                 // of anything in the title, is never decided on again: it would stay in the
                 // queue for good.
-                let monitored: Vec<&Version> = detail.title.versions.iter().filter(|v| v.monitored).collect();
+                let versions = &detail.title.versions;
                 let mut stranded: Vec<i64> = waiting
                     .iter()
-                    .filter(|p| p.title_id == title_id && !monitored.iter().any(|v| v.id == p.version_id))
+                    .filter(|p| p.title_id == title_id)
+                    .filter(|p| {
+                        !versions.iter().any(|v| v.id == p.version_id && (v.monitored || p.asked_for()))
+                    })
                     .map(|p| p.id)
                     .collect();
-                for version in monitored {
+                for version in versions {
+                    let asked: Vec<&Pending> = waiting
+                        .iter()
+                        .filter(|p| p.title_id == title_id && p.version_id == version.id && p.asked_for())
+                        .collect();
+                    if !version.monitored && asked.is_empty() {
+                        continue;
+                    }
                     let ctx = match self.context(kind, &detail, version, DecisionSource::Rss, None).await {
                         Ok(ctx) => ctx,
                         Err(error) => {
@@ -933,8 +943,13 @@ impl ReleaseSearch {
                         }
                     };
                     let mut candidates = Vec::new();
+                    let mut asked_for = Vec::new();
                     for (resource, parsed, waits_for) in &releases {
                         if waits_for.as_ref().is_some_and(|versions| !versions.contains(&version.id)) {
+                            continue;
+                        }
+                        let by_a_person = asked.iter().any(|p| p.is_release(title_id, resource));
+                        if !version.monitored && !by_a_person {
                             continue;
                         }
                         let mapped = match planner.as_ref().and_then(|p| {
@@ -985,9 +1000,25 @@ impl ReleaseSearch {
                             languages,
                             Vec::new(),
                         );
-                        candidates.push(Candidate { item_ids: items, scene_mapping, ..candidate });
+                        let candidate = Candidate { item_ids: items, scene_mapping, ..candidate };
+                        if by_a_person { &mut asked_for } else { &mut candidates }.push(candidate);
                     }
-                    let decisions = prioritize(evaluate(&ctx, candidates).await, &ctx);
+                    let mut decisions = evaluate(&ctx, candidates).await;
+                    if !asked_for.is_empty() {
+                        // What a person searched for stays that person's wish until a download
+                        // client could take it, and is decided on as it was then.
+                        let search = SearchCriteria {
+                            title_id,
+                            scope: SearchScope::Title,
+                            user_invoked: true,
+                            interactive: false,
+                            monitored_only: false,
+                            item_ids: asked_for.iter().flat_map(|c| c.item_ids.iter().copied()).collect(),
+                        };
+                        let ctx = DecisionContext { search: Some(search), ..ctx.clone() };
+                        decisions.extend(evaluate(&ctx, asked_for).await);
+                    }
+                    let decisions = prioritize(decisions, &ctx);
                     let mut result = AutomaticSearchResult::default();
                     self.grab_best(&ctx, &decisions, DecisionSource::Rss, &mut result).await?;
                     total.approved += result.approved;

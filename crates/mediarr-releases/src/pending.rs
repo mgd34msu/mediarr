@@ -18,7 +18,7 @@ use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilte
 use mediarr_downloads::Downloads;
 use mediarr_downloads::blocklist::Block;
 use mediarr_downloads::grab::GrabRequest;
-use mediarr_downloads::model::{GrabTarget, ItemStatus, Release as GrabRelease};
+use mediarr_downloads::model::{GrabTarget, ItemStatus, Release as GrabRelease, ReleaseSource};
 use mediarr_downloads::tracking::{QueueItem, StatusMessage, TrackedState, TrackedStatus};
 use mediarr_indexers::model::Release;
 use mediarr_indexers::service::ReleaseResource;
@@ -76,6 +76,13 @@ pub struct StoredGrab {
     pub target: GrabTarget,
 }
 
+impl StoredGrab {
+    /// Whether a person's search found it.
+    fn asked_for(&self) -> bool {
+        self.release.source == ReleaseSource::UserInvokedSearch
+    }
+}
+
 /// A release to be kept waiting.
 #[derive(Debug, Clone)]
 pub struct NewPending {
@@ -123,6 +130,12 @@ impl Pending {
             resource: serde_json::from_value(model.resource).ok(),
             grab: serde_json::from_value(model.grab).ok(),
         }
+    }
+
+    /// Whether a person searched for it. It is then wanted although what it holds is not
+    /// monitored, not out yet, or subject to a delay.
+    pub(crate) fn asked_for(&self) -> bool {
+        self.grab.as_ref().is_some_and(StoredGrab::asked_for)
     }
 
     /// The same release, for this title.
@@ -232,7 +245,8 @@ impl PendingStore {
     }
 
     /// Keeps releases waiting. One already waiting is not added again: only its reason
-    /// changes, unless it waits for a download client (upstream's `AddMany`).
+    /// changes, unless it waits for a download client (upstream's `AddMany`), and that a person
+    /// has asked for it now.
     pub async fn add_many(&self, entries: Vec<NewPending>) -> mediarr_core::Result<usize> {
         if entries.is_empty() {
             return Ok(0);
@@ -272,6 +286,15 @@ impl PendingStore {
                                 .update(&*txn)
                                 .await?;
                             }
+                            if entry.grab.asked_for() && !first.asked_for() {
+                                row::ActiveModel {
+                                    id: Set(first.id),
+                                    grab: Set(json(&entry.grab)?),
+                                    ..Default::default()
+                                }
+                                .update(&*txn)
+                                .await?;
+                            }
                             let duplicates: Vec<i64> = matching.iter().skip(1).map(|p| p.id).collect();
                             if !duplicates.is_empty() {
                                 row::Entity::delete_many()
@@ -282,10 +305,6 @@ impl PendingStore {
                             }
                             continue;
                         }
-                        let resource = serde_json::to_value(&entry.resource)
-                            .map_err(|e| mediarr_core::Error::Internal(e.to_string()))?;
-                        let grab = serde_json::to_value(&entry.grab)
-                            .map_err(|e| mediarr_core::Error::Internal(e.to_string()))?;
                         let inserted = row::ActiveModel {
                             media_type: Set(entry.media_type.clone()),
                             title_id: Set(entry.title_id),
@@ -297,8 +316,8 @@ impl PendingStore {
                             added: Set(mediarr_db::now()),
                             reason: Set(entry.reason.as_str().to_string()),
                             quality: Set(entry.grab.release.quality.clone()),
-                            resource: Set(resource),
-                            grab: Set(grab),
+                            resource: Set(json(&entry.resource)?),
+                            grab: Set(json(&entry.grab)?),
                             ..Default::default()
                         }
                         .insert(&*txn)
@@ -322,6 +341,10 @@ impl PendingStore {
             .await?
             .rows_affected)
     }
+}
+
+fn json(value: &impl Serialize) -> mediarr_core::Result<serde_json::Value> {
+    serde_json::to_value(value).map_err(|e| mediarr_core::Error::Internal(e.to_string()))
 }
 
 /// What the times of waiting releases are worked out from, read once for all of them.
