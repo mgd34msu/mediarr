@@ -1080,6 +1080,15 @@ impl HeldPart {
         self.have > 0 && self.have >= self.of
     }
 
+    /// Whether the title is all there only with this part: a season that has episodes, an
+    /// album that is followed or was begun.
+    fn counts(&self, kind: Kind, specials: bool) -> bool {
+        match kind {
+            Kind::Music => self.followed || self.have > 0,
+            _ => self.of > 0 && (specials || self.number != Some(0)),
+        }
+    }
+
     pub(crate) fn availability(&self) -> MediaAvailability {
         if self.full() {
             MediaAvailability::Available
@@ -1111,19 +1120,29 @@ impl Held {
         if self.newest_file.is_none() {
             return if self.followed { MediaAvailability::Processing } else { MediaAvailability::Unknown };
         }
-        let all = |counted: &mut dyn Iterator<Item = &HeldPart>| {
-            let mut counted = counted.peekable();
-            counted.peek().is_some() && counted.all(HeldPart::full)
-        };
-        let complete = match kind {
-            Kind::Movie => true,
-            Kind::Series => {
-                all(&mut self.parts.iter().filter(|p| p.of > 0 && (specials || p.number != Some(0))))
-            }
-            Kind::Music => all(&mut self.parts.iter().filter(|p| p.followed || p.have > 0)),
-        };
-        if complete { MediaAvailability::Available } else { MediaAvailability::PartiallyAvailable }
+        if kind == Kind::Movie || all_there(kind, specials, &[self], &[]) {
+            MediaAvailability::Available
+        } else {
+            MediaAvailability::PartiallyAvailable
+        }
     }
+}
+
+/// Whether some versions of a series or artist have all of it between them, together with
+/// what has `arrived` for its requests, which also tells what is only on the media servers.
+pub(crate) fn all_there(
+    kind: Kind,
+    specials: bool,
+    versions: &[&Held],
+    arrived: &[&request_item::Model],
+) -> bool {
+    let parts = || versions.iter().flat_map(|version| version.parts.iter());
+    let mut counted = parts().filter(|part| part.counts(kind, specials)).peekable();
+    counted.peek().is_some()
+        && counted.all(|part| {
+            parts().any(|have| have.full() && have.is(part.number, part.foreign_id.as_deref()))
+                || arrived.iter().any(|item| part.is(item.number, item.foreign_id.as_deref()))
+        })
 }
 
 /// What each version of some library titles has and follows, by title.
