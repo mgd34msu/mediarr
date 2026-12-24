@@ -1,16 +1,21 @@
 //! Reading what is on disk into the record of the library (upstream's `DiskScanService`,
 //! `MediaFileTableCleanupService` and `UpdateMediaInfoService`).
 
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use mediarr_core::announce::{Body, DeleteReason};
 use mediarr_core::files::{MediaFile, MediaFiles, NewMediaFile, relative_to};
+use mediarr_core::folders::Relation;
 use mediarr_core::media::library::{TitleDetail, Version, VersionChange};
 use mediarr_core::media_info::SCHEMA_REVISION;
 use mediarr_core::{Error, Result};
 use mediarr_fs::Fs;
+use mediarr_releases::ReleaseKind;
+use regex::Regex;
 use serde::Serialize;
 use utoipa::ToSchema;
 
@@ -42,9 +47,50 @@ pub struct ScanResult {
 /// How old an unfinished file is before it counts as left behind. No copy takes that long.
 const UNFINISHED_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// Whether the files in a folder below a title's folder can be its media.
-fn holds_media(name: &str) -> bool {
-    !name.starts_with('.') && !is_skipped_folder(name)
+/// The endings Plex, Jellyfin and Emby know extras of a film or series by, before the extension
+/// (upstream's `ExcludedExtraFilesRegex`).
+static EXTRA_VIDEO: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r"(?i)-(?:trailer|other|behindthescenes|deleted|featurette|interview|scene|short)\.[^.]+$")
+        .ok()
+});
+
+/// Whether a file beside a film or an episode is an extra by its name, such as
+/// `Heat (1995)-trailer.mkv`, and not the film or the episode. Music has no such names.
+pub fn is_extra_video(kind: ReleaseKind, name: &str) -> bool {
+    kind != ReleaseKind::Music && EXTRA_VIDEO.as_ref().is_some_and(|extra| extra.is_match(name))
+}
+
+/// Whether the files in a folder below the folder of a film or series can be its media.
+fn holds_videos(name: &str) -> bool {
+    !name.starts_with('.')
+        && !is_skipped_folder(name)
+        && !["sample", "samples"].iter().any(|n| name.eq_ignore_ascii_case(n))
+}
+
+/// Whether the files in a folder below the folder of an artist can be its tracks. Fewer folders
+/// are left out than for videos: albums are called `Other`, `Scenes` or `Trailers`.
+fn holds_tracks(name: &str) -> bool {
+    !name.starts_with('.')
+        && !["extras", "extrafanart", "@eadir", "plex versions", "$recycle.bin", "lost+found"]
+            .iter()
+            .any(|n| name.eq_ignore_ascii_case(n))
+}
+
+/// Which folders below a title's folder are looked into for its media.
+fn holds_media(kind: ReleaseKind) -> fn(&str) -> bool {
+    match kind {
+        ReleaseKind::Music => holds_tracks,
+        ReleaseKind::Movie | ReleaseKind::Episode => holds_videos,
+    }
+}
+
+/// Whether a scan passes over a file below a title's folder, whatever is in it: by the name of
+/// a folder it lies in, or by its own.
+fn is_passed_over(kind: ReleaseKind, relative: &str) -> bool {
+    let enter = holds_media(kind);
+    let mut parts: Vec<&str> = relative.split('/').collect();
+    let name = parts.pop().unwrap_or_default();
+    name.starts_with('.') || is_extra_video(kind, name) || parts.iter().any(|folder| !enter(folder))
 }
 
 /// The name of the folder a file lies in; `None` when that is the folder of the version.
@@ -102,6 +148,7 @@ impl Pipeline {
     /// Scans the folder of one version. The caller has the turn of the title and has read
     /// `detail` in it.
     async fn scan_version(&self, detail: &TitleDetail, version: &Version) -> Result<ScanResult> {
+        let kind = self.handler(&detail.title.media_type)?.kind();
         let mut result =
             ScanResult { title_id: detail.title.id, version_id: version.id, ..Default::default() };
         let folder = Path::new(&version.path);
@@ -111,7 +158,7 @@ impl Pipeline {
             self.scan_missing_folder(detail, version, recorded, &mut result).await?;
             return Ok(result);
         }
-        let found = self.files_in(folder).await?;
+        let found = self.files_in(kind, folder).await?;
         let kept = self.check_recorded(detail, version, recorded, &found, &mut result).await?;
         self.analyze_again(&kept, &mut result).await?;
         self.record_unknown(detail, version, &kept, &found, &mut result).await?;
@@ -172,10 +219,10 @@ impl Pipeline {
 
     /// Every file below a version's folder, without the folders that hold no media of the title
     /// and without hidden files. Unfinished files that were left behind are removed.
-    async fn files_in(&self, folder: &Path) -> Result<Vec<PathBuf>> {
+    async fn files_in(&self, kind: ReleaseKind, folder: &Path) -> Result<Vec<PathBuf>> {
         let fs = self.core().fs();
         let mut out = Vec::new();
-        for path in fs.files_below(folder, holds_media).await?.files {
+        for path in fs.files_below(folder, holds_media(kind)).await?.files {
             if mediarr_fs::is_temporary(&path) {
                 match fs.remove_leftover(&path, UNFINISHED_FOR).await {
                     Ok(true) => tracing::info!(file = %path.display(), "removed an unfinished file"),
@@ -189,7 +236,9 @@ impl Pipeline {
         Ok(out)
     }
 
-    /// Forgets the recorded files that are no longer on disk, and says which are left.
+    /// Forgets the recorded files that are no longer on disk, and says which are left. A file
+    /// that is there but is an extra by its name, or a second file of a film, only loses its
+    /// record when a scan made it: the title goes on without it.
     async fn check_recorded(
         &self,
         detail: &TitleDetail,
@@ -198,6 +247,7 @@ impl Pipeline {
         found: &[PathBuf],
         result: &mut ScanResult,
     ) -> Result<Vec<MediaFile>> {
+        let kind = self.handler(&detail.title.media_type)?.kind();
         let fs = self.core().fs();
         let listed: HashSet<&Path> = found.iter().map(PathBuf::as_path).collect();
         let known: HashSet<&Path> = recorded.iter().map(|file| Path::new(&file.path)).collect();
@@ -219,7 +269,23 @@ impl Pipeline {
                     continue;
                 }
             }
+            if file.original_path.is_none()
+                && is_passed_over(kind, &file.relative_path)
+                && fs.exists(path).await
+            {
+                self.drop_record(file, "is an extra by its name", result).await?;
+                continue;
+            }
             kept.push(file.clone());
+        }
+        // The next better release replaces every recorded file of a film.
+        if kind == ReleaseKind::Movie && kept.len() > 1 {
+            let film = kept.iter().max_by_key(|f| (f.original_path.is_some(), f.size)).map(|f| f.id);
+            let (film, others): (Vec<_>, Vec<_>) = kept.into_iter().partition(|f| Some(f.id) == film);
+            for file in &others {
+                self.drop_record(file, "is not the film, which has one file", result).await?;
+            }
+            kept = film;
         }
         Ok(kept)
     }
@@ -243,6 +309,14 @@ impl Pipeline {
             }
         }
         None
+    }
+
+    /// Takes a file that stays on disk out of the record.
+    async fn drop_record(&self, file: &MediaFile, why: &str, result: &mut ScanResult) -> Result<()> {
+        self.core().files().remove(file.id).await?;
+        tracing::info!(file = %file.path, why, "a file is no longer recorded, and stays on disk");
+        result.skipped.push(format!("{}: {why}", file.path));
+        Ok(())
     }
 
     /// Analyses recorded files that an older analysis, or none, looked at, or that changed.
@@ -281,11 +355,19 @@ impl Pipeline {
     ) -> Result<()> {
         let kind = self.handler(&detail.title.media_type)?.kind();
         let known: HashSet<&Path> = recorded.iter().map(|file| Path::new(&file.path)).collect();
-        let unknown: Vec<PathBuf> = found
-            .iter()
-            .filter(|path| crate::local::is_media(kind, path) && !known.contains(path.as_path()))
-            .cloned()
-            .collect();
+        let mut unknown = Vec::new();
+        for path in found.iter().filter(|p| crate::local::is_media(kind, p) && !known.contains(p.as_path())) {
+            let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+            if is_extra_video(kind, &name) {
+                result.skipped.push(format!("{}: it is an extra by its name", path.display()));
+            } else {
+                unknown.push(path.clone());
+            }
+        }
+        self.leave_to_others(version, &mut unknown).await?;
+        if kind == ReleaseKind::Movie {
+            self.leave_the_film(recorded, &mut unknown, result).await;
+        }
         let mut identified = self.identify_existing(detail, version, &unknown).await;
         let group = self.group_handler(&detail.title.media_type);
         let mut accepted = Vec::new();
@@ -313,6 +395,48 @@ impl Pipeline {
             group.accepted(detail, version, &accepted).await;
         }
         Ok(())
+    }
+
+    /// Takes the files out that lie in the folder of another title or version, which can lie in
+    /// this one.
+    async fn leave_to_others(&self, version: &Version, unknown: &mut Vec<PathBuf>) -> Result<()> {
+        let folder = Path::new(&version.path);
+        // Only files in a folder below can be in one, so most titles need not ask.
+        if unknown.iter().all(|path| path.parent() == Some(folder)) {
+            return Ok(());
+        }
+        let mut others = self.core().library().versions_inside(folder, None).await?;
+        others.retain(|other| other.relation == Relation::Contains);
+        unknown.retain(|path| !others.iter().any(|other| path.starts_with(&other.path)));
+        Ok(())
+    }
+
+    /// Leaves only the file of a film: none when one is recorded already, else the largest.
+    async fn leave_the_film(
+        &self,
+        recorded: &[MediaFile],
+        unknown: &mut Vec<PathBuf>,
+        result: &mut ScanResult,
+    ) {
+        if recorded.is_empty() && unknown.len() < 2 {
+            return;
+        }
+        let mut sizes = Vec::new();
+        if recorded.is_empty() {
+            for path in unknown.iter() {
+                let size = self.core().fs().metadata(path).await.map(|meta| meta.len()).unwrap_or(0);
+                sizes.push((size, path));
+            }
+        }
+        // A link to the film is as large as the film; the one nearer to the top is taken.
+        let film = sizes
+            .into_iter()
+            .max_by_key(|(size, path)| (*size, Reverse(path.components().count())))
+            .map(|(_, path)| path.clone());
+        for path in unknown.iter().filter(|path| Some(*path) != film.as_ref()) {
+            result.skipped.push(format!("{}: it is not the film, which has one file", path.display()));
+        }
+        *unknown = film.into_iter().collect();
     }
 
     /// What the files of a version's folder that are not recorded hold, for a media type that
