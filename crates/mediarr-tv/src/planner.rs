@@ -3,7 +3,7 @@
 //! season, a whole series, daily and anime episodes, and the episodes a release holds, by
 //! scene numbering, air date, absolute number and the anime-lists.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::LazyLock;
 
 use chrono::Utc;
@@ -20,7 +20,8 @@ use crate::data::{self, EpisodeView, SeriesType};
 use crate::scene;
 
 /// The most single episodes of anime or specials asked for one by one while a person waits
-/// for the list of releases; each episode has a search button of its own for the rest.
+/// for the list of releases, and as many searches again by the scene's names; each episode has
+/// a search button of its own for the rest.
 const MOST_SINGLE_SEARCHES_WHILE_WAITING: usize = 25;
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -407,33 +408,77 @@ fn base(detail: &TitleDetail, interactive: bool) -> SearchQuery {
     }
 }
 
-/// The names the scene uses for one season of the series only: they are searched by name.
-fn season_names(title: &Title, season: i32) -> Vec<String> {
-    let mut out: Vec<String> = data::scene_names(title)
+/// The names the scene uses for the series beside its title: with a season those for that
+/// season only, without one those for the whole series. Names that differ in their punctuation
+/// only count once, as indexers look for the words.
+fn scene_names(title: &Title, season: Option<i32>) -> Vec<String> {
+    let mut seen = HashSet::from([String::new(), clean(&title.name)]);
+    data::scene_names(title)
         .into_iter()
-        .filter(|(name, s)| *s == Some(season) && clean(name) != clean(&title.name))
+        .filter(|(_, used_for)| used_for.filter(|s| *s >= 0) == season)
         .map(|(name, _)| name)
-        .collect();
-    out.sort();
-    out.dedup();
-    out
+        .filter(|name| seen.insert(clean(name)))
+        .collect()
 }
 
 impl SeriesPlanner {
+    /// The searches for one episode by every name of the series.
     fn episode_query(
         &self,
         detail: &TitleDetail,
         e: &EpisodeView<'_>,
         interactive: bool,
     ) -> Vec<SearchQuery> {
+        let mut out = self.episode_by(detail, e, None, interactive);
+        for query in self.episode_by_scene_names(detail, e, interactive) {
+            if !out.contains(&query) {
+                out.push(query);
+            }
+        }
+        out
+    }
+
+    fn episode_by_scene_names(
+        &self,
+        detail: &TitleDetail,
+        e: &EpisodeView<'_>,
+        interactive: bool,
+    ) -> Vec<SearchQuery> {
+        let title = &detail.title;
+        let mut names = scene_names(title, None);
+        let season = search_season(e, scene::uses_scene_numbering(detail));
+        // What the lists name after the specials is one film or another, not the episode.
+        if season > 0 {
+            names.extend(scene_names(title, Some(season)));
+        }
+        names.iter().flat_map(|name| self.episode_by(detail, e, Some(name), interactive)).collect()
+    }
+
+    /// The searches for one episode by one name of the series: another name than its title is
+    /// searched by its words alone, as the ids of the series ask for the same again.
+    fn episode_by(
+        &self,
+        detail: &TitleDetail,
+        e: &EpisodeView<'_>,
+        name: Option<&str>,
+        interactive: bool,
+    ) -> Vec<SearchQuery> {
         let title = &detail.title;
         let scene = scene::uses_scene_numbering(detail);
         let series_type = SeriesType::of(title);
+        let words = |term: String| SearchQuery {
+            kind: SearchType::Tv,
+            term: Some(term),
+            interactive,
+            ..Default::default()
+        };
+        let numbered = || name.map_or_else(|| base(detail, interactive), |name| words(name.to_string()));
+        let name = name.unwrap_or(&title.name);
         let mut out = Vec::new();
         match series_type {
             SeriesType::Daily if e.season > 0 => {
                 if let Some(air) = e.air_date().filter(|a| a.len() >= 10) {
-                    let mut q = base(detail, interactive);
+                    let mut q = numbered();
                     q.season = air[..4].parse().ok();
                     q.episode = Some(format!("{}/{}", &air[5..7], &air[8..10]));
                     out.push(q);
@@ -443,33 +488,16 @@ impl SeriesPlanner {
             SeriesType::Anime if e.season > 0 => {
                 if let Some(absolute) = search_absolute(e, scene) {
                     // Anime is searched by name and absolute number, the ids would hide it.
-                    let mut names = vec![title.name.clone()];
-                    names.extend(season_names(title, search_season(e, scene)));
-                    for name in names {
-                        out.push(SearchQuery {
-                            kind: SearchType::Tv,
-                            term: Some(format!("{name} {absolute:02}")),
-                            interactive,
-                            anime: true,
-                            ..Default::default()
-                        });
-                    }
+                    out.push(SearchQuery { anime: true, ..words(format!("{name} {absolute:02}")) });
                 }
             }
             _ => {}
         }
-        if e.season == 0 {
-            // Specials are searched by their title as well (upstream's SpecialEpisodeSearch).
-            if !e.item.name.trim().is_empty() && e.item.name != "TBA" {
-                out.push(SearchQuery {
-                    kind: SearchType::Tv,
-                    term: Some(format!("{} {}", title.name, e.item.name)),
-                    interactive,
-                    ..Default::default()
-                });
-            }
+        // Specials are searched by their title as well (upstream's SpecialEpisodeSearch).
+        if e.season == 0 && !e.item.name.trim().is_empty() && e.item.name != "TBA" {
+            out.push(words(format!("{name} {}", e.item.name)));
         }
-        let mut q = base(detail, interactive);
+        let mut q = numbered();
         q.season = Some(search_season(e, scene));
         q.episode = Some(search_number(e, scene).to_string());
         q.anime = series_type == SeriesType::Anime;
@@ -503,10 +531,14 @@ impl SeriesPlanner {
         q.season = Some(season);
         q.anime = anime;
         out.push(q);
-        for name in season_names(title, season) {
+        // A name for this season only says the season by itself.
+        let of_season = scene_names(title, Some(season)).into_iter().map(|name| (name, None));
+        let of_series = scene_names(title, None).into_iter().map(|name| (name, Some(season)));
+        for (name, season) in of_season.chain(of_series) {
             out.push(SearchQuery {
                 kind: SearchType::Tv,
                 term: Some(name),
+                season,
                 interactive,
                 anime,
                 ..Default::default()
@@ -528,10 +560,19 @@ impl SeriesPlanner {
         interactive: bool,
     ) -> Vec<SearchQuery> {
         let most = if interactive { MOST_SINGLE_SEARCHES_WHILE_WAITING } else { usize::MAX };
-        worth_searching(members, interactive)
+        let mut out: Vec<SearchQuery> = worth_searching(members, interactive)
             .take(most)
-            .flat_map(|e| self.episode_query(detail, e, interactive))
-            .collect()
+            .flat_map(|e| self.episode_by(detail, e, None, interactive))
+            .collect();
+        // By the scene's names once each, by absolute number or title: with a season and
+        // episode number as well it would be twice as many searches.
+        out.extend(
+            worth_searching(members, interactive)
+                .flat_map(|e| self.episode_by_scene_names(detail, e, interactive))
+                .filter(|q| q.season.is_none())
+                .take(most),
+        );
+        out
     }
 
     /// A daily season is searched a year at a time (upstream): it can have hundreds of days,
@@ -559,12 +600,14 @@ impl SeriesPlanner {
             q.season = Some(year);
             out.push(q);
             // Indexers that only search words would read a year as a season number.
-            out.push(SearchQuery {
-                kind: SearchType::Tv,
-                term: Some(format!("{} {year}", detail.title.name)),
-                interactive,
-                ..Default::default()
-            });
+            for name in [detail.title.name.clone()].into_iter().chain(scene_names(&detail.title, None)) {
+                out.push(SearchQuery {
+                    kind: SearchType::Tv,
+                    term: Some(format!("{name} {year}")),
+                    interactive,
+                    ..Default::default()
+                });
+            }
         }
         out
     }
