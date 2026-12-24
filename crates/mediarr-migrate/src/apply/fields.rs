@@ -4,12 +4,104 @@
 //! The kinds describe their fields as data: a key, and what kind of value it takes, written
 //! `{ "key": ..., "kind": { "type": "select", "options": [...] } }`. A source setting goes into
 //! the field of the same name when its value is one the field takes, or can be made one:
-//! upstream writes a choice as a number in the order of its options, a list as text with
-//! commas. What has no field, or no value the field takes, is reported.
+//! upstream writes a choice as a number, a list as text with commas. What has no field, or no
+//! value the field takes, is reported.
+//!
+//! Most choices are numbered in the order of Mediarr's options. [`numbered`] knows the others.
 
 use serde_json::{Map, Value, json};
 
+use crate::model::SourceApp;
 use crate::value as v;
+
+/// What the number of a choice stands for.
+#[derive(Debug, Clone, Copy)]
+pub enum Numbered {
+    /// One of Mediarr's values itself, or a place among them.
+    InOrder,
+    /// This value of Mediarr's.
+    Value(&'static str),
+    /// Nothing Mediarr has.
+    Unknown,
+}
+
+/// The meaning of `number` in the choice `key` of a kind (a download client, a notification,
+/// an import list) at an install of `app`. The applications number the same choice each in
+/// their own way, so this table has every choice whose numbers are not the order of Mediarr's
+/// options.
+pub fn numbered(app: SourceApp, kind: &str, key: &str, number: i64) -> Numbered {
+    let from = |first: i64, names: &'static str| {
+        let place = usize::try_from(number.checked_sub(first)?).ok()?;
+        names.split(' ').nth(place)
+    };
+    let found = match (kind, key) {
+        ("sabnzbd", "recentPriority" | "olderPriority") => match number {
+            -100 => Some("default"),
+            _ => from(-2, "paused low normal high force"),
+        },
+        ("nzbget", "recentPriority" | "olderPriority") => match number {
+            -100 => Some("veryLow"),
+            -50 => Some("low"),
+            0 => Some("normal"),
+            50 => Some("high"),
+            100 => Some("veryHigh"),
+            900 => Some("force"),
+            _ => None,
+        },
+        ("nzbvortex", "recentPriority" | "olderPriority") => from(-1, "low normal high"),
+        ("Webhook", "method") => from(1, "POST PUT"),
+        ("Discord", "grabFields") => match app {
+            SourceApp::Radarr => from(
+                0,
+                "overview rating genres quality group size links release poster fanart indexer \
+                 customFormats customFormatScore tags",
+            ),
+            SourceApp::Prowlarr => from(0, "release indexer"),
+            _ => from(
+                0,
+                "overview rating genres quality group size links release poster fanart indexer \
+                 customFormats customFormatScore",
+            ),
+        },
+        ("Discord", "importFields") => match app {
+            SourceApp::Radarr => from(
+                0,
+                "overview rating genres quality codecs group size languages subtitles links release \
+                 poster fanart tags customFormats customFormatScore",
+            ),
+            SourceApp::Sonarr => from(
+                0,
+                "overview rating genres quality codecs group size languages subtitles links release \
+                 poster fanart customFormats customFormatScore",
+            ),
+            _ => from(0, "overview rating genres quality group size links release poster fanart"),
+        },
+        ("Discord", "manualInteractionFields") => {
+            from(0, "overview rating genres quality group size links downloadTitle poster fanart tags")
+        }
+        (_, "metadataLinks" | "preferredMetadataLink") => match app {
+            SourceApp::Sonarr => from(0, "imdb tvdb tvmaze trakt"),
+            _ => from(0, "tmdb imdb trakt"),
+        },
+        ("TMDbPopularImport", "tmdbListType") => from(1, "theaters popular top upcoming"),
+        ("TMDbUserImport", "listType") => from(1, "watchlist recommendations rated favorite"),
+        // The lists of a year, given up upstream, still have their numbers; Mediarr has none.
+        ("TraktPopularImport", "traktListType") => match app {
+            SourceApp::Sonarr => from(
+                0,
+                "trending popular anticipated watchedWeekly watchedMonthly watchedYearly watchedAll \
+                 recommendedWeekly recommendedMonthly recommendedYearly recommendedAll",
+            ),
+            _ => from(
+                0,
+                "trending popular anticipated boxoffice watchedWeekly watchedMonthly watchedYearly \
+                 watchedAll recommendedWeekly recommendedMonthly recommendedYearly recommendedAll",
+            ),
+        },
+        _ => return Numbered::InOrder,
+    };
+    found.map_or(Numbered::Unknown, Numbered::Value)
+}
 
 #[derive(Debug, Default)]
 pub struct Filled {
@@ -27,7 +119,24 @@ fn options(kind: &Value) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
-fn choice(options: &[(String, String)], value: &Value) -> Option<String> {
+/// The choice being filled in: the application it comes from, the kind and the field.
+#[derive(Clone, Copy)]
+struct Asked<'a> {
+    app: SourceApp,
+    kind: &'a str,
+    key: &'a str,
+}
+
+fn choice(asked: Asked<'_>, options: &[(String, String)], value: &Value) -> Option<String> {
+    if let Value::Number(n) = value {
+        match numbered(asked.app, asked.kind, asked.key, n.as_i64()?) {
+            Numbered::InOrder => {}
+            Numbered::Value(name) => {
+                return options.iter().find(|(v, _)| v == name).map(|(v, _)| v.clone());
+            }
+            Numbered::Unknown => return None,
+        }
+    }
     match value {
         Value::String(text) => options
             .iter()
@@ -44,8 +153,9 @@ fn choice(options: &[(String, String)], value: &Value) -> Option<String> {
     }
 }
 
-/// The value made into one a field of this kind takes, if it can be.
-fn convert(kind: &Value, value: &Value) -> Option<Value> {
+/// The value made into one a field of this kind takes, if it can be. Of a list of choices,
+/// those Mediarr does not have are put into `lost`.
+fn convert(asked: Asked<'_>, kind: &Value, value: &Value, lost: &mut Vec<Value>) -> Option<Value> {
     let ty = kind.get("type").and_then(Value::as_str).unwrap_or("text");
     match ty {
         "text" | "password" | "path" | "url" => match value {
@@ -79,7 +189,7 @@ fn convert(kind: &Value, value: &Value) -> Option<Value> {
                     _ => None,
                 };
             }
-            choice(&options, value).map(Value::String)
+            choice(asked, &options, value).map(Value::String)
         }
         "multiSelect" => {
             let options = options(kind);
@@ -95,11 +205,13 @@ fn convert(kind: &Value, value: &Value) -> Option<Value> {
                         Value::String(s) => s.clone(),
                         other => other.to_string(),
                     }));
+                } else if let Some(chosen) = choice(asked, &options, item) {
+                    out.push(json!(chosen));
                 } else {
-                    out.push(json!(choice(&options, item)?));
+                    lost.push(item.clone());
                 }
             }
-            Some(Value::Array(out))
+            (!out.is_empty() || lost.is_empty()).then_some(Value::Array(out))
         }
         "textList" | "devices" => match value {
             Value::Array(items) => Some(json!(
@@ -133,8 +245,9 @@ fn convert(kind: &Value, value: &Value) -> Option<Value> {
     }
 }
 
-/// Fills the fields (each as its JSON form) from the source's settings.
-pub fn fill(fields: &[Value], source: &Map<String, Value>) -> Filled {
+/// Fills the fields (each as its JSON form) of the kind `id` from the settings an install of
+/// `app` has.
+pub fn fill(app: SourceApp, id: &str, fields: &[Value], source: &Map<String, Value>) -> Filled {
     let mut out = Filled::default();
     let mut used: Vec<&str> = Vec::new();
     for field in fields {
@@ -151,8 +264,14 @@ pub fn fill(fields: &[Value], source: &Map<String, Value>) -> Filled {
             continue;
         }
         let kind = field.get("kind").cloned().unwrap_or(Value::Null);
-        match convert(&kind, value) {
+        let label = v::text(field, "label");
+        let mut lost = Vec::new();
+        match convert(Asked { app, kind: id, key: &key }, &kind, value, &mut lost) {
             Some(value) => {
+                if !lost.is_empty() {
+                    let why = format!("not among the choices of Mediarr's {label} setting");
+                    out.unmapped.push((source_key.clone(), Value::Array(lost), why));
+                }
                 out.settings.insert(key, value);
             }
             None => {
@@ -160,7 +279,7 @@ pub fn fill(fields: &[Value], source: &Map<String, Value>) -> Filled {
                 let why = if ty == "signIn" || ty == "oAuth" {
                     "the account has to be signed in to again in Mediarr".to_string()
                 } else {
-                    format!("not a value Mediarr's {} setting takes", v::text(field, "label"))
+                    format!("not a value Mediarr's {label} setting takes")
                 };
                 out.unmapped.push((source_key.clone(), value.clone(), why));
             }

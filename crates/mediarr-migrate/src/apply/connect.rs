@@ -78,6 +78,7 @@ fn either(a: &Triggers, b: &Triggers) -> Triggers {
 }
 
 pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
+    let Some(app) = src.app else { return Ok(()) };
     let records = src.list("notification");
     ctx.tally.found(&src.key, "notification", records.len());
     if records.is_empty() {
@@ -99,7 +100,7 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             );
             continue;
         };
-        let filled = fill(&described(&kind.fields), &v::settings_of(record));
+        let filled = fill(app, &kind.id, &described(&kind.fields), &v::settings_of(record));
         for field in &filled.masked {
             ctx.tally.masked(&src.key, format!("notification: {name}"), field.clone());
         }
@@ -280,7 +281,7 @@ pub async fn import_lists(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             );
             continue;
         }
-        let filled = fill(&described(&kind.fields), &v::settings_of(record));
+        let filled = fill(app, &kind.id, &described(&kind.fields), &v::settings_of(record));
         for field in &filled.masked {
             ctx.tally.masked(&src.key, format!("import list: {name}"), field.clone());
         }

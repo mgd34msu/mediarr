@@ -14,6 +14,7 @@ use mediarr_downloads::store::{DownloadClientInput, DownloadClientKind, Download
 use serde_json::{Map, Value, json};
 
 use super::basics::{real, tags_of};
+use super::fields::{Numbered, numbered};
 use crate::ctx::Ctx;
 use crate::model::SourceApp;
 use crate::source::SourceData;
@@ -58,16 +59,20 @@ fn fits(field: &Field, value: &Value) -> bool {
     }
 }
 
-/// A source value made into one `field` takes, when it can be: upstream writes choices as
-/// numbers in the order Mediarr lists them, and lists as text separated by commas.
-fn converted(field: &Field, value: &Value) -> Option<Value> {
+/// A value of a client of the kind `kind` at an install of `app` made into one `field` takes,
+/// when it can be: upstream writes choices as numbers and lists as text separated by commas.
+fn converted(app: SourceApp, kind: &str, field: &Field, value: &Value) -> Option<Value> {
     if fits(field, value) {
         return Some(value.clone());
     }
     let out = match (&field.kind, value) {
         (FieldKind::Select { options }, Value::Number(n)) => {
-            let index = usize::try_from(n.as_i64()?).ok()?;
-            json!(options.get(index)?.value)
+            let number = n.as_i64()?;
+            match numbered(app, kind, &field.key, number) {
+                Numbered::InOrder => json!(options.get(usize::try_from(number).ok()?)?.value),
+                Numbered::Value(name) => json!(name),
+                Numbered::Unknown => return None,
+            }
         }
         (FieldKind::Select { options }, Value::String(text)) => {
             json!(
@@ -166,7 +171,7 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     ctx.tally.masked(&src.key, format!("download client: {name}"), source_key.clone());
                     continue;
                 }
-                match converted(field, value) {
+                match converted(app, &kind.id, field, value) {
                     Some(value) => {
                         let mut per = Map::new();
                         per.insert(scope.to_string(), value);
@@ -191,7 +196,7 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     ctx.tally.masked(&src.key, format!("download client: {name}"), source_key.clone());
                     continue;
                 }
-                match converted(field, value) {
+                match converted(app, &kind.id, field, value) {
                     Some(value) => {
                         settings.insert(field.key.clone(), value);
                     }
