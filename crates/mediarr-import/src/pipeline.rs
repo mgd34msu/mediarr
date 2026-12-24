@@ -562,6 +562,36 @@ impl Pipeline {
         self.core.fs().run_reader(&ffprobe, asked).await.is_ok_and(|answer| answer.success())
     }
 
+    /// Whether the folder a file came in holds other videos that are no samples (upstream's
+    /// `OtherVideoFiles`). A file that came without a folder is a download of its own.
+    async fn has_other_videos(&self, kind: ReleaseKind, path: &Path, folder_name: Option<&str>) -> bool {
+        if kind == ReleaseKind::Music || folder_name.is_none() {
+            return false;
+        }
+        let mut pending = vec![download_folder(path, folder_name).to_path_buf()];
+        while let Some(folder) = pending.pop() {
+            // What cannot be read can hold anything, and taking a file for all episodes of a
+            // release replaces them all.
+            let Ok(entries) = self.core.fs().read_dir_through_links(&folder).await else { return true };
+            for entry in entries {
+                let name = entry.file_name.to_string_lossy();
+                if entry.is_dir {
+                    // Links to folders can lead round in a circle.
+                    if !entry.is_symlink && !name.starts_with('.') && can_hold_media(kind, &name) {
+                        pending.push(entry.path);
+                    }
+                } else if entry.path != path
+                    && is_media(kind, &entry.path)
+                    && !is_skipped_file(kind, &name)
+                    && !name.to_ascii_lowercase().contains("sample")
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// Everything known of a file before it is matched to a title.
     pub async fn local_file(
         &self,
@@ -573,7 +603,9 @@ impl Pipeline {
     ) -> Result<LocalFile> {
         let meta = self.core.fs().metadata(path).await?;
         let size = i64::try_from(meta.len()).unwrap_or(i64::MAX);
+        let other_videos = self.has_other_videos(kind, path, folder_name.as_deref()).await;
         let mut local = LocalFile::new(kind, path.to_path_buf(), size, folder_name, grab, existing_file);
+        local.other_videos = other_videos;
         local.media_info = self.analyze(path).await;
         local.aggregate(kind);
         Ok(local)
@@ -1608,6 +1640,13 @@ impl Pipeline {
         out.sort();
         Ok(out)
     }
+}
+
+/// The folder of the download or release a file came in: the nearest one above it with the name
+/// given for it, else its own.
+fn download_folder<'a>(path: &'a Path, folder_name: Option<&str>) -> &'a Path {
+    let named = |folder: &&Path| folder.file_name().is_some_and(|n| Some(&*n.to_string_lossy()) == folder_name);
+    path.ancestors().skip(1).find(named).or_else(|| path.parent()).unwrap_or(path)
 }
 
 /// Folders below a title's folder whose files are not the title's media.
