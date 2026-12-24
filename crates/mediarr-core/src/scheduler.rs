@@ -457,7 +457,10 @@ impl Scheduler {
         {
             row = fresh;
         }
-        if row.last_execution.is_some_and(|last| last > now) {
+        // The row was read after `now` was taken, and a run that ended in between is not one
+        // that lies in the future.
+        let latest = now.max(mediarr_db::now());
+        if row.last_execution.is_some_and(|last| last > latest) {
             // Written while the clock was ahead. Left alone, the task would not be due until
             // the clock caught up, however long that takes.
             tracing::warn!(task = %row.name, last = ?row.last_execution, "the last run of a task lies in the future; it is counted as now");
