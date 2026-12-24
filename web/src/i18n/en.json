@@ -339,6 +339,7 @@
   "Audio channels": "Audio channels",
   "Audio codec": "Audio codec",
   "Audio features": "Audio features",
+  "Audio track {number}": "Audio track {number}",
   "Audio track {number}: {language}": "Audio track {number}: {language}",
   "Author": "Author",
   "Auto tagging": "Auto tagging",
