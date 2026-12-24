@@ -240,7 +240,10 @@ fn basic(headers: &HeaderMap) -> Option<(String, String)> {
     Some((name.to_string(), password.to_string()))
 }
 
-fn peer(request: &Request) -> Option<IpAddr> {
+/// The address a request came in on, whichever socket carried it: the plain HTTP port gives
+/// a `ConnectInfo<SocketAddr>`, the HTTPS port a `ConnectInfo<TlsPeer>`. Both are checked, so
+/// code that decides trust by the peer address works the same over HTTP and HTTPS.
+pub(crate) fn peer(request: &Request) -> Option<IpAddr> {
     request.extensions().get::<ConnectInfo<SocketAddr>>().map(|ConnectInfo(address)| address.ip()).or_else(
         || {
             request

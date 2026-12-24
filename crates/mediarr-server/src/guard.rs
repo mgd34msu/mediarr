@@ -14,9 +14,9 @@
 //! (and `X-Forwarded-Port`). Those headers are believed only from a trusted proxy; from anyone
 //! else they are ignored and the `Host` header counts.
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
 
-use axum::extract::{ConnectInfo, Request, State};
+use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -102,7 +102,10 @@ fn forwarded_authority(core: &Core, request: &Request) -> Option<(String, Option
     // slipped past by a visitor sending a line of their own (see `crate::auth::forwarded_header`).
     let forwarded_host = crate::auth::forwarded_header(headers, "x-forwarded-host")?;
     let raw = forwarded_host.split(',').next()?.trim().to_string();
-    let peer = request.extensions().get::<ConnectInfo<SocketAddr>>().map(|ConnectInfo(address)| address.ip());
+    // The peer address of either socket: on the HTTPS port the connection carries a
+    // `ConnectInfo<TlsPeer>`, not a `ConnectInfo<SocketAddr>`, so looking only for the latter
+    // would make a trusted proxy go unrecognised over HTTPS and its forwarded host be ignored.
+    let peer = crate::auth::peer(request);
     if !core.service::<Users>().is_some_and(|users| users.trusted_proxy(peer)) {
         return None;
     }
