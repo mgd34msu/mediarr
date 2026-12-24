@@ -613,6 +613,15 @@ pub struct NoticeUser {
     pub email: Option<String>,
     #[schema(required = true)]
     pub avatar: Option<String>,
+    /// How the user is reached at Discord and Telegram, and their account at the Jellyfin or
+    /// Emby server, for webhooks that ask for it. Left out wherever a notice is written down:
+    /// these are nobody else's business.
+    #[serde(skip)]
+    pub discord_ids: Vec<String>,
+    #[serde(skip)]
+    pub telegram_chat_id: Option<String>,
+    #[serde(skip)]
+    pub media_server_user_id: Option<String>,
 }
 
 /// The title a notice is about, as the request platform knows it.
@@ -638,6 +647,17 @@ pub struct NoticeMedia {
     /// `available`, `blocklisted`, `deleted`.
     pub status: String,
     pub status_4k: String,
+    /// What Plex knows it by, in a form other than 4K and in 4K, when Plex has it.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub plex_rating_key: Option<String>,
+    #[serde(default)]
+    #[schema(required = true)]
+    pub plex_rating_key_4k: Option<String>,
+    /// What Jellyfin or Emby knows it by, when it has it.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub jellyfin_media_id: Option<String>,
 }
 
 /// The request a notice is about.
