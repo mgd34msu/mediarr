@@ -356,7 +356,9 @@ impl Provider for WhisperAi {
     async fn search(&self, cx: &Cx, video: &Video, languages: &[SubLang]) -> PResult<Vec<Found>> {
         self.endpoint(cx)?;
         let mut out = Vec::new();
-        for lang in languages {
+        // A transcription holds all the speech: it is neither the forced nor the
+        // hearing-impaired subtitle of a language.
+        for lang in languages.iter().filter(|l| !l.forced && !l.hi) {
             let wanted = mapped(&lang.language);
             if !LANGUAGES.iter().any(|l| l.1 == wanted || l.1 == lang.language.code3) {
                 continue;
