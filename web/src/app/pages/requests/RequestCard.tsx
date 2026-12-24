@@ -16,6 +16,7 @@ import { SelectField, Switch, TextField } from "@/ui/form";
 import { Icon } from "@/ui/Icon";
 import { t } from "@/lib/i18n";
 import { ProfileField } from "./ProfileField";
+import { WatchlistButton } from "../users/Watchlist";
 import { useUserChoices } from "./useUserChoices";
 
 const REFRESH = ["mediaRequest", "discover"];
@@ -253,10 +254,11 @@ export function RequestCard({ request, showTitle = true }: { request: MediaReque
             <p className="mt-1 text-sm text-ink-muted">
               {request.whole ? t("Everything") : parts.length > 0 ? parts.join(", ") : null}
             </p>
-            <p className="mt-1 text-xs text-ink-muted">
+            <div className="mt-1 text-xs text-ink-muted">
               {t("Requested by {displayName}", { displayName: request.requestedBy.displayName })}{" "}<time title={formatDateTime(request.createdAt)}>{formatRelative(request.createdAt)}</time>
-              {request.modifiedBy && !pending ? " " + (request.status === "declined" ? t("· declined by {displayName}", { displayName: request.modifiedBy.displayName }) : t("· handled by {displayName}", { displayName: request.modifiedBy.displayName })) : null}
-            </p>
+              {request.modifiedBy && !pending ? " " + (request.status === "declined" ? t("· declined by {displayName}", { displayName: request.modifiedBy.displayName }) : t("· handled by {displayName}", { displayName: request.modifiedBy.displayName })) : null}{" "}
+              <WatchlistButton user={request.requestedBy} />
+            </div>
             {request.declineReason ? <p className="mt-1 text-sm">{t("Reason: {declineReason}", { declineReason: request.declineReason })}</p> : null}
             {request.note ? <p className="mt-1 text-sm text-warn">{request.note}</p> : null}
           </div>

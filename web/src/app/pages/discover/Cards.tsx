@@ -1,8 +1,8 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQueries } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { type ReactNode, useRef } from "react";
-import { AVAILABILITY_LABEL, type discoverListQuery, mediaTypeOf, pictureOf } from "@/lib/requests";
-import type { DiscoverEntry, DiscoverHit, DiscoverMediaStatus } from "@/lib/shapes";
+import { type ReactNode, useRef, useState } from "react";
+import { AVAILABILITY_LABEL, type DiscoverListParams, discoverListQuery, mediaTypeOf, pictureOf } from "@/lib/requests";
+import type { DiscoverEntry, DiscoverHit, DiscoverMediaStatus, DiscoverResults } from "@/lib/shapes";
 import { IconButton, Spinner } from "@/ui/Button";
 import { cn } from "@/ui/cn";
 import { Icon } from "@/ui/Icon";
@@ -109,39 +109,73 @@ export function Shelf({ title, link, children, busy = false }: { title: string; 
   );
 }
 
-/** A row of posters from one read. */
+/** What an entry is known by among others: a film and a series may carry the same number. */
+const keyOf = (entry: DiscoverEntry) => `${entry.media}:${entry.source}:${Object.values(entry.ids).join(",")}`;
+
+/** The entries of the pages, each once, and how many pages at the end brought nothing new. */
+export function gather(pages: DiscoverResults[]): { entries: DiscoverEntry[]; barren: number } {
+  const seen = new Set<string>();
+  const entries: DiscoverEntry[] = [];
+  let barren = 0;
+  for (const page of pages) {
+    const before = entries.length;
+    for (const entry of page.results) {
+      const key = keyOf(entry);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      entries.push(entry);
+    }
+    barren = entries.length > before ? 0 : barren + 1;
+  }
+  return { entries, barren };
+}
+
+/** How many posters fill a row, and how many pages are read for them at most. */
+const ROW_ENTRIES = 12;
+const ROW_PAGES = 5;
+
+/**
+ * The entries of a row. The settings can leave out much of a page, or all of it, so the next
+ * pages are read as well until there are enough to fill the row.
+ */
+function useRow(params: DiscoverListParams) {
+  const [pages, setPages] = useState(1);
+  const reads = useQueries({ queries: Array.from({ length: pages }, (_, index) => discoverListQuery(params, index + 1)) });
+  const { entries } = gather(reads.flatMap((read) => (read.data ? [read.data] : [])));
+  const last = reads[pages - 1]?.data;
+  const goOn = last !== undefined && entries.length < ROW_ENTRIES && last.page < last.totalPages && pages < ROW_PAGES;
+  if (goOn) setPages(pages + 1);
+  const error = reads.find((read) => read.error && !read.data)?.error;
+  return { entries, error, reading: goOn || reads.some((read) => read.isPending) };
+}
+
+/** A row of posters from one list. */
 export function PosterShelf({
   title,
-  query,
+  params,
   link,
   empty,
 }: {
   title: string;
-  query: ReturnType<typeof discoverListQuery>;
+  params: DiscoverListParams;
   link?: ReactNode;
   empty?: string;
 }) {
-  const read = useQuery(query);
-  const results = read.data?.results ?? [];
-  if (read.isError && !read.data) {
-    return (
-      <Shelf title={title}>
-        <p className="py-6 text-sm text-ink-muted">{t("This row could not be loaded: {message}", { message: read.error.message })}</p>
-      </Shelf>
-    );
-  }
-  if (read.data && results.length === 0) {
-    if (!empty) return null;
+  const { entries, error, reading } = useRow(params);
+  if (entries.length === 0 && !reading) {
+    // A row without entries says so when a page of it failed; otherwise there is nothing to show.
+    const said = error ? t("This row could not be loaded: {message}", { message: error.message }) : empty;
+    if (!said) return null;
     return (
       <Shelf title={title} link={link}>
-        <p className="py-6 text-sm text-ink-muted">{empty}</p>
+        <p className="py-6 text-sm text-ink-muted">{said}</p>
       </Shelf>
     );
   }
   return (
-    <Shelf title={title} link={link} busy={read.isFetching && !read.data}>
-      {read.data
-        ? results.map((entry) => <PosterCard key={`${entry.media}:${entry.source}:${Object.values(entry.ids).join(",")}`} entry={entry} className="w-32 sm:w-40" />)
+    <Shelf title={title} link={link} busy={reading}>
+      {entries.length > 0
+        ? entries.map((entry) => <PosterCard key={keyOf(entry)} entry={entry} className="w-32 sm:w-40" />)
         : Array.from({ length: 8 }, (_, index) => <div key={index} className="aspect-[2/3] w-32 shrink-0 animate-pulse rounded-xl bg-surface-raised sm:w-40" />)}
     </Shelf>
   );
@@ -152,7 +186,7 @@ export function PosterGrid({ entries }: { entries: DiscoverEntry[] }) {
   return (
     <div className="grid grid-cols-[repeat(auto-fill,minmax(8rem,1fr))] gap-4 sm:grid-cols-[repeat(auto-fill,minmax(10rem,1fr))]">
       {entries.map((entry) => (
-        <PosterCard key={`${entry.media}:${entry.source}:${Object.values(entry.ids).join(",")}`} entry={entry} />
+        <PosterCard key={keyOf(entry)} entry={entry} />
       ))}
     </div>
   );

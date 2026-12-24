@@ -117,7 +117,7 @@ function SeeAll({ params, title }: { params: DiscoverListParams; title: string }
 }
 
 function ListRow({ title, params }: { title: string; params: DiscoverListParams }) {
-  return <PosterShelf title={title} query={discoverListQuery(params)} link={<SeeAll params={params} title={title} />} />;
+  return <PosterShelf title={title} params={params} link={<SeeAll params={params} title={title} />} />;
 }
 
 function GenreRow({ title, media }: { title: string; media: "movie" | "series" }) {

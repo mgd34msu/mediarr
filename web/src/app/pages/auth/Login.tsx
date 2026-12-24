@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, apiGet, apiPost, urlBase } from "@/lib/api";
+import { resetToken } from "@/lib/auth";
 import { localSrc } from "@/lib/requests";
 import type { AuthMe, AuthPlexPin, AuthQuickConnect, AuthQuickConnectState, AuthStatus } from "@/lib/shapes";
 import { usePageTitle } from "@/lib/usePageTitle";
@@ -370,14 +371,6 @@ function ResetForm({ token, appTitle }: { token: string; appTitle: string }) {
       )}
     </Frame>
   );
-}
-
-/** The secret of a reset link when the page is one, from `/reset-password/<secret>`. */
-function resetToken(): string | null {
-  const base = urlBase();
-  const path = window.location.pathname.startsWith(base) ? window.location.pathname.slice(base.length) : window.location.pathname;
-  const found = /^\/reset-password\/([A-Za-z0-9_-]+)\/?$/.exec(path);
-  return found?.[1] ?? null;
 }
 
 /**
