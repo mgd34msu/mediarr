@@ -77,6 +77,11 @@ pub fn feed_items(xml: &str) -> Result<Vec<FeedItem>> {
         "amp" | "lt" | "gt" | "quot" | "apos" => c[0].to_string(),
         _ => " ".to_string(),
     });
+    // A feed may name its document type, but not define entities: a few long ones referred to
+    // often grow a small answer into gigabytes of text.
+    if cleaned.contains("<!DOCTYPE") && cleaned.contains("<!ENTITY") {
+        return Err(Error::fetch("the feed defines entities of its own, which is not read"));
+    }
     let options = roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };
     let document = roxmltree::Document::parse_with_options(&cleaned, options)
         .map_err(|e| Error::fetch(format!("the feed is not valid XML: {e}")))?;
