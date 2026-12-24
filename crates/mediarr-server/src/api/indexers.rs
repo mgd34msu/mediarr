@@ -538,7 +538,9 @@ fn own_address(core: &Core, headers: &HeaderMap, uri: &Uri, extensions: &Extensi
 #[utoipa::path(get, path = "/indexer/{id}/newznab", operation_id = "indexerNewznab", tag = "Search",
     params(("id", description = "Id of the indexer"), ("t" = String, Query, description = "The function: caps, search, tvsearch, movie, music or book"),
         ("q" = Option<String>, Query, description = "Search terms"), ("cat" = Option<String>, Query, description = "Category ids, separated by commas")),
-    responses((status = 200, description = "Capabilities or results, in XML", content_type = "application/rss+xml", body = String), answers::NotFound))]
+    responses((status = 200, description = "Capabilities or results, in XML", content_type = "application/rss+xml", body = String),
+        (status = 400, description = "The request is not understood, said as a Newznab error document", content_type = "application/xml", body = String),
+        answers::NotFound))]
 pub async fn newznab(
     State(core): State<Core>,
     Path(id): Path<i64>,
