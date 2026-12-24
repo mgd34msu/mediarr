@@ -72,6 +72,15 @@ fn says_which_subtitle(part: &str) -> bool {
         || mediarr_releases::language::Language::by_name(part).is_some()
 }
 
+/// Whether a file with the ending of plain text is a subtitle of the video with this stem, told by
+/// the language after its name, as in `Film.pl.txt`: MPL2 and TMPlayer subtitles are kept so.
+fn is_text_subtitle(stem: &str, name: &str, ext: &str) -> bool {
+    matches!(ext, "txt" | "mpl")
+        && suffix_after(stem, name).is_some_and(|suffix| {
+            parts_of(&suffix).all(says_which_subtitle) && subtitle_language(&suffix).0.is_some()
+        })
+}
+
 /// The folders releases keep their subtitles in.
 const SUBTITLE_FOLDERS: &[&str] = &["subs", "subtitles", "sub", "subtitle"];
 
@@ -217,7 +226,7 @@ pub async fn import_extras(
         if is_media(kind, &entry.path) || ext.is_empty() {
             continue;
         }
-        let subtitle = is_subtitle(&entry.path);
+        let subtitle = is_subtitle(&entry.path) || is_text_subtitle(&source_stem, &name, &ext);
         if !subtitle && !wanted.contains(&ext) {
             continue;
         }
@@ -423,11 +432,12 @@ pub async fn discover_extras(
             continue;
         }
         let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-        let subtitle = SUBTITLE_EXTENSIONS.contains(&ext.as_str()) && ext != "txt";
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let subtitle = SUBTITLE_EXTENSIONS.contains(&ext.as_str()) && ext != "txt"
+            || files.iter().any(|f| is_text_subtitle(&stem_of(Path::new(&f.path)), &name, &ext));
         if !subtitle && !wanted.contains(&ext) {
             continue;
         }
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let named_for =
             |video: &Path| video.parent() == path.parent() && suffix_after(&stem_of(video), &name).is_some();
         let owner = files
