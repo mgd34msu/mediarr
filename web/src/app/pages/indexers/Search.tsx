@@ -116,6 +116,78 @@ const TYPES: { value: SearchType; label: string }[] = [
   { value: "book", label: t("Books") },
 ];
 
+/**
+ * The ways to a release's file. The server's own address of it stands for the file address the
+ * indexer gave or, without one, for the magnet link. A magnet link is opened directly: a
+ * browser that is asked to download an address does nothing when it leads to one.
+ */
+function linksOf(release: ReleaseResource): {
+  file: string | undefined;
+  magnet: string | undefined;
+} {
+  const isMagnet = (link: string | null | undefined): link is string =>
+    /^magnet:/i.test(link ?? "");
+  const given = release.downloadUrl ?? release.magnetUrl;
+  return {
+    file:
+      release.proxiedDownloadUrl && !isMagnet(given)
+        ? `${urlBase()}/api/v1/${release.proxiedDownloadUrl.replace(/^\/+/, "")}`
+        : undefined,
+    magnet: [release.magnetUrl, release.downloadUrl].find(isMagnet),
+  };
+}
+
+function ReleaseLinks({ release }: { release: ReleaseResource }) {
+  const { file, magnet } = linksOf(release);
+  const look =
+    "inline-flex size-11 items-center justify-center rounded-lg text-ink-muted hover:bg-canvas hover:text-ink";
+  if (!file && !magnet) return <Badge>{t("No link")}</Badge>;
+  return (
+    <>
+      {file ? (
+        // Some sites answer a file's address with a magnet link after all, which only a
+        // plain link hands on. It opens beside this page, so that a refusal does not take the
+        // place of the results; the browser closes the tab again when it gets a file.
+        <a
+          href={file}
+          target="_blank"
+          rel="noreferrer noopener"
+          className={look}
+          aria-label={t("Download {value}", {
+            value: release.title ?? t("the release"),
+          })}
+          title={t("Download")}
+        >
+          <Icon name="download" className="size-5" />
+        </a>
+      ) : null}
+      {magnet ? (
+        <a
+          href={magnet}
+          className={look}
+          aria-label={t("Open the magnet link of {value}", {
+            value: release.title ?? t("the release"),
+          })}
+          title={t("Magnet link")}
+        >
+          <svg
+            viewBox="0 0 24 24"
+            className="size-5"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.75"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M5 4h4v8a3 3 0 0 0 6 0V4h4v8a7 7 0 0 1-14 0zM5 8h4M15 8h4" />
+          </svg>
+        </a>
+      ) : null}
+    </>
+  );
+}
+
 type Sort = "seeders" | "age" | "size" | "title";
 
 function sorted(list: ReleaseResource[], sort: Sort): ReleaseResource[] {
@@ -149,6 +221,12 @@ function Results({ view }: { view: SearchView }) {
   const skipped = results.data.indexers.filter((outcome) => outcome.skipped);
   const asked = results.data.indexers.length - skipped.length;
   const rows = sorted(results.data.releases, sort);
+  const bothLinks = rows.some((release) => {
+    const { file, magnet } = linksOf(release);
+    return file !== undefined && magnet !== undefined;
+  });
+  // The widths leave the buttons at the end of a row in view without scrolling sideways,
+  // where the page has its full width.
   const columns: Column<ReleaseResource>[] = [
     {
       id: "title",
@@ -177,13 +255,13 @@ function Results({ view }: { view: SearchView }) {
     {
       id: "age",
       header: t("Age"),
-      width: "6rem",
+      width: "5.5rem",
       cell: (release) => releaseAge(release.ageHours),
     },
     {
       id: "size",
       header: t("Size"),
-      width: "6rem",
+      width: "5.5rem",
       align: "end",
       cell: (release) =>
         release.size ? formatBytes(release.size) : t("unknown"),
@@ -191,7 +269,7 @@ function Results({ view }: { view: SearchView }) {
     {
       id: "peers",
       header: t("Seeders / leechers"),
-      width: "8rem",
+      width: "6.5rem",
       align: "end",
       cell: (release) =>
         release.protocol === "torrent"
@@ -201,7 +279,7 @@ function Results({ view }: { view: SearchView }) {
     {
       id: "grabs",
       header: t("Grabs"),
-      width: "5rem",
+      width: "4.5rem",
       align: "end",
       cell: (release) => release.grabs ?? "",
       wideOnly: true,
@@ -215,6 +293,7 @@ function Results({ view }: { view: SearchView }) {
     {
       id: "categories",
       header: t("Categories"),
+      width: "7rem",
       cell: (release) => categoryNames(release),
       wideOnly: true,
     },
@@ -296,39 +375,14 @@ function Results({ view }: { view: SearchView }) {
           count={rows.length}
           rowAt={(index) => rows[index]}
           resetKey={sort}
-          actionsWidth="7rem"
+          actionsWidth={bothLinks ? "9.75rem" : "7rem"}
           rowKey={(release) =>
             `${release.indexerId}:${release.guid ?? release.title ?? ""}`
           }
           actions={(release) => (
             <span className="inline-flex items-center">
               <GrabButton release={release} />
-              {release.proxiedDownloadUrl ? (
-                <a
-                  href={`${urlBase()}/api/v1/${release.proxiedDownloadUrl.replace(/^\/+/, "")}`}
-                  className="inline-flex size-11 items-center justify-center rounded-lg text-ink-muted hover:bg-canvas hover:text-ink"
-                  aria-label={t("Download {value}", {
-                    value: release.title ?? t("the release"),
-                  })}
-                  title={t("Download")}
-                  download
-                >
-                  <Icon name="download" className="size-5" />
-                </a>
-              ) : release.magnetUrl ? (
-                <a
-                  href={release.magnetUrl}
-                  className="inline-flex size-11 items-center justify-center rounded-lg text-ink-muted hover:bg-canvas hover:text-ink"
-                  aria-label={t("Open the magnet link of {value}", {
-                    value: release.title ?? t("the release"),
-                  })}
-                  title={t("Magnet link")}
-                >
-                  <Icon name="download" className="size-5" />
-                </a>
-              ) : (
-                <Badge>{t("No link")}</Badge>
-              )}
+              <ReleaseLinks release={release} />
             </span>
           )}
         />
