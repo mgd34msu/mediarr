@@ -1285,27 +1285,32 @@ impl Users {
             return Err(Error::invalid("only series have a series type"));
         }
         let now = mediarr_db::now();
-        let mut named_before: Vec<i64> = Vec::new();
-        let mut active = match id {
-            Some(id) => {
-                let row = rule::Entity::find_by_id(id)
+        let stored = match id {
+            Some(id) => Some(
+                rule::Entity::find_by_id(id)
                     .one(self.conn())
                     .await?
-                    .ok_or_else(|| Error::not_found(format!("rule {id}")))?;
-                named_before = json_list(&row.users);
-                row.into()
-            }
-            None => rule::ActiveModel { created_at: Set(now), ..Default::default() },
+                    .ok_or_else(|| Error::not_found(format!("rule {id}")))?,
+            ),
+            None => None,
         };
+        // A rule keeps naming what was removed since, a root folder as well as a user, or it
+        // could not be changed any more: only what is new to it is looked at. Profiles and root
+        // folders are of one media type, so for another one they are new.
+        let had = stored.as_ref().filter(|row| row.media_type == input.media_type);
+        let had_profile = had.and_then(|row| row.profile_id);
+        let had_root_folder = had.and_then(|row| row.root_folder_id);
+        let had_tags: Vec<i64> = stored.as_ref().map(|row| json_list(&row.tags)).unwrap_or_default();
+        let had_users: Vec<i64> = stored.as_ref().map(|row| json_list(&row.users)).unwrap_or_default();
+        let new_tags: Vec<i64> = input.tags.iter().copied().filter(|id| !had_tags.contains(id)).collect();
         self.check_given(
             &input.media_type,
-            input.profile_id.as_slice(),
-            input.root_folder_id.as_slice(),
-            &input.tags,
+            input.profile_id.filter(|id| had_profile != Some(*id)).as_slice(),
+            input.root_folder_id.filter(|id| had_root_folder != Some(*id)).as_slice(),
+            &new_tags,
         )
         .await?;
-        // A rule keeps naming a user who was removed since, or it could not be changed any more.
-        let named: Vec<i64> = input.users.iter().copied().filter(|id| !named_before.contains(id)).collect();
+        let named: Vec<i64> = input.users.iter().copied().filter(|id| !had_users.contains(id)).collect();
         let known: Vec<i64> = user::Entity::find()
             .select_only()
             .column(user::Column::Id)
@@ -1321,6 +1326,10 @@ impl Users {
             let kept = serde_json::json!(kept);
             text::check_json("a rule", &kept)?;
             Ok(kept)
+        };
+        let mut active = match stored {
+            Some(row) => row.into(),
+            None => rule::ActiveModel { created_at: Set(now), ..Default::default() },
         };
         active.name = Set(name);
         active.media_type = Set(input.media_type.clone());
