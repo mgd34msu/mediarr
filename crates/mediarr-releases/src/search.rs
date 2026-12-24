@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
-use chrono::{DateTime, Duration, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc};
 use mediarr_core::files::MediaFile;
 use mediarr_core::media::library::{Item, Title, TitleDetail, Version};
 use mediarr_core::{Core, Error, Result};
@@ -859,7 +859,7 @@ impl ReleaseSearch {
                         }) {
                             Some(mapped) => mapped,
                             None => {
-                                map_items(kind, &detail, &names, &SearchScope::Title, &[], parsed, resource)
+                                map_items(kind, &detail, &ctx.target, &names, &SearchScope::Title, &[], parsed, resource)
                                     .map(|items| (items, None))
                             }
                         };
@@ -1000,7 +1000,7 @@ impl ReleaseSearch {
                     .and_then(|p| p.map_items(&detail, &SearchScope::Title, &[], &parsed, &resource.release))
                 {
                     Some(mapped) => mapped,
-                    None => map_items(kind, &detail, &names, &SearchScope::Title, &[], &parsed, &resource)
+                    None => map_items(kind, &detail, &ctx.target, &names, &SearchScope::Title, &[], &parsed, &resource)
                         .map(|items| (items, None)),
                 };
                 let (items, scene_mapping) = match mapped {
@@ -1232,7 +1232,7 @@ impl ReleaseSearch {
         let mapped = match planner.and_then(|p| p.map_items(detail, scope, asked, &parsed, &resource.release))
         {
             Some(mapped) => mapped,
-            None => map_items(ctx.kind, detail, names, scope, asked, &parsed, &resource)
+            None => map_items(ctx.kind, detail, &ctx.target, names, scope, asked, &parsed, &resource)
                 .map(|items| (items, None)),
         };
         let candidate =
@@ -1740,9 +1740,11 @@ fn same_title(kind: ReleaseKind, a: &str, b: &str) -> bool {
 
 /// The title's items the release holds; an error saying why it is not of the title. `names` are
 /// those of the title.
+#[allow(clippy::too_many_arguments)]
 fn map_items(
     kind: ReleaseKind,
     detail: &TitleDetail,
+    target: &DecisionTarget,
     names: &TitleNames,
     scope: &SearchScope,
     asked: &[i64],
@@ -1856,11 +1858,8 @@ fn map_items(
                     .map(|a| a.id)
                     .collect()
             } else {
-                albums
-                    .iter()
-                    .filter(|a| same_title(kind, &a.name, &album.album_title))
-                    .map(|a| a.id)
-                    .collect()
+                let named = albums.iter().filter(|a| same_title(kind, &a.name, &album.album_title));
+                one_of_that_name(named.map(|a| a.id).collect(), album.release_year, asked, target)
             };
             if found.is_empty() {
                 return Err(format!("Unknown Album: {}", album.album_title));
@@ -1871,6 +1870,40 @@ fn map_items(
             Ok(found)
         }
     }
+}
+
+/// Several albums of an artist can have one name, as self-titled ones do, and a release is of
+/// one of them: that of the year it names, else one that was asked for, and of those a
+/// monitored one that lacks files.
+fn one_of_that_name(
+    mut named: Vec<i64>,
+    year: Option<i32>,
+    asked: &[i64],
+    target: &DecisionTarget,
+) -> Vec<i64> {
+    if named.len() < 2 {
+        return named;
+    }
+    let of = |id: i64| target.items.iter().find(|i| i.id == id);
+    if let Some(year) = year {
+        // The year an album came out counts before the years it was released again.
+        for first in [true, false] {
+            let away = |id: &i64| {
+                let album = of(*id)?;
+                let dates = if first { album.air_date.as_slice() } else { &album.release_dates };
+                dates.iter().map(|d| (d.year() - year).abs()).min()
+            };
+            if let Some(closest) = named.iter().filter_map(away).min().filter(|years| *years <= 1) {
+                named.retain(|id| away(id) == Some(closest));
+                break;
+            }
+        }
+    }
+    if named.iter().any(|id| asked.contains(id)) {
+        named.retain(|id| asked.contains(id));
+    }
+    let wanted = |id: &i64| of(*id).map_or((true, true), |a| (!a.monitored, !a.has_missing_files));
+    named.into_iter().min_by_key(wanted).into_iter().collect()
 }
 
 /// Name of the command that reads the indexers' newest releases.
