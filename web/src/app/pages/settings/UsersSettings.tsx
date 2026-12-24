@@ -441,7 +441,7 @@ function RequestForm({ stored }: { stored: MediaRequestSettings }) {
             <TagPicker value={media.tags} onChange={(tags) => change({ tags })} />
             {type.id !== "artist" ? (
               <>
-                <Switch label={t("A 4K version can be requested")} checked={media.fourKEnabled} onChange={(fourKEnabled) => change({ fourKEnabled })} />
+                <Switch label={t("A 4K version can be requested")} help={t("While this is off, a 4K copy on a media server also fulfils a normal request.")} checked={media.fourKEnabled} onChange={(fourKEnabled) => change({ fourKEnabled })} />
                 {media.fourKEnabled ? (
                   <div className="grid gap-4 sm:grid-cols-2">
                     <TextField label={t("4K version")} value={media.fourKVersionName} onChange={(event) => change({ fourKVersionName: event.target.value })} />
