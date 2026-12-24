@@ -137,12 +137,21 @@ img[data-missing] {
 }
 
 /*
- * The phone's navigation lies over the bottom of the page. What the keyboard moves to is
- * scrolled clear of it, not under it.
+ * The phone's navigation lies over the bottom of the page, and so does the bar with Save that
+ * some forms keep in sight. What the keyboard moves to is scrolled clear of them, not under
+ * them.
  */
+html:has([data-save-bar]) {
+  scroll-padding-bottom: 7rem;
+}
+
 @media (width < 48rem) {
   html {
     scroll-padding-bottom: calc(4.5rem + env(safe-area-inset-bottom));
+  }
+
+  html:has([data-save-bar]) {
+    scroll-padding-bottom: calc(10.5rem + env(safe-area-inset-bottom));
   }
 }
 

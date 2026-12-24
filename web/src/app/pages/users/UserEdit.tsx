@@ -151,7 +151,10 @@ function Editor({ user }: { user: UserDetail }) {
         </section>
         <RequestPreferences value={draft.preferences} onChange={(preferences) => setDraft({ ...draft, preferences })} quotas={user.quotas} />
         <NotificationPreferences value={draft.preferences} onChange={(preferences) => setDraft({ ...draft, preferences })} />
-        <div className="sticky bottom-20 z-10 flex justify-end gap-2 rounded-xl border border-line bg-surface/95 p-3 backdrop-blur md:bottom-4">
+        <div
+          data-save-bar=""
+          className="sticky bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-10 flex flex-wrap justify-end gap-2 rounded-xl border border-line bg-surface/95 p-3 backdrop-blur md:bottom-4"
+        >
           <Button onClick={() => setDraft(draftOf(user))}>{t("Discard")}</Button>
           <Button variant="primary" type="submit" busy={save.isPending} disabled={short}>
             {t("Save")}

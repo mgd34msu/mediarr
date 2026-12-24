@@ -1147,7 +1147,10 @@ function SettingsForm({ saved, tab }: { saved: SubtitleSettings; tab: SubtitleTa
       {tab === "translation" ? <Translation draft={draft} edit={edit} keys={keys} /> : null}
       {tab === "postprocessing" ? <PostProcessing draft={draft} edit={edit} /> : null}
       {tab !== "providers" ? (
-        <div className="sticky bottom-0 flex justify-end gap-2 border-t border-line bg-canvas py-3">
+        <div
+          data-save-bar=""
+          className="sticky bottom-[calc(3.5rem+env(safe-area-inset-bottom))] z-10 flex flex-wrap justify-end gap-2 border-t border-line bg-canvas py-3 md:bottom-0"
+        >
           <Button
             disabled={!changed && !keysTyped}
             onClick={() => {
