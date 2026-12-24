@@ -288,9 +288,14 @@ impl Pool {
     }
 
     /// Records a failure and leaves the provider alone for as long as the failure calls for;
-    /// not at all when only one subtitle could not be had. Returns until when, when it is left
-    /// alone.
+    /// not at all when only one subtitle could not be had. A request that safe mode or another
+    /// guard did not let out is no failure of the provider and is not recorded. Returns until
+    /// when, when it is left alone.
     pub async fn failed(&self, error: &ProviderError) -> crate::Result<Option<DateTime<Utc>>> {
+        // How a refusal of the HTTP gate reads.
+        if error.message.contains("refused by guard ") {
+            return Ok(None);
+        }
         let now = Utc::now();
         let throttle = if error.kind == ProviderErrorKind::SubtitleUnavailable {
             false
