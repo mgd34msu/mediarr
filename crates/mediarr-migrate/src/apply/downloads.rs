@@ -451,10 +451,11 @@ pub async fn report_wider_clients(ctx: &mut Ctx, src: &SourceData, all: &[&Sourc
     let others: HashSet<i64> = all.iter().filter(|s| !same_media(s)).flat_map(|s| became(s)).collect();
     let service = downloads(ctx)?;
     let kinds = service.kinds();
-    let clients: Vec<DownloadClientView> = match ctx.planned("downloadClient") {
+    let mut clients: Vec<DownloadClientView> = match ctx.planned("downloadClient") {
         Some(clients) => clients,
         None => service.clients().await?,
     };
+    clients.sort_by_key(|c| c.name.to_lowercase());
     for client in clients.iter().filter(|c| others.contains(&c.id) && !used.contains(&c.id)) {
         // One with tags takes the downloads of titles with these tags alone.
         if !client.tags.is_empty() {
