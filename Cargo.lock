@@ -3085,6 +3085,7 @@ dependencies = [
  "mediarr-importlists",
  "mediarr-indexers",
  "mediarr-mediaservers",
+ "mediarr-movies",
  "mediarr-music",
  "mediarr-notifications",
  "mediarr-releases",

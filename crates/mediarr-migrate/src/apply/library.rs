@@ -166,6 +166,19 @@ fn title_data(app: SourceApp, record: &Value) -> Value {
             put("inCinemas", v::day(record, "inCinemas").map(Value::String));
             put("digitalRelease", v::day(record, "digitalRelease").map(Value::String));
             put("physicalRelease", v::day(record, "physicalRelease").map(Value::String));
+            // A collection none of whose films names it is forgotten.
+            let collection = v::get(record, "collection").filter(|c| c.is_object());
+            let tmdb =
+                collection.and_then(|c| v::i(c, "tmdbId")).or_else(|| v::i(record, "collectionTmdbId"));
+            let title = collection
+                .and_then(|c| v::s(c, "title").or_else(|| v::s(c, "name")))
+                .or_else(|| v::s(record, "collectionTitle"));
+            put(
+                "collection",
+                tmdb.filter(|id| *id > 0)
+                    .zip(title)
+                    .map(|(id, title)| json!({ "tmdbId": id, "title": title })),
+            );
         }
         SourceApp::Sonarr => {
             put("network", v::s(record, "network").map(Value::String));

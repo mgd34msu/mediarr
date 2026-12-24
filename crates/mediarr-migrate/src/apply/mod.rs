@@ -6,6 +6,7 @@
 //! and counts it.
 
 pub mod basics;
+pub mod collections;
 pub mod connect;
 pub mod downloads;
 pub mod fields;
@@ -211,6 +212,9 @@ pub async fn apply(
         step!(ctx, src, "title", library::library(ctx, src, &all));
     }
     ctx.flush().await?;
+    for src in all.iter().filter(|s| is(s, &[SourceApp::Radarr])) {
+        step!(ctx, src, "collection", collections::collections(ctx, src));
+    }
     for src in all.iter().filter(|s| is(s, ARR)) {
         step!(ctx, src, "history", history::history(ctx, src));
         step!(ctx, src, "blocklist", history::blocklist(ctx, src));

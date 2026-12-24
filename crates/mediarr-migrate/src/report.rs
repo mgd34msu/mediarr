@@ -35,6 +35,7 @@ pub fn label_of(kind: &str) -> &'static str {
         "importListExclusion" => "Import list exclusions",
         "mediaServer" => "Media servers",
         "title" => "Titles",
+        "collection" => "Monitored collections",
         "version" => "Versions",
         "item" => "Items",
         "mediaFile" => "Media files",

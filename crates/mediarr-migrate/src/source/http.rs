@@ -392,6 +392,12 @@ async fn read_servarr(api: &Api, app: SourceApp, data: &mut SourceData, tell: Te
                 })
                 .collect();
             data.put("mediaFile", files);
+            match api.list("/collection", &[]).await {
+                Ok(items) => data.put("collection", items),
+                // Older versions have none.
+                Err(e) if e.contains("does not exist") => {}
+                Err(e) => data.problem("collection", e),
+            }
         }
         SourceApp::Sonarr => {
             take_list(api, data, "importListExclusion", "/importlistexclusion", &[]).await;

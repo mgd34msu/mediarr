@@ -268,6 +268,12 @@ async fn read_radarr(db: &SourceDb, data: &mut SourceData) -> Result<(), String>
     }
     data.put("title", movies);
     data.put("mediaFile", table(db, "MovieFiles").await?);
+    let mut collections = table(db, "Collections").await?;
+    for collection in &mut collections {
+        let tags = tags_of(collection);
+        set(collection, "tags", tags);
+    }
+    data.put("collection", collections);
     let mut exclusions = table(db, "ImportExclusions").await?;
     if exclusions.is_empty() {
         exclusions = table(db, "ImportListExclusions").await?;
