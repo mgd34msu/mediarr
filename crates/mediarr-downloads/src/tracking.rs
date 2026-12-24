@@ -1588,6 +1588,12 @@ impl Downloads {
         }
         let (mut tracked, claim) = self.claim_entry(queue_id).await?;
         let (stored, client) = self.client_of(&tracked).await?;
+        // Refused before anything is taken out of the client.
+        if removal.blocklist && tracked.grab.is_none() {
+            return Err(Error::invalid(
+                "Mediarr did not grab this download, so it does not know the release to blocklist",
+            ));
+        }
         // Of a download that was only just grabbed, the client may know more by now, such as
         // where its files are.
         if !tracked.listed
@@ -1614,11 +1620,6 @@ impl Downloads {
                 }
                 Err(error) => return Err(error),
             }
-        }
-        if removal.blocklist && tracked.grab.is_none() {
-            return Err(Error::invalid(
-                "Mediarr did not grab this download, so it does not know the release to blocklist",
-            ));
         }
         // What leaves the client, or Mediarr's category in it, is gone for every version that
         // waits for it; a removal from the queue alone is about this one.
