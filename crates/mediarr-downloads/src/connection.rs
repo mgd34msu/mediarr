@@ -141,8 +141,10 @@ impl Connection {
         if status.is_success() {
             return Ok(response);
         }
+        let url = response.url().clone();
         let body = response.text().await.unwrap_or_default();
-        let said = body.trim().chars().take(300).collect::<String>();
+        let said: String =
+            if repeats_query(&url, &body) { String::new() } else { body.trim().chars().take(300).collect() };
         let message =
             if said.is_empty() { format!("answered {status}") } else { format!("answered {status}: {said}") };
         if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
@@ -153,12 +155,16 @@ impl Connection {
 
     /// Reads a JSON answer.
     pub async fn json<T: serde::de::DeserializeOwned>(&self, response: Response) -> Result<T> {
+        let url = response.url().clone();
         let text = response.text().await.map_err(|error| self.failed(error))?;
-        serde_json::from_str(&text).map_err(|error| {
-            Error::client(
-                &self.name,
-                format!("answered with something that could not be read ({error}): {}", snippet(&text)),
-            )
+        self.parse_json(&url, &text)
+    }
+
+    /// Reads the text the client answered to a request of `url` as JSON.
+    pub fn parse_json<T: serde::de::DeserializeOwned>(&self, url: &url::Url, text: &str) -> Result<T> {
+        serde_json::from_str(text).map_err(|error| {
+            let said = if repeats_query(url, text) { String::new() } else { format!(": {}", snippet(text)) };
+            self.error(format!("answered with something that could not be read ({error}){said}"))
         })
     }
 
@@ -181,6 +187,19 @@ impl Connection {
     pub fn refused(&self, message: impl std::fmt::Display) -> Error {
         Error::Authentication { client: self.name.clone(), message: message.to_string() }
     }
+}
+
+/// Whether an answer repeats something of the query it was asked with, as many "not found" pages
+/// do: some clients take their key or password there. Values are compared by their runs of letters
+/// and digits, which look the same however the page writes the address.
+fn repeats_query(url: &url::Url, answer: &str) -> bool {
+    let said = answer.to_ascii_lowercase();
+    url.query_pairs().any(|(name, value)| {
+        said.contains(&format!("{}=", name.to_ascii_lowercase()))
+            || value
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|run| run.len() >= 6 && said.contains(&run.to_ascii_lowercase()))
+    })
 }
 
 /// The start of a text, for messages.

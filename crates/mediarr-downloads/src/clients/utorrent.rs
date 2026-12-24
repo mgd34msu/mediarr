@@ -301,16 +301,12 @@ impl UTorrent {
                 response
             };
         let response = connection.check(response).await?;
+        let url = response.url().clone();
         let text = connection.text(response).await?;
         if text.trim().is_empty() {
             return Ok(ListResponse::default());
         }
-        serde_json::from_str(&text).map_err(|error| {
-            connection.error(format!(
-                "answered with something that could not be read ({error}): {}",
-                crate::connection::snippet(&text)
-            ))
-        })
+        connection.parse_json(&url, &text)
     }
 
     async fn action(&self, what: &str, action: &str, hash: &str, extra: &[(&str, String)]) -> Result<()> {
