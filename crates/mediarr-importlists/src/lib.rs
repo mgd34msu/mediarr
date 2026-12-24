@@ -52,19 +52,25 @@ pub fn extension() -> Arc<dyn Extension> {
 /// The public sites the lists read, for the HTTP policy of safe mode, where only what is
 /// named is reachable. Addresses a person types in (an RSS feed, a custom list, their own
 /// programs) are not among them: in safe mode those lists cannot be read.
+///
+/// Where an access token runs out, the one address that renews it is named too, for without
+/// it a list would stop being read.
 pub fn hosts() -> std::result::Result<Policy, GuardError> {
     let mut policy = Policy::new();
     for (label, host) in [
-        ("Trakt", "api.trakt.tv"),
         ("Simkl", "api.simkl.com"),
         ("IMDb pages", "www.imdb.com"),
         ("IMDb feeds", "rss.imdb.com"),
         ("StevenLu's lists", "popular-movies-data.stevenlu.com"),
         ("Last.fm", "ws.audioscrobbler.com"),
         ("Spotify", "api.spotify.com"),
-        ("Spotify sign-in", "accounts.spotify.com"),
     ] {
         policy.allow_web_content(label, WebContent::host(host))?;
+    }
+    for (label, host, sign_in) in
+        [("Trakt", "api.trakt.tv", "/oauth/token"), ("Spotify sign-in", "accounts.spotify.com", "/api/token")]
+    {
+        policy.allow_web_content(label, WebContent::host(host).login(sign_in))?;
     }
     policy.allow_web_content(
         "Anime ids of AniList and MyAnimeList",
