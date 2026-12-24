@@ -263,7 +263,7 @@
   "An entry of .env.live": "An entry of .env.live",
   "An https://, ssh:// or git@host:path address. It is cloned into the data directory and fetched at every update.": "An https://, ssh:// or git@host:path address. It is cloned into the data directory and fetched at every update.",
   "An import puts this instance into safe mode": "An import puts this instance into safe mode",
-  "An indexer goes through a proxy when the two share a tag. FlareSolverr gets past the browser checks some sites put in front of them; HTTP and SOCKS proxies carry an indexer&apos;s requests.": "An indexer goes through a proxy when the two share a tag. FlareSolverr gets past the browser checks some sites put in front of them; HTTP and SOCKS proxies carry an indexer&apos;s requests.",
+  "An indexer goes through a proxy when the two share a tag. FlareSolverr gets past the browser checks some sites put in front of them; HTTP and SOCKS proxies carry an indexer's requests.": "An indexer goes through a proxy when the two share a tag. FlareSolverr gets past the browser checks some sites put in front of them; HTTP and SOCKS proxies carry an indexer's requests.",
   "An indexer goes through the proxies that share one of its tags.": "An indexer goes through the proxies that share one of its tags.",
   "An indexer that has not answered by then is left out of that search's results.": "An indexer that has not answered by then is left out of that search's results.",
   "An issue was commented on": "An issue was commented on",

@@ -162,7 +162,7 @@ export function ProxiesPage() {
   return (
     <>
       <p className="mb-4 max-w-2xl text-sm text-ink-muted">
-        {t("An indexer goes through a proxy when the two share a tag. FlareSolverr gets past the browser checks some sites put in front of them; HTTP and SOCKS proxies carry an indexer&apos;s requests.")}
+        {t("An indexer goes through a proxy when the two share a tag. FlareSolverr gets past the browser checks some sites put in front of them; HTTP and SOCKS proxies carry an indexer's requests.")}
       </p>
       <div className="mb-4 flex flex-wrap justify-end gap-2">
         {proxies.data && proxies.data.length > 0 ? (
