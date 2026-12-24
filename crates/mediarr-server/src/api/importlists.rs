@@ -156,7 +156,7 @@ pub async fn bulk_update(
         names.push((id, service.list(id).await?.name));
     }
     let total = names.len();
-    let mut changes = Bulk::default();
+    let mut changes = Bulk::new(&core);
     let mut changed = Vec::new();
     for (id, name) in names {
         if changes.give_up() {
@@ -185,18 +185,17 @@ pub struct Ids {
 pub async fn bulk_delete(State(core): State<Core>, Body(ids): Body<Ids>) -> Result<StatusCode, ApiError> {
     let service = service(&core)?;
     let total = ids.ids.len();
-    let mut removals = Bulk::default();
+    let mut removals = Bulk::new(&core);
     for id in ids.ids {
         if removals.give_up() {
             break;
         }
-        match service.delete(id).await {
+        let outcome = match service.delete(id).await {
             // A list that is not there is already removed.
-            Err(Error::NotFound(_)) => {}
-            outcome => {
-                removals.keep(format!("list {id}"), outcome);
-            }
-        }
+            Err(Error::NotFound(_)) => Ok(()),
+            outcome => outcome,
+        };
+        removals.keep(format!("list {id}"), outcome);
     }
     removals.finish("Removed", total)?;
     Ok(StatusCode::NO_CONTENT)

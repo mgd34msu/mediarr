@@ -146,7 +146,7 @@ pub async fn edit(State(core): State<Core>, Body(mut change): Body<EditorChange>
     )
     .await?;
     let total = titles.len();
-    let mut changes = Bulk::default();
+    let mut changes = Bulk::new(&core);
     let mut changed = Vec::new();
     for (id, name) in titles {
         if changes.give_up() {
@@ -194,7 +194,7 @@ pub async fn delete_many(
         .filter_map(|(id, name)| Some((id, name?)))
         .collect();
     let total = there.len();
-    let mut removals = Bulk::default();
+    let mut removals = Bulk::new(&core);
     for (id, name) in there {
         if removals.give_up() {
             break;
@@ -229,7 +229,8 @@ pub async fn import_candidates(
 /// Takes in folders already on disk as movies of the library.
 ///
 /// A folder that cannot be taken in does not keep the others; the answer then names it and says
-/// how many were added.
+/// how many were added. When three fail because a metadata provider cannot be reached, the rest
+/// are not tried, and the answer says how many those are.
 #[utoipa::path(
     post,
     path = "/movie/import",
@@ -254,7 +255,7 @@ pub async fn import_existing(
 ) -> Result<(StatusCode, Json<Vec<TitleDetail>>), ApiError> {
     let service = movies(&core)?;
     let total = folders.len();
-    let mut imports = Bulk::default();
+    let mut imports = Bulk::new(&core);
     let mut added = Vec::new();
     for folder in folders {
         if imports.give_up() {

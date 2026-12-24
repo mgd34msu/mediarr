@@ -1,6 +1,8 @@
 //! Titles, their items and their tracked versions, for every media type.
 
 use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use axum::Json;
 use axum::extract::{DefaultBodyLimit, FromRequest, Request, State};
@@ -10,6 +12,7 @@ use mediarr_core::media::library::{
     ListQuery, NewItem, NewTitle, NewVersion, Page, Title, TitleDetail, Version, VersionChange,
 };
 use mediarr_core::paging::Paging;
+use mediarr_metadata::Gateway;
 
 use super::{ApiError, ApiResult, Body, Path, Query, answers};
 
@@ -45,49 +48,81 @@ impl<T: serde::de::DeserializeOwned, S: Send + Sync> FromRequest<S> for LargeBod
 
 /// The same change made to many things, one after another. One that fails does not keep the
 /// others from being tried, and the answer then says which were done and which were not.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Bulk {
     done: usize,
     failed: Vec<(String, ApiError)>,
-    /// How many of the last in a row failed in a way that the next one would fail too.
-    alike: usize,
+    /// How many failed since the last that was done because something did not answer that the
+    /// others need as well.
+    unanswered: usize,
+    /// When the one that is being tried was begun.
+    begun: Instant,
+    metadata: Option<Arc<Gateway>>,
 }
 
-/// After so many failures in a row for the same reason, the rest are not tried: a key that is
-/// missing or a service that is away would otherwise be asked once for every one of them.
-const ALIKE_BEFORE_GIVING_UP: usize = 3;
+/// After so many failures because something did not answer, the rest are not tried: each would
+/// wait for it once more, which with a few hundred takes hours.
+const UNANSWERED_BEFORE_GIVING_UP: usize = 3;
+
+/// An internal error that took this long is one of waiting in vain: the database and the
+/// providers are given up after 30 seconds, and other failures show much sooner.
+const LONG_WAIT: Duration = Duration::from_secs(20);
 
 /// The most failures an answer spells out.
 const FAILURES_NAMED: usize = 10;
 
 impl Bulk {
+    pub(crate) fn new(core: &Core) -> Self {
+        Self {
+            done: 0,
+            failed: Vec::new(),
+            unanswered: 0,
+            begun: Instant::now(),
+            metadata: core.service::<Gateway>(),
+        }
+    }
+
     /// Takes note of what became of one.
     pub(crate) fn keep<T, E: Into<ApiError>>(
         &mut self,
         name: impl Into<String>,
         outcome: Result<T, E>,
     ) -> Option<T> {
+        let took = std::mem::replace(&mut self.begun, Instant::now()).elapsed();
         match outcome {
             Ok(value) => {
                 self.done += 1;
-                self.alike = 0;
+                self.unanswered = 0;
                 Some(value)
             }
             Err(error) => {
                 let error = error.into();
-                let again = self.failed.last().is_some_and(|(_, before)| {
-                    before.message == error.message
-                        || (before.status == StatusCode::SERVICE_UNAVAILABLE && before.status == error.status)
-                });
-                self.alike = if again { self.alike + 1 } else { 1 };
+                let waited = error.status == StatusCode::INTERNAL_SERVER_ERROR && took >= LONG_WAIT;
+                if waited || self.provider_away(&error) {
+                    self.unanswered += 1;
+                }
                 self.failed.push((name.into(), error));
                 None
             }
         }
     }
 
+    /// Whether it failed because a metadata provider does not answer, which the gateway notes
+    /// of the provider in the words it gives as the reason. A key that is missing or refused is
+    /// not meant: nothing waits for it, and another provider may know the next title.
+    fn provider_away(&self, error: &ApiError) -> bool {
+        self.metadata.as_ref().is_some_and(|gateway| {
+            gateway.providers().iter().filter(|provider| !provider.key_rejected).any(|provider| {
+                provider.last_error.as_deref().is_some_and(|said| error.message.contains(said))
+            })
+        })
+    }
+
+    /// Whether the rest are to be left alone. A reason that lies with one of them, such as a
+    /// folder that cannot be deleted, never leads to this, however often it occurs: the same
+    /// ones would stand in the way of the others at every further try.
     pub(crate) fn give_up(&self) -> bool {
-        self.alike >= ALIKE_BEFORE_GIVING_UP
+        self.unanswered >= UNANSWERED_BEFORE_GIVING_UP
     }
 
     /// The answer, after `total` were asked for. `done` says what was to happen to them, such
@@ -96,10 +131,15 @@ impl Bulk {
         if self.failed.is_empty() {
             return Ok(());
         }
-        // Nothing done and one reason for all of it, such as a restart that is due or a
-        // profile that is not there, is said as it is.
-        let one_reason = self.failed.windows(2).all(|pair| pair[0].1.message == pair[1].1.message);
-        if self.done == 0 && one_reason {
+        let untried = total.saturating_sub(self.done + self.failed.len());
+        // Nothing done, all of them tried and one reason for it, such as a restart that is due or
+        // a profile that is not there, is said as it is. What went wrong inside is said in the
+        // same words whatever it was, so then the answer names them.
+        let first = &self.failed[0].1;
+        let one_reason = self.failed.len() == 1
+            || (first.status != StatusCode::INTERNAL_SERVER_ERROR
+                && self.failed.iter().all(|(_, error)| error.message == first.message));
+        if self.done == 0 && untried == 0 && one_reason {
             return Err(self.failed.remove(0).1);
         }
         let mut named: Vec<String> = self
@@ -111,7 +151,6 @@ impl Bulk {
         if self.failed.len() > FAILURES_NAMED {
             named.push(format!("{} more", self.failed.len() - FAILURES_NAMED));
         }
-        let untried = total.saturating_sub(self.done + self.failed.len());
         if untried > 0 {
             named.push(format!("{untried} were not tried"));
         }
