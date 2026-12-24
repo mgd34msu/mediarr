@@ -155,6 +155,7 @@ pub async fn put_secrets(
         answers::BodyTooLarge,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::Invalid,
         answers::Internal
     )
 )]
@@ -178,6 +179,7 @@ pub async fn test_webhook(
         answers::BodyTooLarge,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::Invalid,
         answers::Internal
     )
 )]
@@ -201,6 +203,7 @@ pub async fn test_translation(
         answers::BodyTooLarge,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::Invalid,
         answers::Internal
     )
 )]
@@ -465,6 +468,7 @@ pub async fn languages(State(core): State<Core>) -> ApiResult<Vec<SubtitleLangua
         answers::BodyTooLarge,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::OtherSite,
         answers::Internal
     )
 )]
@@ -677,6 +681,7 @@ pub async fn provider_status(State(core): State<Core>) -> ApiResult<Vec<Subtitle
         answers::BodyTooLarge,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::Invalid,
         answers::Internal
     )
 )]

@@ -123,6 +123,7 @@ pub struct ConsumerTest {
         answers::BodyTooLarge,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::Invalid,
         answers::Internal
     )
 )]

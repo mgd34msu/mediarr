@@ -87,6 +87,8 @@ pub async fn list(State(core): State<Core>) -> ApiResult<Vec<MediaServerView>> {
         Forbidden,
         answers::Conflict,
         answers::BodyOfWrongShape,
+        answers::BodyTooLarge,
+        answers::BodyNotJson,
         answers::Internal
     )
 )]
@@ -129,6 +131,9 @@ pub async fn get(State(core): State<Core>, Path(id): Path<i64>) -> ApiResult<Med
         Forbidden,
         answers::NotFound,
         answers::Conflict,
+        answers::BodyTooLarge,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]
@@ -172,6 +177,9 @@ pub async fn delete(State(core): State<Core>, Path(id): Path<i64>) -> Result<Sta
         answers::OtherSite,
         Unauthorized,
         Forbidden,
+        answers::BodyTooLarge,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]
@@ -255,6 +263,10 @@ pub struct MediaServerLibraryChange {
         Unauthorized,
         Forbidden,
         answers::NotFound,
+        answers::Invalid,
+        answers::BodyTooLarge,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]

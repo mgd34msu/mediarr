@@ -428,6 +428,9 @@ fn one_id(input: &DiscoverSliderInput) -> Result<(), ApiError> {
         answers::OtherSite,
         Unauthorized,
         Forbidden,
+        answers::BodyTooLarge,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]
@@ -456,6 +459,9 @@ pub async fn create_slider(
         Unauthorized,
         Forbidden,
         answers::NotFound,
+        answers::BodyTooLarge,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]
@@ -502,6 +508,10 @@ pub async fn delete_slider(
         Unauthorized,
         Forbidden,
         answers::NotFound,
+        answers::Invalid,
+        answers::BodyTooLarge,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]

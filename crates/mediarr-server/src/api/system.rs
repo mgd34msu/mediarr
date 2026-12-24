@@ -254,6 +254,7 @@ pub struct AnnouncementDismissal {
         answers::BodyTooLarge,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::Invalid,
         answers::Internal
     )
 )]
@@ -535,6 +536,10 @@ pub async fn update_log(
         (status = 201, description = "The command that prepares it", body = mediarr_core::commands::Command),
         answers::Invalid,
         answers::Conflict,
+        answers::BodyTooLarge,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
+        answers::OtherSite,
         answers::Internal
     )
 )]
@@ -654,6 +659,11 @@ pub struct UpdateStarted {
     responses(
         (status = 202, description = "Mediarr is restarting with the new version", body = UpdateStarted),
         answers::Conflict,
+        answers::Invalid,
+        answers::BodyTooLarge,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
+        answers::OtherSite,
         answers::Internal
     )
 )]

@@ -156,6 +156,7 @@ pub struct ArtistMonitorChange {
         answers::NotFound,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::BodyTooLarge,
         answers::Internal
     )
 )]
@@ -188,6 +189,7 @@ pub async fn monitor(
         answers::NotFound,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::BodyTooLarge,
         answers::Internal
     )
 )]
@@ -244,6 +246,7 @@ pub struct ArtistEditorDelete {
         answers::NotFound,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::BodyTooLarge,
         answers::Internal
     )
 )]
@@ -289,6 +292,7 @@ pub async fn edit(State(core): State<Core>, Body(mut change): Body<EditorChange>
         answers::NotFound,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::BodyTooLarge,
         answers::Internal
     )
 )]
@@ -356,6 +360,7 @@ pub async fn import_candidates(
         answers::Conflict,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::BodyTooLarge,
         answers::Internal
     )
 )]
@@ -394,6 +399,7 @@ pub async fn import_existing(
         answers::Conflict,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::BodyTooLarge,
         answers::Internal
     )
 )]
@@ -420,6 +426,7 @@ pub async fn add_album(
         answers::NotFound,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::BodyTooLarge,
         answers::Internal
     )
 )]
@@ -494,6 +501,7 @@ pub async fn refresh_album(State(core): State<Core>, Path(id): Path<i64>) -> Api
         answers::NotFound,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::BodyTooLarge,
         answers::Internal
     )
 )]
@@ -540,6 +548,7 @@ pub async fn list_profiles(State(core): State<Core>) -> ApiResult<Vec<MetadataPr
         answers::Conflict,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::BodyTooLarge,
         answers::Internal
     )
 )]
@@ -599,6 +608,7 @@ pub async fn get_profile(State(core): State<Core>, Path(id): Path<i64>) -> ApiRe
         answers::Conflict,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::BodyTooLarge,
         answers::Internal
     )
 )]
@@ -694,6 +704,7 @@ pub struct RetagOutcome {
         answers::NotFound,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::BodyTooLarge,
         answers::Internal
     )
 )]

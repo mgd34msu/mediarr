@@ -181,7 +181,7 @@ pub struct Ids {
 #[utoipa::path(delete, path = "/importlist/bulk", operation_id = "bulkDeleteImportLists", tag = "Import lists",
     request_body = Ids,
     responses((status = 204, description = "Removed"), answers::OtherSite, answers::NotFound, answers::BodyNotJson,
-        answers::BodyOfWrongShape, answers::Internal))]
+        answers::BodyOfWrongShape, answers::Invalid, answers::BodyTooLarge, answers::Internal))]
 pub async fn bulk_delete(State(core): State<Core>, Body(ids): Body<Ids>) -> Result<StatusCode, ApiError> {
     let service = service(&core)?;
     let total = ids.ids.len();
@@ -340,7 +340,7 @@ pub struct SyncRequest {
 #[utoipa::path(post, path = "/importlist/sync", operation_id = "syncImportLists", tag = "Import lists",
     request_body = SyncRequest,
     responses((status = 201, description = "The command that does it", body = Command), answers::OtherSite,
-        answers::Conflict, answers::BodyTooLarge, answers::BodyNotJson, answers::BodyOfWrongShape, answers::Internal))]
+        answers::Conflict, answers::BodyTooLarge, answers::BodyNotJson, answers::BodyOfWrongShape, answers::Invalid, answers::Internal))]
 pub async fn sync(
     State(core): State<Core>,
     Body(request): Body<SyncRequest>,
@@ -469,7 +469,7 @@ pub struct Removed {
 #[utoipa::path(delete, path = "/exclusions/bulk", operation_id = "bulkDeleteImportListExclusions",
     tag = "Import list exclusions", request_body = Ids,
     responses((status = 200, description = "How many went", body = Removed), answers::OtherSite, answers::BodyTooLarge,
-        answers::BodyNotJson, answers::BodyOfWrongShape, answers::Internal))]
+        answers::BodyNotJson, answers::BodyOfWrongShape, answers::Invalid, answers::Internal))]
 pub async fn delete_exclusions(State(core): State<Core>, Body(ids): Body<Ids>) -> ApiResult<Removed> {
     Ok(Json(Removed { removed: service(&core)?.exclusions().delete_many(&ids.ids).await? }))
 }

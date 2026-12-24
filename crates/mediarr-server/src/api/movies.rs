@@ -130,6 +130,7 @@ pub struct EditorDelete {
         answers::NotFound,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::BodyTooLarge,
         answers::Internal
     )
 )]
@@ -175,6 +176,7 @@ pub async fn edit(State(core): State<Core>, Body(mut change): Body<EditorChange>
         answers::NotFound,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::BodyTooLarge,
         answers::Internal
     )
 )]
@@ -242,6 +244,7 @@ pub async fn import_candidates(
         answers::Conflict,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::BodyTooLarge,
         answers::Internal
     )
 )]
@@ -294,6 +297,7 @@ pub async fn collections(State(core): State<Core>) -> ApiResult<Vec<Collection>>
         answers::NotFound,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::BodyTooLarge,
         answers::Internal
     )
 )]
@@ -336,6 +340,7 @@ pub async fn collection(State(core): State<Core>, Path(id): Path<i64>) -> ApiRes
         answers::NotFound,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::BodyTooLarge,
         answers::Internal
     )
 )]

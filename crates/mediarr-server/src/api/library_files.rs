@@ -320,6 +320,8 @@ pub async fn update_files(
         answers::NotFound,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::Invalid,
+        answers::BodyTooLarge,
         answers::Internal
     )
 )]
@@ -395,6 +397,9 @@ pub struct RenameInput {
         answers::Invalid,
         answers::OtherSite,
         answers::NotFound,
+        answers::BodyTooLarge,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
         answers::Internal
     )
 )]

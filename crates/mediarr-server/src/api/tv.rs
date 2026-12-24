@@ -148,6 +148,7 @@ pub struct SeriesTypeChange {
         answers::NotFound,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::BodyTooLarge,
         answers::Internal
     )
 )]
@@ -186,6 +187,7 @@ pub struct SeriesMonitorChange {
         answers::NotFound,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::BodyTooLarge,
         answers::Internal
     )
 )]
@@ -226,6 +228,7 @@ pub struct EpisodeMonitorChange {
         answers::NotFound,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::BodyTooLarge,
         answers::Internal
     )
 )]
@@ -273,6 +276,7 @@ pub async fn scene_names(State(core): State<Core>, Path(id): Path<i64>) -> ApiRe
         answers::NotFound,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::BodyTooLarge,
         answers::Internal
     )
 )]
@@ -343,6 +347,7 @@ pub struct EditorDelete {
         answers::NotFound,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::BodyTooLarge,
         answers::Internal
     )
 )]
@@ -388,6 +393,7 @@ pub async fn edit(State(core): State<Core>, Body(mut change): Body<EditorChange>
         answers::NotFound,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::BodyTooLarge,
         answers::Internal
     )
 )]
@@ -431,6 +437,7 @@ pub async fn delete_many(
         answers::NotFound,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::BodyTooLarge,
         answers::Internal
     )
 )]
@@ -498,6 +505,7 @@ pub async fn import_candidates(
         answers::Conflict,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::BodyTooLarge,
         answers::Internal
     )
 )]
