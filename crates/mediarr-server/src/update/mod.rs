@@ -1078,9 +1078,31 @@ async fn is_new_program(fs: &Fs, pending: &Pending) -> bool {
 pub async fn on_failed_start(fs: &Fs, config: &Config, error: &str) {
     let paths = Paths::new(&config.data_dir);
     let Some(pending) = read_json::<Pending>(fs, &paths.pending()).await else { return };
-    if is_new_program(fs, &pending).await {
-        rollback(fs, config, pending, format!("version {RUNNING} did not start: {error}")).await;
+    if !is_new_program(fs, &pending).await {
+        return;
     }
+    // A failure to start can mean the port is in use because another Mediarr already took over
+    // on the new version and is coming up or serving. Putting the old program and database back
+    // then would copy the stale database over the one that process is using. So the rollback is
+    // done only while this process can take the data directory for itself: if another process
+    // holds it, the update is left in place for that process to finish or roll back.
+    let lock = fs.app_data().join(mediarr_fs::INSTANCE_LOCK);
+    let _held = match fs.lock_exclusive(&lock).await {
+        Ok(held) => Some(held),
+        Err(e) if e.io_kind() == Some(std::io::ErrorKind::WouldBlock) => {
+            tracing::warn!(
+                "the start failed but another process holds the data directory; leaving the update in place for it"
+            );
+            return;
+        }
+        // The lock could not be judged (not because someone holds it); fall back to the old
+        // behaviour and put the previous version back, so a genuine failure still recovers.
+        Err(error) => {
+            tracing::warn!(%error, "could not take the data directory lock before rolling back; rolling back anyway");
+            None
+        }
+    };
+    rollback(fs, config, pending, format!("version {RUNNING} did not start: {error}")).await;
 }
 
 /// Once the application is serving: a new program has come up, and the update is complete.
