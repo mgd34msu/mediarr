@@ -146,7 +146,7 @@ pub const POPULAR: Implementation = Implementation {
             Field::text(
                 "certification",
                 "Certification",
-                "Filter movies by certifications, separated by commas (NR, G, PG, PG-13, R, NC-17).",
+                "Filter by certifications, separated by commas: NR, G, PG, PG-13, R, NC-17 for movies, NR, TV-Y, TV-Y7, TV-G, TV-PG, TV-14, TV-MA for series. As it is set at first, it lets every series through.",
                 "NR,G,PG,PG-13,R,NC-17",
             ),
             Field::text("genres", "Genres", "Filter movies by Trakt genre slugs, separated by commas.", ""),
@@ -245,6 +245,28 @@ fn headers<'a>(client_id: &'a str, bearer: &'a str) -> Vec<(&'a str, &'a str)> {
     headers
 }
 
+/// The certifications a movie and a series can have.
+const MOVIE_CERTIFICATIONS: [&str; 6] = ["NR", "G", "PG", "PG-13", "R", "NC-17"];
+const SERIES_CERTIFICATIONS: [&str; 7] = ["NR", "TV-Y", "TV-Y7", "TV-G", "TV-PG", "TV-14", "TV-MA"];
+
+/// The certifications a chart is filtered by, as Trakt writes them; none to not filter it.
+/// The setting starts with all those of movies. Hardly any series has one, so for series
+/// that means no filter.
+fn certifications(s: &Value, kind: ListKind) -> String {
+    let given: Vec<String> = text(s, "certification")
+        .split(',')
+        .map(|c| c.trim().to_uppercase())
+        .filter(|c| !c.is_empty())
+        .collect();
+    if kind == ListKind::Series
+        && given.len() == MOVIE_CERTIFICATIONS.len()
+        && MOVIE_CERTIFICATIONS.iter().all(|c| given.iter().any(|g| g == c))
+    {
+        return String::new();
+    }
+    given.join(",").to_lowercase()
+}
+
 /// How many titles are asked for.
 fn limit_of(s: &Value) -> i64 {
     crate::fields::number(s, "limit").clamp(1, 1000)
@@ -322,15 +344,13 @@ impl Trakt {
                     _ => "popular",
                 };
                 let mut query = String::new();
-                for (name, key, lower) in [
-                    ("years", "years", false),
-                    ("genres", "genres", true),
-                    ("ratings", "rating", false),
-                    ("certifications", "certification", true),
+                for (name, value) in [
+                    ("years", text(s, "years").to_string()),
+                    ("genres", text(s, "genres").to_lowercase()),
+                    ("ratings", text(s, "rating").to_string()),
+                    ("certifications", certifications(s, kind)),
                 ] {
-                    let value = text(s, key);
                     if !value.is_empty() {
-                        let value = if lower { value.to_lowercase() } else { value.to_string() };
                         query.push_str(&format!(
                             "&{name}={}",
                             url::form_urlencoded::byte_serialize(value.as_bytes()).collect::<String>()
@@ -423,8 +443,9 @@ impl Source for Trakt {
                 let certification = text(s, "certification");
                 if !certification.is_empty()
                     && !certification.split(',').all(|c| {
-                        ["NR", "G", "PG", "PG-13", "R", "NC-17"]
+                        MOVIE_CERTIFICATIONS
                             .iter()
+                            .chain(&SERIES_CERTIFICATIONS)
                             .any(|k| k.eq_ignore_ascii_case(c.trim()))
                     })
                 {
