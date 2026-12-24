@@ -23,6 +23,7 @@ pub mod settings;
 pub mod stats;
 pub mod tags;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -317,15 +318,7 @@ impl HealthCheck for RemovedArtistCheck {
     }
 
     async fn check(&self) -> Vec<HealthIssue> {
-        let Ok(titles) = self.0.library().all_titles(MEDIA_TYPE).await else { return Vec::new() };
-        let removed: Vec<String> = titles
-            .iter()
-            .filter(|t| t.data.get("status").and_then(serde_json::Value::as_str) == Some("deleted"))
-            .map(|t| match t.links.get("musicbrainz") {
-                Some(id) => format!("{} (musicbrainz {id})", t.name),
-                None => t.name.clone(),
-            })
-            .collect();
+        let Ok(removed) = removed_artists(&self.0).await else { return Vec::new() };
         match removed.as_slice() {
             [] => Vec::new(),
             [one] => vec![HealthIssue {
@@ -340,6 +333,28 @@ impl HealthCheck for RemovedArtistCheck {
             }],
         }
     }
+}
+
+/// The artists marked as gone from MusicBrainz, each with its id there.
+async fn removed_artists(core: &Core) -> mediarr_core::Result<Vec<String>> {
+    let artists = data::with_status(core, "deleted").await?;
+    if artists.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mbids: HashMap<i64, String> = core
+        .library()
+        .links_of(MEDIA_TYPE, "musicbrainz")
+        .await?
+        .into_iter()
+        .map(|(mbid, title)| (title, mbid))
+        .collect();
+    Ok(artists
+        .into_iter()
+        .map(|(id, name)| match mbids.get(&id) {
+            Some(mbid) => format!("{name} (musicbrainz {mbid})"),
+            None => name,
+        })
+        .collect())
 }
 
 /// Fingerprinting is allowed but cannot happen: fpcalc is not installed, or there is no

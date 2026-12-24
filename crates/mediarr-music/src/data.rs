@@ -10,6 +10,8 @@
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, NaiveDate, Utc};
+use mediarr_core::Core;
+use mediarr_core::entity::title;
 use mediarr_core::media::library::{Item, NewItem, Title, TitleDetail};
 use mediarr_metadata::model::{Album, Artist, ArtistCredit, Image, ImageKind, Release, Track};
 use mediarr_releases::naming::{NamingAlbum, NamingMedium, NamingTitle, NamingTrack};
@@ -17,6 +19,30 @@ use serde_json::{Value, json};
 
 /// MusicBrainz's "Various Artists" (upstream `DistanceCalculator.VariousArtistIds`).
 pub const VARIOUS_ARTISTS: &str = "89ad4ac3-39f7-470e-963a-56509c546377";
+
+/// The artists whose status is this one, in the order of their names, without their data.
+pub(crate) async fn with_status(core: &Core, status: &str) -> mediarr_core::Result<Vec<(i64, String)>> {
+    // Here, because `ExprTrait` gives numbers a second `max`.
+    use mediarr_db::sea_orm::sea_query::extension::{postgres, sqlite};
+    use mediarr_db::sea_orm::sea_query::{Expr, ExprTrait};
+    use mediarr_db::sea_orm::{ColumnTrait, DbBackend, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
+
+    let data = Expr::col(title::Column::Data);
+    let field = match core.db().db_backend() {
+        DbBackend::Postgres => postgres::PgExpr::cast_json_field(data, "status"),
+        _ => sqlite::SqliteExpr::cast_json_field(data, "status"),
+    };
+    Ok(title::Entity::find()
+        .select_only()
+        .column(title::Column::Id)
+        .column(title::Column::Name)
+        .filter(title::Column::MediaType.eq(crate::MEDIA_TYPE))
+        .filter(field.eq(status))
+        .order_by_asc(title::Column::SortKey)
+        .into_tuple()
+        .all(core.db().conn())
+        .await?)
+}
 
 pub fn image_kind(kind: ImageKind) -> &'static str {
     match kind {
