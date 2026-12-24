@@ -22,6 +22,7 @@ use mediarr_indexers::service::{
     SearchRequest, SearchResults, Stats, TestResult,
 };
 use mediarr_users::Users;
+use mediarr_users::auth::Credentials;
 
 use super::{ApiError, ApiResult, Body, Path, Query, answers};
 
@@ -500,10 +501,16 @@ fn xml(status: StatusCode, body: String) -> Response {
     (status, [(header::CONTENT_TYPE, "application/rss+xml; charset=utf-8")], body).into_response()
 }
 
-/// The API key a request was signed in with, as [`crate::auth::authenticate_feed`] finds it.
-fn api_key<'a>(headers: &'a HeaderMap, params: &'a HashMap<String, String>) -> Option<&'a str> {
+/// The API key a request was signed in with: the one the sign-in hands on, or else the one
+/// [`crate::auth::authenticate_feed`] finds. The sign-in may have taken it out of the address.
+fn api_key<'a>(
+    headers: &'a HeaderMap,
+    params: &'a HashMap<String, String>,
+    extensions: &'a Extensions,
+) -> Option<&'a str> {
+    let signed_in = extensions.get::<Credentials>().and_then(|c| c.api_key.as_deref());
     let given = headers.get("x-api-key").and_then(|v| v.to_str().ok()).map(str::trim);
-    given.filter(|key| !key.is_empty()).or_else(|| {
+    signed_in.or(given.filter(|key| !key.is_empty())).or_else(|| {
         params
             .iter()
             .find(|(name, key)| name.eq_ignore_ascii_case("apikey") && !key.is_empty())
@@ -600,7 +607,7 @@ pub async fn newznab(
             indexer.protocol,
             &results.releases,
             &own_address(&core, &headers, &uri, &extensions),
-            api_key(&headers, &params),
+            api_key(&headers, &params, &extensions),
         ),
     ))
 }
