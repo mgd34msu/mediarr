@@ -136,7 +136,7 @@ interface NavLink {
 function NavCount({ count }: { count: number | undefined }) {
   if (!count) return null;
   return (
-    <span className="ms-auto inline-flex min-w-5 items-center justify-center rounded-full bg-accent px-1.5 text-xs font-semibold text-on-accent md:absolute md:-top-1 md:start-full md:ms-0.5 md:w-max lg:static">
+    <span className="ms-auto inline-flex min-w-5 items-center justify-center rounded-full bg-accent px-1.5 text-xs font-semibold text-on-accent md:absolute md:-top-1 md:start-full md:ms-0.5 md:w-max lg:static lg:ms-auto">
       {count > 99 ? "99+" : count}
     </span>
   );
@@ -281,7 +281,8 @@ function Sidebar({ areas, issues, version, loading }: { areas: Areas; issues: He
         ) : null}
       </div>
       {nav.admin ? (
-        <div className="border-t border-line p-2 empty:hidden">
+        // No room of its own while nothing runs, when it holds only what is said of commands that ended.
+        <div className="border-t border-line p-2 not-has-[>button]:border-t-0 not-has-[>button]:p-0">
           <CommandActivity className="w-full justify-center lg:justify-start" />
         </div>
       ) : null}
