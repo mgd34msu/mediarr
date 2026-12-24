@@ -191,6 +191,9 @@ pub async fn apply(
     for src in all.iter().filter(|s| is(s, ARR) || is(s, &[SourceApp::Prowlarr])) {
         step!(ctx, src, "downloadClient", downloads::clients(ctx, src, &all));
     }
+    for src in all.iter().filter(|s| is(s, ARR)) {
+        step!(ctx, src, "downloadClient", downloads::report_wider_clients(ctx, src, &all));
+    }
     for src in all.iter().filter(|s| is(s, ARR) || is(s, &[SourceApp::Prowlarr])) {
         step!(ctx, src, "indexer", indexers::download_clients(ctx, src));
     }

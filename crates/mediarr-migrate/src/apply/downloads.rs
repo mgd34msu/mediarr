@@ -433,6 +433,64 @@ async fn refusal(
     service.check_client(&input, stored).await.err().map(|e| e.to_string())
 }
 
+/// Reports the clients of other installs of the run that Mediarr uses for the media type of
+/// `src` as well, although no install of that media type has them.
+pub async fn report_wider_clients(ctx: &mut Ctx, src: &SourceData, all: &[&SourceData]) -> Result<()> {
+    let Some(app) = src.app else { return Ok(()) };
+    // Said once for each media type.
+    let same_media = |s: &&&SourceData| s.app.is_some_and(|a| scope_of(a) == scope_of(app));
+    if all.iter().find(same_media).is_none_or(|first| first.key != src.key) {
+        return Ok(());
+    }
+    // Whether it is on there: here it can be off only because its key was not given out.
+    let became = |s: &SourceData| -> Vec<i64> {
+        let used = s.list("downloadClient").iter().filter(|c| v::flag(c, "enable"));
+        used.filter_map(|c| ctx.mapped(s, "downloadClient", &v::source_id(c)?)).collect()
+    };
+    let used: HashSet<i64> = all.iter().filter(same_media).flat_map(|s| became(s)).collect();
+    let others: HashSet<i64> = all.iter().filter(|s| !same_media(s)).flat_map(|s| became(s)).collect();
+    let service = downloads(ctx)?;
+    let kinds = service.kinds();
+    let clients: Vec<DownloadClientView> = match ctx.planned("downloadClient") {
+        Some(clients) => clients,
+        None => service.clients().await?,
+    };
+    for client in clients.iter().filter(|c| others.contains(&c.id) && !used.contains(&c.id)) {
+        // One with tags takes the downloads of titles with these tags alone.
+        if !client.tags.is_empty() {
+            continue;
+        }
+        // What a dry run would have stored lacks what is usual for the kind.
+        let field = kinds
+            .iter()
+            .find(|k| k.id == client.implementation)
+            .and_then(|k| k.fields.iter().find(|f| f.key == "category"));
+        let category = client
+            .settings
+            .get("category")
+            .and_then(|c| c.get(scope_of(app)))
+            .or_else(|| field?.default.get(scope_of(app)));
+        let category = category.and_then(Value::as_str).filter(|c| !c.is_empty()).map(str::to_string);
+        // SABnzbd files a download under its usual category when it does not know the given one.
+        let missing = if client.implementation == "sabnzbd" && category.is_some() {
+            "; make this category in SABnzbd, or these downloads are not found once they are finished"
+        } else {
+            ""
+        };
+        ctx.tally.unmapped(
+            &src.key,
+            format!("download client: {}", client.name),
+            "category",
+            category,
+            format!(
+                "{} did not use this client, and Mediarr uses it for every sort of media{missing}",
+                app.label()
+            ),
+        );
+    }
+    Ok(())
+}
+
 /// Brings over the download clients of an install. `all` are the installs of the run.
 pub async fn clients(ctx: &mut Ctx, src: &SourceData, all: &[&SourceData]) -> Result<()> {
     let mut records: Vec<&Value> = src.list("downloadClient").iter().collect();
