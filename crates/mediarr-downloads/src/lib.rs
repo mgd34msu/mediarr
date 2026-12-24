@@ -87,6 +87,7 @@ impl Extension for DownloadsExtension {
             scopes,
         });
         core.commands().register(Arc::new(tasks::RefreshCommand(downloads.clone())))?;
+        core.commands().register(Arc::new(tasks::ProcessCommand(downloads.clone())))?;
         core.housekeeping().register(Arc::new(tasks::GrabsJob(downloads.clone())));
         core.housekeeping().register(Arc::new(tasks::OrphansJob(downloads.clone())));
         core.housekeeping().register(Arc::new(tasks::FutureStatusJob(downloads.clone())));

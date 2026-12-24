@@ -548,6 +548,7 @@ pub async fn grab_many_from_queue(
         answers::Invalid,
         answers::OtherSite,
         answers::NotFound,
+        answers::Conflict,
         Unavailable,
         answers::Internal
     )

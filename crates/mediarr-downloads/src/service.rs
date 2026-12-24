@@ -2,7 +2,7 @@
 //! and tested; the remote path mappings and the blocklist. Grabbing ([`crate::grab`]) and
 //! following what was grabbed ([`crate::tracking`]) are further parts of the same service.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -113,8 +113,15 @@ pub(crate) struct Inner {
     clients: Mutex<HashMap<i64, Made>>,
     last_used: Mutex<HashMap<Protocol, i64>>,
     pub(crate) tracker: tokio::sync::Mutex<Tracker>,
-    /// Held while the clients are being read and their downloads handled.
+    /// Held while the clients are being read, so that two checks do not run at once.
     pub(crate) refreshing: tokio::sync::Mutex<()>,
+    /// Held for the moment in which the tracked downloads and their grabs are read and written
+    /// together; never across an import, a search or a client's answer to a listing.
+    pub(crate) book: tokio::sync::Mutex<()>,
+    /// The downloads that are being worked on, by client.
+    pub(crate) busy: Mutex<HashSet<(i64, String)>>,
+    /// Told when one of them is given back.
+    pub(crate) freed: tokio::sync::Notify,
     /// A check of the downloads is about to be asked for, some seconds after a grab.
     pub(crate) refresh_planned: AtomicBool,
     importers: RwLock<HashMap<String, Arc<dyn Importer>>>,
@@ -161,6 +168,9 @@ impl Downloads {
                 last_used: Mutex::default(),
                 tracker: tokio::sync::Mutex::default(),
                 refreshing: tokio::sync::Mutex::default(),
+                book: tokio::sync::Mutex::default(),
+                busy: Mutex::default(),
+                freed: tokio::sync::Notify::new(),
                 refresh_planned: AtomicBool::default(),
                 importers: RwLock::default(),
                 default_importer,

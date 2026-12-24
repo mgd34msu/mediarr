@@ -13,11 +13,17 @@
 //!
 //! What is tracked is kept in memory and its state written to the grab, so that after a
 //! restart nothing is imported twice.
+//!
+//! Asking the clients and acting on their answers are two steps
+//! ([`Downloads::refresh_monitored`], [`Downloads::process_monitored`]): an import or a search
+//! can take many minutes, and the queue goes on moving meanwhile. Whoever works on a download,
+//! the handling or a person at the queue, claims it first, so that only one does.
 
-use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Arc, MutexGuard, PoisonError};
 
 use chrono::{DateTime, Duration, Utc};
+use mediarr_core::commands::{Priority, Trigger};
 use mediarr_core::events::Action;
 use mediarr_core::paging::{Page, Paging};
 use mediarr_db::sea_orm::ActiveValue::Set;
@@ -40,6 +46,9 @@ const GRAB_MEMORY_DAYS: i64 = 180;
 /// How long a grabbed download is followed without its client listing it. Some clients take a
 /// moment to show what they were sent.
 const UNLISTED_SECONDS: i64 = 60;
+
+/// How long a person's request waits for a download that is being worked on.
+const CLAIM_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Where a download is in Mediarr's handling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
@@ -184,6 +193,18 @@ pub struct Tracked {
     pub listed: bool,
     /// The client was asked where the download is, and `item` holds its answer.
     located: bool,
+    /// An import was tried and did not get through: what it said stays until the next try.
+    attempted: bool,
+    /// What the handling has to do about it.
+    due: Option<Work>,
+}
+
+/// What is to be done about a download once the clients have been read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Work {
+    Import,
+    Fail,
+    Remove,
 }
 
 impl Tracked {
@@ -202,11 +223,9 @@ impl Tracked {
             first_seen: row.grabbed_at,
             listed: false,
             located: false,
+            attempted: false,
+            due: None,
         }
-    }
-
-    fn comes_from(&self, grab_id: i64) -> bool {
-        self.grab.as_ref().is_some_and(|g| g.id == grab_id)
     }
 
     fn warn(&mut self, title: impl Into<String>, messages: Vec<String>) {
@@ -247,6 +266,13 @@ pub struct Tracker {
     clients: BTreeMap<i64, Vec<Tracked>>,
     /// Problems with the paths clients gave, by client: for the remote path mapping check.
     pub(crate) path_problems: HashMap<i64, Vec<String>>,
+    /// Counts the times a client was asked for its downloads.
+    listing: u64,
+    /// Downloads taken away, each with the count at that time: an answer a client was asked for
+    /// before then may still name them.
+    gone: HashMap<(i64, String), u64>,
+    /// What to search another release for, after a person blocklisted a download.
+    searches: Vec<GrabInfo>,
 }
 
 impl Tracker {
@@ -264,8 +290,27 @@ impl Tracker {
     }
 
     fn drop_item(&mut self, client_id: i64, download_id: &str) {
+        self.gone.insert((client_id, download_id.to_ascii_lowercase()), self.listing);
         if let Some(list) = self.clients.get_mut(&client_id) {
             list.retain(|t| !t.item.download_id.eq_ignore_ascii_case(download_id));
+        }
+    }
+
+    /// Puts what became of a download into its entry; what the client says about it stays as it
+    /// is there.
+    fn put_back(&mut self, done: &Tracked) {
+        let list = self.clients.get_mut(&done.client_id).into_iter().flatten();
+        for entry in list.filter(|t| t.queue_id() == done.queue_id()) {
+            if entry.grab.as_ref().map(|g| g.id) != done.grab.as_ref().map(|g| g.id) {
+                continue;
+            }
+            entry.state = done.state;
+            entry.status = done.status;
+            entry.messages.clone_from(&done.messages);
+            entry.item.output_path.clone_from(&done.item.output_path);
+            entry.located = done.located;
+            entry.attempted = done.attempted;
+            entry.due = None;
         }
     }
 
@@ -396,13 +441,43 @@ async fn locate(client: &dyn DownloadClient, tracked: &mut Tracked) -> bool {
     }
 }
 
+/// A download as the set of claimed downloads knows it.
+type Claimed = (i64, String);
+
+/// The right to work on a download, given back when it is dropped.
+struct Claim {
+    downloads: Downloads,
+    key: Claimed,
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        self.downloads.busy().remove(&self.key);
+        self.downloads.inner.freed.notify_waiters();
+    }
+}
+
+fn claim_key(tracked: &Tracked) -> Claimed {
+    (tracked.client_id, tracked.item.download_id.to_ascii_lowercase())
+}
+
+/// What a failed download is said to have failed of.
+fn failure_of(item: &ClientItem) -> String {
+    if item.is_encrypted {
+        "The download is encrypted with a password".to_string()
+    } else {
+        item.message.clone().unwrap_or_else(|| "The download client says the download failed".into())
+    }
+}
+
 fn is_working(path: &str, working: &[String]) -> bool {
     let name = paths::file_name(path);
     working.iter().any(|w| name.starts_with(w.as_str()) || path.split(['/', '\\']).any(|part| part == w))
 }
 
 impl Downloads {
-    /// Asks every usable client for its downloads and handles them.
+    /// Asks every usable client for its downloads and brings the queue up to date. What that
+    /// calls for is left to [`Downloads::process_monitored`].
     pub async fn refresh_monitored(&self) -> Result<String> {
         let _running = self.inner.refreshing.lock().await;
         let handling = self.handling();
@@ -424,6 +499,11 @@ impl Downloads {
                     continue;
                 }
             };
+            let listing = {
+                let mut tracker = self.inner.tracker.lock().await;
+                tracker.listing += 1;
+                tracker.listing
+            };
             let items = match client.items().await {
                 Ok(items) => {
                     self.record_success(stored.row.id).await;
@@ -437,7 +517,7 @@ impl Downloads {
                 }
             };
             seen += items.len();
-            if let Err(error) = self.track_client(&stored, &*client, items, &handling).await {
+            if let Err(error) = self.track_client(&stored, &*client, items, listing, &handling).await {
                 tracing::warn!(client = %stored.row.name, %error, "the downloads of a client could not be handled");
             }
         }
@@ -447,6 +527,7 @@ impl Downloads {
             tracker.path_problems.retain(|id, _| known.contains(id));
         }
         self.inner.events.publish("queue", Action::Sync, None, &serde_json::Value::Null);
+        self.process_soon().await;
         Ok(if failed.is_empty() {
             format!("{seen} downloads checked")
         } else {
@@ -459,7 +540,9 @@ impl Downloads {
     /// way, and grab once more.
     pub(crate) async fn follow(&self, stored: &Stored, row: &grab::Model, size: Option<i64>) {
         let Some(download_id) = &row.download_id else { return };
+        let _book = self.inner.book.lock().await;
         let mut tracker = self.inner.tracker.lock().await;
+        tracker.gone.remove(&(stored.row.id, download_id.to_ascii_lowercase()));
         let list = tracker.clients.entry(stored.row.id).or_default();
         match list.iter_mut().find(|t| t.item.download_id.eq_ignore_ascii_case(download_id)) {
             // The client had it already: what is known of it stays, but it is for this grab now.
@@ -482,21 +565,34 @@ impl Downloads {
         stored: &Stored,
         client: &dyn DownloadClient,
         items: Vec<ClientItem>,
+        listing: u64,
         handling: &DownloadHandling,
     ) -> Result<()> {
         let id = stored.row.id;
+        // Nothing else changes the entries or their grabs until the answer is taken in.
+        let _book = self.inner.book.lock().await;
         let since = mediarr_db::now() - Duration::days(GRAB_MEMORY_DAYS);
         let grabs = grab::Entity::find()
             .filter(grab::Column::ClientId.eq(id))
             .filter(grab::Column::GrabbedAt.gt(since))
             .all(self.inner.db.conn())
             .await?;
-        let previous: Vec<Tracked> =
-            self.inner.tracker.lock().await.clients.get(&id).cloned().unwrap_or_default();
+        let (previous, gone) = {
+            let mut tracker = self.inner.tracker.lock().await;
+            tracker.gone.retain(|(client, _), at| *client != id || *at >= listing);
+            let gone: HashSet<String> =
+                tracker.gone.keys().filter(|(client, _)| *client == id).map(|(_, d)| d.clone()).collect();
+            (tracker.clients.get(&id).cloned().unwrap_or_default(), gone)
+        };
+        let busy: HashSet<String> =
+            self.busy().iter().filter(|(client, _)| *client == id).map(|(_, d)| d.clone()).collect();
         let mut next = Vec::with_capacity(items.len());
         let mut problems = Vec::new();
-        let mut gone = Vec::new();
         for item in items {
+            let key = item.download_id.to_ascii_lowercase();
+            if gone.contains(&key) {
+                continue;
+            }
             let before = previous.iter().find(|t| t.item.download_id.eq_ignore_ascii_case(&item.download_id));
             let mut tracked = match before {
                 Some(before) => {
@@ -517,14 +613,15 @@ impl Downloads {
                                 .is_some_and(|d| d.eq_ignore_ascii_case(&item.download_id))
                         })
                         .max_by_key(|g| g.grabbed_at);
+                    let state = row
+                        .and_then(|r| TrackedState::parse(&r.state))
+                        .unwrap_or(TrackedState::Downloading);
                     Tracked {
                         client_id: id,
                         client_name: stored.row.name.clone(),
                         protocol: stored.protocol(),
                         grab: row.map(GrabInfo::of),
-                        state: row
-                            .and_then(|r| TrackedState::parse(&r.state))
-                            .unwrap_or(TrackedState::Downloading),
+                        state,
                         status: row.map(|r| TrackedStatus::parse(&r.status)).unwrap_or(TrackedStatus::Ok),
                         messages: row
                             .and_then(|r| serde_json::from_value(r.status_messages.clone()).ok())
@@ -533,43 +630,43 @@ impl Downloads {
                         previous: None,
                         listed: true,
                         located: false,
+                        attempted: state == TrackedState::ImportBlocked,
+                        due: None,
                         item,
                     }
                 }
             };
+            // While it is worked on, only what the client says about it is new.
+            if let Some(before) = before.filter(|_| busy.contains(&key)) {
+                if before.located {
+                    tracked.item.output_path.clone_from(&before.item.output_path);
+                    tracked.located = true;
+                }
+                next.push(tracked);
+                continue;
+            }
             let before_state =
                 (tracked.state, tracked.status, tracked.messages.clone(), tracked.item.output_path.clone());
-            self.process(stored, client, &mut tracked, handling, &mut problems).await;
+            self.assess(stored, client, &mut tracked, handling, &mut problems).await;
             if (tracked.state, tracked.status, tracked.messages.clone(), tracked.item.output_path.clone())
                 != before_state
             {
                 self.save(&tracked).await;
             }
-            if tracked.item.removed {
-                gone.push(tracked.item.download_id);
-            } else {
-                next.push(tracked);
-            }
+            next.push(tracked);
         }
         let mut tracker = self.inner.tracker.lock().await;
         let fresh = mediarr_db::now() - Duration::seconds(UNLISTED_SECONDS);
         for entry in tracker.clients.remove(&id).unwrap_or_default() {
-            let Some(grab) = &entry.grab else { continue };
-            let download_id = &entry.item.download_id;
-            // Grabbed while the downloads were handled, after the client was asked.
-            let new = !previous.iter().any(|t| t.comes_from(grab.id));
-            match next.iter_mut().find(|t| t.item.download_id.eq_ignore_ascii_case(download_id)) {
-                Some(listed) if new && !listed.comes_from(grab.id) => {
-                    *listed = Tracked { item: listed.item.clone(), listed: true, located: false, ..entry };
-                }
-                Some(_) => {}
-                None if (new || !entry.listed)
-                    && grab.grabbed_at > fresh
-                    && !gone.iter().any(|g| g.eq_ignore_ascii_case(download_id)) =>
-                {
-                    next.push(entry);
-                }
-                None => {}
+            let key = entry.item.download_id.to_ascii_lowercase();
+            if next.iter().any(|t| t.item.download_id.eq_ignore_ascii_case(&key)) {
+                continue;
+            }
+            // Kept although the client does not name it: what is being worked on, and what was
+            // grabbed so lately that the client may not list it yet.
+            let new = !entry.listed && entry.grab.as_ref().is_some_and(|g| g.grabbed_at > fresh);
+            if busy.contains(&key) || (new && !gone.contains(&key)) {
+                next.push(entry);
             }
         }
         tracker.clients.insert(id, next);
@@ -577,8 +674,8 @@ impl Downloads {
         Ok(())
     }
 
-    /// Moves one download along.
-    async fn process(
+    /// Says where one download stands, and what has to be done about it.
+    async fn assess(
         &self,
         stored: &Stored,
         client: &dyn DownloadClient,
@@ -586,18 +683,19 @@ impl Downloads {
         handling: &DownloadHandling,
         problems: &mut Vec<String>,
     ) {
+        tracked.due = None;
         if tracked.state.is_finished() {
             // An imported torrent that has now reached its seeding goals.
             if tracked.state == TrackedState::Imported
                 && stored.row.remove_completed_downloads
                 && tracked.item.can_be_removed
                 && tracked.item.status != ItemStatus::Downloading
-                && !tracked.item.removed
             {
-                self.remove_from_client(client, tracked, "it was imported and is done seeding").await;
+                tracked.due = Some(Work::Remove);
             }
             return;
         }
+        let was = (tracked.state, tracked.status);
         if tracked.state != TrackedState::FailedPending {
             tracked.state = TrackedState::Downloading;
         }
@@ -617,16 +715,8 @@ impl Downloads {
             || tracked.state == TrackedState::FailedPending
         {
             tracked.state = TrackedState::FailedPending;
-            let message = if tracked.item.is_encrypted {
-                "The download is encrypted with a password".to_string()
-            } else {
-                tracked
-                    .item
-                    .message
-                    .clone()
-                    .unwrap_or_else(|| "The download client says the download failed".into())
-            };
-            self.process_failed(stored, client, tracked, &grab, &message, false, true).await;
+            tracked.fail("Download failed", vec![failure_of(&tracked.item)]);
+            tracked.due = Some(Work::Fail);
             return;
         }
         if tracked.item.status == ItemStatus::Warning {
@@ -641,8 +731,158 @@ impl Downloads {
             return;
         }
         self.check_completed(stored, tracked, &grab, handling, problems).await;
-        if tracked.state == TrackedState::ImportPending && handling.enable_completed_download_handling {
-            self.import(stored, client, tracked, &grab, &said).await;
+        if tracked.state != TrackedState::ImportPending {
+            tracked.attempted = false;
+        } else if handling.enable_completed_download_handling {
+            tracked.due = Some(Work::Import);
+            // What the last try found wrong is still the news until the next one.
+            if tracked.attempted && was.0 == TrackedState::ImportBlocked {
+                (tracked.state, tracked.status) = was;
+                tracked.messages = said;
+            }
+        }
+    }
+
+    // ----- acting on what was found --------------------------------------------------------
+
+    fn busy(&self) -> MutexGuard<'_, HashSet<Claimed>> {
+        self.inner.busy.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn claim(&self, key: Claimed) -> Option<Claim> {
+        let free = self.busy().insert(key.clone());
+        free.then(|| Claim { downloads: self.clone(), key })
+    }
+
+    /// The entry of a person's request, claimed. A download that is being worked on is waited
+    /// for a moment, then the person is told.
+    async fn claim_entry(&self, queue_id: i64) -> Result<(Tracked, Claim)> {
+        let deadline = tokio::time::Instant::now() + CLAIM_WAIT;
+        loop {
+            let freed = self.inner.freed.notified();
+            tokio::pin!(freed);
+            freed.as_mut().enable();
+            let title = {
+                let _book = self.inner.book.lock().await;
+                let tracked = self
+                    .inner
+                    .tracker
+                    .lock()
+                    .await
+                    .find(queue_id)
+                    .ok_or_else(|| Error::not_found(format!("queue entry {queue_id}")))?;
+                match self.claim(claim_key(&tracked)) {
+                    Some(claim) => return Ok((tracked, claim)),
+                    None => tracked.item.title,
+                }
+            };
+            if tokio::time::timeout_at(deadline, freed).await.is_err() {
+                return Err(Error::Conflict(format!(
+                    "{title} is being imported right now. This is possible again when that is done."
+                )));
+            }
+        }
+    }
+
+    /// Whether something waits to be done.
+    async fn has_due(&self) -> bool {
+        let tracker = self.inner.tracker.lock().await;
+        !tracker.searches.is_empty() || tracker.all().any(|t| t.due.is_some())
+    }
+
+    /// Has the command that acts on the downloads queued, when something waits for it.
+    async fn process_soon(&self) {
+        if !self.has_due().await {
+            return;
+        }
+        let commands = &self.inner.commands;
+        if let Err(error) =
+            commands.push(crate::tasks::PROCESS, serde_json::Value::Null, Priority::High, Trigger::System).await
+        {
+            tracing::warn!(%error, "the finished and failed downloads could not be handled");
+        }
+    }
+
+    /// The next download something is to be done about, claimed, leaving out those of `done`.
+    async fn take_due(&self, done: &HashSet<i64>) -> Option<(Tracked, Work, Claim)> {
+        let _book = self.inner.book.lock().await;
+        let mut tracker = self.inner.tracker.lock().await;
+        let mut found = None;
+        for tracked in tracker.clients.values_mut().flatten() {
+            let Some(work) = tracked.due else { continue };
+            if done.contains(&tracked.queue_id()) {
+                continue;
+            }
+            let Some(claim) = self.claim(claim_key(tracked)) else { continue };
+            let before = tracked.clone();
+            // Shown at once: the work can take long.
+            if work == Work::Import {
+                tracked.state = TrackedState::Importing;
+                tracked.status = TrackedStatus::Ok;
+                tracked.messages.clear();
+            }
+            found = Some((before, work, claim));
+            break;
+        }
+        found
+    }
+
+    /// Imports finished downloads, deals with failed ones and removes those that are done, one
+    /// after the other until nothing waits or `stop` says so.
+    pub async fn process_monitored(&self, stop: &(dyn Fn() -> bool + Send + Sync)) -> Result<String> {
+        let mut done = HashSet::new();
+        while !stop() {
+            let search = self.inner.tracker.lock().await.searches.pop();
+            if let Some(grab) = search {
+                if let Err(error) = self.search_again(&grab).await {
+                    tracing::warn!(%error, grab = grab.id, "no new release was searched for");
+                }
+                continue;
+            }
+            let Some((tracked, work, claim)) = self.take_due(&done).await else { break };
+            done.insert(tracked.queue_id());
+            self.inner.events.publish("queue", Action::Sync, None, &serde_json::Value::Null);
+            if let Err(error) = self.carry_out(tracked, work).await {
+                tracing::warn!(%error, "a download could not be handled");
+            }
+            drop(claim);
+            self.inner.events.publish("queue", Action::Sync, None, &serde_json::Value::Null);
+        }
+        Ok(format!("{} downloads handled", done.len()))
+    }
+
+    async fn carry_out(&self, mut tracked: Tracked, work: Work) -> Result<()> {
+        let stored = self.stored_clients().await?.into_iter().find(|c| c.row.id == tracked.client_id);
+        let Some(stored) = stored.filter(|c| c.row.enable) else { return Ok(()) };
+        let client = self.instance(&stored).await?;
+        let grab = tracked.grab.clone();
+        match (work, grab) {
+            (Work::Import, Some(grab)) => {
+                let said = tracked.reset();
+                self.import(&stored, &*client, &mut tracked, &grab, &said).await;
+            }
+            (Work::Fail, Some(grab)) => {
+                let message = failure_of(&tracked.item);
+                self.process_failed(&stored, &*client, &mut tracked, &grab, &message, false, true).await;
+            }
+            (Work::Remove, _) => {
+                self.remove_from_client(&*client, &mut tracked, "it was imported and is done seeding").await;
+            }
+            (Work::Import | Work::Fail, None) => return Ok(()),
+        }
+        self.finish(&tracked).await;
+        Ok(())
+    }
+
+    /// Records what became of a download that was worked on.
+    async fn finish(&self, tracked: &Tracked) {
+        let _book = self.inner.book.lock().await;
+        self.save(tracked).await;
+        let mut tracker = self.inner.tracker.lock().await;
+        if tracked.item.removed {
+            tracker.drop_item(tracked.client_id, &tracked.item.download_id);
+        } else {
+            tracker.put_back(tracked);
         }
     }
 
@@ -710,6 +950,7 @@ impl Downloads {
         said: &[StatusMessage],
     ) {
         tracked.state = TrackedState::Importing;
+        tracked.attempted = true;
         let Some(output_path) = tracked.item.output_path.clone() else {
             tracked.state = TrackedState::ImportBlocked;
             tracked.warn(
@@ -904,6 +1145,7 @@ impl Downloads {
         may_remove: bool,
     ) {
         tracked.state = TrackedState::Failed;
+        tracked.reset();
         tracked.fail("Download failed", vec![message.to_string()]);
         if let Some(release) = &grab.release {
             let hash = (tracked.protocol == Protocol::Torrent).then(|| tracked.item.download_id.clone());
@@ -944,6 +1186,8 @@ impl Downloads {
             self.remove_from_client(client, tracked, "it failed").await;
         }
         if !skip_redownload {
+            // The search reads the grabs, and the failed one is no longer on its way.
+            self.save(tracked).await;
             // The search asks the queue what is on its way already. The failed download must not
             // count as that, or no replacement is found better than it.
             self.inner.tracker.lock().await.set_state(
@@ -955,15 +1199,17 @@ impl Downloads {
         }
     }
 
-    async fn redownload(&self, grab: &GrabInfo, tracked: &mut Tracked) {
+    /// Whether the settings have another release searched for in place of a failed one.
+    fn redownloads(&self, grab: &GrabInfo) -> bool {
         let handling = self.handling();
-        if !handling.auto_redownload_failed {
-            return;
-        }
         let source = grab.release.as_ref().map(|r| r.source).unwrap_or_default();
-        if source == ReleaseSource::InteractiveSearch
-            && !handling.auto_redownload_failed_from_interactive_search
-        {
+        handling.auto_redownload_failed
+            && (source != ReleaseSource::InteractiveSearch
+                || handling.auto_redownload_failed_from_interactive_search)
+    }
+
+    async fn redownload(&self, grab: &GrabInfo, tracked: &mut Tracked) {
+        if !self.redownloads(grab) {
             return;
         }
         if let Err(error) = self.search_again(grab).await {
@@ -1144,14 +1390,8 @@ impl Downloads {
         }
     }
 
-    async fn entry(&self, queue_id: i64) -> Result<(Tracked, Stored, Arc<dyn DownloadClient>)> {
-        let tracked = self
-            .inner
-            .tracker
-            .lock()
-            .await
-            .find(queue_id)
-            .ok_or_else(|| Error::not_found(format!("queue entry {queue_id}")))?;
+    /// The client a download is in.
+    async fn client_of(&self, tracked: &Tracked) -> Result<(Stored, Arc<dyn DownloadClient>)> {
         let stored = self
             .stored_clients()
             .await?
@@ -1159,7 +1399,7 @@ impl Downloads {
             .find(|c| c.row.id == tracked.client_id)
             .ok_or_else(|| Error::not_found(format!("download client {}", tracked.client_id)))?;
         let client = self.instance(&stored).await?;
-        Ok((tracked, stored, client))
+        Ok((stored, client))
     }
 
     /// Removes an entry from the queue.
@@ -1172,8 +1412,8 @@ impl Downloads {
                 _ => Err(Error::not_found(format!("queue entry {queue_id}"))),
             };
         }
-        let _running = self.inner.refreshing.lock().await;
-        let (mut tracked, stored, client) = self.entry(queue_id).await?;
+        let (mut tracked, claim) = self.claim_entry(queue_id).await?;
+        let (stored, client) = self.client_of(&tracked).await?;
         // Of a download that was only just grabbed, the client may know more by now, such as
         // where its files are.
         if !tracked.listed
@@ -1209,10 +1449,14 @@ impl Downloads {
                     &mut tracked,
                     &grab,
                     "Removed from the queue and blocklisted by a person",
-                    removal.skip_redownload,
+                    true,
                     false,
                 )
                 .await;
+                // The search can take minutes, which the person does not wait for.
+                if !removal.skip_redownload && self.redownloads(&grab) {
+                    self.inner.tracker.lock().await.searches.push(grab);
+                }
             }
             (true, None) => {
                 return Err(Error::invalid(
@@ -1232,9 +1476,14 @@ impl Downloads {
                 }
             }
         }
-        self.save(&tracked).await;
-        self.inner.tracker.lock().await.drop_item(tracked.client_id, &tracked.item.download_id);
+        {
+            let _book = self.inner.book.lock().await;
+            self.save(&tracked).await;
+            self.inner.tracker.lock().await.drop_item(tracked.client_id, &tracked.item.download_id);
+        }
+        drop(claim);
         self.inner.events.deleted("queue", queue_id);
+        self.process_soon().await;
         Ok(())
     }
 
@@ -1263,8 +1512,8 @@ impl Downloads {
     /// failed download another release is searched for.
     pub async fn retry(&self, queue_id: i64) -> Result<QueueItem> {
         self.inner.events.allow_change()?;
-        let _running = self.inner.refreshing.lock().await;
-        let (mut tracked, stored, client) = self.entry(queue_id).await?;
+        let (mut tracked, claim) = self.claim_entry(queue_id).await?;
+        let (stored, client) = self.client_of(&tracked).await?;
         let Some(grab) = tracked.grab.clone() else {
             return Err(Error::invalid(
                 "Mediarr did not grab this download, so it does not know what to import it as",
@@ -1288,9 +1537,10 @@ impl Downloads {
                     self.check_completed(&stored, &mut tracked, &grab, &handling, &mut problems).await;
                 }
                 if tracked.state == TrackedState::ImportPending {
+                    let id = &tracked.item.download_id;
+                    self.inner.tracker.lock().await.set_state(tracked.client_id, id, TrackedState::Importing);
                     self.import(&stored, &*client, &mut tracked, &grab, &said).await;
                 }
-                self.save(&tracked).await;
             }
             TrackedState::Imported | TrackedState::Ignored => {
                 return Err(Error::invalid("there is nothing to retry: the download was dealt with"));
@@ -1298,15 +1548,8 @@ impl Downloads {
         }
         let names = title_names(&self.inner.db, &grab.title_id.into_iter().collect::<Vec<_>>()).await?;
         let item = Self::queue_item(&tracked, &names);
-        {
-            let mut tracker = self.inner.tracker.lock().await;
-            if let Some(list) = tracker.clients.get_mut(&tracked.client_id) {
-                if let Some(slot) = list.iter_mut().find(|t| t.queue_id() == queue_id) {
-                    *slot = tracked;
-                }
-                list.retain(|t| !t.item.removed);
-            }
-        }
+        self.finish(&tracked).await;
+        drop(claim);
         self.inner.events.publish("queue", Action::Updated, Some(queue_id), &item);
         Ok(item)
     }

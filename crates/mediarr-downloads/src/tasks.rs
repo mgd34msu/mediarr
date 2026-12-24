@@ -11,6 +11,7 @@ use crate::entity::grab;
 use crate::service::Downloads;
 
 pub const REFRESH: &str = "RefreshMonitoredDownloads";
+pub const PROCESS: &str = "ProcessMonitoredDownloads";
 
 /// How long after a grab the clients are asked about it. Grabs close together share one check.
 const AFTER_GRAB: std::time::Duration = std::time::Duration::from_secs(5);
@@ -18,7 +19,8 @@ const AFTER_GRAB: std::time::Duration = std::time::Duration::from_secs(5);
 /// How long finished grabs are kept.
 const KEEP_FINISHED_DAYS: i64 = 180;
 
-/// Asks the clients about Mediarr's downloads and handles finished and failed ones.
+/// Asks the clients about Mediarr's downloads. Finished and failed ones are handled by
+/// [`ProcessCommand`], which this queues, so that the next check does not wait for an import.
 #[derive(Debug)]
 pub struct RefreshCommand(pub Downloads);
 
@@ -38,6 +40,34 @@ impl CommandHandler for RefreshCommand {
 
     async fn run(&self, _ctx: &CommandContext, _body: serde_json::Value) -> Result<Option<String>, String> {
         self.0.refresh_monitored().await.map(Some).map_err(|error| error.to_string())
+    }
+}
+
+/// Imports finished downloads, deals with failed ones and removes those that are done.
+#[derive(Debug)]
+pub struct ProcessCommand(pub Downloads);
+
+#[async_trait::async_trait]
+impl CommandHandler for ProcessCommand {
+    fn name(&self) -> &'static str {
+        PROCESS
+    }
+
+    fn label(&self) -> String {
+        "Handle finished downloads".into()
+    }
+
+    fn exclusivity(&self) -> Exclusivity {
+        Exclusivity::Type
+    }
+
+    fn long_running(&self) -> bool {
+        true
+    }
+
+    async fn run(&self, ctx: &CommandContext, _body: serde_json::Value) -> Result<Option<String>, String> {
+        let stop = || ctx.is_cancelled();
+        self.0.process_monitored(&stop).await.map(Some).map_err(|error| error.to_string())
     }
 }
 
