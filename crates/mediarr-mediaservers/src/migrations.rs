@@ -6,7 +6,7 @@ use mediarr_db::sea_orm_migration::prelude::*;
 use mediarr_db::sea_orm_migration::schema::*;
 
 pub fn all() -> Vec<Box<dyn MigrationTrait>> {
-    vec![Box::new(Servers), Box::new(Watches), Box::new(WatchSyncedAt), Box::new(Copies)]
+    vec![Box::new(Servers), Box::new(Watches), Box::new(WatchSyncedAt), Box::new(Copies), Box::new(Children)]
 }
 
 #[derive(Debug)]
@@ -258,5 +258,34 @@ impl MigrationTrait for Copies {
         )
         .await?;
         Ok(())
+    }
+}
+
+/// What lies below an entry of a server (the seasons of a series, the albums of an artist) is
+/// asked for by the server and the entry. The index for that held the entry alone, and SQLite
+/// took the one of the libraries instead: it read all entries of the server for each question.
+#[derive(Debug)]
+pub struct Children;
+
+impl MigrationName for Children {
+    fn name(&self) -> &str {
+        "mediaservers_0005_children"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for Children {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.create_index(
+            Index::create()
+                .name("ix_media_server_item_children")
+                .table("media_server_item")
+                .col("server_id")
+                .col("parent_external_id")
+                .to_owned(),
+        )
+        .await?;
+        m.drop_index(Index::drop().name("ix_media_server_item_parent").table("media_server_item").to_owned())
+            .await
     }
 }
