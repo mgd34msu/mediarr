@@ -335,6 +335,16 @@ fn install_of<'a>(
 }
 
 pub async fn request_settings(ctx: &mut Ctx, src: &SourceData, installs: &[&SourceData]) -> Result<()> {
+    for agent in src.list("seerrAgent") {
+        ctx.tally.unmapped(
+            &src.key,
+            "notifications",
+            v::name_of(agent),
+            Some("enabled".into()),
+            "Seerr's notifications are not imported; add a connection of this kind for requests and issues \
+             under Settings, Connect",
+        );
+    }
     let Some(main) = src.object("settingsMain") else { return Ok(()) };
     ctx.tally.found(&src.key, "requestSettings", 1);
     let Ok(mut requests) = ctx.core.settings().get_named("requests") else {

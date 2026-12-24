@@ -515,6 +515,21 @@ pub fn tag_kind(mut record: Value, kind: &str) -> Value {
     record
 }
 
+/// The ways Seerr sends notifications.
+const SEERR_AGENTS: &[&str] = &[
+    "email",
+    "discord",
+    "slack",
+    "telegram",
+    "pushover",
+    "pushbullet",
+    "gotify",
+    "ntfy",
+    "lunasea",
+    "webhook",
+    "webpush",
+];
+
 async fn read_seerr(api: &Api, data: &mut SourceData, tell: Tell<'_>) {
     let key = data.key.clone();
     tell(&key, "requestSettings", 0, 0);
@@ -533,6 +548,17 @@ async fn read_seerr(api: &Api, data: &mut SourceData, tell: Tell<'_>) {
     match api.list("/settings/sonarr", &[]).await {
         Ok(items) => data.put("seerrSonarr", items),
         Err(e) => data.problem("seerrSonarr", e),
+    }
+    for agent in SEERR_AGENTS {
+        match api.get(&format!("/settings/notifications/{agent}"), &[]).await {
+            Ok(settings) if v::flag(&settings, "enabled") => {
+                data.put("seerrAgent", vec![json!({ "name": agent })]);
+            }
+            Ok(_) => {}
+            // Not every version has every kind.
+            Err(e) if e.contains("does not exist") => {}
+            Err(e) => data.problem("seerrAgent", e),
+        }
     }
     tell(&key, "user", 0, 0);
     match api.seerr_pages("/user", &[]).await {
