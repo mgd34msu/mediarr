@@ -1272,19 +1272,50 @@ impl ArtistService {
         }
         let mut album_data = data::album_data(&album);
         keep_own(&mut album_data, &album_item.data);
-        album_data["lastInfoSync"] = json!(now_text());
+        // Said to be read only once all of it is: a refresh that breaks off, also by the program
+        // being stopped, is done again at the next one.
+        if let Some(object) = album_data.as_object_mut() {
+            object.remove("lastInfoSync");
+        }
         put_covers(&mut album_data, covers);
-        library
-            .update_items(
-                title_id,
-                &[ItemChange {
-                    id: album_id,
-                    name: Some(album.title.clone()),
-                    data: Some(album_data),
-                    ..Default::default()
-                }],
-            )
-            .await?;
+        let change = ItemChange {
+            id: album_id,
+            name: Some(album.title.clone()),
+            data: Some(album_data.clone()),
+            ..Default::default()
+        };
+        library.update_items(title_id, &[change]).await?;
+        match self.read_releases(title_id, &detail, album_item, &kept).await {
+            Ok(true) => {
+                album_data["lastInfoSync"] = json!(now_text());
+                let change = ItemChange { id: album_id, data: Some(album_data), ..Default::default() };
+                library.update_items(title_id, &[change]).await
+            }
+            // The album went with its releases.
+            Ok(false) => Ok(()),
+            Err(error) => {
+                // What was changed by then is in the library, where the album must not stay
+                // without a wanted release.
+                if let Err(settling) = self.settle_release(title_id, album_id).await {
+                    tracing::warn!(album = %album.title, error = %settling, "no release could be chosen for an album");
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// Brings the releases of an album in line with what MusicBrainz lists, of which `kept`
+    /// are those the library takes, and chooses the wanted one. `false` when the album itself
+    /// was removed, having no release left.
+    async fn read_releases(
+        &self,
+        title_id: i64,
+        detail: &TitleDetail,
+        album_item: &Item,
+        kept: &[&Release],
+    ) -> Result<bool> {
+        let library = self.core.library();
+        let album_id = album_item.id;
         let tracks_with_files: HashSet<i64> = {
             let mut tracks = HashSet::new();
             for version in &detail.title.versions {
@@ -1292,7 +1323,7 @@ impl ArtistService {
             }
             tracks
         };
-        let current: Vec<&Item> = data::releases_of(&detail, album_id);
+        let current: Vec<&Item> = data::releases_of(detail, album_id);
         // Releases the album gets for the first time have none to stay with: the library has
         // only taken the first of them.
         let first_releases = current.is_empty();
@@ -1300,8 +1331,7 @@ impl ArtistService {
             current.iter().filter_map(|r| r.foreign_id.clone().map(|f| (f, *r))).collect();
         let mut seen = HashSet::new();
         let mut new_releases = Vec::new();
-        let mut taken_from = HashSet::new();
-        for release in &kept {
+        for release in kept {
             let Some(foreign) = data::foreign_of(&release.ids) else { continue };
             seen.insert(foreign.clone());
             let item = match by_foreign.get(&foreign) {
@@ -1317,20 +1347,21 @@ impl ArtistService {
                         let change =
                             ItemChange { id: item.id, parent_id: Some(album_id), ..Default::default() };
                         library.update_items(title_id, &[change]).await?;
-                        taken_from.extend(item.parent_id);
+                        // At once: what follows may fail, and the other album must not stay
+                        // without a wanted release.
+                        if let Some(other) = item.parent_id {
+                            self.settle_release(title_id, other).await?;
+                        }
                     }
                     elsewhere
                 }
             };
             match item {
                 Some(item) => {
-                    self.refresh_release(title_id, &detail, item, release, &tracks_with_files).await?
+                    self.refresh_release(title_id, detail, item, release, &tracks_with_files).await?
                 }
                 None => new_releases.push(data::new_release(release)),
             }
-        }
-        for other in taken_from {
-            self.settle_release(title_id, other).await?;
         }
         // Releases gone: their files lose their tracks.
         let gone: Vec<&Item> = current
@@ -1340,8 +1371,8 @@ impl ArtistService {
             .collect();
         if !gone.is_empty() {
             let gone_tracks: Vec<i64> =
-                gone.iter().flat_map(|r| data::tracks_of(&detail, r.id)).map(|t| t.id).collect();
-            self.unlink_files(&detail, &gone_tracks).await?;
+                gone.iter().flat_map(|r| data::tracks_of(detail, r.id)).map(|t| t.id).collect();
+            self.unlink_files(detail, &gone_tracks).await?;
             let gone_ids: Vec<i64> = gone.iter().map(|r| r.id).collect();
             // The wanted release cannot be given up while it is the only one; new ones go in
             // first.
@@ -1362,10 +1393,11 @@ impl ArtistService {
                 .any(|t| tracks_with_files.contains(&t.id));
             if !has_files {
                 library.remove_items(title_id, &[album_id]).await?;
-                return Ok(());
+                return Ok(false);
             }
         }
-        self.settle(title_id, album_id, first_releases).await
+        self.settle(title_id, album_id, first_releases).await?;
+        Ok(true)
     }
 
     /// A release known to the library brought in line with MusicBrainz, its tracks matched by
