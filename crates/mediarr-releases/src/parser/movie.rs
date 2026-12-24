@@ -82,6 +82,10 @@ re_list!(
             I,
             r"^(?<title>.+?)?(?:(?:[-_\W](?<![)\[!]))*(?<year>(1(8|9)|20)\d{2}(?!p|i|\d+|\]|\W\d+)))+(\W+|_|$)(?!\\)"
         ),
+        // Folders named with the year first: (1995) Movie Name. Only a year in brackets is taken
+        // for one, so that 2001 A Space Odyssey keeps its number.
+        // The empty brackets are what is left of a quality named there.
+        (I, r"^[\(\[](?<year>(19|20)\d{2})[\)\]](\W|_)+(?<title>.+?)(\s*\[\])*$"),
     ]
 );
 
@@ -99,14 +103,6 @@ re_list!(
         (I, r"^b00bs$"),
     ]
 );
-
-// Radarr's pattern for folders named with the year first: (1995) Movie Name.
-re!(
-    REPORT_MOVIE_FOLDER,
-    CS,
-    r"^(?:(?:[-_\W](?<![)!]))*(?<year>(19|20)\d{2}(?!p|i|\d+|\W\d+)))+(\W+|_|$)(?<title>.+?)?$"
-);
-re!(BRACKETED_YEAR_FIRST, CS, r"^[\(\[](19|20)\d{2}[\)\]]");
 
 re!(REVERSED_TITLE, CS, r"(?:^|[-._ ])(p027|p0801)[-._ ]");
 re!(ALTERNATIVE_TITLE, I, r"[ ]+(?:AKA|\/)[ ]+");
@@ -180,13 +176,7 @@ pub(crate) fn parse_movie_title(original_title: &str) -> Option<MovieParse> {
         }
     });
 
-    // A folder name is not told apart from a release name here: the folder pattern is for
-    // names that open with a bracketed year or say nothing of a quality.
-    let folder = (BRACKETED_YEAR_FIRST.is_match(&simple_title)
-        || parse_quality_name(ReleaseKind::Movie, &title).quality.id == 0)
-        .then_some(&*REPORT_MOVIE_FOLDER);
-
-    for regex in REPORT_MOVIE_TITLE.iter().chain(folder) {
+    for regex in REPORT_MOVIE_TITLE.iter() {
         let Some(found) = regex.captures(&simple_title) else {
             continue;
         };
