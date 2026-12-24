@@ -452,15 +452,25 @@ impl SeriesService {
         // Asked for by the identifier of the provider that numbers it: only then can that one say
         // that the series is gone, and the identifier of another may lead it to another series.
         let own = known.iter().find(|(scheme, _)| numbered_by.as_ref() == Some(scheme));
-        let Some((source, id)) = own.or(known.first()) else {
+        let Some(first @ (source, id)) = own.or(known.first()) else {
             return Err(Error::invalid("the series has no id to refresh it by"));
         };
         let order = self.order();
+        let is_asked = |provider: &str| place_in(&order, provider) != usize::MAX;
         let present = match numbered_by.as_deref() {
-            Some(present) if place_in(&order, present) != usize::MAX => present,
+            Some(present) if is_asked(present) => present,
             Some(data::TVDB) => data::TVDB,
-            // Nobody numbers it, or one that is no longer among the sources.
-            _ => return series_of(gateway.title(MEDIA_TYPE, source, id, Mode::Refresh).await),
+            // Nobody numbers it, or one that is no longer among the sources. The others may not
+            // know that one's identifier, so theirs are used, and TheTVDB may take over from any.
+            _ => {
+                if let Some(found) = self.asked_at_tvdb(title).await {
+                    return Ok(found);
+                }
+                let others = || known.iter().filter(|(scheme, _)| numbered_by.as_ref() != Some(scheme));
+                let theirs = others().find(|(scheme, _)| scheme != data::TVDB && is_asked(scheme));
+                let (source, id) = theirs.or_else(|| others().next()).unwrap_or(first);
+                return series_of(gateway.title(MEDIA_TYPE, source, id, Mode::Refresh).await);
+            }
         };
         if present == data::TVDB
             && let Some(reason) = self.left_out(data::TVDB)
