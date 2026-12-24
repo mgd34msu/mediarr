@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { type SyntheticEvent, useState } from "react";
+import { type SyntheticEvent, useRef, useState } from "react";
 import { apiDelete, apiGet, apiPost, urlBase } from "@/lib/api";
 import { TagPicker } from "@/app/TagPicker";
 import { SECRET_MASK } from "@/lib/indexers";
@@ -317,6 +317,8 @@ export function RequestPreferences({
   quotas: UserQuotaStatus[];
 }) {
   const mediaTypes = useQuery(mediaTypesQuery());
+  // By media type, the days of a limit that was emptied: typing another limit begins by emptying it.
+  const days = useRef<Record<string, number>>({});
   return (
     <Card title={t("Requests")} about={t("Limits leave the request settings' limit in place when empty. Where requests go: empty is the request settings' choice.")}>
       {(mediaTypes.data ?? []).map((type) => {
@@ -344,7 +346,8 @@ export function RequestPreferences({
                 value={quota ? String(quota.limit) : ""}
                 onChange={(event) => {
                   const limit = numberOrNull(event.target.value);
-                  setQuota(limit === null ? null : { limit, days: quota?.days ?? 7 });
+                  if (quota) days.current[type.id] = quota.days;
+                  setQuota(limit === null ? null : { limit, days: quota?.days ?? days.current[type.id] ?? 7 });
                 }}
               />
               <NumberField label={t("In this many days")} disabled={!quota} value={quota?.days} onChange={(days) => quota && setQuota({ ...quota, days })} />
