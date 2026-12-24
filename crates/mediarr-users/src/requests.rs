@@ -436,6 +436,48 @@ impl Users {
         Ok(Vec::new())
     }
 
+    async fn marked_deleted(
+        &self,
+        media_type: &str,
+        ids: &BTreeMap<String, String>,
+        four_k: bool,
+    ) -> Result<bool> {
+        let set = self.hand_set(media_type, ids).await?;
+        let deleted = MediaAvailability::Deleted.as_str();
+        Ok(set.iter().any(|mark| mark.is_4k == four_k && mark.status == deleted))
+    }
+
+    /// Drops the seasons or albums that are there already in the form asked for, and refuses
+    /// a film that is; fails when nothing is left.
+    async fn not_there_yet(
+        &self,
+        media_type: &str,
+        summary: &Summary,
+        ids: &BTreeMap<String, String>,
+        four_k: bool,
+        version: &str,
+        mut target: Target,
+    ) -> Result<Target> {
+        let holding = self.holding(media_type, summary.kind, ids, four_k, version).await?;
+        if summary.kind == Kind::Movie {
+            if holding.film() {
+                return Err(Error::conflict(format!("{} is already available", summary.title)));
+            }
+            return Ok(target);
+        }
+        target.parts.retain(|part| {
+            holding.part(part.number, part.foreign_id.as_deref(), part.expected)
+                != MediaRequestStatus::Available
+        });
+        if target.parts.is_empty() {
+            return Err(Error::conflict(format!(
+                "everything asked of {} is already available",
+                summary.title
+            )));
+        }
+        Ok(target)
+    }
+
     /// Drops what other requests of the same version already ask for; fails when nothing is
     /// left. What was removed since it was fulfilled, or asked for before the title was marked
     /// deleted, counts for nothing, except to a watchlist (`by_itself`), which would fetch
@@ -688,20 +730,14 @@ impl Users {
         if summary.kind != Kind::Movie && target.parts.is_empty() {
             return Err(Error::invalid(format!("{} has nothing that can be requested yet", summary.title)));
         }
+        // What was marked deleted can be asked for, although a server may still list it.
+        let target = if !ask.auto_requested && self.marked_deleted(media_type, &ids, ask.four_k).await? {
+            target
+        } else {
+            self.not_there_yet(media_type, &summary, &ids, ask.four_k, &version, target).await?
+        };
         let target =
             self.not_requested_yet(media_type, &summary, &version, target, None, ask.auto_requested).await?;
-        // What was marked deleted can be asked for, although a server may still list it.
-        let deleted =
-            !ask.auto_requested
-                && self.hand_set(media_type, &ids).await?.iter().any(|mark| {
-                    mark.is_4k == ask.four_k && mark.status == MediaAvailability::Deleted.as_str()
-                });
-        if summary.kind == Kind::Movie
-            && !deleted
-            && self.availability_now(media_type, &ids, ask.four_k).await? == MediaRequestStatus::Available
-        {
-            return Err(Error::conflict(format!("{} is already available", summary.title)));
-        }
         let adding = u32::try_from(target.parts.len().max(1)).unwrap_or(u32::MAX);
         let unrestricted = who.has(p::MANAGE_REQUESTS) && who.id() != requester.id;
         if !unrestricted {
@@ -965,7 +1001,14 @@ impl Users {
                 None => asked_seasons,
             };
             let albums = albums.unwrap_or(if row.whole { Vec::new() } else { asked_albums });
-            let wanted = self.target(&summary, &seasons, &albums)?;
+            let mut wanted = self.target(&summary, &seasons, &albums)?;
+            let mut ids: BTreeMap<String, String> =
+                serde_json::from_value(row.ids.clone()).unwrap_or_default();
+            ids.extend(summary.ids.clone());
+            if !self.marked_deleted(&row.media_type, &ids, four_k).await? {
+                wanted =
+                    self.not_there_yet(&row.media_type, &summary, &ids, four_k, &version, wanted).await?;
+            }
             target = Some(
                 self.not_requested_yet(&row.media_type, &summary, &version, wanted, Some(id), false).await?,
             );

@@ -16,7 +16,7 @@ use mediarr_metadata::Kind;
 use crate::entity::{request, request_item};
 use crate::error::{Error, Result};
 use crate::marks::over;
-use crate::media::{Summary, is_anime, new_title, preferred_schemes};
+use crate::media::{Part, Summary, is_anime, new_title, preferred_schemes};
 use crate::model::{MediaAvailability, MediaRequestSeriesType, MediaRequestStatus, NotificationType};
 use crate::service::Users;
 
@@ -269,18 +269,31 @@ impl Users {
         Ok(Holding { kind, form, by_servers, servers_read, presence, versions })
     }
 
-    /// Whether a film is on a media server already.
-    pub(crate) async fn availability_now(
+    /// The seasons or albums the media servers have in full of a series or artist asked for
+    /// as a whole, which the request left out: they are not to be fetched again.
+    async fn left_on_servers(
         &self,
-        media_type: &str,
-        ids: &BTreeMap<String, String>,
-        four_k: bool,
-    ) -> Result<MediaRequestStatus> {
-        let kind = self.kind_of(media_type)?;
-        let presence = self.presence_of(kind, ids).await?;
-        let form = self.form(media_type, four_k);
-        let found = presence.iter().any(|server| form.on(kind, server));
-        Ok(if found { MediaRequestStatus::Available } else { MediaRequestStatus::Approved })
+        row: &request::Model,
+        summary: &Summary,
+        items: &[request_item::Model],
+    ) -> Result<Vec<Part>> {
+        if !row.whole || summary.kind == Kind::Movie {
+            return Ok(Vec::new());
+        }
+        let ids: BTreeMap<String, String> = serde_json::from_value(row.ids.clone()).unwrap_or_default();
+        let presence = self.presence_of(summary.kind, &ids).await?;
+        let form = self.form(&row.media_type, row.is_4k);
+        Ok(summary
+            .parts
+            .iter()
+            .filter(|part| {
+                let foreign_id = part.foreign_id.as_deref();
+                !items.iter().any(|item| item.number == part.number && item.foreign_id == part.foreign_id)
+                    && part_status(summary.kind, form, part.number, foreign_id, part.expected, &presence)
+                        == MediaRequestStatus::Available
+            })
+            .cloned()
+            .collect())
     }
 
     /// How a series added for a request is numbered: as the rule that fits says, else anime
@@ -358,6 +371,7 @@ impl Users {
         let existing = self.library_title(&row.media_type, summary).await?;
         let title_is_new = existing.is_none();
         let mut was_unmonitored = false;
+        let there = self.left_on_servers(row, summary, &items).await?;
         let (title_id, version_id, fresh_version) = match existing {
             None if library.can_add_from_source(&row.media_type) => {
                 // The media type builds its own titles: data, items, the folder name.
@@ -368,7 +382,7 @@ impl Users {
                         Error::invalid(format!("{} has no id the library can keep it by", summary.title))
                     })?;
                 let mut options = serde_json::json!({ "addMethod": "request" });
-                if named_albums {
+                if named_albums || (summary.kind == Kind::Music && !there.is_empty()) {
                     // An artist is read in full after it was added, and what it was added
                     // with is applied then. This leaves its albums as they are set below.
                     options["monitor"] = serde_json::json!("unknown");
@@ -492,7 +506,8 @@ impl Users {
             asked = top
                 .iter()
                 .filter(|have| {
-                    (row.whole && !specials(have)) || items.iter().any(|item| same_part(item, have))
+                    (row.whole && !specials(have) && !there.iter().any(|part| is_part(part, have)))
+                        || items.iter().any(|item| same_part(item, have))
                 })
                 .map(|item| item.id)
                 .collect();
@@ -684,6 +699,13 @@ fn same_part(item: &request_item::Model, have: &Item) -> bool {
     match item.kind.as_str() {
         "season" => have.kind == "season" && have.number == item.number,
         _ => have.kind == "album" && same_album(item.foreign_id.as_deref(), have.foreign_id.as_deref()),
+    }
+}
+
+fn is_part(part: &Part, have: &Item) -> bool {
+    match part.kind {
+        "season" => have.kind == "season" && have.number == part.number,
+        _ => have.kind == "album" && same_album(part.foreign_id.as_deref(), have.foreign_id.as_deref()),
     }
 }
 
