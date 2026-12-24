@@ -837,7 +837,10 @@ impl Pipeline {
             Some(folder) if !name.contains('/') => format!("{folder}/{name}"),
             _ => name,
         };
-        if !config.rename {
+        // Without renaming a film or an episode is named after its release, where that is known,
+        // else it keeps its name; the naming does that. The tracks of an album share the name of
+        // their release, so each keeps its own.
+        if !config.rename && handler.kind() == ReleaseKind::Music {
             return Ok(within(original));
         }
         let file = NamingFile {
