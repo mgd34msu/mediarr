@@ -85,7 +85,7 @@ function LiveBadge({ state }: { state: ConnectionState }) {
   const { showLiveBadge } = useUiSettings();
   if (!showLiveBadge || state !== "online") return null;
   return (
-    <span className="inline-flex items-center gap-1 rounded-full bg-accent/15 px-2 py-0.5 text-xs font-semibold text-accent" data-testid="live-badge" title={t("Changes show as they happen")}>
+    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-accent/15 px-2 py-0.5 text-xs font-semibold text-accent" data-testid="live-badge" title={t("Changes show as they happen")}>
       <span aria-hidden="true" className="size-1.5 rounded-full bg-accent" />
       {t("Live")}
     </span>
@@ -491,13 +491,14 @@ export function Shell() {
       </a>
       <Sidebar areas={areas} issues={issues} version={status.data?.version} loading={loading} />
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-14 shrink-0 items-center justify-between border-b border-line bg-surface pe-2 ps-4 md:hidden">
-          <span className="flex items-center gap-2 text-lg font-semibold">
-            <Icon name="library" className="size-6 text-accent" />
-            {instanceName}
-          </span>
-          <span className="flex items-center gap-2">
+        <header className="flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-x-2 border-b border-line bg-surface pe-2 ps-4 md:hidden">
+          <span className="flex max-w-full items-center gap-2 text-lg font-semibold">
+            <Icon name="library" className="size-6 shrink-0 text-accent" />
+            <span className="min-w-0 truncate">{instanceName}</span>
             <LiveBadge state={connection} />
+          </span>
+          {/* On a line of its own only where the words are too large for one. */}
+          <span className="flex flex-1 basis-28 items-center justify-end gap-2">
             {admin ? <CommandActivity className="px-2" /> : null}
             <ShellLoading what={loading} />
             <ThemeButton />
@@ -543,16 +544,16 @@ export interface SectionTab {
   icon: string;
 }
 
-/** The pages of one section, as tabs that wrap onto as many rows as they need: every one is in sight. */
+/** The pages of one section, as tabs that wrap onto as many rows as they need: every one is in sight, a long name on several lines. */
 export function SectionTabs({ label, tabs }: { label: string; tabs: SectionTab[] }) {
   return (
     <nav aria-label={label} className="mb-6 border-b border-line pb-4">
       <ul className="flex flex-wrap gap-2">
         {tabs.map((tab) => (
-          <li key={tab.to}>
+          <li key={tab.to} className="max-w-full">
             <Link
               to={tab.to}
-              className="flex min-h-10 items-center gap-2 rounded-lg border border-line bg-surface px-3 text-sm whitespace-nowrap text-ink-muted hover:border-ink-muted hover:text-ink data-[status=active]:border-accent data-[status=active]:bg-accent data-[status=active]:text-on-accent"
+              className="flex min-h-10 items-center gap-2 rounded-lg border border-line bg-surface px-3 py-1 text-sm text-ink-muted hover:border-ink-muted hover:text-ink data-[status=active]:border-accent data-[status=active]:bg-accent data-[status=active]:text-on-accent"
             >
               <Icon name={tab.icon} className="size-4 shrink-0" />
               {tab.label}

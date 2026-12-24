@@ -193,14 +193,14 @@ export function VirtualDataList<Row>({ label, columns, count, rowAt, rowKey, onR
                   </>
                 ) : (
                   <>
-                    <div className="flex items-start justify-between gap-2">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
                       {selection ? (
                         <span className="-my-2.5 -ms-1 flex size-11 shrink-0 items-center justify-center">
                           <SelectRow row={row} rowKey={rowKey} selection={selection} />
                         </span>
                       ) : null}
-                      <div className="min-w-0 flex-1 font-medium">{primary ? primary.cell(row) : null}</div>
-                      {actions ? <div className="-my-2 -me-2 flex shrink-0 gap-1">{actions(row)}</div> : null}
+                      <div className="min-w-0 flex-1 basis-20 font-medium">{primary ? primary.cell(row) : null}</div>
+                      {actions ? <div className="-my-2 -me-2 ms-auto flex max-w-full flex-wrap justify-end gap-1">{actions(row)}</div> : null}
                     </div>
                     {details.length > 0 ? (
                       <dl className="mt-2 grid grid-cols-[fit-content(50%)_1fr] gap-x-4 gap-y-1 text-sm">

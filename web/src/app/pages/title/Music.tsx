@@ -301,7 +301,7 @@ function AlbumCard({
           <p className="text-xs text-ink-muted">{year || t("Date unknown")}</p>
         </div>
       </button>
-      <div className="mt-auto flex items-center justify-between gap-2 px-3 pb-2">
+      <div className="mt-auto flex flex-wrap items-center justify-between gap-x-2 px-3 pb-2">
         {figures ? (
           <Badge tone={complete ? "ok" : figures.trackFileCount > 0 ? "warn" : monitored ? "danger" : "neutral"}>
             {figures.trackFileCount}/{figures.totalTrackCount || figures.trackCount}

@@ -288,7 +288,7 @@ export function TitleFiles({ title }: { title: TitleDetail }) {
       cell: (file) => (
         // Never narrower than this: the other columns would leave the name a letter a line.
         // The table scrolls sideways instead.
-        <span className="block min-w-48 wrap-anywhere">
+        <span className="block wrap-anywhere md:min-w-48">
           {file.relativePath}
           {title.versions.length > 1 ? <span className="text-ink-muted"> · <bdi>{versions.get(file.versionId)}</bdi></span> : null}
         </span>

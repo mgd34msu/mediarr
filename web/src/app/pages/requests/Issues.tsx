@@ -250,7 +250,7 @@ function Comment({ issue, comment, first }: { issue: IssueView; comment: IssueCo
               {t("Comment")}
             </label>
             <textarea id={`comment-${comment.id}`} className={textArea} value={text} onChange={(event) => setText(event.target.value)} />
-            <div className="flex justify-end gap-2">
+            <div className="flex flex-wrap justify-end gap-2">
               <Button onClick={() => setEditing(false)}>{t("Cancel")}</Button>
               <Button variant="primary" busy={save.isPending} disabled={text.trim() === ""} onClick={() => save.mutate(undefined)}>
                 {t("Save")}
@@ -261,7 +261,7 @@ function Comment({ issue, comment, first }: { issue: IssueView; comment: IssueCo
           <p className="mt-1 text-sm whitespace-pre-line">{comment.message}</p>
         )}
         {mine || can("MANAGE_ISSUES") ? (
-          <div className="mt-2 flex gap-1">
+          <div className="mt-2 flex flex-wrap gap-1">
             {mine && !editing ? (
               <Button variant="quiet" icon="edit" onClick={() => setEditing(true)}>
                 {t("Change")}

@@ -50,11 +50,11 @@ export function DiskMeter({ disk }: { disk: DiskSpace }) {
   const percent = Math.round(used * 100);
   return (
     <div>
-      <div className="flex items-baseline justify-between gap-3 text-sm">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3 text-sm">
         <span className="min-w-0 font-medium wrap-anywhere">
           {disk.label || disk.path}
         </span>
-        <span className="shrink-0 text-ink-muted">
+        <span className="max-w-full text-ink-muted">
           {t("{bytes} free of {bytes2}", {
             bytes: formatBytes(disk.freeSpace),
             bytes2: formatBytes(disk.totalSpace),
@@ -286,7 +286,7 @@ export function Dashboard() {
         </QueryView>
       </section>
 
-      <div className="grid gap-8 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-8 lg:grid-cols-2">
         <section aria-labelledby="home-disks">
           <h2 id="home-disks" className="mb-3 text-lg font-semibold">
             {t("Disk space")}
@@ -313,9 +313,9 @@ export function Dashboard() {
                   {list.slice(0, 6).map((command) => (
                     <li
                       key={command.id}
-                      className="flex items-center justify-between gap-3 px-4 py-3 text-sm"
+                      className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-4 py-3 text-sm"
                     >
-                      <span className="min-w-0 flex-1">
+                      <span className="min-w-0 flex-1 basis-40">
                         <span className="block truncate font-medium">
                           {command.label}
                         </span>

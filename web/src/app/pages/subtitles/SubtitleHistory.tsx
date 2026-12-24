@@ -137,7 +137,7 @@ function Statistics() {
         <h2 id="subtitle-stats" className="text-lg font-semibold">
           {t("Statistics")}
         </h2>
-        <div className="w-48">
+        <div className="w-48 max-w-full">
           <SelectField label={t("Period")} value={String(days)} onChange={(event) => setDays(Number(event.target.value))}>
             <option value="7">{t("The last week")}</option>
             <option value="30">{t("The last month")}</option>
@@ -266,15 +266,15 @@ export function SubtitleHistoryPage() {
           <h2 id="subtitle-history" className="text-lg font-semibold">
             {t("History")}
           </h2>
-          <div className="flex flex-wrap items-end gap-3">
-            <div className="w-40">
+          <div className="flex min-w-0 flex-wrap items-end gap-3">
+            <div className="w-40 max-w-full">
               <SelectField label={t("Kind")} value={view.kind} onChange={(event) => set({ kind: event.target.value })}>
                 <option value="">{t("All")}</option>
                 <option value="movie">{t("Films")}</option>
                 <option value="episode">{t("Episodes")}</option>
               </SelectField>
             </div>
-            <div className="w-48">
+            <div className="w-48 max-w-full">
               <SelectField label={t("Action")} value={view.action} onChange={(event) => set({ action: event.target.value })}>
                 <option value="">{t("All actions")}</option>
                 {Object.entries(SUBTITLE_ACTIONS).map(([value, label]) => (
@@ -284,7 +284,7 @@ export function SubtitleHistoryPage() {
                 ))}
               </SelectField>
             </div>
-            <div className="w-48">
+            <div className="w-48 max-w-full">
               <SelectField label={t("Provider")} value={view.provider} onChange={(event) => set({ provider: event.target.value })}>
                 <option value="">{t("All providers")}</option>
                 {(providers.data ?? []).map((p) => (
