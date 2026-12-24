@@ -8,6 +8,7 @@ use mediarr_core::{Error, Result};
 use mediarr_importlists::ImportLists;
 use mediarr_importlists::exclusions::ExclusionInput;
 use mediarr_importlists::store::{Checked as CheckedList, ListInput, ListView, Store as ListStore};
+use mediarr_music::profiles::MetadataProfiles;
 use mediarr_notifications::Notifications;
 use mediarr_notifications::store::{Checked, Stored};
 use mediarr_notifications::types::{Input, Triggers, View};
@@ -15,6 +16,7 @@ use serde_json::{Map, Value, json};
 
 use super::basics::{root_at, root_folders_here, tags_of};
 use super::fields::{Filled, described, fill};
+use super::library::int_choice;
 use super::{counterpart, free_name, name_for};
 use crate::ctx::Ctx;
 use crate::model::SourceApp;
@@ -528,6 +530,34 @@ async fn save_unfinished_list(
     Ok(view)
 }
 
+/// Reports what a list of Lidarr says about the artists it adds that Mediarr's lists have no
+/// setting for.
+async fn report_list_options(ctx: &mut Ctx, src: &SourceData, record: &Value, name: &str) -> Result<()> {
+    let area = format!("import list: {name}");
+    if v::flag(record, "shouldMonitorExisting") {
+        ctx.tally.unmapped(
+            &src.key,
+            area.clone(),
+            "shouldMonitorExisting",
+            Some("true".into()),
+            "Mediarr's lists leave artists that are in the library as they are",
+        );
+    }
+    let Some(wanted) = v::i(record, "metadataProfileId").filter(|p| *p > 0) else { return Ok(()) };
+    let default = MetadataProfiles::new(ctx.core.clone()).default_profile().await?;
+    if ctx.mapped(src, "metadataProfile", &wanted.to_string()) != Some(default.id) {
+        let named = src.list("metadataProfile").iter().find(|p| v::i(p, "id") == Some(wanted));
+        ctx.tally.unmapped(
+            &src.key,
+            area,
+            "metadataProfileId",
+            Some(named.map_or_else(|| wanted.to_string(), v::name_of)),
+            format!("artists a list adds get the default metadata profile, {}", default.name),
+        );
+    }
+    Ok(())
+}
+
 /// An import list that is there, or that a dry run would have stored.
 #[derive(Debug, Clone)]
 struct HereList {
@@ -674,6 +704,17 @@ pub async fn import_lists(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         }
         if let Some(season_folder) = v::b(record, "seasonFolder") {
             version_data.insert("seasonFolder".into(), json!(season_folder));
+        }
+        let new_items: &[&str] = match app {
+            SourceApp::Sonarr => &["all", "none"],
+            SourceApp::Lidarr => &["all", "none", "new"],
+            _ => &[],
+        };
+        if let Some(new) = int_choice(v::get(record, "monitorNewItems"), new_items) {
+            version_data.insert("monitorNewItems".into(), json!(new));
+        }
+        if app == SourceApp::Lidarr {
+            report_list_options(ctx, src, record, &name).await?;
         }
         if let Some(series_type) = v::s(record, "seriesType").filter(|t| t != "standard") {
             ctx.tally.unmapped(

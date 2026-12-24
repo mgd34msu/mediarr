@@ -97,7 +97,7 @@ fn version_name(src: &SourceData, default: &str) -> String {
     words.join(" ")
 }
 
-fn int_choice(value: Option<&Value>, choices: &[&'static str]) -> Option<&'static str> {
+pub(super) fn int_choice(value: Option<&Value>, choices: &[&'static str]) -> Option<&'static str> {
     match value? {
         Value::String(s) => choices.iter().find(|c| c.eq_ignore_ascii_case(s)).copied(),
         other => choices.get(usize::try_from(v::as_i64(other)?).ok()?).copied(),
