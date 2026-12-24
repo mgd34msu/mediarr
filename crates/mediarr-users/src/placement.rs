@@ -23,6 +23,7 @@ use crate::marks::{deleted_at, over};
 use crate::media::{Part, Summary, is_anime, new_title, preferred_schemes};
 use crate::model::{MediaAvailability, MediaRequestSeriesType, MediaRequestStatus, NotificationType};
 use crate::service::Users;
+use crate::settings::MediaRequestSettings;
 
 /// The command that searches for the wanted items of a title, when the installation has one.
 pub const SEARCH_COMMAND: &str = "TitleSearch";
@@ -477,6 +478,74 @@ impl Users {
             .or_else(|| is_anime(summary).then_some(MediaRequestSeriesType::Anime)))
     }
 
+    /// The root folder with an id, which has to be one for titles of the media type.
+    async fn root_folder_for(&self, media_type: &str, id: i64) -> Result<i64> {
+        let folder = self.core().root_folders().get_without_unmapped(id).await?;
+        if folder.media_type != media_type {
+            return Err(Error::invalid(format!("root folder {} is not for {media_type}", folder.path)));
+        }
+        Ok(id)
+    }
+
+    /// Refuses quality profiles, root folders and tags that a title of the media type cannot
+    /// have, for whoever keeps their ids to give them to requests: every request that got one
+    /// would fail.
+    pub(crate) async fn check_given(
+        &self,
+        media_type: &str,
+        profiles: &[i64],
+        root_folders: &[i64],
+        tags: &[i64],
+    ) -> Result<()> {
+        let core = self.core();
+        for id in profiles {
+            core.library().check_profile(media_type, *id).await?;
+        }
+        for id in root_folders {
+            match self.root_folder_for(media_type, *id).await {
+                Err(Error::Core(mediarr_core::Error::NotFound(_))) => {
+                    return Err(Error::invalid(format!("root folder {id} does not exist")));
+                }
+                other => other?,
+            };
+        }
+        if !tags.is_empty() {
+            let known = core.tags().list().await?;
+            if let Some(id) = tags.iter().find(|id| !known.iter().any(|tag| tag.id == **id)) {
+                return Err(Error::invalid(format!("tag {id} does not exist")));
+            }
+        }
+        Ok(())
+    }
+
+    /// Refuses request settings that give requests what their media type cannot have. Only
+    /// what is new is looked at: the settings are saved as a whole, and a root folder that was
+    /// removed since must not keep the others from being changed.
+    pub async fn check_request_settings(&self, new: &MediaRequestSettings) -> Result<()> {
+        let saved = self.request_settings();
+        for (media_type, given) in &new.media {
+            let had = saved.of(media_type);
+            let fresh = |pairs: [(Option<i64>, Option<i64>); 2]| -> Vec<i64> {
+                pairs.into_iter().filter(|(new, old)| new != old).filter_map(|(new, _)| new).collect()
+            };
+            let profiles =
+                fresh([(given.profile_id, had.profile_id), (given.four_k_profile_id, had.four_k_profile_id)]);
+            let root_folders = fresh([
+                (given.root_folder_id, had.root_folder_id),
+                (given.four_k_root_folder_id, had.four_k_root_folder_id),
+            ]);
+            let tags: Vec<i64> = given
+                .tags
+                .iter()
+                .filter(|id| !had.tags.contains(id))
+                .chain(given.four_k_tags.iter().filter(|id| !had.four_k_tags.contains(id)))
+                .copied()
+                .collect();
+            self.check_given(media_type, &profiles, &root_folders, &tags).await?;
+        }
+        Ok(())
+    }
+
     /// Puts an approved request into the library: the title, made when it is not there, the
     /// request's version, made when the title lacks it, and what was asked for monitored in
     /// it. Then the title is searched for, when the installation can.
@@ -484,16 +553,7 @@ impl Users {
         let core = self.core();
         let library = core.library();
         let root_folder_id = match row.root_folder_id {
-            Some(id) => {
-                let folder = core.root_folders().get_without_unmapped(id).await?;
-                if folder.media_type != row.media_type {
-                    return Err(Error::invalid(format!(
-                        "root folder {} is not for {}",
-                        folder.path, row.media_type
-                    )));
-                }
-                id
-            }
+            Some(id) => self.root_folder_for(&row.media_type, id).await?,
             None => core
                 .root_folders()
                 .list(Some(&row.media_type))

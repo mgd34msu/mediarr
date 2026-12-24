@@ -1282,20 +1282,41 @@ impl Users {
     pub async fn save_rule(&self, id: Option<i64>, input: MediaRequestRuleInput) -> Result<MediaRequestRule> {
         self.core().events().allow_change()?;
         check_rule(&input)?;
-        if input.series_type.is_some() && self.kind_of(&input.media_type)? != Kind::Series {
+        if self.kind_of(&input.media_type)? != Kind::Series && input.series_type.is_some() {
             return Err(Error::invalid("only series have a series type"));
         }
         let now = mediarr_db::now();
+        let mut named_before: Vec<i64> = Vec::new();
         let mut active = match id {
             Some(id) => {
                 let row = rule::Entity::find_by_id(id)
                     .one(self.conn())
                     .await?
                     .ok_or_else(|| Error::not_found(format!("rule {id}")))?;
+                named_before = json_list(&row.users);
                 row.into()
             }
             None => rule::ActiveModel { created_at: Set(now), ..Default::default() },
         };
+        self.check_given(
+            &input.media_type,
+            input.profile_id.as_slice(),
+            input.root_folder_id.as_slice(),
+            &input.tags,
+        )
+        .await?;
+        // A rule keeps naming a user who was removed since, or it could not be changed any more.
+        let named: Vec<i64> = input.users.iter().copied().filter(|id| !named_before.contains(id)).collect();
+        let known: Vec<i64> = user::Entity::find()
+            .select_only()
+            .column(user::Column::Id)
+            .filter(user::Column::Id.is_in(named.iter().copied()))
+            .into_tuple()
+            .all(self.conn())
+            .await?;
+        if let Some(id) = named.iter().find(|id| !known.contains(id)) {
+            return Err(Error::invalid(format!("user {id} does not exist")));
+        }
         let list = |v: &[String]| {
             serde_json::to_value(v.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect::<Vec<_>>())
                 .unwrap_or_default()
