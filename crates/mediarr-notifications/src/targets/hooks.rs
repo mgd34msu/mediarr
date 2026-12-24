@@ -28,6 +28,12 @@ fn capitalised(text: &str) -> String {
     chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }
 
+/// `MissingFromDisk` as upstream's webhooks write the values of a choice: `missingFromDisk`.
+fn camel_case(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map(|c| c.to_lowercase().chain(chars).collect()).unwrap_or_default()
+}
+
 // ----- What a title holds -------------------------------------------------------------------
 
 /// The media type an announcement is about. A request notice names it beside its title.
@@ -979,6 +985,7 @@ pub fn payload(ctx: &Ctx, announcement: &Announcement, detail: Option<&TitleDeta
                 &format!("{}Files", usage.file_camel()),
                 files.iter().map(file_object).collect::<Vec<_>>().into(),
             );
+            put("fileCount", files.len().into());
             put("release", grabbed_release(release.as_ref()));
             put("downloadClient", release.as_ref().and_then(|r| r.download_client.clone()).into());
             put("downloadClientType", release.as_ref().and_then(|r| r.download_client_type.clone()).into());
@@ -1044,18 +1051,18 @@ pub fn payload(ctx: &Ctx, announcement: &Announcement, detail: Option<&TitleDeta
                 put(key, value);
             }
             put(&format!("{}File", usage.file_camel()), file_object(file));
-            put("deleteReason", reason_text(*reason).into());
+            put("deleteReason", camel_case(reason_text(*reason)).into());
         }
         Body::HealthIssue { issue } => {
             put("eventType", event("Health"));
-            put("level", capitalised(&issue.level).into());
+            put("level", issue.level.clone().into());
             put("message", issue.message.clone().into());
             put("type", issue.source.clone().into());
             put("wikiUrl", Value::Null);
         }
         Body::HealthRestored { issue } => {
             put("eventType", event("HealthRestored"));
-            put("level", capitalised(&issue.level).into());
+            put("level", issue.level.clone().into());
             put("message", issue.message.clone().into());
             put("type", issue.source.clone().into());
             put("wikiUrl", Value::Null);
