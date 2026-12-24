@@ -732,7 +732,7 @@ function Section({
               onChange={(value) => setEdited({ ...draft, [key]: value })}
             />
           ))}
-        <div className="flex justify-end gap-2">
+        <div className="flex flex-wrap justify-end gap-2">
           {touched ? (
             <Button onClick={() => setEdited(null)}>{t("Discard")}</Button>
           ) : null}

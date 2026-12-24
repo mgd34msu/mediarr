@@ -282,7 +282,7 @@ function Providers() {
         failure={t("The providers could not be loaded.")}
       >
         {(list) => (
-          <ul className="mt-3 grid gap-3 lg:grid-cols-2">
+          <ul className="mt-3 grid grid-cols-1 gap-3 lg:grid-cols-2">
             {list.map((provider) => (
               <ProviderCard key={provider.id} provider={provider} />
             ))}
@@ -357,13 +357,13 @@ function OrderList({
           return (
             <li
               key={name}
-              className="flex min-h-11 items-center gap-1 px-2 sm:gap-2 sm:px-3"
+              className="flex min-h-11 flex-wrap items-center justify-end gap-1 px-2 sm:gap-2 sm:px-3"
             >
               <span className="w-5 shrink-0 text-sm text-ink-muted">
                 {index + 1}
               </span>
               {/* The state goes under the name: beside it, a narrow screen has no room. */}
-              <span className="min-w-0 flex-1 py-1">
+              <span className="min-w-0 flex-1 basis-24 py-1">
                 <span className="block wrap-anywhere">{nameOf(name)}</span>
                 {state && state.tone !== "ok" ? (
                   <Badge tone={state.tone}>{state.label}</Badge>
@@ -499,7 +499,7 @@ function SourceOrders({
           </div>
         );
       })}
-      <div className="flex justify-end gap-2">
+      <div className="flex flex-wrap justify-end gap-2">
         {edited ? (
           <Button onClick={() => setEdited(null)}>{t("Discard")}</Button>
         ) : null}
@@ -701,7 +701,7 @@ function GeneralForm({ view }: { view: SettingsView }) {
         error={errorOf("imageKeepDays")}
         {...field("imageKeepDays")}
       />
-      <div className="flex justify-end gap-2">
+      <div className="flex flex-wrap justify-end gap-2">
         {edited ? (
           <Button onClick={() => setEdited(null)}>{t("Discard")}</Button>
         ) : null}

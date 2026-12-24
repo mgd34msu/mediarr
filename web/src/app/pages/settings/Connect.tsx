@@ -706,12 +706,12 @@ function ConnectionCard({ notification, kind, onEdit, onRemove }: { notification
   });
   return (
     <li className={`${card} flex flex-col gap-3 p-4`} data-testid="notification">
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1 basis-32">
           <p className="font-medium wrap-anywhere">{notification.name}</p>
           <p className="text-sm text-ink-muted">{notification.implementationName}</p>
         </div>
-        <div className="flex shrink-0 gap-1">
+        <div className="flex max-w-full flex-wrap gap-1">
           <IconButton icon="play" label={t("Test {name}", { name: notification.name })} busy={test.isPending} onClick={() => test.mutate(undefined)} />
           <IconButton icon="edit" label={t("Edit {name}", { name: notification.name })} onClick={onEdit} />
           <IconButton icon="trash" label={t("Remove {name}", { name: notification.name })} onClick={onRemove} />

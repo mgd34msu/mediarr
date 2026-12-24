@@ -398,7 +398,7 @@ function NamingForm({ type, stored, tokens }: { type: ReleaseMediaType; stored: 
           {error}
         </p>
       ) : null}
-      <div className="flex justify-end gap-2">
+      <div className="flex flex-wrap justify-end gap-2">
         {touched ? (
           <Button
             onClick={() => {
@@ -557,7 +557,7 @@ function ReleasesForm({ stored }: { stored: Required<DecisionSettings> }) {
           autoComplete="off"
         />
       ) : null}
-      <div className="flex justify-end gap-2">
+      <div className="flex flex-wrap justify-end gap-2">
         {touched ? <Button onClick={() => setEdited(null)}>{t("Discard")}</Button> : null}
         <Button variant="primary" type="submit" busy={save.isPending} disabled={!touched || !valid}>
           {t("Save")}
