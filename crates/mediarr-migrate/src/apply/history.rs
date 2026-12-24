@@ -8,13 +8,15 @@ use std::collections::BTreeMap;
 use mediarr_core::entity::history as history_row;
 use mediarr_core::history::HistoryEventType;
 use mediarr_core::{Error, Result};
-use mediarr_db::sea_orm::ActiveModelTrait;
 use mediarr_db::sea_orm::ActiveValue::Set;
+use mediarr_db::sea_orm::sea_query::Expr;
+use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter};
 use mediarr_downloads::entity::blocklist as block_row;
 use mediarr_releases::ReleaseKind;
 use mediarr_releases::quality;
 use serde_json::{Value, json};
 
+use super::indexers::NamesHere;
 use super::library::languages;
 use super::quality::quality_id;
 use crate::ctx::{Ctx, MapKey, upsert};
@@ -174,6 +176,7 @@ pub async fn history(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         return Ok(());
     }
     let kind = kind_of(app);
+    let indexers = NamesHere::of(ctx, src).await?;
     let total = records.len() as u64;
     let mut batch: Vec<(MapKey, history_row::ActiveModel)> = Vec::new();
     for (n, record) in records.iter().enumerate() {
@@ -202,6 +205,9 @@ pub async fn history(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         }
         let (event, other) = event_of(app, v::get(record, "eventType"));
         let mut data = data_of(record);
+        if let Some(indexer) = data.get_mut("indexer").filter(|name| !name.is_empty()) {
+            *indexer = indexers.name(indexer);
+        }
         if let Some(other) = other {
             data.insert("importedEvent".into(), other);
         }
@@ -294,12 +300,22 @@ pub async fn blocklist(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         return Ok(());
     }
     let kind = kind_of(app);
+    let indexers = NamesHere::of(ctx, src).await?;
+    // The entries of an import that kept a name of the install, by that name and the one here.
+    let mut misnamed: BTreeMap<(String, String), Vec<i64>> = BTreeMap::new();
     let mut batch: Vec<(MapKey, block_row::ActiveModel)> = Vec::new();
     for record in records {
         let Some(id) = v::source_id(record) else { continue };
         let label = v::text(record, "sourceTitle");
-        if ctx.mapped(src, "blocklist", &id).is_some() {
+        let there = v::s(record, "indexer").filter(|s| !s.is_empty());
+        let indexer = there.as_deref().map(|name| indexers.name(name));
+        if let Some(target) = ctx.mapped(src, "blocklist", &id) {
             ctx.tally.merged(&src.key, "blocklist");
+            if let (Some(there), Some(here)) = (there, indexer)
+                && there != here
+            {
+                misnamed.entry((there, here)).or_default().push(target);
+            }
             continue;
         }
         let owner = v::i(record, owner_key(app)).filter(|i| *i > 0).map(|i| i.to_string());
@@ -323,7 +339,7 @@ pub async fn blocklist(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             languages: Set(json!(languages(kind, record))),
             size: Set(v::i(record, "size").filter(|s| *s > 0)),
             protocol: Set(protocol_of(record).to_string()),
-            indexer: Set(v::s(record, "indexer").filter(|s| !s.is_empty())),
+            indexer: Set(indexer),
             indexer_flags: Set(json!([])),
             published_at: Set(v::date(record, "publishedDate")),
             blocked_at: Set(v::date(record, "date").unwrap_or_else(mediarr_db::now)),
@@ -343,6 +359,19 @@ pub async fn blocklist(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     }
     if !batch.is_empty() {
         write_blocks(ctx, src, batch).await;
+    }
+    if ctx.dry_run {
+        return Ok(());
+    }
+    for ((there, here), targets) in misnamed {
+        for ids in targets.chunks(BATCH) {
+            block_row::Entity::update_many()
+                .col_expr(block_row::Column::Indexer, Expr::value(here.as_str()))
+                .filter(block_row::Column::Id.is_in(ids.iter().copied()))
+                .filter(block_row::Column::Indexer.eq(there.as_str()))
+                .exec(ctx.core.db().conn())
+                .await?;
+        }
     }
     Ok(())
 }

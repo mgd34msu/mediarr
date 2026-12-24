@@ -5,7 +5,7 @@
 //! are Prowlarr's, imported from Prowlarr), and an indexer of theirs that Prowlarr also has
 //! is matched with Prowlarr's. Indexers the applications have of their own are imported.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use mediarr_core::events::Action;
@@ -642,6 +642,34 @@ async fn save_unfinished(
     let resource = service.get(id).await?;
     ctx.core.events().publish("indexer", Action::Updated, Some(id), &resource);
     Ok(resource)
+}
+
+/// What the indexers of an install are called here. A blocked release is told by the name of its
+/// indexer, among other things, so records that name one have to name it as it is called here.
+#[derive(Debug)]
+pub struct NamesHere(HashMap<String, String>);
+
+impl NamesHere {
+    pub async fn of(ctx: &Ctx, src: &SourceData) -> Result<Self> {
+        let here = indexers(ctx)?.list().await?;
+        let mut names: HashMap<String, String> =
+            here.iter().map(|i| (v::fold(&i.name), i.name.clone())).collect();
+        for record in src.list("indexer") {
+            let own = v::source_id(record).and_then(|id| ctx.mapped(src, "indexer", &id));
+            if let Some(indexer) = here.iter().find(|i| Some(i.id) == own) {
+                names.insert(v::fold(&v::name_of(record)), indexer.name.clone());
+            }
+        }
+        Ok(Self(names))
+    }
+
+    /// The name here of the indexer called `there` at the install. One that Prowlarr synced into
+    /// it is here under Prowlarr's name for it, or will be once Prowlarr is imported.
+    pub fn name(&self, there: &str) -> String {
+        let plain = there.strip_suffix("(Prowlarr)").unwrap_or(there).trim();
+        let known = |name: &str| self.0.get(&v::fold(name));
+        known(there).or_else(|| known(plain)).cloned().unwrap_or_else(|| plain.to_string())
+    }
 }
 
 /// Why the import would not store an indexer. `current` is the one it would change, with an id
