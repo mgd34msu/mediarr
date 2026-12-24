@@ -243,6 +243,7 @@ impl Env {
                 let value = match *name {
                     "In_Cinemas_Date" => text_of(&title.data, "inCinemas"),
                     "Physical_Release_Date" => text_of(&title.data, "physicalRelease"),
+                    "First_Aired" => text_of(&title.data, "firstAired"),
                     _ => title.release_date.clone().unwrap_or_default(),
                 };
                 self.title_var(name, &value);
@@ -375,7 +376,7 @@ fn variables(ctx: &Ctx, announcement: &Announcement, usages: &[NotificationUse])
     match &announcement.body {
         Body::Grab { title, items, release } => {
             let mut env = Env::new(usages, ctx, "Grab");
-            env.title(usage, title, false, true, true);
+            env.title(usage, title, true, true, true);
             env.items(usage, "Release", items, false);
             env.put("Release_Title", &release.title);
             env.put("Release_Indexer", release.indexer.as_deref().unwrap_or(""));
