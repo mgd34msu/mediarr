@@ -1,0 +1,57 @@
+# When a release is published by hand, or a pre-release is turned into a release: points the image
+# tags `latest` and `X.Y` at its image, each only if it is the newest published release they stand
+# for. A fix of an older version and a pre-release leave `latest` where it is.
+name: Published release
+
+on:
+  release:
+    # Sent for both, and not for a pre-release. `published` is not sent a second time when a
+    # published pre-release becomes a release.
+    types: [released]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-tags
+
+jobs:
+  image-tags:
+    if: ${{ !github.event.release.prerelease && !contains(github.event.release.tag_name, '-') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Move latest and the minor version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          released="$(gh release list --exclude-drafts --exclude-pre-releases --limit 1000 \
+            --json tagName --jq '.[].tagName')"
+          # The highest version among the published releases whose tag begins with $1.
+          newest() {
+            printf '%s\n' "$released" | awk -v start="$1" 'index($0, start) == 1' |
+              { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V | tail -n 1
+          }
+          image="ghcr.io/${OWNER,,}/mediarr"
+          version="${TAG#v}"
+          minor="${version%.*}"
+          tags=()
+          if [ "$(newest v)" = "$TAG" ]; then tags+=(--tag "$image:latest"); fi
+          if [ "$(newest "v$minor.")" = "$TAG" ]; then tags+=(--tag "$image:$minor"); fi
+          if [ "${#tags[@]}" -eq 0 ]; then
+            echo "$TAG is not the newest release of its kind; no tag moves"
+          else
+            docker buildx imagetools create "${tags[@]}" "$image:$version"
+          fi

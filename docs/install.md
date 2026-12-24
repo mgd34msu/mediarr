@@ -8,11 +8,12 @@ It needs nothing else to run; a few external programs add features when they are
 | `ffprobe` (part of FFmpeg) | Reading codecs, resolution, audio and subtitle tracks of media files | Media information is missing; embedded subtitles are not seen |
 | `ffmpeg` | Subtitle work on media files (extraction, synchronisation) | Those subtitle features are unavailable |
 | `fpcalc` (Chromaprint) | Identifying music files by their audio fingerprint | Music is matched by tags and names only |
+| `gpg` with `gpg-agent` (GnuPG) | Encrypting request email to a user's PGP key, and signing it | No mail goes to a user who entered a PGP key, and none from a mail connection with a signing key |
 
-The container image includes all three. Elsewhere, install them from your system's packages;
-Mediarr finds them on the `PATH`, or at the paths set in its settings (the `ffprobe` path in
-the media management settings, the `fpcalc` path in the music settings, `ffmpeg` in the
-subtitle settings).
+The container image includes all of them. Elsewhere, install them from your system's packages;
+Mediarr finds them on the `PATH`, and the first three also at the paths set in its settings (the
+`ffprobe` path in the media management settings, the `fpcalc` path in the music settings,
+`ffmpeg` in the subtitle settings).
 
 Mediarr sends nothing about you or your installation anywhere: no telemetry, no usage
 statistics, no crash reports, no update checks, no announcements fetched from a server. It
@@ -24,6 +25,11 @@ machine). The first visit asks you to create the owner account. Then add root fo
 indexers and download clients under Settings, or import an existing setup
 ([migration.md](migration.md)).
 
+From the first start Mediarr also fetches [local copies](configuration.md#local-copies) of TVmaze,
+TheXEM and Anime-Lists, and of TMDB once you have entered a key. They take about a day or more to
+fill and grow to gigabytes: on a metered connection or a small disk, set them to Live in
+Settings › Metadata.
+
 - [Docker](#docker)
 - [Docker Compose](#docker-compose)
 - [Linux with systemd](#linux-with-systemd)
@@ -32,12 +38,14 @@ indexers and download clients under Settings, or import an existing setup
 - [Building from source](#building-from-source)
 - [Updating](#updating)
   - [Updating in place](#updating-in-place)
+  - [Going back to an older version](#going-back-to-an-older-version)
 
 ## Docker
 
 The image is published as `ghcr.io/mgd34msu/mediarr` for linux/amd64 and linux/arm64, tagged
-with each version (`0.1.0`, `0.1`) and `latest`. To build it yourself from a checkout of the
-source, see [Building the image](#building-the-image).
+with each version (`0.1.0`). `latest` names the newest published release, and `0.1` the newest
+of the `0.1` releases. To build it yourself from a checkout of the source, see
+[Building the image](#building-the-image).
 
 ```sh
 docker run -d --name mediarr \
@@ -45,14 +53,15 @@ docker run -d --name mediarr \
   -e PUID=1000 -e PGID=1000 -e UMASK=002 -e TZ=Europe/Berlin \
   -e MEDIARR_ALLOWED_HOSTS=mediarr.example.com \
   -v /srv/mediarr:/config \
-  -v /srv/media:/media \
-  -v /srv/downloads:/downloads \
+  -v /srv/data:/data \
   --restart unless-stopped \
+  --stop-timeout 45 \
   ghcr.io/mgd34msu/mediarr:latest
 ```
 
 The image:
 
+- holds the licence and the licence texts of the third-party code in `/usr/share/doc/mediarr`;
 - keeps all data in **`/config`**, a volume. Mount a host folder there to keep the data
   outside the container;
 - listens on **port 7979** on every address of the container (`MEDIARR_BIND=0.0.0.0` is set);
@@ -60,7 +69,8 @@ The image:
   when that is set (set the URL base in the environment, not only in `config.toml`, for the
   health check to find it);
 - stops cleanly on `docker stop`: running commands get time to end and the database is
-  closed. Allow it up to 45 seconds (`--stop-timeout 45`) for large libraries.
+  closed. Docker waits 10 seconds before it kills a container, which is too short: give it 45,
+  with `--stop-timeout 45` as above or `stop_grace_period: 45s` in a compose file.
 
 ### User, group and file mode
 
@@ -73,7 +83,7 @@ user and group you give:
 | `PGID` | `1000` | Group id Mediarr runs as (`id -g`). |
 | `UMASK` | `002` | File mode mask: `002` makes new files and folders group-writable, `022` only owner-writable. |
 | `EXTRA_GIDS` | none | More group ids, comma-separated, such as a group that owns the media but is not the main group. |
-| `TZ` | `Etc/UTC` | Time zone for schedules and log times, such as `Europe/Berlin`. |
+| `TZ` | `Etc/UTC` | Time zone for schedules, such as `Europe/Berlin`. Log times stay in UTC. |
 
 When `/config` does not belong to `PUID` yet (a new volume), it is given to `PUID:PGID`. Files
 inside it are not touched: after changing `PUID`, change their owner on the host
@@ -83,27 +93,53 @@ user.
 
 ### Paths
 
-Mount media and downloads at the **same paths the download client sees**. If qBittorrent saves
-to `/downloads` in its container, mount the same host folder at `/downloads` in Mediarr's; then
-finished downloads are found without remote path mappings, and Mediarr can hard-link them into
-the library when both lie on one host file system (mount their common parent, such as
-`/srv/data:/data`, for hard links to work across them).
+Mount **one folder that holds both the media and the downloads**, such as `/srv/data` with:
+
+```
+/srv/data/downloads
+/srv/data/media/movies
+/srv/data/media/tv
+/srv/data/media/music
+```
+
+Mediarr then hard-links a finished torrent into the library: the download goes on seeding and
+takes its space only once. No hard link can be made from one mount to another, even when both
+are on one disk. With media and downloads mounted separately (`-v /srv/media:/media
+-v /srv/downloads:/downloads`), every such download is copied, and every move is a copy too.
+
+Mount it at the **same path in the download client**: with `/srv/data:/data` in qBittorrent's
+container as well, and `/data/downloads` as its save path, finished downloads are found without
+remote path mappings.
 
 ### Running commands in the container
 
 Options and subcommands given after the image name go to Mediarr, run as `PUID`:
 
 ```sh
-docker run --rm -v /srv/mediarr:/config mediarr:latest --help
-docker run --rm -v /srv/mediarr:/config mediarr:latest migrate --dry-run --from radarr=http://192.168.1.10:7878,KEY
+docker run --rm ghcr.io/mgd34msu/mediarr:latest --help
 docker exec -it mediarr mediarr --version
 ```
+
+A subcommand that works on your data, such as `migrate`, needs the data directory to itself:
+stop the running container first. Give the one-off container the same volumes and variables
+(`PUID`, `PGID`, a PostgreSQL URL) as the running one, so that it sees your media and what it
+writes belongs to the right user:
+
+```sh
+docker stop mediarr
+docker run --rm -e PUID=1000 -e PGID=1000 -v /srv/mediarr:/config -v /srv/data:/data \
+  ghcr.io/mgd34msu/mediarr:latest migrate --dry-run --from radarr=http://192.168.1.10:7878,KEY
+docker start mediarr
+```
+
+With Docker Compose, `docker compose run --rm mediarr migrate ...` does this with the volumes and
+variables of the compose file, after `docker compose stop mediarr`.
 
 ### Building the image
 
 The `Dockerfile` at the top of the source builds the web interface with bun, compiles Mediarr
-with cargo, and puts it into a small Debian image with FFmpeg, Chromaprint's `fpcalc` and
-tzdata.
+with cargo, and puts it into a small Debian image with FFmpeg, Chromaprint's `fpcalc`, GnuPG
+and tzdata.
 
 ```sh
 docker build -t mediarr:latest .
@@ -138,7 +174,8 @@ The build arguments `RUST_VERSION`, `BUN_VERSION`, `DEBIAN_RELEASE` and `CARGO_P
 docker compose up -d --build
 ```
 
-Edit the volumes (data directory, media, downloads), `PUID`/`PGID` and
+Edit the volumes (data directory, and the one folder that holds [media and
+downloads](#paths)), `PUID`/`PGID` and
 `MEDIARR_ALLOWED_HOSTS` first.
 
 With **PostgreSQL**, add `packaging/docker/docker-compose.postgres.yml`, which starts a
@@ -152,14 +189,18 @@ docker compose -f docker-compose.yml -f packaging/docker/docker-compose.postgres
 
 Behind Traefik, add `packaging/reverse-proxy/traefik-labels.yml` the same way. Other reverse
 proxies: [configuration.md](configuration.md#trusted-proxies) and `packaging/reverse-proxy/`.
+Behind any proxy, do not leave the port open to your whole network as the example does; see
+[Trusted proxies in Docker](configuration.md#trusted-proxies-in-docker).
 
 ## Linux with systemd
 
 Release archives (`mediarr-<version>-x86_64-unknown-linux-gnu.tar.gz` and
 `…-aarch64-unknown-linux-gnu.tar.gz`) are attached to each
 [release on GitHub](https://github.com/mgd34msu/mediarr/releases), each with a `.sha256` file;
-[Building from source](#building-from-source) makes the same archives. They hold the binary,
-this documentation and the files in `packaging/systemd/`. The binary needs glibc
+[Building from source](#linux-release-archives) makes the same archives. They hold the binary,
+this documentation, the service files in `systemd/`, the reverse-proxy examples in
+`packaging/reverse-proxy/` and the licence texts of the third-party code
+(`THIRD-PARTY-LICENSES.txt`). The released binaries need glibc
 2.28 or newer (any distribution from 2018 on); the `-musl` builds need nothing.
 
 ```sh
@@ -177,13 +218,15 @@ sudo install -m 0644 systemd/mediarr.service /etc/systemd/system/mediarr.service
 
 Install FFmpeg and Chromaprint from your distribution (`apt install ffmpeg
 libchromaprint-tools`, `dnf install ffmpeg chromaprint-tools`, `pacman -S ffmpeg chromaprint`).
+For PGP-protected request mail also GnuPG (`gnupg`, on Fedora `gnupg2`), which most systems have.
 
 ### Media folders
 
 The unit runs Mediarr as the user `mediarr` with a read-only view of the system: it may write
-only to its data directory, `/var/lib/mediarr`, and to the folders named in `ReadWritePaths`.
-Name every root folder of the library and every download folder it imports from, in a drop-in
-that survives upgrades of the unit file:
+only to its data directory, `/var/lib/mediarr`, and below the folders named in
+`ReadWritePaths`. The unit names `/srv` (ignored when missing), which covers a library in
+`/srv/media` and downloads in `/srv/downloads`. When yours are elsewhere, name the folder that
+holds them in a drop-in that survives upgrades of the unit file:
 
 ```sh
 sudo systemctl edit mediarr
@@ -191,11 +234,20 @@ sudo systemctl edit mediarr
 
 ```ini
 [Service]
-ReadWritePaths=/srv/media /mnt/nas/movies /srv/downloads
+ReadWritePaths=/mnt/data
 ```
 
-The unit already names `/srv/media` and `/srv/downloads` (ignored when missing). Folders under
-`/home` are read-only to the service unless named here too.
+Every root folder of the library and every download folder must lie below a folder named there;
+several are separated by spaces. Folders under `/home` are read-only to the service unless named
+too.
+
+Name the **one folder that holds both the library and the downloads**, not the two by
+themselves. systemd mounts each folder it is given on its own, and Linux makes no hard link from
+one mount to another, even on one disk. With `ReadWritePaths=/mnt/data/media
+/mnt/data/downloads`, every torrent that goes on seeding is copied into the library and takes its
+space twice, and every move is a copy too. A drop-in that names the two is repaired by adding the
+folder above them. A library on another disk than the downloads is always copied to; name it
+where it is.
 
 The `mediarr` user also needs permission on those folders. The usual way is a shared group
 with the download client:
@@ -223,6 +275,9 @@ systemctl status mediarr
 journalctl -u mediarr -f
 ```
 
+Subcommands such as `migrate` have to run as the service's user with its settings; see
+[With the systemd service](configuration.md#with-the-systemd-service).
+
 ### Without systemd
 
 Run the binary as any user; data goes to `./data` unless told otherwise:
@@ -233,8 +288,10 @@ mediarr --data-dir ~/.local/share/mediarr --bind 0.0.0.0
 
 ## Windows
 
-Build `mediarr.exe` (see [Building from source](#building-from-source)), or unpack a release
-zip, into `C:\Program Files\Mediarr`. Install [FFmpeg](https://ffmpeg.org/download.html) and
+Releases carry Linux archives and the container image only, so on Windows
+[build from source](#windows-1): `scripts\build-windows.ps1` writes a zip with `mediarr.exe`,
+the documentation and the service configuration. Unpack it (or copy `mediarr.exe`) into
+`C:\Program Files\Mediarr`. Install [FFmpeg](https://ffmpeg.org/download.html) and
 [Chromaprint](https://acoustid.org/chromaprint) and add their folders to the system `PATH`, or
 set their paths in Mediarr's settings.
 
@@ -252,7 +309,7 @@ A Windows service has to answer the Service Control Manager, which a console pro
 Mediarr is registered through [WinSW](https://github.com/winsw/winsw) (version 2), a small
 service wrapper that starts Mediarr, answers the Service Control Manager, and stops Mediarr
 with Ctrl+C so that it closes its database cleanly. `packaging\windows\mediarr-service.xml`
-(in the release zip: `service\mediarr-service.xml`) is its configuration.
+(in the zip the build script writes: `service\mediarr-service.xml`) is its configuration.
 
 In an administrator PowerShell:
 
@@ -288,8 +345,12 @@ another account (to reach network shares, for example), add to the XML before in
 ```
 
 Environment variables (`MEDIARR_BIND`, `MEDIARR_URL_BASE` and the rest) go into the XML as
-`<env name="…" value="…"/>` lines, or into `config.toml` in the data directory. Allow port
-7979 through the firewall to reach Mediarr from other machines:
+`<env name="…" value="…"/>` lines, or into `config.toml` in the data directory.
+
+Mediarr listens on `127.0.0.1`, so only this computer reaches it. To reach it from other
+machines, create the owner account first, then set `MEDIARR_BIND` to `0.0.0.0` (in the XML,
+take the line that is there out of its comment), restart the service and allow port 7979
+through the firewall:
 
 ```powershell
 New-NetFirewallRule -DisplayName "Mediarr" -Direction Inbound -Protocol TCP -LocalPort 7979 -Action Allow
@@ -313,7 +374,8 @@ clear that once with `xattr -d com.apple.quarantine /usr/local/bin/mediarr`.
 
 ### As a launchd agent
 
-`packaging/macos/local.mediarr.plist` (in the release archive: `launchd/local.mediarr.plist`)
+`packaging/macos/local.mediarr.plist` (in the archive `scripts/build-macos` writes:
+`launchd/local.mediarr.plist`)
 starts Mediarr when you log in, keeps it running, and keeps its data in
 `~/Library/Application Support/Mediarr`:
 
@@ -330,14 +392,16 @@ launchctl bootout gui/$(id -u)/local.mediarr
 ```
 
 Settings go into the plist's `EnvironmentVariables` (then `bootout` and `bootstrap` again) or
-into `config.toml` in the data directory. External drives and network volumes need Full Disk
+into `config.toml` in the data directory. Mediarr listens on `127.0.0.1`, so only this Mac
+reaches it; to reach it from other machines, create the owner account first, then set
+`MEDIARR_BIND` to `0.0.0.0` there. External drives and network volumes need Full Disk
 Access for `/usr/local/bin/mediarr` in System Settings › Privacy & Security when macOS asks.
 
 ## Building from source
 
 ### Requirements
 
-- **Rust** 1.90 or newer, with cargo (from [rustup](https://rustup.rs)).
+- **Rust** 1.94 or newer, with cargo (from [rustup](https://rustup.rs)).
 - **bun** 1.3 or newer, for the web interface.
 - A **C compiler** for the bundled SQLite and the TLS library (aws-lc): gcc or clang on Linux,
   the Xcode command line tools on macOS, Visual Studio Build Tools ("Desktop development with
@@ -369,9 +433,9 @@ cargo build --release -p mediarr-server --bin mediarr --features tray
 ./target/release/mediarr --tray          # or MEDIARR_TRAY=true
 ```
 
-Such a build needs Rust 1.92 or newer. Windows and macOS need nothing more. Linux needs GTK 3
-and an AppIndicator library, to build and to run, and a desktop whose tray shows
-AppIndicator icons (GNOME needs the AppIndicator extension):
+On Windows and macOS such a build needs nothing more. Linux needs GTK 3 and an AppIndicator
+library, to build and to run, and a desktop whose tray shows AppIndicator icons (GNOME needs the
+AppIndicator extension):
 
 | Distribution | Packages |
 |---|---|
@@ -399,14 +463,17 @@ PROFILE=release scripts/build-release              # quicker build
 ```
 
 It builds the web interface, then each target, and writes
-`target/dist/mediarr-<version>-<target>.tar.gz` with a `.sha256` file beside it. A target of
-this machine's own architecture is built with cargo. Other targets, and the musl targets, are
-cross-compiled with:
+`target/dist/mediarr-<version>-<target>.tar.gz` with a `.sha256` file beside it. With rustup,
+the script adds the Rust target itself. It builds with:
 
 - **cargo-zigbuild** (preferred): `cargo install cargo-zigbuild`, and [zig](https://ziglang.org)
   on the `PATH`. The glibc builds then link against glibc 2.28, so they run on old
-  distributions too. With rustup, the script adds the Rust target itself.
-- **cross**: `cargo install cross`, which builds inside a container (Docker or Podman).
+  distributions too.
+- Without it, **cargo** for the glibc target of this machine's own architecture. That binary
+  needs this machine's glibc or a newer one, so it may not start on another distribution; the
+  script warns about it.
+- Without it, **cross** (`cargo install cross`, which builds inside a container with Docker or
+  Podman) for every other target.
 
 `CROSS=zigbuild`, `CROSS=cross` or `CROSS=cargo` chooses one instead of letting the script
 pick. Without rustup, install the Rust standard library for each target from your
@@ -450,8 +517,8 @@ macOS 11 or newer (`MACOSX_DEPLOYMENT_TARGET`).
 
 Stop Mediarr, replace the binary (or the image), start it again. The database is upgraded on
 the first start of the new version. Make a backup first (System › Backups › Back up now), and
-keep the old binary and the backup until the new version runs well: going back to the older
-version means restoring the backup made before the upgrade.
+keep the old binary and the backup until the new version runs well: [going back to the older
+version](#going-back-to-an-older-version) needs both.
 
 ```sh
 # Docker Compose
@@ -493,7 +560,8 @@ database once (`mediarr --check-start`, which upgrades the database) before it t
 that check fails, or the new version later fails to start or exits three times before it is
 serving, Mediarr puts the old program back, along with the database copy, and starts it
 again. With PostgreSQL the database is not copied: if the old version then refuses the
-newer database, restore the update backup. System › Updates shows how the last update ended.
+newer database, and so does not start, [go back with the update
+backup](#going-back-to-an-older-version). System › Updates shows how the last update ended.
 
 The updater is off in three cases:
 
@@ -510,15 +578,64 @@ Only administrators can install updates or change where they come from.
 writable executable memory, which Bun needs to run. To let Mediarr update itself:
 
 1. Put the program in a folder the `mediarr` user owns.
-2. Add the drop-in `packaging/systemd/self-update.conf`.
+2. Add the drop-in `self-update.conf`.
+
+In the folder of an unpacked release archive (from a source checkout the drop-in is
+`packaging/systemd/self-update.conf`, and the program is where cargo built it):
 
 ```sh
 sudo install -d -o mediarr -g mediarr /opt/mediarr
 sudo install -m 0755 -o mediarr -g mediarr mediarr /opt/mediarr/mediarr
-sudo install -D -m 0644 packaging/systemd/self-update.conf /etc/systemd/system/mediarr.service.d/self-update.conf
+sudo install -D -m 0644 systemd/self-update.conf /etc/systemd/system/mediarr.service.d/self-update.conf
 sudo systemctl daemon-reload && sudo systemctl restart mediarr
 ```
 
 The Rust toolchain and Bun must then be installed for the `mediarr` user (its home is its data
 directory, `/var/lib/mediarr`), or anywhere on the machine, with their paths set under
 Updates › Source.
+
+A **source folder** is built where it is (`git pull` writes into it, and so does the build of the
+web interface), so the service has to be able to write it: give it to the user `mediarr` and,
+unless it lies below `/var/lib/mediarr` or `/srv`, name it in `ReadWritePaths` of a drop-in. A
+repository address needs neither: Mediarr clones it into its data directory.
+
+### Going back to an older version
+
+Once a newer version has upgraded the database, an older one does not start on it: it stops with
+"the database was last used by a newer version of Mediarr" (and systemd or Docker start it over
+and over). There is then no System › Backups to restore from. Give the older version an empty
+database, and restore the backup made before the upgrade into that:
+
+1. Stop Mediarr (`sudo systemctl stop mediarr`, `docker compose stop mediarr`).
+2. Put the newer database aside, without deleting it.
+   - **SQLite:** in the [data directory](configuration.md#the-data-directory), move `mediarr.db`
+     into another folder, together with `mediarr.db-wal` and `mediarr.db-shm` where they exist.
+     Leave everything else where it is, `backups/` and `token.key` above all.
+   - **PostgreSQL:** rename the database and make an empty one under the old name, as an
+     administrator of the database server:
+
+     ```sql
+     ALTER DATABASE mediarr RENAME TO mediarr_newer;
+     CREATE DATABASE mediarr OWNER mediarr;
+     ```
+
+     With `MEDIARR_POSTGRES_SCHEMA`, rename that schema and create it again instead, inside the
+     database: `ALTER SCHEMA mediarr RENAME TO mediarr_newer;` and
+     `CREATE SCHEMA mediarr AUTHORIZATION mediarr;`. With the compose files:
+
+     ```sh
+     docker compose -f docker-compose.yml -f packaging/docker/docker-compose.postgres.yml \
+       exec mediarr-db psql -U mediarr -d postgres \
+       -c 'ALTER DATABASE mediarr RENAME TO mediarr_newer' -c 'CREATE DATABASE mediarr'
+     ```
+
+3. Put the older version in place (after a failed in-place update it is back already) and start
+   it.
+4. Create an owner account. Any name and password will do: the restore replaces the account with
+   those the backup holds.
+5. In System › Backups, restore the backup made before the upgrade. The backups in the data
+   directory are listed there, the one of an in-place update with the kind *update*. When you
+   had set another folder for backups, the empty database does not know it: upload the file.
+6. Restart Mediarr, and sign in as before.
+
+What changed after the backup was made is not in it.

@@ -1,11 +1,11 @@
 # Part of Authelia's configuration.yml for Mediarr at mediarr.example.com.
 #
 # People sign in with Authelia (one_factor or two_factor). Programs that talk to Mediarr with
-# an API key cannot: their addresses are let through, and Mediarr itself refuses a request
-# whose key is wrong. A request let through this way is not signed in as anyone unless its API
-# key says who it is, so letting it through gives nobody access.
+# an API key cannot: a request that carries a key is let through, and Mediarr itself refuses it
+# when the key is wrong. Mediarr's own sign-in stays behind Authelia: whoever could reach it
+# would sign in with a Mediarr password alone, without Authelia and its second factor.
 #
-# The rules are read in order; the first that matches applies.
+# The rules are read in order; the first that matches applies. Keep the order.
 
 access_control:
   default_policy: deny
@@ -16,16 +16,30 @@ access_control:
         - '^/[0-9]+/(api|download)([?].*)?$'
       policy: bypass
 
-    # The API with the key in the address (?apikey=...), as tools and scripts send it, and
-    # the liveness check of monitoring.
+    # The liveness check of monitoring.
     - domain: mediarr.example.com
       resources:
         - '^/api/v1/ping$'
       policy: bypass
+
+    # Mediarr's own sign-in, with or without a key in the address.
     - domain: mediarr.example.com
+      resources:
+        - '^/api/v1/auth([/?].*)?$'
+      policy: two_factor
+
+    # The API with the key in the address (?apikey=...), as tools and scripts send it. The key
+    # must not be empty: Mediarr takes an empty one for none and looks at the session cookie.
+    # Both conditions are needed: the first is the address as Mediarr reads it, the second the
+    # parameter as Authelia reads it, and a name written in another way (%61pikey) or a question
+    # mark inside the path (%3F) would satisfy only one.
+    - domain: mediarr.example.com
+      resources:
+        - '^/api/v1/[^?]*[?]([^&]*&)*apikey=[^&]'
       query:
-        - - operator: present
+        - - operator: pattern
             key: apikey
+            value: '.'
       policy: bypass
 
     # Everyone else signs in.

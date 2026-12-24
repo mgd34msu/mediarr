@@ -1,6 +1,7 @@
 # Builds Mediarr for Windows on a Windows machine: the web interface, then mediarr.exe for
 # x86_64-pc-windows-msvc (or another target given as -Target), packed with the licence, the
-# documentation and the service files into target\dist\mediarr-<version>-<target>.zip.
+# notices of the third-party code in it, the documentation and the service files into
+# target\dist\mediarr-<version>-<target>.zip.
 #
 #   powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1
 #   powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1 -Target aarch64-pc-windows-msvc
@@ -39,11 +40,14 @@ if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 $name = "mediarr-$version-$Target"
 $stage = Join-Path $out $name
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
-New-Item -ItemType Directory -Force -Path (Join-Path $stage "docs"), (Join-Path $stage "service") | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $stage "docs"), (Join-Path $stage "service"), (Join-Path $stage "packaging\reverse-proxy") | Out-Null
 Copy-Item "target\$Target\$CargoProfile\mediarr.exe" $stage
-Copy-Item LICENSE, README.md $stage
+Copy-Item LICENSE, README.md, CHANGELOG.md, SECURITY.md $stage
 Copy-Item docs\*.md (Join-Path $stage "docs")
+Copy-Item packaging\reverse-proxy\* (Join-Path $stage "packaging\reverse-proxy")
 Copy-Item packaging\windows\mediarr-service.xml (Join-Path $stage "service")
+bun scripts\third-party-licences.ts --target $Target --out (Join-Path $stage "THIRD-PARTY-LICENSES.txt")
+if ($LASTEXITCODE -ne 0) { throw "the third-party notices could not be collected" }
 
 $zip = Join-Path $out "$name.zip"
 if (Test-Path $zip) { Remove-Item -Force $zip }

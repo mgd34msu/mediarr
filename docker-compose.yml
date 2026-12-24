@@ -17,6 +17,9 @@ services:
       context: .
     container_name: mediarr
     restart: unless-stopped
+    # On stop, running commands get 20 seconds to end before the database is closed. Docker
+    # kills after 10 seconds unless it is told to wait longer.
+    stop_grace_period: 45s
     environment:
       # Who Mediarr runs as and how it creates files: the owner of your media folders.
       PUID: "1000"
@@ -27,14 +30,21 @@ services:
       MEDIARR_ALLOWED_HOSTS: "mediarr.example.com"
       # Behind a reverse proxy under a path, for example /mediarr:
       # MEDIARR_URL_BASE: "/mediarr"
-      # The reverse proxy whose X-Forwarded-* headers are believed (an address or a network):
-      # MEDIARR_TRUSTED_PROXIES: "172.16.0.0/12"
+      # The reverse proxy whose X-Forwarded-* headers and user name are believed. Name its own
+      # address, not Docker's whole range: see "Trusted proxies in Docker" in
+      # docs/configuration.md.
+      # MEDIARR_TRUSTED_PROXIES: "172.30.0.10"
     volumes:
       # Mediarr's data directory: database, logs, caches, backups, config.toml.
       - ./config:/config
-      # Media and downloads. Mount them at the same paths your download client sees, so that
-      # finished downloads are found without remote path mappings.
-      - /srv/media:/media
-      - /srv/downloads:/downloads
+      # Media and downloads: one folder that holds both, for example /srv/data/media and
+      # /srv/data/downloads. Do not mount the two by themselves: no hard link can be made from
+      # one mount to another, and every download would be copied into the library. Mount it at
+      # the same path in your download client, so that finished downloads are found without
+      # remote path mappings.
+      - /srv/data:/data
     ports:
+      # Open to your whole network. Behind a reverse proxy, publish it to this machine only
+      # ("127.0.0.1:7979:7979"), or not at all when the proxy is a container on the same
+      # network: whoever reaches the port directly goes around the proxy and its sign-in.
       - "7979:7979"

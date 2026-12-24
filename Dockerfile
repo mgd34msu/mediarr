@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1.7
 #
 # Mediarr container image: one binary with the web interface inside it, ffmpeg/ffprobe for
-# media information and subtitles, chromaprint's fpcalc for audio fingerprints, and tzdata.
+# media information and subtitles, chromaprint's fpcalc for audio fingerprints, GnuPG for
+# request mail protected with PGP, and tzdata.
 #
 # Build for this machine:
 #   docker build -t mediarr .
@@ -54,14 +55,27 @@ ENV CC_x86_64_unknown_linux_gnu=x86_64-linux-gnu-gcc \
 WORKDIR /src
 COPY Cargo.toml Cargo.lock clippy.toml rustfmt.toml ./
 COPY crates/ crates/
+# Files outside crates/ that are compiled into the program: the changelog System › Updates
+# shows, the translations the server answers with, and the web interface.
+COPY CHANGELOG.md ./
+COPY web/src/i18n/ web/src/i18n/
 COPY --from=web /src/web/dist web/dist
+
+# What collects the notices of the third-party code: it reads the crates that were just built
+# and the packages of the web interface.
+COPY --from=web /usr/local/bin/bun /usr/local/bin/bun
+COPY --from=web /src/web/package.json web/
+COPY --from=web /src/web/node_modules web/node_modules
+COPY scripts/third-party-licences.ts scripts/
+COPY packaging/licences/ packaging/licences/
 
 RUN --mount=type=cache,id=mediarr-cargo-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=mediarr-target-${TARGETARCH},target=/src/target \
     set -eux; \
     triple="$(cat /rust-target)"; \
     cargo build --locked --profile "$CARGO_PROFILE" --target "$triple" -p mediarr-server --bin mediarr; \
-    install -D -m 0755 "target/$triple/$CARGO_PROFILE/mediarr" /out/mediarr
+    install -D -m 0755 "target/$triple/$CARGO_PROFILE/mediarr" /out/mediarr; \
+    bun scripts/third-party-licences.ts --target "$triple" --out /out/THIRD-PARTY-LICENSES.txt
 
 # ---------------------------------------------------------------------------------------------
 # The image people run.
@@ -73,6 +87,8 @@ RUN set -eux; \
       ca-certificates \
       curl \
       ffmpeg \
+      gpg \
+      gpg-agent \
       libchromaprint-tools \
       tini \
       util-linux \
@@ -81,12 +97,14 @@ RUN set -eux; \
     install -d -m 0755 /config
 
 COPY --from=build /out/mediarr /usr/local/bin/mediarr
+COPY LICENSE /usr/share/doc/mediarr/
+COPY --from=build /out/THIRD-PARTY-LICENSES.txt /usr/share/doc/mediarr/
 COPY packaging/docker/entrypoint.sh /usr/local/bin/mediarr-entrypoint
 RUN chmod 0755 /usr/local/bin/mediarr-entrypoint
 
 # The data directory is /config; the server listens on every address of the container.
 # PUID, PGID and UMASK say who the server runs as and how it creates files (see the
-# entrypoint). TZ sets the time zone of schedules and logs.
+# entrypoint). TZ sets the time zone of schedules; log times are always UTC.
 ENV MEDIARR_DATA_DIR=/config \
     MEDIARR_BIND=0.0.0.0 \
     MEDIARR_PORT=7979 \

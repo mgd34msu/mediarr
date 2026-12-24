@@ -14,6 +14,8 @@ mediarr.example.com {
     request_body {
         max_size 2GB
     }
+    # This proxy signs nobody in, so a user name a visitor sends is not passed on.
+    request_header -Remote-User
     reverse_proxy 127.0.0.1:7979 {
         flush_interval -1
         transport http {
@@ -27,6 +29,7 @@ mediarr.example.com {
 example.com {
     redir /mediarr /mediarr/ 301
     handle /mediarr/* {
+        request_header -Remote-User
         reverse_proxy 127.0.0.1:7979
     }
 }

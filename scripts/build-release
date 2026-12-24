@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds release archives of Mediarr for Linux: the web interface, then one binary per target
-# with the interface inside it, packed with the licence, the documentation and the service
-# files into target/dist/mediarr-<version>-<target>.tar.gz.
+# with the interface inside it, packed with the licence, the notices of the third-party code in
+# it, the documentation and the service files into target/dist/mediarr-<version>-<target>.tar.gz.
 #
 #   scripts/build-release                          x86_64 and aarch64
 #   scripts/build-release x86_64-unknown-linux-gnu one target
@@ -10,15 +10,16 @@
 #   x86_64-unknown-linux-gnu    aarch64-unknown-linux-gnu    (glibc 2.28 or newer)
 #   x86_64-unknown-linux-musl   aarch64-unknown-linux-musl   (fully static)
 #
-# A target of another architecture than this machine's is cross-compiled with cargo-zigbuild
-# when it is installed (cargo install cargo-zigbuild, plus zig on the PATH), else with cross
-# (cargo install cross, which runs the build in a container). The glibc targets built with
-# cargo-zigbuild link against glibc 2.28, so the binary runs on any distribution from 2018 on.
+# Every target is built with cargo-zigbuild when it is installed (cargo install cargo-zigbuild,
+# plus zig on the PATH). Its glibc targets link against glibc 2.28, so the binary runs on any
+# distribution from 2018 on. Without it, a glibc target of this machine's architecture is built
+# with cargo and needs this machine's glibc or a newer one, and the other targets are
+# cross-compiled with cross (cargo install cross, which runs the build in a container).
 #
 # Environment:
 #   PROFILE   cargo profile (default dist; release builds faster)
 #   CROSS     zigbuild, cross or cargo, to choose the builder instead of guessing
-#   SKIP_WEB  set to 1 to use web/dist as it is
+#   SKIP_WEB  set to 1 to use web/dist as it is (web/node_modules is still read for the notices)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -48,10 +49,10 @@ builder_for() {
         return
     fi
     local arch="${target%%-*}"
-    if [ "$arch" = "$host_arch" ] && [[ "$target" == *-linux-gnu ]]; then
-        echo cargo
-    elif command -v cargo-zigbuild > /dev/null 2>&1 && command -v zig > /dev/null 2>&1; then
+    if command -v cargo-zigbuild > /dev/null 2>&1 && command -v zig > /dev/null 2>&1; then
         echo zigbuild
+    elif [ "$arch" = "$host_arch" ] && [[ "$target" == *-linux-gnu ]]; then
+        echo cargo
     elif command -v cross > /dev/null 2>&1; then
         echo cross
     else
@@ -65,6 +66,7 @@ if [ "${SKIP_WEB:-0}" != "1" ]; then
     (cd web && bun install --frozen-lockfile && bun run build)
 fi
 [ -f web/dist/index.html ] || die "web/dist/index.html is missing: build the web interface first"
+command -v bun > /dev/null 2>&1 || die "bun is needed to collect the third-party notices (https://bun.sh)"
 
 mkdir -p "$out"
 
@@ -77,6 +79,10 @@ for target in "${targets[@]}"; do
     say "building $target with $builder (profile $profile)"
     case "$builder" in
         cargo)
+            if [[ "$target" == *-linux-gnu ]]; then
+                say "warning: built with cargo, the binary needs this machine's glibc or newer, not $glibc;" \
+                    "install cargo-zigbuild and zig to build for other distributions" >&2
+            fi
             if command -v rustup > /dev/null 2>&1; then rustup target add "$target" > /dev/null; fi
             cargo build --locked --profile "$profile" --target "$target" -p mediarr-server --bin mediarr
             ;;
@@ -98,10 +104,12 @@ for target in "${targets[@]}"; do
     name="mediarr-$version-$target"
     stage="$out/$name"
     rm -rf "$stage"
-    mkdir -p "$stage/systemd" "$stage/docs"
+    mkdir -p "$stage/systemd" "$stage/docs" "$stage/packaging/reverse-proxy"
     install -m 0755 "$binary" "$stage/mediarr"
-    install -m 0644 LICENSE README.md "$stage/"
+    install -m 0644 LICENSE README.md CHANGELOG.md SECURITY.md "$stage/"
     install -m 0644 docs/*.md "$stage/docs/"
+    install -m 0644 packaging/reverse-proxy/* "$stage/packaging/reverse-proxy/"
+    bun scripts/third-party-licences.ts --target "$target" --out "$stage/THIRD-PARTY-LICENSES.txt"
     install -m 0644 packaging/systemd/mediarr.service packaging/systemd/mediarr.sysusers \
         packaging/systemd/mediarr.tmpfiles packaging/systemd/mediarr.env \
         packaging/systemd/self-update.conf "$stage/systemd/"

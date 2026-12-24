@@ -91,8 +91,10 @@ TMDB and TVmaze.
 - **Local copies:**
   - Mediarr can keep a whole copy of TMDB, TVmaze, TheXEM and Anime-Lists in indexed SQLite files
     on your machine, adult titles included. An option hides adult titles; it is off by default.
-  - The copies fill and update themselves daily, within each source's rate limits, and each
-    source can be read *local first* or *local only*.
+  - The copies are on from the first start: TVmaze, TheXEM and Anime-Lists are fetched at once,
+    TMDB once your key is entered. A full TMDB copy takes a day or more and several gigabytes.
+  - They fill and update themselves daily, within each source's rate limits. Settings › Metadata
+    reads each source *local first*, *local only* or *live*, without a copy.
   - For MusicBrainz, point Mediarr at your own MusicBrainz server.
 
 ### Running it
@@ -114,7 +116,8 @@ TMDB and TVmaze.
   - SQLite or PostgreSQL;
   - backups and restore;
   - health checks, including a clock check against an NTP server you choose;
-  - one proxy setting for every outgoing request;
+  - one proxy setting for the web requests to indexers, download clients, metadata and other
+    services (mail and the clock check connect directly);
   - logs and notifications.
 - **Web interface:** works on phones, tablets and desktops, and updates live.
 - **Packaging:**
@@ -127,17 +130,21 @@ TMDB and TVmaze.
 **Container image**, for linux/amd64 and linux/arm64:
 
 ```sh
-docker run -d --name mediarr -p 7979:7979 \
+docker run -d --name mediarr -p 7979:7979 --stop-timeout 45 \
   -e PUID=1000 -e PGID=1000 \
-  -v /srv/mediarr:/config -v /srv/media:/media -v /srv/downloads:/downloads \
+  -v /srv/mediarr:/config -v /srv/data:/data \
   ghcr.io/mgd34msu/mediarr:latest
 ```
+
+`/srv/data` stands for the folder that holds both your media and your downloads. Mount that one
+folder rather than the two: hard links from the downloads into the library work only within one
+mount.
 
 **Linux archives** for x86_64 and aarch64 are attached to each
 [release](https://github.com/mgd34msu/mediarr/releases). For the systemd setup, see
 [docs/install.md](docs/install.md#linux-with-systemd).
 
-**From source** (Rust 1.90 or newer, Bun 1.3 or newer, a C compiler):
+**From source** (Rust 1.94 or newer, Bun 1.3 or newer, a C compiler):
 
 ```sh
 git clone https://github.com/mgd34msu/mediarr.git && cd mediarr
@@ -186,6 +193,16 @@ Mediarr is free software: you can redistribute it and/or modify it under the ter
 General Public License as published by the Free Software Foundation, either version 3 of the
 License, or (at your option) any later version (GPL-3.0-or-later). It is distributed in the hope
 that it will be useful, but without any warranty; see [LICENSE](LICENSE) for the full text.
+Release archives and the container image carry the licence texts of the third-party code and
+data in them, in `THIRD-PARTY-LICENSES.txt`.
+
+The indexer definitions in `crates/mediarr-indexers/definitions` are third-party files with their
+own terms; see the `NOTICE` file in that folder.
+
+Some material comes from projects that state GPL version 3 without "or later", and stays under
+version 3: the translations in `web/src/i18n` that are taken from Radarr, Lidarr or Prowlarr and
+not from Sonarr too, and the OCR correction lists in `crates/mediarr-subtitles/data/ocr.json`,
+which come from Bazarr.
 
 ## Credits
 

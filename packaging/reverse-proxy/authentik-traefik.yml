@@ -9,8 +9,19 @@
 # Mediarr side (see docs/configuration.md, "Forward authentication"):
 #   MEDIARR_AUTH_METHOD=external
 #   MEDIARR_AUTH_USER_HEADER=X-authentik-username
-#   MEDIARR_TRUSTED_PROXIES=172.30.0.0/24  the network Traefik connects to Mediarr from
+#   MEDIARR_TRUSTED_PROXIES=172.30.0.10    Traefik's fixed address on the network they share
 #   MEDIARR_ALLOWED_HOSTS=mediarr.example.com
+#
+# Traefik ends a request that takes longer than 60 seconds to send, which cuts off the upload of
+# a large backup or update archive over a slow line. The limit belongs to the entry point, so it
+# is raised in Traefik's static configuration, not here (0 lifts it):
+#   --entryPoints.websecure.transport.respondingTimeouts.readTimeout=1h
+# or, in traefik.yml:
+#   entryPoints:
+#     websecure:
+#       transport:
+#         respondingTimeouts:
+#           readTimeout: 1h
 
 http:
   middlewares:

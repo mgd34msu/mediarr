@@ -21,3 +21,7 @@ tools
 scripts
 *.md
 !README.md
+# Compiled into the program.
+!CHANGELOG.md
+# Collects the third-party notices of the image.
+!scripts/third-party-licences.ts

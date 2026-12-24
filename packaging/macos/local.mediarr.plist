@@ -35,6 +35,10 @@
         <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
         <key>MEDIARR_PORT</key>
         <string>7979</string>
+        <!-- Listen on the network, not only on this Mac:
+        <key>MEDIARR_BIND</key>
+        <string>0.0.0.0</string>
+        -->
     </dict>
 
     <key>RunAtLoad</key>
@@ -53,8 +57,10 @@
     <key>ExitTimeOut</key>
     <integer>45</integer>
 
+    <!-- Not Background or Standard: macOS slows the processor and disk use of those, and this
+         process also answers the web pages someone is waiting for. -->
     <key>ProcessType</key>
-    <string>Background</string>
+    <string>Interactive</string>
     <key>Umask</key>
     <integer>2</integer>
 </dict>

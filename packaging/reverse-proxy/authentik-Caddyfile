@@ -13,17 +13,22 @@
 #   MEDIARR_ALLOWED_HOSTS=mediarr.example.com
 
 mediarr.example.com {
-    # The outpost's own pages: sign-in callback and sign-out.
-    reverse_proxy /outpost.goauthentik.io/* 127.0.0.1:9000
+    # route keeps the order written here. Without it Caddy runs forward_auth before the other
+    # directives: the user Authentik named would be dropped again, and the outpost's own pages
+    # would be asked to sign in.
+    route {
+        # The outpost's own pages: sign-in callback and sign-out.
+        reverse_proxy /outpost.goauthentik.io/* 127.0.0.1:9000
 
-    # Dropped first, so only the header Authentik's answer carries is passed on.
-    request_header -X-authentik-username
+        # Dropped first, so only the header Authentik's answer carries is passed on.
+        request_header -X-authentik-username
 
-    forward_auth 127.0.0.1:9000 {
-        uri /outpost.goauthentik.io/auth/caddy
-        copy_headers X-Authentik-Username X-Authentik-Groups X-Authentik-Email X-Authentik-Name X-Authentik-Uid
-        trusted_proxies private_ranges
+        forward_auth 127.0.0.1:9000 {
+            uri /outpost.goauthentik.io/auth/caddy
+            copy_headers X-Authentik-Username X-Authentik-Groups X-Authentik-Email X-Authentik-Name X-Authentik-Uid
+            trusted_proxies private_ranges
+        }
+
+        reverse_proxy 127.0.0.1:7979
     }
-
-    reverse_proxy 127.0.0.1:7979
 }
