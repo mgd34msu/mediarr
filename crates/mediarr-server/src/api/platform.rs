@@ -759,9 +759,9 @@ pub async fn clear_media(
 }
 
 /// Deletes the files of one version of a title and stops tracking that version, then marks it
-/// deleted: the 4K version when `is4k` is set, otherwise the standard one. Answers `404` when
-/// the title has no such version, and `409` when the title has further versions, which are
-/// removed only by deleting the whole title. Refused in safe mode.
+/// deleted: the 4K version when `is4k` is set, otherwise the standard one. When the title has
+/// further versions they stay, with their files; when the choice names every version the whole
+/// title is removed. Answers `404` when the title has no such version. Refused in safe mode.
 #[utoipa::path(
     delete,
     path = "/media/file",
@@ -793,8 +793,8 @@ pub async fn delete_media_files(
     // which versions the choice names before anything is deleted. When others would be left
     // behind, refuse rather than take their files along with the chosen version's.
     let four_k_name = users.request_settings().of(&target.media_type).four_k_version_name;
-    let names: Vec<String> =
-        core.library().get_title(title_id).await?.title.versions.into_iter().map(|v| v.name).collect();
+    let versions = core.library().get_title(title_id).await?.title.versions;
+    let names: Vec<String> = versions.iter().map(|v| v.name.clone()).collect();
     match plan_version_deletion(&names, &four_k_name, target.is_4k) {
         VersionDeletion::None => {
             return Err(ApiError::not_found(if target.is_4k {
@@ -804,10 +804,29 @@ pub async fn delete_media_files(
             }));
         }
         VersionDeletion::BesideOthers => {
-            return Err(ApiError::conflict(
-                "the title has other versions as well; only the whole title can be deleted here, \
-                 which removes every version. Delete the title to remove its files.",
-            ));
+            // The title keeps its other versions: delete the folders and stop tracking only the
+            // versions the choice names, one at a time under the title's turn. The whole-title
+            // path below is reached only when nothing of the title is left afterwards.
+            let pipeline = core
+                .service::<mediarr_import::Pipeline>()
+                .ok_or_else(|| ApiError::internal("the import pipeline is not running"))?;
+            for version in versions.iter().filter(|v| is_four_k_name(&v.name, &four_k_name) == target.is_4k) {
+                pipeline.delete_version_folder(version.id).await?;
+                core.library().delete_version(version.id).await?;
+            }
+            users
+                .set_status_mark(
+                    MediaStatusInput {
+                        media_type: target.media_type.clone(),
+                        source: target.source.clone(),
+                        foreign_id: target.foreign_id.clone(),
+                        status: MediaAvailability::Deleted,
+                        is_4k: target.is_4k,
+                    },
+                    &me,
+                )
+                .await?;
+            return Ok(StatusCode::NO_CONTENT);
         }
         VersionDeletion::WholeTitle => {}
     }
@@ -853,13 +872,18 @@ enum VersionDeletion {
     BesideOthers,
 }
 
-fn plan_version_deletion(version_names: &[String], four_k_name: &str, is_4k: bool) -> VersionDeletion {
+/// Whether a version's name marks it as the one 4K requests go to: compared without case and
+/// surrounding space to the configured name, which when empty names no version.
+fn is_four_k_name(name: &str, four_k_name: &str) -> bool {
     let four_k_name = four_k_name.trim();
-    let is_four_k = |name: &str| !four_k_name.is_empty() && name.trim().eq_ignore_ascii_case(four_k_name);
+    !four_k_name.is_empty() && name.trim().eq_ignore_ascii_case(four_k_name)
+}
+
+fn plan_version_deletion(version_names: &[String], four_k_name: &str, is_4k: bool) -> VersionDeletion {
     let mut named = 0usize;
     let mut kept = 0usize;
     for name in version_names {
-        if is_four_k(name) == is_4k {
+        if is_four_k_name(name, four_k_name) == is_4k {
             named += 1;
         } else {
             kept += 1;
