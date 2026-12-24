@@ -1333,6 +1333,31 @@ impl Pipeline {
         Ok(deleted)
     }
 
+    /// Whether every episode a release was grabbed for came into the library from its download,
+    /// now or at an earlier check (upstream's `TrackedDownloadAlreadyImported`). What else the
+    /// download holds, such as an opening without credits, is no reason to keep it waiting.
+    async fn all_episodes_are_in(&self, job: &ImportJob) -> bool {
+        let history = match self.core.history().of_download(&job.download_id).await {
+            Ok(history) => history,
+            Err(error) => {
+                tracing::warn!(download = %job.release.title, %error, "the history of a download could not be read");
+                return false;
+            }
+        };
+        // What was imported before it was grabbed again is of an earlier download.
+        let grabbed =
+            history.iter().filter(|h| h.event_type == HistoryEventType::Grabbed).map(|h| h.date).max();
+        let imported: Vec<i64> = history
+            .iter()
+            .filter(|h| {
+                h.event_type == HistoryEventType::DownloadFolderImported && h.title_id == job.title_id
+            })
+            .filter(|h| grabbed.is_none_or(|date| h.date >= date))
+            .flat_map(|h| h.item_ids.iter().copied())
+            .collect();
+        !job.item_ids.is_empty() && job.item_ids.iter().all(|item| imported.contains(item))
+    }
+
     /// Tells that every file of a download was imported (upstream's `DownloadCompletedEvent`
     /// and `OnImportComplete`): one announcement with all the files and what they hold.
     async fn announce_complete(
@@ -1655,6 +1680,16 @@ pub fn format_names(formats: &[CustomFormat], ids: &[i64]) -> Vec<String> {
     formats.iter().filter(|f| ids.contains(&f.id)).map(|f| f.name.clone()).collect()
 }
 
+/// What the queue is told of a file of a download.
+fn told_of(result: ImportResult) -> ImportedFile {
+    ImportedFile {
+        imported: result.imported,
+        destination: result.destination,
+        errors: result.errors.into_iter().chain(result.rejections.into_iter().map(|x| x.message)).collect(),
+        path: result.path,
+    }
+}
+
 /// The import of finished downloads for the media types that registered.
 struct DownloadImporter(Arc<Pipeline>);
 
@@ -1731,26 +1766,28 @@ impl Importer for DownloadImporter {
             manual: false,
             grab,
         };
-        let results = pipeline.import(request).await;
+        let mut results = pipeline.import(request).await;
         // The title's files are being worked on. The download is looked at again at the next
         // check, so there is nothing to tell anybody about.
         if results.iter().all(|r| r.rejections.iter().any(|x| x.reason == BUSY)) {
             return ImportOutcome {
-                files: results
-                    .into_iter()
-                    .map(|r| ImportedFile {
-                        imported: false,
-                        destination: None,
-                        errors: r.rejections.into_iter().map(|x| x.message).collect(),
-                        path: r.path,
-                    })
-                    .collect(),
+                files: results.into_iter().map(told_of).collect(),
                 already_imported: false,
+            };
+        }
+        let imported_any = results.iter().any(|r| r.imported);
+        // Grabs of music name albums and not the tracks, so there every file counts.
+        if kind == ReleaseKind::Episode && pipeline.all_episodes_are_in(job).await {
+            if imported_any {
+                pipeline.announce_complete(job, title_id, &results, announced_grab.as_ref()).await;
+            }
+            return ImportOutcome {
+                files: results.into_iter().filter(|r| r.imported).map(told_of).collect(),
+                already_imported: true,
             };
         }
         // Samples and other files the decisions turned down permanently do not hold the
         // download back once something of it was imported.
-        let imported_any = results.iter().any(|r| r.imported);
         let complete = imported_any
             && results.iter().all(|r| {
                 r.imported || (r.errors.is_empty() && r.rejections.iter().all(|x| x.kind != "temporary"))
@@ -1758,8 +1795,12 @@ impl Importer for DownloadImporter {
         if complete {
             pipeline.announce_complete(job, title_id, &results, announced_grab.as_ref()).await;
         }
-        let already = !imported_any
-            && results.iter().all(|r| r.rejections.iter().any(|x| x.reason == "alreadyImported"));
+        let is_in = |r: &ImportResult| r.rejections.iter().any(|x| x.reason == "alreadyImported");
+        let already = !imported_any && results.iter().all(is_in);
+        if !already {
+            // An earlier check imported them. What is told is what keeps the download waiting.
+            results.retain(|r| !is_in(r));
+        }
         if !complete && !already {
             pipeline.announce_incomplete(job, title_id, &results, announced_grab.as_ref()).await;
         }
@@ -1771,12 +1812,7 @@ impl Importer for DownloadImporter {
                     || r.rejections.iter().any(|x| x.kind == "temporary")
                     || !r.errors.is_empty()
             })
-            .map(|r| ImportedFile {
-                imported: r.imported,
-                destination: r.destination,
-                errors: r.errors.into_iter().chain(r.rejections.into_iter().map(|x| x.message)).collect(),
-                path: r.path,
-            })
+            .map(told_of)
             .collect();
         // Nothing of the download could be taken in: a person has to decide (upstream's
         // `ManualInteractionRequiredEvent`).

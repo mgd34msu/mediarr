@@ -222,21 +222,20 @@ async fn already_imported(local: &LocalFile, ctx: &SpecContext<'_>) -> Option<Re
         return None;
     }
     let of_download = |kind: HistoryEventType| {
-        ctx.history.iter().find(|h| h.event_type == kind && h.download_id.as_deref() == Some(download_id))
+        ctx.history
+            .iter()
+            .filter(move |h| h.event_type == kind && h.download_id.as_deref() == Some(download_id))
     };
-    let imported = of_download(HistoryEventType::DownloadFolderImported)?;
-    if let Some(grabbed) = of_download(HistoryEventType::Grabbed)
-        && grabbed.date > imported.date
-    {
+    // A pack has a record for each of its files: the one that counts is of the same episode.
+    let imported = of_download(HistoryEventType::DownloadFolderImported)
+        .find(|h| ctx.item_ids.is_empty() || h.item_ids.iter().any(|i| ctx.item_ids.contains(i)))?;
+    if of_download(HistoryEventType::Grabbed).any(|grabbed| grabbed.date > imported.date) {
         return None;
     }
-    let same_items = ctx.item_ids.is_empty() || imported.item_ids.iter().any(|i| ctx.item_ids.contains(i));
-    same_items.then(|| {
-        Rejection::permanent(
-            "alreadyImported",
-            format!("File already imported at {}", imported.date.format("%Y-%m-%d %H:%M:%S UTC")),
-        )
-    })
+    Some(Rejection::permanent(
+        "alreadyImported",
+        format!("File already imported at {}", imported.date.format("%Y-%m-%d %H:%M:%S UTC")),
+    ))
 }
 
 async fn matches_grab(_local: &LocalFile, ctx: &SpecContext<'_>) -> Option<Rejection> {
