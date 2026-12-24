@@ -3,6 +3,7 @@ import { type FormEvent, useId, useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { apiPost, apiPut } from "@/lib/api";
 import type { CustomFormat, CustomFormatConditionSchema } from "@/lib/api-types";
+import { copyText } from "@/lib/clipboard";
 import { useAction } from "@/lib/useAction";
 import { Button } from "@/ui/Button";
 import { Dialog } from "@/ui/Dialog";
@@ -254,14 +255,15 @@ export function ExportDialog({ format, onClose }: { format: CustomFormat; onClos
   const areaId = useId();
   const text = exported.data === undefined ? "" : JSON.stringify(exported.data, null, 2);
   const copy = () => {
-    const refused = () => {
+    void copyText(text).then((copied) => {
+      if (copied) {
+        toast.show("ok", t("{name} was copied", { name: format.name }));
+        return;
+      }
       const box = document.getElementById(areaId);
       if (box instanceof HTMLTextAreaElement) box.select();
       toast.show("danger", t("The browser did not allow copying. Select the text and copy it instead."));
-    };
-    // A page read over plain HTTP from another machine is given no clipboard at all.
-    if (!navigator.clipboard) refused();
-    else navigator.clipboard.writeText(text).then(() => toast.show("ok", t("{name} was copied", { name: format.name })), refused);
+    });
   };
   return (
     <Dialog
