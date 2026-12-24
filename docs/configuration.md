@@ -422,10 +422,16 @@ In safe mode Mediarr reads but does not change anything outside its own data dir
 - no programs are run except the readers `ffprobe`, `mediainfo` and `fpcalc`;
 - no state-changing call goes to download clients or media servers (no grabs, no removals,
   no library scans);
-- no notification and no mail is sent, not even as a test. That is not counted as a failure of
-  the service. What happens in safe mode is not sent later either;
-- everything else works: browsing, searching the indexers, metadata, the request workflow,
-  reports.
+- indexers are tested, signed in to and searched, but the file of a release is not fetched from
+  them, because a site counts that as a grab;
+- no notification is sent: no message, mail, webhook or custom script, so nobody hears of a request
+  or an issue either. The Test button says that safe mode refused it. None of this counts as a
+  failure of the service, and what happens in safe mode is not sent later;
+- no subtitle is searched for, downloaded or translated, because it could not be written;
+- maintenance rules that delete something run as dry runs only;
+- everything else works: browsing, metadata, making and approving requests, signing in, reports.
+  Import lists are read; those that are signed in at Trakt or Spotify renew their access there,
+  which is the one thing they send.
 
 Turn it on with `--safe-mode`, `MEDIARR_SAFE_MODE=true` or `safe-mode = true`.
 
