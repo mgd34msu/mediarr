@@ -7,11 +7,12 @@
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, Utc};
+use mediarr_core::media_info::locate_program;
 use mediarr_core::media_settings::{FileDate, MediaManagementSettings};
-use mediarr_fs::{Fs, Mutation, temporary_beside};
+use mediarr_fs::{Fs, Mutation, Program, temporary_beside};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -71,15 +72,37 @@ pub async fn apply_permissions(fs: &Fs, settings: &MediaManagementSettings, path
     }
     let group = settings.chown_group.trim();
     if !group.is_empty() {
-        match group.parse::<u32>() {
-            Ok(gid) => {
+        match group_id(fs, group).await {
+            Some(gid) => {
                 if let Err(error) = fs.chown(path, None, Some(gid)).await {
                     tracing::warn!(path = %path.display(), %error, "the group of a file could not be set");
                 }
             }
-            Err(_) => tracing::warn!(group, "the group to give files is not a group id; it is skipped"),
+            None => tracing::warn!(group, "there is no group of the name to give files; it is skipped"),
         }
     }
+}
+
+/// The id of the group a setting names, by its id or its name (upstream's
+/// `DiskProvider.GetGroupId`).
+async fn group_id(fs: &Fs, group: &str) -> Option<u32> {
+    if let Ok(gid) = group.parse() {
+        return Some(gid);
+    }
+    // `getent` also knows the groups of a directory server; without it there is the local list.
+    let list = match locate_program("getent", "") {
+        // A name that starts so would be read as an option.
+        Some(getent) if !group.starts_with('-') => {
+            let asked = Program::new().args(["group", group]).timeout(Duration::from_secs(10));
+            fs.run_reader(&getent, asked).await.ok()?.stdout_text()
+        }
+        _ => fs.read_to_string(Path::new("/etc/group")).await.ok()?,
+    };
+    // `name:password:id:members`
+    list.lines().find_map(|line| {
+        let mut fields = line.split(':');
+        (fields.next() == Some(group)).then(|| fields.nth(1)?.parse().ok()).flatten()
+    })
 }
 
 /// A new file that is on the library's disk while the files it replaces are still there. It is
@@ -304,7 +327,7 @@ pub async fn set_file_date(
         return;
     }
     let Ok(seconds) = u64::try_from(date.timestamp()) else { return };
-    let time = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+    let time = SystemTime::UNIX_EPOCH + Duration::from_secs(seconds);
     if let Err(error) = fs.set_modified(path, time).await {
         tracing::debug!(path = %path.display(), %error, "the date of a file could not be set");
     }
