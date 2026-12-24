@@ -161,6 +161,12 @@ export function useWindowVirtual({ count, estimate, overscan = 6, resetKey, hidd
     },
     [estimate, schedule, sizes],
   );
+  // The observer lives as long as the list, and reports to the note of what is drawn now: a list
+  // laid out for another width has another estimate and other sizes than when it was made.
+  const latest = useRef(note);
+  useLayoutEffect(() => {
+    latest.current = note;
+  }, [note]);
 
   const measure = useCallback(
     (row: Element | null) => {
@@ -168,7 +174,7 @@ export function useWindowVirtual({ count, estimate, overscan = 6, resetKey, hidd
       note(row, row.getBoundingClientRect().height);
       if (typeof ResizeObserver === "undefined") return undefined;
       observer.current ??= new ResizeObserver((entries) => {
-        for (const entry of entries) note(entry.target, entry.borderBoxSize?.[0]?.blockSize ?? entry.target.getBoundingClientRect().height);
+        for (const entry of entries) latest.current(entry.target, entry.borderBoxSize?.[0]?.blockSize ?? entry.target.getBoundingClientRect().height);
       });
       const watching = observer.current;
       watching.observe(row);
