@@ -1,5 +1,9 @@
 //! Putting files into the library: hard link, copy or move, the permissions the settings ask
 //! for, and the file date. Everything goes through the filesystem gate.
+//!
+//! A source that is a link leading elsewhere (a download or a library made of links to files on
+//! other storage) is put in as a link to the same place, and what it leads to stays as it is
+//! (upstream's `DiskTransferService`).
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -55,7 +59,8 @@ pub async fn ensure_folder(fs: &Fs, settings: &MediaManagementSettings, folder: 
 
 /// Sets the mode and group the settings ask for; failures are logged, as upstream does.
 pub async fn apply_permissions(fs: &Fs, settings: &MediaManagementSettings, path: &Path, is_folder: bool) {
-    if !settings.set_permissions_linux {
+    // Through a link it is another's file that would be changed.
+    if !settings.set_permissions_linux || is_link(fs, path).await {
         return;
     }
     if let Some((folder_mode, file_mode)) = settings.modes() {
@@ -90,6 +95,12 @@ pub struct Staged {
     how: Transferred,
     /// It is to be moved, and so far it was only linked or copied.
     original_left: bool,
+    /// The link that led to `from`, which goes too when the file is moved away.
+    link: Option<PathBuf>,
+}
+
+async fn is_link(fs: &Fs, path: &Path) -> bool {
+    fs.symlink_metadata(path).await.is_ok_and(|meta| meta.is_symlink())
 }
 
 /// Puts `from` beside the library's files, to become `to`. Hard links when the settings allow
@@ -102,12 +113,29 @@ pub async fn stage(
     mode: ImportMode,
     source_must_stay: bool,
 ) -> Result<Staged, String> {
+    let beside = from.parent().unwrap_or(from);
+    stage_within(fs, settings, from, to, mode, source_must_stay, beside).await
+}
+
+/// As [`stage`], for a file of a download or folder `within`. A link that leads to a file in
+/// there stands for that file, which is what gets imported: the place it is in may be cleared
+/// away afterwards.
+pub async fn stage_within(
+    fs: &Fs,
+    settings: &MediaManagementSettings,
+    from: &Path,
+    to: &Path,
+    mode: ImportMode,
+    source_must_stay: bool,
+    within: &Path,
+) -> Result<Staged, String> {
     if let Some(parent) = to.parent() {
         ensure_folder(fs, settings, parent).await?;
     }
     // So that a refusal of safe mode names the file and not a temporary name.
     fs.check_entry(Mutation::Rename, to).map_err(|e| e.to_string())?;
-    let taken = fs.exists(to).await;
+    // Also a link that leads nowhere at the moment has its name taken.
+    let taken = fs.symlink_metadata(to).await.is_ok();
     let at = if taken { temporary_beside(to) } else { to.to_path_buf() };
     let stays = match mode {
         ImportMode::Copy => true,
@@ -115,7 +143,32 @@ pub async fn stage(
         ImportMode::Auto => source_must_stay,
     };
     let mut original_left = false;
-    let how = if stays {
+    let (mut source, mut link, mut leads_elsewhere) = (from.to_path_buf(), None, false);
+    if is_link(fs, from).await {
+        let leads_to = fs.real_path(from).await;
+        if leads_to.starts_with(fs.real_path(within).await) {
+            (source, link) = (leads_to, Some(from.to_path_buf()));
+        } else {
+            leads_elsewhere = true;
+        }
+    }
+    let from = source.as_path();
+    let how = if leads_elsewhere {
+        let beside = from.parent().unwrap_or(from);
+        match fs.copy_link(from, &at, beside, at.parent().unwrap_or(&at)).await {
+            Ok(()) => {}
+            Err(error) if error.is_safe_mode() || error.io_kind() == Some(ErrorKind::AlreadyExists) => {
+                return Err(error.to_string());
+            }
+            // Where no link can be made, the library gets the file itself.
+            Err(error) => {
+                tracing::warn!(%error, "a link could not be made; the file it leads to is copied");
+                fs.copy(from, &at).await.map_err(|e| e.to_string())?;
+            }
+        }
+        original_left = !stays;
+        if stays { Transferred::Copied } else { Transferred::Moved }
+    } else if stays {
         link_or_copy(fs, from, &at, settings.copy_using_hardlinks).await?
     } else if taken {
         // Not renamed: what a program that is stopped leaves under a temporary name is deleted
@@ -134,7 +187,7 @@ pub async fn stage(
         }
         Transferred::Moved
     };
-    let staged = Staged { from: from.to_path_buf(), to: to.to_path_buf(), at, how, original_left };
+    let staged = Staged { from: from.to_path_buf(), to: to.to_path_buf(), at, how, original_left, link };
     if staged.replaces_its_original(fs).await {
         staged.take_back(fs).await;
         return Err(format!("{} is the file of the library itself, under another path", from.display()));
@@ -209,6 +262,12 @@ impl Staged {
                 "a file was imported, but its original could not be removed"
             );
         }
+        if self.how == Transferred::Moved
+            && let Some(link) = &self.link
+            && let Err(error) = fs.remove_file(link).await
+        {
+            tracing::warn!(file = %link.display(), %error, "a link to an imported file could not be removed");
+        }
         apply_permissions(fs, settings, &self.to, false).await;
         Ok(self.how)
     }
@@ -241,6 +300,9 @@ pub async fn set_file_date(
         FileDate::LocalAirDate | FileDate::Release => release,
     };
     let Some(date) = date else { return };
+    if is_link(fs, path).await {
+        return;
+    }
     let Ok(seconds) = u64::try_from(date.timestamp()) else { return };
     let time = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
     if let Err(error) = fs.set_modified(path, time).await {

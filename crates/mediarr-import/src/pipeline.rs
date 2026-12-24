@@ -2,7 +2,7 @@
 //! `ImportDecisionMaker`, `ImportApprovedMovie`, `MovieFileMovingService`,
 //! `UpgradeMediaFileService` and `ImportScriptService`, for every media type).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
@@ -1124,7 +1124,7 @@ impl Pipeline {
             old.custom_formats = current.ids(old, &detail.title);
             old.custom_format_score = profile.as_ref().map_or(0, |p| p.format_score(&old.custom_formats));
         }
-        if self.core.fs().exists(&destination).await
+        if self.core.fs().symlink_metadata(&destination).await.is_ok()
             && !replaced.iter().any(|f| Path::new(&f.path) == destination)
         {
             let whose = if existing.iter().any(|f| Path::new(&f.path) == destination) {
@@ -1148,9 +1148,11 @@ impl Pipeline {
         } else {
             let fs = self.core.fs();
             let (mode, must_stay) = (request.mode, request.source_must_stay);
-            let staged = transfer::stage(fs, &settings, &source, &destination, mode, must_stay)
-                .await
-                .map_err(Error::invalid)?;
+            let within = download_folder(&source, item.folder_name.as_deref());
+            let staged =
+                transfer::stage_within(fs, &settings, &source, &destination, mode, must_stay, within)
+                    .await
+                    .map_err(Error::invalid)?;
             let deleted = match self.delete_replaced(detail, &version, &title, &replaced, &formats).await {
                 Ok(deleted) => deleted,
                 Err(error) => {
@@ -1495,16 +1497,13 @@ impl Pipeline {
         {
             return Ok(done);
         }
-        transfer::transfer(
-            self.core.fs(),
-            &settings,
-            source,
-            destination,
-            request.mode,
-            request.source_must_stay,
-        )
-        .await
-        .map_err(Error::invalid)
+        let fs = self.core.fs();
+        let within = download_folder(source, local.folder_name.as_deref());
+        let (mode, must_stay) = (request.mode, request.source_must_stay);
+        let staged = transfer::stage_within(fs, &settings, source, destination, mode, must_stay, within)
+            .await
+            .map_err(Error::invalid)?;
+        staged.finish(fs, &settings).await.map_err(Error::invalid)
     }
 
     /// Upstream's `ImportScriptService`: the script does the transfer, or says to go on
@@ -1616,29 +1615,68 @@ impl Pipeline {
         if meta.is_file() {
             return Ok(if is_media(kind, root) { vec![root.to_path_buf()] } else { Vec::new() });
         }
-        let mut out = Vec::new();
-        let mut pending = vec![root.to_path_buf()];
-        while let Some(dir) = pending.pop() {
-            for entry in self.core.fs().read_dir(&dir).await? {
-                if entry.is_symlink {
-                    continue;
-                }
-                let name = entry.file_name.to_string_lossy();
-                if entry.is_dir {
-                    if !name.starts_with('.') && can_hold_media(kind, &name) {
-                        pending.push(entry.path);
-                    }
-                } else if entry.is_file
-                    && is_media(kind, &entry.path)
-                    && !name.starts_with("._")
-                    && !is_skipped_file(kind, &name)
-                {
-                    out.push(entry.path);
-                }
+        let enter: fn(&str) -> bool = match kind {
+            ReleaseKind::Music => |name| !name.starts_with('.') && can_hold_media(ReleaseKind::Music, name),
+            _ => |name| !name.starts_with('.') && !is_skipped_folder(name),
+        };
+        let mut out = self.core.fs().files_below(root, enter).await?.files;
+        out.retain(|path| {
+            let name = path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
+            is_media(kind, path) && !name.starts_with("._") && !is_skipped_file(kind, &name)
+        });
+        self.one_path_per_file(&mut out).await;
+        Ok(out)
+    }
+
+    /// Whether files of a download lie elsewhere: the download is a link to a folder, or has
+    /// links to folders that lead out of it. What lies there is not the download's to give away.
+    async fn reaches_elsewhere(&self, root: &Path, files: &[PathBuf]) -> bool {
+        let fs = self.core.fs();
+        let is_link = |path: PathBuf| async move {
+            fs.symlink_metadata(&path).await.is_ok_and(|meta| meta.is_symlink())
+        };
+        if files.iter().any(|file| file == root) {
+            return false;
+        }
+        if is_link(root.to_path_buf()).await {
+            return true;
+        }
+        let top = fs.real_path(root).await;
+        for file in files {
+            // A file that is a link is made anew as a link.
+            if !is_link(file.clone()).await && !fs.real_path(file).await.starts_with(&top) {
+                return true;
             }
         }
-        out.sort();
-        Ok(out)
+        false
+    }
+
+    /// Leaves one path of every file: a file and a link to it, or two links to one file, are
+    /// one file. The link is kept, which was made to give the file a name.
+    async fn one_path_per_file(&self, files: &mut Vec<PathBuf>) {
+        let fs = self.core.fs();
+        let mut links = HashSet::new();
+        for path in files.iter() {
+            if fs.symlink_metadata(path).await.is_ok_and(|meta| meta.is_symlink()) {
+                links.insert(path.clone());
+            }
+        }
+        if links.is_empty() {
+            return;
+        }
+        let mut leading: HashSet<PathBuf> = HashSet::new();
+        let mut twice = HashSet::new();
+        for path in files.iter().filter(|p| links.contains(*p)) {
+            if !leading.insert(fs.real_path(path).await) {
+                twice.insert(path.clone());
+            }
+        }
+        for path in files.iter().filter(|p| !links.contains(*p)) {
+            if leading.contains(&fs.real_path(path).await) {
+                twice.insert(path.clone());
+            }
+        }
+        files.retain(|path| !twice.contains(path));
     }
 }
 
@@ -1817,7 +1855,8 @@ impl Importer for DownloadImporter {
             items,
             mode: ImportMode::Auto,
             source_must_stay: job.protocol == mediarr_downloads::model::Protocol::Torrent
-                || !job.can_move_files,
+                || !job.can_move_files
+                || pipeline.reaches_elsewhere(&root, &files).await,
             manual: false,
             grab,
         };

@@ -132,7 +132,7 @@ async fn not_multi_part(local: &LocalFile, ctx: &SpecContext<'_>) -> Option<Reje
     let parent = local.path.parent()?;
     let siblings: Vec<String> = ctx
         .fs
-        .read_dir(parent)
+        .read_dir_through_links(parent)
         .await
         .ok()?
         .into_iter()
