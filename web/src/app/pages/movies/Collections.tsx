@@ -15,6 +15,8 @@ import { Dialog } from "@/ui/Dialog";
 import { Badge, EmptyState } from "@/ui/feedback";
 import { SelectField, Switch } from "@/ui/form";
 import { PageHeader } from "@/ui/PageHeader";
+import { SearchBox } from "@/ui/SearchBox";
+import { useWindowVirtual } from "@/ui/virtual";
 import { AreaUnknown, useArea } from "../Library";
 import { Artwork } from "../MetadataSearch";
 import { NotFound } from "../NotFound";
@@ -105,9 +107,7 @@ function CollectionRow({ collection, type }: { collection: MovieCollection; type
   });
   const owned = collection.movies.length - collection.missing;
   return (
-    // A large library has thousands of films in hundreds of collections: the browser draws a
-    // collection, and fetches its pictures, only when it comes near the screen.
-    <section className="relative overflow-hidden rounded-2xl border border-line bg-surface [contain-intrinsic-size:auto_24rem] [content-visibility:auto]">
+    <section className="relative overflow-hidden rounded-2xl border border-line bg-surface">
       {collection.fanart ? (
         <>
           <img src={pictureSrc(collection.fanart, 360)} alt="" loading="lazy" decoding="async" className="absolute inset-0 size-full object-cover opacity-25" />
@@ -166,6 +166,28 @@ function CollectionRow({ collection, type }: { collection: MovieCollection; type
   );
 }
 
+/** Any number of collections: only those near what is in sight are on the page, with their pictures. */
+function CollectionList({ list, type, resetKey }: { list: MovieCollection[]; type: MediaTypeDescriptor; resetKey: string }) {
+  const { attach, items, before, after, measure } = useWindowVirtual({ count: list.length, estimate: 408, overscan: 3, resetKey });
+  return (
+    <ul ref={attach} aria-label={t("Collections")} style={{ paddingTop: before, paddingBottom: after }}>
+      {items.map(({ index }) => {
+        const collection = list[index];
+        return collection ? (
+          <li key={collection.id} data-index={index} ref={measure} aria-setsize={list.length} aria-posinset={index + 1} className="pb-6">
+            <CollectionRow collection={collection} type={type} />
+          </li>
+        ) : null;
+      })}
+    </ul>
+  );
+}
+
+/** Whether a collection, or a film in it, has a name with the words looked for. */
+function matches(collection: MovieCollection, words: string): boolean {
+  return [collection.title, ...collection.movies.map((movie) => movie.title)].some((name) => name.toLocaleLowerCase().includes(words));
+}
+
 /** The collections the movies of the library belong to. */
 export function CollectionsPage() {
   const { area } = useParams({ from: "/$area/collections" });
@@ -176,6 +198,7 @@ export function CollectionsPage() {
     done: () => t("Refreshing every collection"),
     failed: t("The collections were not refreshed."),
   });
+  const [search, setSearch] = useState("");
   const offered = type !== undefined && hasPage(type, "/$area/collections");
   usePageTitle(known && !offered ? t("Not found") : t("Collections"), type?.plural);
   if (known && !offered) return <NotFound />;
@@ -192,19 +215,29 @@ export function CollectionsPage() {
         }
       />
       <QueryView query={collections} loading={t("Loading collections")} failure={t("The collections could not be loaded.")}>
-        {(list) =>
-          list.length === 0 ? (
-            <EmptyState icon="library" title={t("No collections yet")}>
-              {t("A collection appears here when a movie of the library belongs to one.")}
-            </EmptyState>
-          ) : (
-            <div className="flex flex-col gap-6">
-              {list.map((collection) => (
-                <CollectionRow key={collection.id} collection={collection} type={type} />
-              ))}
-            </div>
-          )
-        }
+        {(all) => {
+          if (all.length === 0) {
+            return (
+              <EmptyState icon="library" title={t("No collections yet")}>
+                {t("A collection appears here when a movie of the library belongs to one.")}
+              </EmptyState>
+            );
+          }
+          const words = search.toLocaleLowerCase();
+          const list = words === "" ? all : all.filter((collection) => matches(collection, words));
+          return (
+            <>
+              <SearchBox label={t("Search the collections and their films")} value={search} onSearch={setSearch} className="mb-4 sm:max-w-sm" shortcut />
+              {list.length === 0 ? (
+                <EmptyState icon="search" title={t("Nothing matches “{q}”", { q: search })}>
+                  {t("Check the spelling, or search for less.")}
+                </EmptyState>
+              ) : (
+                <CollectionList list={list} type={type} resetKey={search} />
+              )}
+            </>
+          );
+        }}
       </QueryView>
     </>
   );
