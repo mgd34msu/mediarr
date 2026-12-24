@@ -223,6 +223,11 @@ pub struct RunRequest {
     /// Read everything and report what would be done, without importing anything.
     #[serde(default)]
     pub dry_run: bool,
+    /// Import everything again over what is here: records no install changed since the last
+    /// run undo what was changed in Mediarr, and those removed in Mediarr come back. Without
+    /// it, a record is taken over again only when the install changed it.
+    #[serde(default)]
+    pub overwrite: bool,
 }
 
 /// A run that was queued as a command.
@@ -263,6 +268,27 @@ pub struct KindCount {
     pub merged: u64,
     pub skipped: u64,
     pub failed: u64,
+    /// Imported by an earlier run and not changed at the install since: left as they are here.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub unchanged: u64,
+    /// Not changed at the install since an earlier run, but removed here: not brought back.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub left_removed: u64,
+    /// Imported by an earlier run and changed at the install since, so brought up to date here.
+    /// Those that are still here are counted as merged too.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub updated: u64,
+    /// What was brought up to date, the first ones of each kind.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub updated_items: Vec<String>,
+    /// What was left removed, the first ones of each kind.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub left_removed_items: Vec<String>,
     /// Why records were skipped, the first ones of each kind.
     pub skipped_reasons: Vec<Reason>,
     /// Why records failed, the first ones of each kind.
@@ -345,6 +371,10 @@ pub struct RunSummary {
     pub merged: i64,
     pub skipped: i64,
     pub failed: i64,
+    /// Records no install changed since they were imported, which were left as they are.
+    pub unchanged: i64,
+    /// Records that were removed here, and which no install changed since.
+    pub left_removed: i64,
     pub message: String,
 }
 

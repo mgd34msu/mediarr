@@ -80,6 +80,11 @@ impl Tally {
                     merged: 0,
                     skipped: 0,
                     failed: 0,
+                    unchanged: 0,
+                    left_removed: 0,
+                    updated: 0,
+                    updated_items: Vec::new(),
+                    left_removed_items: Vec::new(),
                     skipped_reasons: Vec::new(),
                     failed_reasons: Vec::new(),
                 });
@@ -101,6 +106,45 @@ impl Tally {
 
     pub fn merged(&mut self, source: &str, kind: &str) {
         self.entry(source, kind).merged += 1;
+    }
+
+    /// A record the install did not change since it was imported was left as it is here.
+    pub fn unchanged(&mut self, source: &str, kind: &str) {
+        self.entry(source, kind).unchanged += 1;
+    }
+
+    /// A record the install did not change since it was imported was removed here, and stays so.
+    pub fn left_removed(&mut self, source: &str, kind: &str, item: impl Into<String>) {
+        let entry = self.entry(source, kind);
+        entry.left_removed += 1;
+        if entry.left_removed_items.len() < REASONS_KEPT {
+            entry.left_removed_items.push(item.into());
+        }
+    }
+
+    /// Counts records of a kind that stay removed, or stay as they are, because what they
+    /// belong to does.
+    pub fn left_with_theirs(&mut self, source: &str, kind: &str, removed: usize, unchanged: usize) {
+        let entry = self.entry(source, kind);
+        entry.left_removed += removed as u64;
+        entry.unchanged += unchanged as u64;
+    }
+
+    /// A record that was left removed is made again after all, for one that needs it.
+    pub fn back_again(&mut self, source: &str, kind: &str, item: &str) {
+        let entry = self.entry(source, kind);
+        entry.left_removed = entry.left_removed.saturating_sub(1);
+        entry.left_removed_items.retain(|left| left != item);
+        entry.imported += 1;
+    }
+
+    /// A record was brought up to date here because the install changed it since the last run.
+    pub fn updated(&mut self, source: &str, kind: &str, item: impl Into<String>) {
+        let entry = self.entry(source, kind);
+        entry.updated += 1;
+        if entry.updated_items.len() < REASONS_KEPT {
+            entry.updated_items.push(item.into());
+        }
     }
 
     pub fn skipped(&mut self, source: &str, kind: &str, item: impl Into<String>, reason: impl Into<String>) {
@@ -165,6 +209,11 @@ impl Tally {
             .fold((0, 0, 0, 0), |(i, m, s, f), c| (i + c.imported, m + c.merged, s + c.skipped, f + c.failed))
     }
 
+    /// How many records were left as they are, and how many left removed.
+    pub fn left_alone(&self) -> (u64, u64) {
+        self.counts.iter().fold((0, 0), |(u, r), c| (u + c.unchanged, r + c.left_removed))
+    }
+
     pub fn into_parts(self) -> (Vec<KindCount>, Vec<UnmappedSetting>, Vec<MaskedCredential>) {
         (self.counts, self.unmapped, self.masked)
     }
@@ -182,6 +231,30 @@ fn shorten(text: &str, max: usize) -> String {
 /// Text that cannot break a Markdown table.
 fn cell(text: &str) -> String {
     text.replace('|', "\\|").replace(['\n', '\r'], " ")
+}
+
+/// A section naming records of each install and kind, when there are any.
+fn list<'a>(
+    out: &mut String,
+    heading: &str,
+    about: &str,
+    records: impl Iterator<Item = (&'a KindCount, u64, &'a Vec<String>)>,
+) {
+    let records: Vec<_> = records.filter(|(_, count, _)| *count > 0).collect();
+    if records.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "\n## {heading}\n\n{about}\n");
+    let _ = writeln!(out, "| Source | Kind | Count | Which |");
+    let _ = writeln!(out, "|---|---|---:|---|");
+    for (c, count, items) in records {
+        let mut which = items.iter().map(|item| cell(item)).collect::<Vec<_>>().join(", ");
+        let more = count.saturating_sub(items.len() as u64);
+        if more > 0 && !items.is_empty() {
+            which.push_str(&format!(" and {more} more"));
+        }
+        let _ = writeln!(out, "| {} | {} | {count} | {which} |", cell(&c.source), cell(&c.label));
+    }
 }
 
 /// The report as Markdown.
@@ -217,21 +290,40 @@ pub fn markdown(report: &Report) -> String {
         );
     }
     let _ = writeln!(out, "\n## Counts\n");
-    let _ = writeln!(out, "| Source | Kind | Found | Imported | Merged | Skipped | Failed |");
-    let _ = writeln!(out, "|---|---|---:|---:|---:|---:|---:|");
+    let _ = writeln!(
+        out,
+        "| Source | Kind | Found | Imported | Merged | Unchanged | Left removed | Skipped | Failed |"
+    );
+    let _ = writeln!(out, "|---|---|---:|---:|---:|---:|---:|---:|---:|");
     for c in &report.counts {
         let _ = writeln!(
             out,
-            "| {} | {} | {} | {} | {} | {} | {} |",
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} |",
             cell(&c.source),
             cell(&c.label),
             c.found,
             c.imported,
             c.merged,
+            c.unchanged,
+            c.left_removed,
             c.skipped,
             c.failed
         );
     }
+    list(
+        &mut out,
+        "Brought up to date",
+        "These were changed at the install since the last import, so the change was taken over.",
+        report.counts.iter().map(|c| (c, c.updated, &c.updated_items)),
+    );
+    list(
+        &mut out,
+        "Left removed",
+        "These were removed in Mediarr and not changed at the install since the last import, so they were not \
+         brought back. An import that overwrites (`--overwrite`) brings back all of them but requests, issues, \
+         history and blocked releases.",
+        report.counts.iter().map(|c| (c, c.left_removed, &c.left_removed_items)),
+    );
     let with_reasons: Vec<&KindCount> = report
         .counts
         .iter()

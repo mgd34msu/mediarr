@@ -176,7 +176,12 @@ pub async fn migrate(
         }
         let plan =
             migrator.create_plan(mediarr_migrate::model::PlanInput { sources, folder_mappings }).await?;
-        Ok::<_, StartError>(migrator.execute(&plan.id, args.dry_run, None).await?)
+        let request = mediarr_migrate::model::RunRequest {
+            plan_id: plan.id,
+            dry_run: args.dry_run,
+            overwrite: args.overwrite,
+        };
+        Ok::<_, StartError>(migrator.execute(&request, None).await?)
     }
     .await;
     core.close().await;

@@ -6,10 +6,11 @@
 use mediarr_core::Result;
 use mediarr_movies::collections::{Collections, TakenOver};
 
-use super::basics::{real, root_at, root_folders_here, tags_of};
+use super::basics::{real, root_at, root_folders_here, tags_for};
 use super::connect::availability;
 use super::library::version_name;
-use crate::ctx::Ctx;
+use crate::ctx::{Ctx, Since};
+use crate::print;
 use crate::source::SourceData;
 use crate::value as v;
 
@@ -64,10 +65,15 @@ pub async fn collections(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             );
             continue;
         }
+        // Only whether it is monitored is taken over of one that is here already.
+        let print = print::of(&print::picked(record, &["monitored"]));
+        if ctx.since(src, KIND, &id, &name, &print, |_| here.is_some()) != Since::Take {
+            continue;
+        }
         if before.is_some() || here.as_ref().is_some_and(|here| here.monitored) {
             ctx.tally.merged(&src.key, KIND);
             if let Some(here) = here {
-                ctx.remember(src, KIND, &id, here.id).await?;
+                ctx.remember_as(src, KIND, &id, here.id, &name, &print).await?;
             }
             continue;
         }
@@ -94,13 +100,14 @@ pub async fn collections(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 format!("collection: {name}"),
                 "qualityProfileId",
                 None,
-                "the quality profile was not imported, so its films get the default one",
+                "its quality profile is not in Mediarr, so its films get the default one",
             );
         }
         if ctx.dry_run {
             ctx.tally.imported(&src.key, KIND);
             continue;
         }
+        let tags = tags_for(ctx, src, record).await?;
         let new = TakenOver {
             tmdb_id: tmdb,
             title: name.clone(),
@@ -111,12 +118,12 @@ pub async fn collections(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 .unwrap_or("released")
                 .to_string(),
             search_on_add: v::flag(record, "searchOnAdd"),
-            tags: real(tags_of(ctx, src, record)),
+            tags: real(tags),
         };
         match service.take_over(new).await {
             Ok(target) => {
                 ctx.tally.imported(&src.key, KIND);
-                ctx.remember(src, KIND, &id, target).await?;
+                ctx.remember_as(src, KIND, &id, target, &name, &print).await?;
                 taken.push(target);
             }
             Err(e) => {

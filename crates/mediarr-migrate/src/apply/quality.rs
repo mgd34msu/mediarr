@@ -26,11 +26,12 @@ use mediarr_releases::service::{
     CustomFormatInput, DelayProfileInput, FormatScoreInput, QualityDefinitionInput, QualityProfileInput,
     ReleaseProfileInput, Releases, check_release_profile,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use super::basics::{real, tags_of};
+use super::basics::{real, tags_for};
 use super::{counterpart, name_for, rank};
-use crate::ctx::Ctx;
+use crate::ctx::{Ctx, Since, Turn};
+use crate::print;
 use crate::source::SourceData;
 use crate::value as v;
 
@@ -80,7 +81,9 @@ pub async fn definitions(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         None => releases.definitions(media_type).await?,
     };
     let first = ctx.marks.insert(mark.clone());
+    let others = ctx.set_by_others(src, "qualityDefinition");
     let mut changes = Vec::new();
+    let mut set = Vec::new();
     for record in records {
         let Some(quality) = quality_id(record) else {
             ctx.tally.skipped(&src.key, "qualityDefinition", v::name_of(record), "it names no quality");
@@ -102,11 +105,23 @@ pub async fn definitions(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             max_size: v::f(record, "maxSize"),
             preferred_size: v::f(record, "preferredSize"),
         };
+        let key = format!("{media_type}:{quality}");
+        let print = print::of(&print::picked(record, &["title", "minSize", "maxSize", "preferredSize"]));
+        let turn = ctx.turn(src, "qualityDefinition", &key, &print, first, &others);
+        if turn == Turn::Unchanged {
+            ctx.tally.unchanged(&src.key, "qualityDefinition");
+            continue;
+        }
         let same = here.title == input.title
             && here.min_size == input.min_size
             && here.max_size == input.max_size
             && here.preferred_size == input.preferred_size;
-        if !first && !same {
+        if turn == Turn::Others {
+            ctx.remember_left(src, "qualityDefinition", &key, &print).await?;
+            if same {
+                ctx.tally.merged(&src.key, "qualityDefinition");
+                continue;
+            }
             ctx.tally.skipped(
                 &src.key,
                 "qualityDefinition",
@@ -123,6 +138,7 @@ pub async fn definitions(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             continue;
         }
         ctx.tally.merged(&src.key, "qualityDefinition");
+        set.push((key, input.title.clone(), print));
         changes.push(input);
     }
     if ctx.dry_run {
@@ -139,7 +155,11 @@ pub async fn definitions(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         let count = changes.len();
         if let Err(e) = releases.update_definitions(media_type, changes).await {
             ctx.tally.failed(&src.key, "qualityDefinition", format!("{count} definitions"), e.to_string());
+            return Ok(());
         }
+    }
+    for (key, title, print) in set {
+        ctx.remember_set(src, "qualityDefinition", &key, &title, &print).await?;
     }
     Ok(())
 }
@@ -172,6 +192,12 @@ pub async fn custom_formats(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 continue;
             }
         };
+        let print =
+            print::of(&json!([draft.name, draft.include_custom_format_when_renaming, draft.specifications]));
+        let here: Vec<(i64, &str)> = existing.iter().map(|f| (f.id, f.name.as_str())).collect();
+        if ctx.since_named(src, "customFormat", &id, &name, &print, &here) != Since::Take {
+            continue;
+        }
         let mut input = CustomFormatInput {
             name: draft.name,
             include_custom_format_when_renaming: draft.include_custom_format_when_renaming,
@@ -215,7 +241,7 @@ pub async fn custom_formats(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     ctx.placeholder()
                 }
             };
-            ctx.remember(src, "customFormat", &id, planned.id).await?;
+            ctx.remember_as(src, "customFormat", &id, planned.id, &name, &print).await?;
             existing.retain(|f| f.id != planned.id);
             existing.push(planned);
             continue;
@@ -232,7 +258,7 @@ pub async fn custom_formats(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 } else {
                     ctx.tally.merged(&src.key, "customFormat");
                 }
-                ctx.remember(src, "customFormat", &id, format.id).await?;
+                ctx.remember_as(src, "customFormat", &id, format.id, &name, &print).await?;
             }
             Err(e) => ctx.tally.failed(&src.key, "customFormat", &name, e.to_string()),
         }
@@ -293,6 +319,22 @@ fn language_of(record: &Value) -> Option<Language> {
     Language::find(i32::try_from(id).ok()?)
 }
 
+/// The fingerprint of a quality profile. An install lists every custom format in it, so one
+/// that has no score there says nothing.
+fn profile_print(record: &Value, items: &[ProfileItem]) -> String {
+    let mut scores: Vec<(i64, i32)> = v::arr(record, "formatItems")
+        .iter()
+        .filter_map(|f| {
+            let format = v::i(f, "format").or_else(|| v::at(f, &["format", "id"]).and_then(v::as_i64))?;
+            Some((format, v::i32_of(f, "score").filter(|score| *score != 0)?))
+        })
+        .collect();
+    scores.sort_unstable();
+    let named =
+        ["name", "upgradeAllowed", "cutoff", "minFormatScore", "cutoffFormatScore", "minUpgradeFormatScore"];
+    print::of(&json!([print::picked(record, &named), items, scores, language_of(record)]))
+}
+
 pub async fn quality_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     let Some(media_type) = media_type(src) else { return Ok(()) };
     let records = src.list("qualityProfile");
@@ -325,6 +367,11 @@ pub async fn quality_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         let Some(id) = v::source_id(record) else { continue };
         let name = v::name_of(record);
         let mut items: Vec<ProfileItem> = v::arr(record, "items").iter().filter_map(profile_item).collect();
+        let print = profile_print(record, &items);
+        let here: Vec<(i64, &str)> = existing.iter().map(|p| (p.id, p.name.as_str())).collect();
+        if ctx.since_named(src, "qualityProfile", &id, &name, &print, &here) != Since::Take {
+            continue;
+        }
         add_missing(kind, &mut items);
         let mut dropped_formats = 0;
         let format_items: Vec<FormatScoreInput> = v::arr(record, "formatItems")
@@ -360,7 +407,7 @@ pub async fn quality_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 format!("quality profile: {name}"),
                 "formatItems",
                 Some(format!("{dropped_formats} scored formats")),
-                "scores of custom formats that were not imported were left out",
+                "scores of custom formats that are not in Mediarr were left out",
             );
         }
         let candidate = QualityProfile {
@@ -417,7 +464,7 @@ pub async fn quality_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     ctx.placeholder()
                 }
             };
-            ctx.remember(src, "qualityProfile", &id, stand_in).await?;
+            ctx.remember_as(src, "qualityProfile", &id, stand_in, &name, &print).await?;
             let format_items = input
                 .format_items
                 .iter()
@@ -439,7 +486,7 @@ pub async fn quality_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 } else {
                     ctx.tally.merged(&src.key, "qualityProfile");
                 }
-                ctx.remember(src, "qualityProfile", &id, profile.id).await?;
+                ctx.remember_as(src, "qualityProfile", &id, profile.id, &name, &print).await?;
             }
             Err(e) => ctx.tally.failed(&src.key, "qualityProfile", &name, e.to_string()),
         }
@@ -502,6 +549,26 @@ fn protocols_of(record: &Value) -> Protocols {
     }
 }
 
+/// What is remembered of a delay profile in whose place that of another install was kept.
+const DELAY_LEFT: &str = "delayProfileLeft";
+
+/// The fingerprint of a delay profile.
+fn delay_print(src: &SourceData, record: &Value) -> String {
+    let protocols = protocols_of(record);
+    print::of(&json!([
+        protocols.enable_usenet,
+        protocols.enable_torrent,
+        protocols.preferred,
+        protocols.usenet_delay,
+        protocols.torrent_delay,
+        print::picked(
+            record,
+            &["bypassIfHighestQuality", "bypassIfAboveCustomFormatScore", "minimumCustomFormatScore"]
+        ),
+        print::tags(src, record),
+    ]))
+}
+
 pub async fn delay_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     let Some(media_type) = media_type(src) else { return Ok(()) };
     let records = src.list("delayProfile");
@@ -515,16 +582,33 @@ pub async fn delay_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         Some(profiles) => profiles,
         None => releases.delay_profiles(media_type).await?,
     };
-    // The profiles records of this install are written to in this run.
-    let mut given: HashSet<i64> = HashSet::new();
+    // The profiles that are taken by records of this install, those it has not changed first.
+    let mut given: HashSet<i64> = records
+        .iter()
+        .filter_map(|r| ctx.same(src, "delayProfile", &v::source_id(r)?, &delay_print(src, r)))
+        .collect();
     let mut ordered: Vec<&Value> = records.iter().collect();
     ordered.sort_by_key(|r| v::i(r, "order").unwrap_or(i64::MAX));
     for record in ordered {
         let Some(id) = v::source_id(record) else { continue };
         let source_tags = v::ids(record, "tags");
-        let tags = tags_of(ctx, src, record);
         let name =
             if source_tags.is_empty() { "Default".to_string() } else { format!("Delay profile #{id}") };
+        let print = delay_print(src, record);
+        let here = |t: i64| existing.iter().any(|p| p.id == t);
+        if ctx.since(src, "delayProfile", &id, &name, &print, here) != Since::Take {
+            continue;
+        }
+        if let Some(kept) = ctx.same(src, DELAY_LEFT, &id, &print) {
+            if here(kept) {
+                ctx.tally.unchanged(&src.key, "delayProfile");
+                given.insert(kept);
+            } else {
+                ctx.tally.left_removed(&src.key, "delayProfile", &name);
+            }
+            continue;
+        }
+        let tags = tags_for(ctx, src, record).await?;
         if !source_tags.is_empty() && tags.is_empty() {
             ctx.tally.skipped(&src.key, "delayProfile", &name, "none of its tags was imported");
             continue;
@@ -582,8 +666,10 @@ pub async fn delay_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 .iter()
                 .any(|(app, instance)| !mine || Some(rank(*app, instance)) < earlier);
             if theirs {
-                given.insert(current.id);
+                let kept = current.id;
+                given.insert(kept);
                 let differences = differences(current, &planned);
+                ctx.remember_quietly(src, DELAY_LEFT, &id, kept, &print).await?;
                 if differences.is_empty() {
                     ctx.tally.merged(&src.key, "delayProfile");
                 } else {
@@ -620,7 +706,7 @@ pub async fn delay_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 }
             };
             given.insert(stand_in);
-            ctx.remember(src, "delayProfile", &id, stand_in).await?;
+            ctx.remember_as(src, "delayProfile", &id, stand_in, &name, &print).await?;
             existing.retain(|p| p.id != stand_in);
             existing.push(DelayProfile { id: stand_in, ..planned });
             continue;
@@ -637,7 +723,7 @@ pub async fn delay_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     ctx.tally.merged(&src.key, "delayProfile");
                 }
                 given.insert(profile.id);
-                ctx.remember(src, "delayProfile", &id, profile.id).await?;
+                ctx.remember_as(src, "delayProfile", &id, profile.id, &name, &print).await?;
                 existing.retain(|p| p.id != profile.id);
                 existing.push(profile);
             }
@@ -694,6 +780,28 @@ fn terms(record: &Value, key: &str) -> Vec<String> {
     }
 }
 
+/// The fingerprint of a release profile.
+fn release_print(src: &SourceData, record: &Value) -> String {
+    let named = [
+        "name",
+        "enabled",
+        "preferred",
+        "includePreferredWhenRenaming",
+        "indexerId",
+        "indexerIds",
+        "excludedTags",
+        "airDateRestriction",
+        "airDateGracePeriod",
+        "allowSeasonPackWithoutAllEpisodesAired",
+    ];
+    print::of(&json!([
+        print::picked(record, &named),
+        terms(record, "required"),
+        terms(record, "ignored"),
+        print::tags(src, record),
+    ]))
+}
+
 pub async fn release_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     let Some(media_type) = media_type(src) else { return Ok(()) };
     let records = src.list("releaseProfile");
@@ -707,10 +815,21 @@ pub async fn release_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         Some(profiles) => profiles,
         None => releases.release_profiles(media_type).await?,
     };
-    let mut given: HashSet<i64> = HashSet::new();
+    let id_of = |n: usize, record: &Value| v::source_id(record).unwrap_or_else(|| format!("n{n}"));
+    // The profiles that are taken by records of this install, those it has not changed first.
+    let mut given: HashSet<i64> = records
+        .iter()
+        .enumerate()
+        .filter_map(|(n, r)| ctx.same(src, "releaseProfile", &id_of(n, r), &release_print(src, r)))
+        .collect();
     for (n, record) in records.iter().enumerate() {
-        let id = v::source_id(record).unwrap_or_else(|| format!("n{n}"));
+        let id = id_of(n, record);
         let name = v::s(record, "name").unwrap_or_else(|| format!("Release profile {}", n + 1));
+        let print = release_print(src, record);
+        let here = |t| existing.iter().any(|p| p.id == t);
+        if ctx.since(src, "releaseProfile", &id, &name, &print, here) != Since::Take {
+            continue;
+        }
         let preferred: Vec<PreferredTerm> = v::arr(record, "preferred")
             .iter()
             .filter_map(|p| {
@@ -744,7 +863,7 @@ pub async fn release_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 format!("release profile: {name}"),
                 "indexerId",
                 Some(listed(&limited_to)),
-                "the indexer it is limited to was not imported, so it was saved switched off; choose its \
+                "the indexer it is limited to is not in Mediarr, so it was saved switched off; choose its \
                  indexer and switch it on",
             );
         } else if limited_to.len() > 1 && !unresolved {
@@ -758,6 +877,8 @@ pub async fn release_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             );
         }
         unsupported_restrictions(ctx, src, record, &name);
+        let tags = tags_for(ctx, src, record).await?;
+        let tags = ctx.kept_tags(tags);
         let mut input = ReleaseProfileInput {
             name: name.clone(),
             enabled,
@@ -766,7 +887,7 @@ pub async fn release_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             preferred,
             include_preferred_when_renaming: v::flag(record, "includePreferredWhenRenaming"),
             indexer_id: indexer,
-            tags: ctx.kept_tags(tags_of(ctx, src, record)),
+            tags,
         };
         if input.required.is_empty() && input.ignored.is_empty() && input.preferred.is_empty() {
             ctx.tally.take_back(mark);
@@ -834,7 +955,7 @@ pub async fn release_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 }
             };
             given.insert(stand_in);
-            ctx.remember(src, "releaseProfile", &id, stand_in).await?;
+            ctx.remember_as(src, "releaseProfile", &id, stand_in, &name, &print).await?;
             existing.retain(|p| p.id != stand_in);
             existing.push(ReleaseProfile { id: stand_in, ..planned });
             continue;
@@ -851,7 +972,7 @@ pub async fn release_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     ctx.tally.merged(&src.key, "releaseProfile");
                 }
                 given.insert(profile.id);
-                ctx.remember(src, "releaseProfile", &id, profile.id).await?;
+                ctx.remember_as(src, "releaseProfile", &id, profile.id, &name, &print).await?;
                 existing.retain(|p| p.id != profile.id);
                 existing.push(profile);
             }

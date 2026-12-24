@@ -116,12 +116,14 @@ async fn run(cli: Cli) -> ExitCode {
                     for count in &detail.report.counts {
                         let _ = writeln!(
                             out,
-                            "  {:<20} {:<22} found {:>6}  imported {:>6}  merged {:>6}  skipped {:>6}  failed {:>6}",
+                            "  {:<20} {:<22} found {:>6}  imported {:>6}  merged {:>6}  unchanged {:>6}  left removed {:>6}  skipped {:>6}  failed {:>6}",
                             count.source,
                             count.label,
                             count.found,
                             count.imported,
                             count.merged,
+                            count.unchanged,
+                            count.left_removed,
                             count.skipped,
                             count.failed
                         );

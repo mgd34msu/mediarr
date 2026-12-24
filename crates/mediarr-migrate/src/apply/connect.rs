@@ -20,13 +20,14 @@ use mediarr_notifications::targets;
 use mediarr_notifications::types::{Input, Triggers, View};
 use serde_json::{Map, Value, json};
 
-use super::basics::{root_at, root_folders_here, tags_of};
+use super::basics::{root_at, root_folders_here, tags_for};
 use super::fields::{Filled, described, fill};
 use super::library::int_choice;
 use super::{counterpart, free_name, name_for, refusal};
-use crate::ctx::Ctx;
+use crate::ctx::{Ctx, Since};
 use crate::model::SourceApp;
 use crate::paths::SCRIPT_KIND;
+use crate::print;
 use crate::source::SourceData;
 use crate::value as v;
 
@@ -89,6 +90,35 @@ fn either(a: &Triggers, b: &Triggers) -> Triggers {
         }
     }
     serde_json::from_value(both).unwrap_or_else(|_| a.clone())
+}
+
+/// Whether any of the switches is about titles, rather than about the program itself.
+fn of_titles(t: &Triggers) -> bool {
+    t.on_grab
+        || t.on_download
+        || t.on_upgrade
+        || t.on_rename
+        || t.on_title_added
+        || t.on_title_delete
+        || t.on_file_delete
+        || t.on_file_delete_for_upgrade
+        || t.on_manual_interaction_required
+        || t.on_import_complete
+        || t.on_item_delete
+        || t.on_retag
+        || t.on_download_failure
+        || t.on_import_failure
+}
+
+/// The media types a notification hears of that is made of two: those of both. One without any
+/// hears of all, and one that is told of no title says nothing about them.
+fn media_of_both(a: (&Triggers, &[String]), b: (&Triggers, &[String])) -> Vec<String> {
+    match (of_titles(a.0), of_titles(b.0)) {
+        (true, false) => a.1.to_vec(),
+        (false, true) => b.1.to_vec(),
+        _ if a.1.is_empty() || b.1.is_empty() => Vec::new(),
+        _ => a.1.iter().chain(b.1).cloned().collect::<BTreeSet<_>>().into_iter().collect(),
+    }
 }
 
 /// Whether an import is announced file by file and as a whole.
@@ -175,6 +205,8 @@ struct Here {
     settings: Value,
     triggers: Triggers,
     tags: Vec<i64>,
+    /// The media types it hears of; none for every one.
+    media_types: Vec<String>,
 }
 
 impl From<Stored> for Here {
@@ -182,6 +214,7 @@ impl From<Stored> for Here {
         Here {
             triggers: stored.triggers(),
             tags: stored.tags(),
+            media_types: stored.media_types(),
             id: stored.row.id,
             name: stored.row.name,
             implementation: stored.row.implementation,
@@ -226,7 +259,7 @@ fn join(
     all.dedup();
     if all.len() != tags.len() || all.len() != theirs.len() {
         let why = if all.is_empty() {
-            "it was merged with a notification of which one has no tags, so it hears of every title"
+            "it was merged with a notification of which one has no tags, so tags do not limit it any more"
         } else {
             "it was merged with another notification and now has the tags of both"
         };
@@ -266,42 +299,43 @@ async fn save_unfinished_notification(
     Ok(view)
 }
 
-/// Says that a notification, which heard of the titles of its own install alone, now hears of
-/// those of every other one too: Mediarr has no choice of media for them.
-pub fn report_wider_notifications(ctx: &mut Ctx, all: &[&SourceData]) {
-    let media: BTreeSet<&str> = all.iter().filter_map(|s| s.app?.media_type()).collect();
-    if media.len() < 2 {
-        return;
+/// What is remembered of the sign-in of a notification or a list that is renewed by itself.
+const SIGN_IN: &str = "signIn";
+
+/// The key a sign-in is remembered under.
+fn sign_in_of(kind: &str, id: &str) -> String {
+    format!("{kind}:{id}")
+}
+
+/// Remembers the sign-in of a record that was taken in.
+async fn remember_sign_in(
+    ctx: &mut Ctx,
+    src: &SourceData,
+    (kind, id): (&str, &str),
+    target: i64,
+    record: &Value,
+) -> Result<()> {
+    let sign_in = print::sign_in(record);
+    if sign_in.is_empty() {
+        return Ok(());
     }
-    for src in all {
-        let own = match src.app {
-            Some(SourceApp::Radarr) => "movies",
-            Some(SourceApp::Sonarr) => "series",
-            Some(SourceApp::Lidarr) => "music",
-            _ => continue,
-        };
-        // One that is limited to tags still hears of the titles with these alone.
-        let wider: Vec<String> = src
-            .list("notification")
-            .iter()
-            .filter(|n| v::ids(n, "tags").is_empty())
-            .filter(|n| {
-                v::source_id(n)
-                    .is_some_and(|id| ctx.dry_run || ctx.mapped(src, "notification", &id).is_some())
-            })
-            .map(v::name_of)
-            .collect();
-        if !wider.is_empty() {
-            ctx.tally.unmapped(
-                &src.key,
-                format!("notifications: {}", wider.join(", ")),
-                "media",
-                Some(format!("only {own}")),
-                "Mediarr's notifications hear of movies, series and music alike, so what goes to several \
-                 channels or scripts now goes to each of them; keep one of them, or give them tags",
-            );
-        }
-    }
+    let print = print::of(&Value::Object(sign_in));
+    ctx.remember_quietly(src, SIGN_IN, &sign_in_of(kind, id), target, &print).await
+}
+
+/// The sign-in of a record that is otherwise as it was imported, when the install has renewed it
+/// since: the one that is here may not be good any more then.
+fn renewed_sign_in(
+    ctx: &Ctx,
+    src: &SourceData,
+    kind: &str,
+    id: &str,
+    record: &Value,
+) -> Option<Map<String, Value>> {
+    let sign_in = print::sign_in(record);
+    let print = print::of(&Value::Object(sign_in.clone()));
+    let renewed = !sign_in.is_empty() && ctx.changed(src, SIGN_IN, &sign_in_of(kind, id), &print);
+    (renewed && !sign_in.values().any(v::is_masked)).then_some(sign_in)
 }
 
 pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
@@ -313,12 +347,27 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     }
     let service = notifications(ctx)?;
     let kinds = service.kinds();
+    // An install tells of its own titles alone; Prowlarr of what is grabbed for any of them.
+    let media: Vec<String> = app
+        .media_type()
+        .filter(|media_type| ctx.core.library().registry().get(media_type).is_some())
+        .map(str::to_string)
+        .into_iter()
+        .collect();
     let mut existing: Vec<Here> = match ctx.planned("notification") {
         Some(here) => here,
         None => service.store().all().await?.into_iter().map(Here::from).collect(),
     };
-    // The notifications records of this install became in this run.
-    let mut given: HashSet<i64> = HashSet::new();
+    // The notifications that are taken by records of this install, those it has not changed first.
+    let print_of = |record: &Value| {
+        let what = [v::name_of(record), v::text(record, "implementation")];
+        let triggers = triggers_of(record);
+        print::of(&json!([what, triggers, print::provider(src, record, &[])]))
+    };
+    let mut given: HashSet<i64> = records
+        .iter()
+        .filter_map(|r| ctx.same(src, "notification", &v::source_id(r)?, &print_of(r)))
+        .collect();
     for record in records {
         let Some(id) = v::source_id(record) else { continue };
         let name = v::name_of(record);
@@ -332,6 +381,37 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             );
             continue;
         };
+        let print = print_of(record);
+        let here = |t| existing.iter().any(|n| n.id == t);
+        match ctx.since(src, "notification", &id, &name, &print, here) {
+            Since::Take => {}
+            Since::Same(target) => {
+                let renewed = renewed_sign_in(ctx, src, "notification", &id, record);
+                if let Some((sign_in, current)) = renewed.zip(existing.iter().find(|n| n.id == target)) {
+                    let filled = fill(app, &kind.id, &described(&kind.fields), &sign_in);
+                    let mut settings = current.settings.as_object().cloned().unwrap_or_default();
+                    settings.extend(filled.settings);
+                    let input = Input {
+                        name: current.name.clone(),
+                        implementation: kind.id.clone(),
+                        settings: Value::Object(settings),
+                        triggers: current.triggers.clone(),
+                        tags: current.tags.clone(),
+                        media_types: None,
+                    };
+                    if !ctx.dry_run
+                        && let Err(e) = service.update(target, input).await
+                    {
+                        ctx.tally.failed(&src.key, "notification", &name, e.to_string());
+                        continue;
+                    }
+                    ctx.tally.updated(&src.key, "notification", format!("{name} (its sign-in)"));
+                    remember_sign_in(ctx, src, ("notification", &id), target, record).await?;
+                }
+                continue;
+            }
+            Since::Removed => continue,
+        }
         let source = v::settings_of(record);
         let mut filled = fill(app, &kind.id, &described(&kind.fields), &source);
         for field in &filled.masked {
@@ -347,7 +427,8 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             );
         }
         let triggers = triggers_of(record);
-        let tags = ctx.kept_tags(tags_of(ctx, src, record));
+        let tags = tags_for(ctx, src, record).await?;
+        let tags = ctx.kept_tags(tags);
         let settings = Record { kind: &kind.id, source: &source, filled: &filled };
         let before = ctx.mapped(src, "notification", &id);
         // The same kind going elsewhere is another notification, whatever it is called. One
@@ -411,9 +492,9 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     name: current.name.clone(),
                     implementation: kind.id.clone(),
                     settings: Value::Object(settings),
+                    media_types: Some(media_of_both((&was, &current.media_types), (&triggers, &media))),
                     triggers: both,
                     tags: all_tags,
-                    media_types: None,
                 }
             }
             None => {
@@ -427,7 +508,7 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     settings: Value::Object(filled.settings),
                     triggers,
                     tags,
-                    media_types: None,
+                    media_types: Some(media.clone()),
                 }
             }
         };
@@ -475,7 +556,7 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 }
             };
             given.insert(stand_in);
-            ctx.remember(src, "notification", &id, stand_in).await?;
+            ctx.remember_as(src, "notification", &id, stand_in, &name, &print).await?;
             existing.retain(|n| n.id != stand_in);
             existing.push(Here {
                 id: stand_in,
@@ -484,6 +565,7 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 settings: input.settings,
                 triggers: input.triggers,
                 tags: input.tags,
+                media_types: input.media_types.unwrap_or_default(),
             });
             continue;
         }
@@ -515,7 +597,8 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     }
                 }
                 given.insert(view.id);
-                ctx.remember(src, "notification", &id, view.id).await?;
+                ctx.remember_as(src, "notification", &id, view.id, &name, &print).await?;
+                remember_sign_in(ctx, src, ("notification", &id), view.id, record).await?;
                 existing.retain(|n| n.id != view.id);
                 existing.push(service.store().get(view.id).await?.into());
             }
@@ -700,6 +783,33 @@ fn says_the_same(here: &HereList, input: &ListInput) -> bool {
         && tags(&here.tags) == tags(&input.tags)
 }
 
+/// The fingerprint of an import list.
+fn list_print(src: &SourceData, record: &Value) -> String {
+    let named = [
+        "name",
+        "implementation",
+        "enabled",
+        "enable",
+        "enableAutomaticAdd",
+        "enableAuto",
+        "monitor",
+        "shouldMonitor",
+        "shouldMonitorExisting",
+        "monitorNewItems",
+        "searchOnAdd",
+        "searchForMissingEpisodes",
+        "shouldSearch",
+        "rootFolderPath",
+        "qualityProfileId",
+        "profileId",
+        "metadataProfileId",
+        "minimumAvailability",
+        "seasonFolder",
+        "seriesType",
+    ];
+    print::provider(src, record, &named)
+}
+
 pub async fn import_lists(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     let (Some(app), Some(media_type)) = (src.app, src.app.and_then(|a| a.media_type())) else {
         return Ok(());
@@ -722,8 +832,11 @@ pub async fn import_lists(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         Some(here) => here,
         None => service.lists().await?.into_iter().map(HereList::from).collect(),
     };
-    // The lists records of this install became in this run.
-    let mut given: HashSet<i64> = HashSet::new();
+    // The lists that are taken by records of this install, those it has not changed first.
+    let mut given: HashSet<i64> = records
+        .iter()
+        .filter_map(|r| ctx.same(src, "importList", &v::source_id(r)?, &list_print(src, r)))
+        .collect();
     for record in records {
         let Some(id) = v::source_id(record) else { continue };
         let name = v::name_of(record);
@@ -745,6 +858,44 @@ pub async fn import_lists(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 format!("Mediarr's {} lists do not add {media_type} titles", kind.name),
             );
             continue;
+        }
+        let print = list_print(src, record);
+        let here = |t| existing.iter().any(|l| l.id == t);
+        match ctx.since(src, "importList", &id, &name, &print, here) {
+            Since::Take => {}
+            Since::Same(target) => {
+                let renewed = renewed_sign_in(ctx, src, "importList", &id, record);
+                let current = existing.iter().find(|l| l.id == target).and_then(|l| l.stored.as_ref());
+                if let Some((sign_in, current)) = renewed.zip(current) {
+                    let filled = fill(app, &kind.id, &described(&kind.fields), &sign_in);
+                    let mut settings = current.settings.as_object().cloned().unwrap_or_default();
+                    settings.extend(filled.settings);
+                    let input = ListInput {
+                        name: current.name.clone(),
+                        implementation: current.implementation.clone(),
+                        media_type: current.media_type.clone(),
+                        enabled: current.enabled,
+                        enable_auto: current.enable_auto,
+                        monitor: Some(current.monitor.clone()),
+                        search_on_add: current.search_on_add,
+                        root_folder_id: current.root_folder_id,
+                        profile_id: current.profile_id,
+                        version_data: current.version_data.clone(),
+                        settings: Value::Object(settings),
+                        tags: current.tags.clone(),
+                    };
+                    if !ctx.dry_run
+                        && let Err(e) = service.update(target, input).await
+                    {
+                        ctx.tally.failed(&src.key, "importList", &name, e.to_string());
+                        continue;
+                    }
+                    ctx.tally.updated(&src.key, "importList", format!("{name} (its sign-in)"));
+                    remember_sign_in(ctx, src, ("importList", &id), target, record).await?;
+                }
+                continue;
+            }
+            Since::Removed => continue,
         }
         let filled = fill(app, &kind.id, &described(&kind.fields), &v::settings_of(record));
         for field in &filled.masked {
@@ -806,6 +957,7 @@ pub async fn import_lists(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         {
             version_data.insert("seriesType".into(), json!(kind));
         }
+        let tags = tags_for(ctx, src, record).await?;
         let mut input = ListInput {
             name: name.clone(),
             implementation: kind.id.clone(),
@@ -822,7 +974,7 @@ pub async fn import_lists(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             profile_id: profile,
             version_data: Value::Object(version_data),
             settings: Value::Object(filled.settings.clone()),
-            tags: ctx.kept_tags(tags_of(ctx, src, record)),
+            tags: ctx.kept_tags(tags),
         };
         let alike: Vec<HereList> = existing
             .iter()
@@ -856,7 +1008,7 @@ pub async fn import_lists(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         if let Some(shared) = target.filter(|t| !ctx.other_owners(src, "importList", *t).is_empty()) {
             ctx.tally.merged(&src.key, "importList");
             given.insert(shared);
-            ctx.remember(src, "importList", &id, shared).await?;
+            ctx.remember_as(src, "importList", &id, shared, &name, &print).await?;
             continue;
         }
         // A list cannot add without a folder to add to. One whose folder is not here keeps
@@ -868,10 +1020,15 @@ pub async fn import_lists(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             if !root_path.is_empty() && kept.is_none() {
                 let why = match first {
                     Some(first) => {
-                        format!("this root folder was not imported, so the list adds to {}", first.path)
+                        format!(
+                            "no root folder of Mediarr is at this path, so the list adds to {}",
+                            first.path
+                        )
                     }
-                    None => "this root folder was not imported and there is no other for the list to use"
-                        .to_string(),
+                    None => {
+                        "no root folder of Mediarr is at this path, and there is no other for the list to use"
+                            .to_string()
+                    }
                 };
                 ctx.tally.unmapped(
                     &src.key,
@@ -923,7 +1080,7 @@ pub async fn import_lists(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 }
             };
             given.insert(stand_in);
-            ctx.remember(src, "importList", &id, stand_in).await?;
+            ctx.remember_as(src, "importList", &id, stand_in, &name, &print).await?;
             existing.retain(|l| l.id != stand_in);
             existing.push(HereList {
                 id: stand_in,
@@ -971,7 +1128,8 @@ pub async fn import_lists(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     }
                 }
                 given.insert(view.id);
-                ctx.remember(src, "importList", &id, view.id).await?;
+                ctx.remember_as(src, "importList", &id, view.id, &name, &print).await?;
+                remember_sign_in(ctx, src, ("importList", &id), view.id, record).await?;
                 existing.retain(|l| l.id != view.id);
                 existing.push(view.into());
             }
@@ -995,6 +1153,8 @@ pub async fn exclusions(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         return Ok(());
     }
     let service = lists(ctx)?;
+    let here: HashSet<i64> =
+        service.exclusions().all(Some(media_type)).await?.into_iter().map(|e| e.id).collect();
     for (n, record) in records.iter().enumerate() {
         let id = v::source_id(record).unwrap_or_else(|| format!("n{n}"));
         let mut links = BTreeMap::new();
@@ -1028,9 +1188,17 @@ pub async fn exclusions(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             );
             continue;
         }
-        if let Some(target) = ctx.mapped(src, "importListExclusion", &id) {
+        let print = print::of(&json!(links));
+        if ctx.since(src, "importListExclusion", &id, &title, &print, |t| here.contains(&t)) != Since::Take {
+            continue;
+        }
+        let before = ctx
+            .mapped(src, "importListExclusion", &id)
+            .filter(|_| !ctx.changed(src, "importListExclusion", &id, &print))
+            .filter(|t| !ctx.overwrite || here.contains(t));
+        if let Some(target) = before {
             ctx.tally.merged(&src.key, "importListExclusion");
-            ctx.remember(src, "importListExclusion", &id, target).await?;
+            ctx.remember_as(src, "importListExclusion", &id, target, &title, &print).await?;
             continue;
         }
         // One that is there already, such as another install's, is not added a second time.
@@ -1045,7 +1213,7 @@ pub async fn exclusions(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 ctx.tally.imported(&src.key, "importListExclusion");
             }
             let stand_in = ctx.placeholder();
-            ctx.remember(src, "importListExclusion", &id, stand_in).await?;
+            ctx.remember_as(src, "importListExclusion", &id, stand_in, &title, &print).await?;
             for link in &known {
                 ctx.plan_name(&sort, link, stand_in);
             }
@@ -1060,7 +1228,7 @@ pub async fn exclusions(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 } else {
                     ctx.tally.imported(&src.key, "importListExclusion");
                 }
-                ctx.remember(src, "importListExclusion", &id, view.id).await?;
+                ctx.remember_as(src, "importListExclusion", &id, view.id, &title, &print).await?;
             }
             Err(e) => ctx.tally.failed(&src.key, "importListExclusion", &title, e.to_string()),
         }

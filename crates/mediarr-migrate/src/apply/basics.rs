@@ -4,9 +4,10 @@ use std::path::Path;
 
 use mediarr_core::root_folders::{NewRootFolder, RootFolder};
 use mediarr_core::{Error, Result};
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use crate::ctx::Ctx;
+use crate::ctx::{Ctx, Since};
+use crate::print;
 use crate::source::SourceData;
 use crate::value as v;
 
@@ -35,6 +36,21 @@ pub async fn tags(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             continue;
         }
         let existing = ctx.core.tags().find_by_label(&label).await?;
+        let print = print::of(&json!(label));
+        // One that was removed and made again under its name is here.
+        match ctx.since(src, "tag", &id, &label, &print, |_| existing.is_some()) {
+            Since::Take => {}
+            Since::Same(_) => {
+                if let Some(found) = existing {
+                    ctx.remember(src, "tag", &id, found.id).await?;
+                }
+                continue;
+            }
+            Since::Removed => {
+                ctx.removed_tags.insert(Ctx::key(src, "tag", &id), label);
+                continue;
+            }
+        }
         let target = match (existing, ctx.dry_run) {
             (Some(found), _) => {
                 ctx.tally.merged(&src.key, "tag");
@@ -63,12 +79,37 @@ pub async fn tags(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 }
             },
         };
-        ctx.remember(src, "tag", &id, target).await?;
+        ctx.remember_as(src, "tag", &id, target, &label, &print).await?;
     }
     Ok(())
 }
 
-/// The Mediarr tags of a record's source tags; those not imported are left out.
+/// The Mediarr tags of a record that is taken in. A tag that was removed here is made again for
+/// it: Mediarr clears away tags nothing uses any more, and this record uses it.
+pub async fn tags_for(ctx: &mut Ctx, src: &SourceData, record: &Value) -> Result<Vec<i64>> {
+    for id in v::ids(record, "tags") {
+        let id = id.to_string();
+        let key = Ctx::key(src, "tag", &id);
+        let Some(label) = ctx.removed_tags.remove(&key) else { continue };
+        let target = match (ctx.core.tags().find_by_label(&label).await?, ctx.dry_run) {
+            (Some(found), _) => found.id,
+            (None, false) => ctx.core.tags().ensure(&label).await?.id,
+            (None, true) => match ctx.planned_named("tag", &label) {
+                Some(stand_in) => stand_in,
+                None => {
+                    let stand_in = ctx.placeholder();
+                    ctx.plan_name("tag", &label, stand_in);
+                    stand_in
+                }
+            },
+        };
+        ctx.tally.back_again(&src.key, "tag", &label);
+        ctx.remember_as(src, "tag", &id, target, &label, &print::of(&json!(label))).await?;
+    }
+    Ok(tags_of(ctx, src, record))
+}
+
+/// The Mediarr tags of a record's source tags; those that are not here are left out.
 pub fn tags_of(ctx: &Ctx, src: &SourceData, record: &Value) -> Vec<i64> {
     let mut out: Vec<i64> =
         v::ids(record, "tags").into_iter().filter_map(|id| ctx.mapped(src, "tag", &id.to_string())).collect();
@@ -123,10 +164,23 @@ pub async fn root_folders(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             ctx.tally.skipped(&src.key, "rootFolder", format!("#{id}"), "it has no path");
             continue;
         };
+        let print = print::of(&json!(path));
+        let found = root_at(ctx, &existing, media_type, &path).await.map(|f| f.id);
+        let here = |id| found.is_some() || existing.iter().any(|f| f.id == id);
+        match ctx.since(src, "rootFolder", &id, &path, &print, here) {
+            Since::Take => {}
+            // One that was removed and added again is here under another id.
+            Since::Same(before) => {
+                let target = found.unwrap_or(before);
+                ctx.remember(src, "rootFolder", &id, target).await?;
+                continue;
+            }
+            Since::Removed => continue,
+        }
         match root_at(ctx, &existing, media_type, &path).await {
             Some(found) if found.media_type == media_type => {
                 ctx.tally.merged(&src.key, "rootFolder");
-                ctx.remember(src, "rootFolder", &id, found.id).await?;
+                ctx.remember_as(src, "rootFolder", &id, found.id, &path, &print).await?;
                 continue;
             }
             Some(found) => {
@@ -172,7 +226,7 @@ pub async fn root_folders(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             }
             let stand_in = ctx.mapped(src, "rootFolder", &id).unwrap_or_else(|| ctx.placeholder());
             ctx.tally.imported(&src.key, "rootFolder");
-            ctx.remember(src, "rootFolder", &id, stand_in).await?;
+            ctx.remember_as(src, "rootFolder", &id, stand_in, &path, &print).await?;
             let real = ctx.core.fs().real_path(Path::new(&path)).await.to_string_lossy().into_owned();
             existing.push(RootFolder {
                 id: stand_in,
@@ -190,7 +244,7 @@ pub async fn root_folders(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         match ctx.core.root_folders().add(new).await {
             Ok(folder) => {
                 ctx.tally.imported(&src.key, "rootFolder");
-                ctx.remember(src, "rootFolder", &id, folder.id).await?;
+                ctx.remember_as(src, "rootFolder", &id, folder.id, &path, &print).await?;
                 existing.push(folder);
             }
             Err(e) => ctx.tally.skipped(&src.key, "rootFolder", &path, refused(e)),

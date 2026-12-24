@@ -6,7 +6,7 @@ use mediarr_db::sea_orm_migration::prelude::*;
 use mediarr_db::sea_orm_migration::schema::*;
 
 pub fn all() -> Vec<Box<dyn MigrationTrait>> {
-    vec![Box::new(Tables)]
+    vec![Box::new(Tables), Box::new(Fingerprints)]
 }
 
 #[derive(Debug)]
@@ -85,5 +85,33 @@ impl MigrationTrait for Tables {
                 .to_owned(),
         )
         .await
+    }
+}
+
+#[derive(Debug)]
+pub struct Fingerprints;
+
+impl MigrationName for Fingerprints {
+    fn name(&self) -> &str {
+        "migrate_0002_fingerprints"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for Fingerprints {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        // What each record said at its source, so that a later run can tell what was changed
+        // there from what was changed here.
+        m.alter_table(
+            Table::alter().table("migration_map").add_column(string_len_null("fingerprint", 255)).to_owned(),
+        )
+        .await?;
+        for count in ["unchanged", "left_removed"] {
+            m.alter_table(
+                Table::alter().table("migration_run").add_column(big_integer(count).default(0)).to_owned(),
+            )
+            .await?;
+        }
+        Ok(())
     }
 }

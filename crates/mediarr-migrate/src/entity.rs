@@ -20,6 +20,9 @@ pub mod map {
         /// The record's id at the source.
         pub source_id: String,
         pub target_id: i64,
+        /// What the source said of the record when it was last imported, as
+        /// [`crate::print`] writes it. Nothing for one imported by an older version.
+        pub fingerprint: Option<String>,
         pub created_at: DateTimeUtc,
         pub updated_at: DateTimeUtc,
     }
@@ -51,6 +54,10 @@ pub mod run {
         pub merged: i64,
         pub skipped: i64,
         pub failed: i64,
+        /// Records no install changed since they were imported, which were left as they are.
+        pub unchanged: i64,
+        /// Records that were removed here, and which no install changed since.
+        pub left_removed: i64,
         #[sea_orm(column_type = "Text")]
         pub message: String,
         pub report: Json,
