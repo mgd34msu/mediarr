@@ -1066,13 +1066,14 @@ impl Policy {
     ///
     /// While destinations are restricted it fails for a name that has pointed at different
     /// kinds of them, so a request can never be checked against one answer and connected to
-    /// another. In safe mode it fails, without a lookup, for a name that no registration names.
+    /// another. In safe mode it fails, without a lookup, for a name that no registration names
+    /// and that is not the general proxy's.
     pub async fn connect_addresses(&self, name: &str) -> Result<Vec<SocketAddr>, String> {
         let name = clean_name(name);
         if let Some(domain) = servarr_domain(&name) {
             return Err(servarr_reason(domain));
         }
-        if self.safe_mode() && !self.names(&name) {
+        if self.safe_mode() && !self.names(&name) && !crate::is_general_proxy(&name) {
             return Err(UNREGISTERED_NAME.to_string());
         }
         let registered = self.registered().await;

@@ -35,6 +35,8 @@
 //! network or on the public internet: a download client changes state on GET, and a host
 //! nobody registered may be one. A host name that no registration names is not even looked
 //! up. A client that was given no registrations therefore sends nothing at all in safe mode.
+//! What is sent goes through the general proxy, if one is set, whose own name is looked up
+//! without a registration.
 //!
 //! Safe mode is on for a client built with [`HttpClientBuilder::safe_mode`], and for every
 //! client in the process, however and whenever it was built, from the moment the process is
@@ -66,8 +68,9 @@
 //! before it is handed over; the proxy's own address is resolved through the policy like any
 //! other connection, and the target's name is resolved by the proxy (`socks4a`, `socks5h`). It
 //! is looked up on this machine as well only while destinations are restricted: in safe mode,
-//! while real services are protected, or with a guarded host. In safe mode no proxy is used at
-//! all.
+//! while real services are protected, or with a guarded host. The general proxy
+//! ([`set_general_proxy`]) carries requests in safe mode too; a client is given no proxy of its
+//! own there.
 //!
 //! A refused request cannot be sent: the one place where a request is handed to the transport
 //! ([`HttpClient::hand_over`]) takes a value that only exists for a hop the policy let pass.
@@ -398,8 +401,10 @@ fn is_local_name(name: &str) -> bool {
 static GENERAL_PROXY: std::sync::RwLock<Option<OutboundProxy>> = std::sync::RwLock::new(None);
 
 /// Sets the proxy every client sends through from the next request on, unless it was made
-/// with one of its own ([`HttpClient::via_proxy`]) or is in safe mode: the application's
-/// proxy setting, as upstream applies it to all of its outbound requests. `None` sends directly.
+/// with one of its own ([`HttpClient::via_proxy`]) or to read the installs data is imported
+/// from ([`HttpClient::for_import_sources`]): the application's proxy setting, as upstream
+/// applies it to all of its outbound requests. Safe mode uses it too: what may be sent is
+/// judged before the way it takes is chosen. `None` sends directly.
 pub fn set_general_proxy(proxy: Option<OutboundProxy>) {
     *GENERAL_PROXY.write().unwrap_or_else(|e| e.into_inner()) = proxy;
 }
@@ -407,6 +412,12 @@ pub fn set_general_proxy(proxy: Option<OutboundProxy>) {
 /// The proxy set with [`set_general_proxy`], if any.
 pub fn general_proxy() -> Option<OutboundProxy> {
     GENERAL_PROXY.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Whether `name` is the host of the general proxy. The person named it, so safe mode looks it
+/// up although nothing registers it; no request is judged by that.
+fn is_general_proxy(name: &str) -> bool {
+    general_proxy().is_some_and(|p| p.host.trim().trim_end_matches('.').eq_ignore_ascii_case(name))
 }
 
 /// What the transport of a client was built with, kept to build it again with a proxy.
@@ -525,6 +536,7 @@ impl HttpClientBuilder {
             max_redirects: self.max_redirects,
             transport,
             proxy: None,
+            uses_general_proxy: true,
             cookies,
             lenient: Arc::default(),
             general: Arc::default(),
@@ -596,6 +608,8 @@ pub struct HttpClient {
     max_redirects: usize,
     transport: Transport,
     proxy: Option<OutboundProxy>,
+    /// False for the client that reads the installs of an import, which goes to them directly.
+    uses_general_proxy: bool,
     /// The store every transport of this client uses, those made later included.
     cookies: Cookies,
     /// The same transport accepting certificates it cannot verify, made the first time the
@@ -668,6 +682,7 @@ impl HttpClient {
             max_redirects: self.max_redirects,
             transport,
             proxy,
+            uses_general_proxy: self.uses_general_proxy,
             cookies,
             lenient: Arc::default(),
             general: Arc::default(),
@@ -676,8 +691,8 @@ impl HttpClient {
     }
 
     /// The same client (policy, audit, settings) sending its requests through a proxy. Every
-    /// hop is judged by the policy as before. Refused in safe mode, where nothing is sent but
-    /// to registered services, directly. Cookies and connections are its own; give it those of
+    /// hop is judged by the policy as before. Refused in safe mode, where the only proxy is the
+    /// general one. Cookies and connections are its own; give it those of
     /// this client with [`HttpClient::with_cookies`] to go on with its sessions.
     pub fn via_proxy(&self, proxy: &OutboundProxy) -> Result<HttpClient> {
         if self.policy.safe_mode() {
@@ -720,13 +735,14 @@ impl HttpClient {
                 .guard_live_service(source.label.clone(), &source.url, source.allow.clone())
                 .map_err(|_| Error::InvalidUrl(audit::address_in(&source.url)))?;
         }
-        HttpClient::builder()
+        let client = HttpClient::builder()
             .policy(policy)
             .safe_mode(true)
             .user_agent(self.transport.user_agent.clone())
             .timeout(Duration::from_secs(120))
             .max_redirects(self.max_redirects)
-            .build()
+            .build()?;
+        Ok(HttpClient { uses_general_proxy: false, ..client })
     }
 
     /// The same client (policy, audit, proxy) accepting certificates it cannot verify, for a
@@ -740,7 +756,7 @@ impl HttpClient {
     /// certificate validation setting waives the check for this destination.
     async fn transport_for(&self, url: &Url) -> Result<reqwest::Client> {
         let general = match self.proxy {
-            None if !self.policy.safe_mode() => general_proxy(),
+            None if self.uses_general_proxy => general_proxy(),
             _ => None,
         };
         let proxy = self.proxy.as_ref().or(general.as_ref());
