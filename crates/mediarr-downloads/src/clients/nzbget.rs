@@ -520,7 +520,8 @@ impl DownloadClient for Nzbget {
 
     async fn remove(&self, item: &ClientItem, delete_data: bool) -> Result<()> {
         if delete_data {
-            folder::delete_data(&self.context, item).await?;
+            let shared = self.status().await?.output_root_folders;
+            folder::delete_data(&self.context, item, &shared).await?;
         }
         let queue = self.queue_raw().await?;
         let history = self.history_raw().await?;

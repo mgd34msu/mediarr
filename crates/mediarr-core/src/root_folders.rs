@@ -543,6 +543,22 @@ impl RootFolders {
         Ok(None)
     }
 
+    /// The folder of the library that would lose files if what is at `path` were deleted, if there
+    /// is one: a root folder or the data directory that is there or inside, or the folder of a
+    /// title that has anything to do with it. For a path that another program calls its own. The
+    /// folders are compared as they are on disk.
+    pub async fn loses_with(&self, path: &Path) -> Result<Option<String>> {
+        let roots = root_folder::Entity::find().all(self.db.conn()).await?;
+        let own = self.fs.app_data().display().to_string();
+        for kept in roots.into_iter().map(|root| root.path).chain([own]) {
+            let how = self.folders.relation(path, Path::new(&kept)).await;
+            if matches!(how, Some(Relation::Is | Relation::Contains)) {
+                return Ok(Some(kept));
+            }
+        }
+        Ok(self.library.folders_related(path, |_, _| false).await?.into_iter().next().map(|other| other.path))
+    }
+
     /// What a folder that is about to be cleared must not contain, by any path: the root folders
     /// and the data directory, each with what tells it from other folders on disk. One that is
     /// not there or does not answer is left out.

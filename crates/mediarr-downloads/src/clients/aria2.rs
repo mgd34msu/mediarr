@@ -340,7 +340,7 @@ impl DownloadClient for Aria2 {
             }
         }
         if delete_data {
-            local_files::delete_output(&self.context, item).await?;
+            local_files::delete_output(&self.context, item, &[]).await?;
         }
         Ok(())
     }

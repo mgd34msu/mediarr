@@ -167,7 +167,7 @@ impl DownloadClient for TorrentBlackhole {
                 "a blackhole cannot remove a download without deleting its files".into(),
             ));
         }
-        folder::delete_data(&self.context, item).await
+        folder::delete_data(&self.context, item, &[]).await
     }
 
     async fn status(&self) -> Result<ClientStatus> {

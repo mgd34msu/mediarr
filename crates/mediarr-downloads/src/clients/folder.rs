@@ -89,26 +89,56 @@ pub async fn write(context: &Context, folder: &str, name: &str, bytes: &[u8], wh
     Ok(path)
 }
 
-/// Deletes a download's files or folder, through the filesystem gate.
-pub async fn delete_data(context: &Context, item: &ClientItem) -> Result<()> {
+/// Deletes a download's files or folder, through the filesystem gate. `shared` is as for
+/// [`delete_path`].
+pub async fn delete_data(context: &Context, item: &ClientItem, shared: &[String]) -> Result<()> {
     let Some(path) = item.output_path.as_deref().filter(|p| !p.trim().is_empty()) else {
         tracing::debug!(download = %item.title, "the download has no folder; there is nothing to delete");
         return Ok(());
     };
     context.connection.may_change("deleting downloaded files")?;
-    delete_path(context, Path::new(path)).await
+    delete_path(context, Path::new(path), shared).await
 }
 
-/// Deletes a file or a folder with all in it. Of a link only the link goes, never what it
-/// leads to. Nothing is done when there is nothing.
-pub(crate) async fn delete_path(context: &Context, target: &Path) -> Result<()> {
+/// Deletes the file, or the folder with all in it, that a client names as a download's. Of a
+/// link only the link goes, never what it leads to. Nothing is done when there is nothing.
+///
+/// What belongs to more than the one download stays, with a warning in the log. `shared` are
+/// the folders the client puts its downloads in.
+pub(crate) async fn delete_path(context: &Context, target: &Path, shared: &[String]) -> Result<()> {
     let fs = &context.fs;
-    match fs.symlink_metadata(target).await {
-        Ok(meta) if meta.is_dir() => fs.remove_dir_all(target).await?,
-        Ok(_) => fs.remove_file(target).await?,
-        Err(_) => tracing::debug!(path = %target.display(), "the downloaded files are not there to delete"),
+    let Ok(meta) = fs.symlink_metadata(target).await else {
+        tracing::debug!(path = %target.display(), "the downloaded files are not there to delete");
+        return Ok(());
+    };
+    if let Some(folder) = kept_folder(context, target, shared).await? {
+        tracing::warn!(
+            client = %context.name(), path = %target.display(), %folder,
+            "what the client names as the files of a download is not the download's alone; it was left in place"
+        );
+        return Ok(());
+    }
+    if meta.is_dir() {
+        fs.remove_dir_all(target).await?
+    } else {
+        fs.remove_file(target).await?
     }
     Ok(())
+}
+
+/// The folder that would lose something with a download whose files are at `target`, if there is
+/// one: a folder of `shared` that is there or inside, or a folder of the library (see
+/// [`RootFolders::loses_with`](mediarr_core::root_folders::RootFolders::loses_with)).
+///
+/// A client can name any of these. rTorrent names the folder all torrents are in when a torrent
+/// was added without a folder of its own, and NZBGet the one a script sorted the files into,
+/// which can be a season of the library.
+async fn kept_folder(context: &Context, target: &Path, shared: &[String]) -> Result<Option<String>> {
+    let named = target.to_string_lossy();
+    if let Some(folder) = shared.iter().find(|folder| paths::contains(&named, folder)) {
+        return Ok(Some(folder.clone()));
+    }
+    Ok(context.root_folders.loses_with(target).await?)
 }
 
 /// Checks that a folder setting names a folder that exists here and, when it must be
