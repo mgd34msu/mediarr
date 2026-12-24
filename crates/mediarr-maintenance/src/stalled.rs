@@ -38,8 +38,15 @@ pub fn active(item: &QueueItem) -> bool {
 }
 
 /// The samples after one more look: a download that is not active starts over, since a
-/// paused or queued download is not stalled; samples older than the longest window go.
-pub fn next_samples(previous: Vec<Sample>, item: &QueueItem, now: DateTime<Utc>) -> Vec<Sample> {
+/// paused or queued download is not stalled; samples older than the longest window go. When
+/// two looks are further apart than `max_gap`, nobody saw what happened in between (Mediarr or
+/// the machine was off or asleep), so what was seen before counts no more.
+pub fn next_samples(
+    previous: Vec<Sample>,
+    item: &QueueItem,
+    now: DateTime<Utc>,
+    max_gap: Duration,
+) -> Vec<Sample> {
     if !active(item) {
         return Vec::new();
     }
@@ -52,11 +59,14 @@ pub fn next_samples(previous: Vec<Sample>, item: &QueueItem, now: DateTime<Utc>)
         peers: item.peers,
         metadata: item.fetching_metadata,
     });
+    if let Some(after_gap) = samples.windows(2).rposition(|pair| pair[1].at - pair[0].at > max_gap) {
+        samples.drain(..=after_gap);
+    }
     samples
 }
 
 /// The samples of the last `minutes`, when the download has been looked at for that long:
-/// the first of them at most a sampling round after the window began.
+/// the last one from before the window began, and all since.
 fn window(samples: &[Sample], now: DateTime<Utc>, minutes: i64) -> Option<&[Sample]> {
     let start = now - Duration::minutes(minutes);
     let first = samples.iter().position(|s| s.at >= start)?;

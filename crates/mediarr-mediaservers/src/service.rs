@@ -2,7 +2,7 @@
 //! copy of that for availability and watch status, and asking them to look at a folder after
 //! an import.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
@@ -12,11 +12,13 @@ use mediarr_core::tokens::TokenCipher;
 use mediarr_db::Db;
 use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::sea_query::Expr;
-use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
+use mediarr_db::sea_orm::{
+    ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
+};
 use mediarr_http::HttpClient;
 
 use crate::client::UserWatch;
-use crate::client::{Http, ServerApi, SyncedItem, base_url};
+use crate::client::{Http, ServerApi, SyncedItem, base_url, is_mbid};
 use crate::entity::{account, item, library, server, watch};
 use crate::error::{Error, Result};
 use crate::jellyfin::Jellyfin;
@@ -30,6 +32,10 @@ use crate::plex_tv::PlexTv;
 
 /// Rows inserted in one statement.
 const CHUNK: usize = 300;
+
+/// How far before the last sync a read of what is new looks: the server's clock need not agree
+/// with this one, and it may still have been busy adding.
+const OVERLAP_MINUTES: i64 = 10;
 
 /// The identity of this installation towards Plex, Jellyfin and Emby.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
@@ -102,9 +108,97 @@ pub struct AccountWatch {
 pub struct TitleWatches {
     /// The servers that have the title.
     pub on_servers: Vec<String>,
-    /// At least one of them syncs watch status, so `accounts` says something.
+    /// What was watched on at least one of them was read, so `accounts` says something.
     pub watch_known: bool,
+    /// The servers set to sync watch status whose accounts or history could not be read yet.
+    /// The title may have been played there, so not being in `accounts` does not mean that
+    /// nobody did.
+    pub unread: Vec<String>,
     pub accounts: Vec<AccountWatch>,
+    /// When the servers themselves last saw it played. This knows of what was started and not
+    /// finished, which the accounts' history may not.
+    pub last_played_at: Option<DateTime<Utc>>,
+}
+
+/// What the accounts of the media servers watched of the films, or of the series, as it was
+/// when [`MediaServers::watch_history`] read it.
+#[derive(Debug, Default)]
+pub struct WatchHistory {
+    /// As [`TitleWatches::unread`], for every title.
+    unread: Vec<String>,
+    /// The enabled servers.
+    servers: HashMap<i64, ServerHistory>,
+    items: Vec<item::Model>,
+    /// Where in `items` an id is, by the kind of id and the id.
+    by_id: HashMap<(usize, String), Vec<usize>>,
+}
+
+#[derive(Debug, Default)]
+struct ServerHistory {
+    name: String,
+    /// It is set to sync watch status, and what was watched on it was read. Only then is
+    /// there anything below.
+    read: bool,
+    accounts: Vec<account::Model>,
+    /// By the server's id of the film or series, then by account.
+    watches: HashMap<String, HashMap<String, watch::Model>>,
+    /// The episodes of each series its seasons add up to.
+    episodes: HashMap<String, i32>,
+}
+
+impl WatchHistory {
+    /// What every account of the servers that have the title watched of it. Only servers set
+    /// to sync watch status count; the rest are left out.
+    pub fn of(&self, ids: &TitleIds) -> TitleWatches {
+        // Such a server is named whether or not it is known to have the title: a server that
+        // could not be read has titles nobody knows of.
+        let mut out = TitleWatches { unread: self.unread.clone(), ..TitleWatches::default() };
+        let found: BTreeSet<usize> = [&ids.tmdb, &ids.tvdb, &ids.imdb, &ids.musicbrainz]
+            .into_iter()
+            .enumerate()
+            .filter_map(|(scheme, id)| self.by_id.get(&(scheme, id.clone()?)))
+            .flatten()
+            .copied()
+            .collect();
+        for entry in found.into_iter().filter_map(|at| self.items.get(at)) {
+            let Some(server) = self.servers.get(&entry.server_id) else { continue };
+            out.on_servers.push(server.name.clone());
+            if !server.read {
+                continue;
+            }
+            // A server that names nobody who could have watched has not said that nobody did.
+            if server.accounts.is_empty() {
+                out.unread.push(server.name.clone());
+                continue;
+            }
+            out.watch_known = true;
+            out.last_played_at = out.last_played_at.max(entry.last_played_at);
+            let watches = server.watches.get(&entry.external_id);
+            let episodes = server.episodes.get(&entry.external_id).copied().unwrap_or(0);
+            for account in &server.accounts {
+                let seen = watches.and_then(|w| w.get(&account.external_id));
+                let plays = seen.map(|w| w.plays).unwrap_or(0);
+                let children = seen.map(|w| w.watched_children).unwrap_or(0);
+                let complete = if entry.kind == "show" {
+                    let total = if episodes > 0 { episodes } else { entry.child_count };
+                    total > 0 && children >= total
+                } else {
+                    plays > 0
+                };
+                out.accounts.push(AccountWatch {
+                    server_id: entry.server_id,
+                    server_name: server.name.clone(),
+                    account_id: account.external_id.clone(),
+                    account_name: account.name.clone(),
+                    plays,
+                    watched_children: children,
+                    complete,
+                    last_played_at: seen.and_then(|w| w.last_played_at),
+                });
+            }
+        }
+        out
+    }
 }
 
 /// What the service is built from.
@@ -174,6 +268,26 @@ fn view(row: server::Model, libraries: Vec<MediaServerLibrary>) -> Result<MediaS
         last_error: row.last_error,
         libraries,
     })
+}
+
+/// Whether two settings of a server lead to the same server.
+fn same_place(a: &server::Model, b: &server::Model) -> bool {
+    a.kind == b.kind
+        && a.host == b.host
+        && a.port == b.port
+        && a.use_ssl == b.use_ssl
+        && a.url_base == b.url_base
+}
+
+/// A provider's id as the item table takes it. What is longer than the column is no id, and
+/// cut short it would be another title's.
+fn external(id: &Option<String>) -> Option<String> {
+    id.as_ref().filter(|id| id.chars().count() <= 40).cloned()
+}
+
+/// Text of a server as a column of `length` characters takes it.
+fn cut(text: &str, length: usize) -> String {
+    text.chars().take(length).collect()
 }
 
 /// Whether `path` lies in the folder `location`, comparing as the server would.
@@ -276,7 +390,26 @@ impl MediaServers {
         })
     }
 
+    /// The token of a server, for what cannot be done without it.
+    fn token(row: &server::Model) -> Result<&str> {
+        if row.token.is_empty() {
+            return Err(Error::invalid(format!(
+                "the stored token of {} cannot be read; enter it again",
+                row.name
+            )));
+        }
+        Ok(&row.token)
+    }
+
+    /// The way to ask a server something.
     fn api(&self, row: &server::Model) -> Result<Box<dyn ServerApi>> {
+        Self::token(row)?;
+        self.api_of(row)
+    }
+
+    /// As [`Self::api`], also for a server whose token is not known: it can tell where its own
+    /// pages are, but answers no question.
+    fn api_of(&self, row: &server::Model) -> Result<Box<dyn ServerApi>> {
         let kind = kind_of(row)?;
         Ok(match kind {
             MediaServerKind::Plex => {
@@ -288,9 +421,25 @@ impl MediaServers {
 
     /// A stored row with its token decrypted. The token is only ever written back sealed:
     /// a row turned into an active model leaves the stored token as it is unless it is set.
-    async fn opened(&self, mut row: server::Model) -> Result<server::Model> {
-        row.token = self.inner.tokens.open(&row.token).await?;
-        Ok(row)
+    ///
+    /// A token that cannot be opened is left empty, and the row says so as its error. Only what
+    /// needs the token fails then: the servers can still be listed, changed and deleted, and
+    /// the sign-in page still says which of them people can sign in with.
+    async fn opened(&self, mut row: server::Model) -> server::Model {
+        match self.inner.tokens.open(&row.token).await {
+            Ok(token) => row.token = token,
+            Err(error) => {
+                row.token.clear();
+                row.last_error = Some(match error {
+                    // Backups do not hold the key, so a restored database can come without it.
+                    mediarr_core::Error::Invalid(_) => {
+                        "the stored token cannot be read; enter it again".to_string()
+                    }
+                    other => format!("the stored token cannot be read: {other}"),
+                });
+            }
+        }
+        row
     }
 
     async fn row(&self, id: i64) -> Result<server::Model> {
@@ -298,7 +447,7 @@ impl MediaServers {
             .one(self.inner.db.conn())
             .await?
             .ok_or_else(|| Error::not_found(format!("media server {id}")))?;
-        self.opened(row).await
+        Ok(self.opened(row).await)
     }
 
     /// The stored server rows, enabled or not, with their tokens decrypted.
@@ -306,7 +455,7 @@ impl MediaServers {
         let rows = server::Entity::find().order_by_asc(server::Column::Id).all(self.inner.db.conn()).await?;
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {
-            out.push(self.opened(row).await?);
+            out.push(self.opened(row).await);
         }
         Ok(out)
     }
@@ -321,7 +470,7 @@ impl MediaServers {
             .one(self.inner.db.conn())
             .await?;
         match row {
-            Some(row) => Ok(Some(self.opened(row).await?)),
+            Some(row) => Ok(Some(self.opened(row).await)),
             None => Ok(None),
         }
     }
@@ -418,6 +567,7 @@ impl MediaServers {
             version: existing.and_then(|e| e.version.clone()),
             admin_user_id: existing.and_then(|e| e.admin_user_id.clone()),
             last_sync_at: existing.and_then(|e| e.last_sync_at),
+            watch_synced_at: existing.and_then(|e| e.watch_synced_at),
             last_error: existing.and_then(|e| e.last_error.clone()),
             created_at: existing.map(|e| e.created_at).unwrap_or(now),
             updated_at: now,
@@ -460,6 +610,7 @@ impl MediaServers {
             version: Set(None),
             admin_user_id: Set(None),
             last_sync_at: Set(None),
+            watch_synced_at: Set(None),
             last_error: Set(None),
             created_at: Set(draft.created_at),
             updated_at: Set(draft.updated_at),
@@ -489,11 +640,11 @@ impl MediaServers {
             .filter(|t| !t.trim().is_empty())
             .map(|t| t.trim().to_string())
             .unwrap_or_else(|| existing.token.clone());
-        let moved = existing.host != input.host.trim()
-            || existing.port != i32::from(input.port)
-            || existing.kind != input.kind.as_str()
-            || existing.token != token;
         let draft = self.draft(&input, token, Some(&existing));
+        let elsewhere = !same_place(&existing, &draft);
+        let watched = |server: &server::Model| server.enabled && server.sync_watch_status;
+        let watched_again = watched(&draft) && !watched(&existing);
+        let moved = elsewhere || existing.token != draft.token;
         let mut active: server::ActiveModel = existing.into();
         active.name = Set(draft.name);
         active.kind = Set(draft.kind);
@@ -501,13 +652,28 @@ impl MediaServers {
         active.port = Set(draft.port);
         active.use_ssl = Set(draft.use_ssl);
         active.url_base = Set(draft.url_base);
-        active.token = Set(self.inner.tokens.seal(&draft.token).await?);
+        // Without a new token, one that could not be read stays stored as it is: it is good
+        // again when its key comes back.
+        if !draft.token.is_empty() {
+            active.token = Set(self.inner.tokens.seal(&draft.token).await?);
+        }
         active.external_url = Set(draft.external_url);
         active.enabled = Set(draft.enabled);
         active.sync_watch_status = Set(draft.sync_watch_status);
         active.scan_on_import = Set(draft.scan_on_import);
         if moved {
             active.admin_user_id = Set(None);
+        }
+        // The history of another server says nothing about this one, and one that is no longer
+        // read misses what is played from now on.
+        if elsewhere || !input.sync_watch_status || !input.enabled {
+            active.watch_synced_at = Set(None);
+        }
+        // Nothing was read at the new address, so the next sync reads all of it. It does so too
+        // when watch status counts again: what was started and not finished stands with the
+        // items, and a read of what is new leaves out those that are there already.
+        if elsewhere || watched_again {
+            active.last_sync_at = Set(None);
         }
         active.updated_at = Set(mediarr_db::now());
         active.update(self.inner.db.conn()).await?;
@@ -623,19 +789,43 @@ impl MediaServers {
     /// of films, series and music start enabled; libraries that are gone are forgotten.
     pub async fn refresh_libraries(&self, id: i64) -> Result<MediaServerView> {
         let row = self.row(id).await?;
-        let api = self.api(&row)?;
+        self.read_libraries(&row, true).await?;
+        let saved = self.get(id).await?;
+        self.announce(&saved, Action::Updated);
+        Ok(saved)
+    }
+
+    /// Reads which libraries a server has. Only when somebody `asked` for it does an answer
+    /// without any library forget those that are known, and with them which are to be synced:
+    /// a server that is starting, or a token that sees nothing, can answer like that too.
+    async fn read_libraries(&self, row: &server::Model, asked: bool) -> Result<()> {
+        let id = row.id;
+        let api = self.api(row)?;
         let identity = api.identity().await?;
         let found = api.libraries().await?;
-        let admin = match kind_of(&row)? {
+        let admin = match kind_of(row)? {
             MediaServerKind::Plex => None,
-            _ => Some(self.jellyfin_of(&row)?.admin_user_id().await?),
+            _ => Some(self.jellyfin_of(row)?.admin_user_id().await?),
         };
         let (found, identity, admin) = (&found, &identity, &admin);
         self.inner
             .db
             .write(|txn| async move {
+                let stored = server::Entity::find_by_id(id)
+                    .one(&*txn)
+                    .await?
+                    .ok_or_else(|| Error::not_found(format!("media server {id}")))?;
+                if stored.updated_at != row.updated_at {
+                    return Err(Error::Conflict("its settings were changed while it was read".into()));
+                }
                 let known =
                     library::Entity::find().filter(library::Column::ServerId.eq(id)).all(&*txn).await?;
+                if found.is_empty() && !known.is_empty() && !asked {
+                    return Err(Error::server(
+                        &row.name,
+                        "the server lists no libraries any more; if that is right, have them read again",
+                    ));
+                }
                 for gone in known.iter().filter(|k| found.iter().all(|f| f.key != k.key)) {
                     item::Entity::delete_many()
                         .filter(item::Column::ServerId.eq(id))
@@ -644,12 +834,20 @@ impl MediaServers {
                         .await?;
                     library::Entity::delete_by_id(gone.id).exec(&*txn).await?;
                 }
-                for library in found {
+                // A key that does not fit is no key a server gives.
+                for library in found.iter().filter(|f| f.key.chars().count() <= 200) {
                     let locations = serde_json::to_value(&library.locations).unwrap_or_default();
                     match known.iter().find(|k| k.key == library.key) {
                         Some(row) => {
+                            // One of a type that could not be synced could not be turned on
+                            // either, so nobody chose that it is off.
+                            let became_usable =
+                                row.kind == "other" && library.kind == MediaServerLibraryKind::Mixed;
                             let mut active: library::ActiveModel = row.clone().into();
-                            active.name = Set(library.name.clone());
+                            if became_usable {
+                                active.enabled = Set(true);
+                            }
+                            active.name = Set(cut(&library.name, 300));
                             active.kind = Set(library.kind.as_str().into());
                             active.locations = Set(locations);
                             active.update(&*txn).await?;
@@ -658,7 +856,7 @@ impl MediaServers {
                             library::ActiveModel {
                                 server_id: Set(id),
                                 key: Set(library.key.clone()),
-                                name: Set(library.name.clone()),
+                                name: Set(cut(&library.name, 300)),
                                 kind: Set(library.kind.as_str().into()),
                                 enabled: Set(library.kind != MediaServerLibraryKind::Other),
                                 locations: Set(locations),
@@ -671,25 +869,18 @@ impl MediaServers {
                         }
                     }
                 }
-                let row = server::Entity::find_by_id(id)
-                    .one(&*txn)
-                    .await?
-                    .ok_or_else(|| Error::not_found(format!("media server {id}")))?;
-                let mut active: server::ActiveModel = row.into();
-                active.server_id = Set(identity.server_id.clone());
-                active.server_name = Set(identity.server_name.clone());
-                active.version = Set(identity.version.clone());
-                if admin.is_some() {
-                    active.admin_user_id = Set(admin.clone());
+                let mut active: server::ActiveModel = stored.into();
+                active.server_id = Set(identity.server_id.as_deref().map(|id| cut(id, 200)));
+                active.server_name = Set(identity.server_name.as_deref().map(|name| cut(name, 200)));
+                active.version = Set(identity.version.as_deref().map(|version| cut(version, 100)));
+                if let Some(admin) = admin {
+                    active.admin_user_id = Set(Some(cut(admin, 100)));
                 }
                 active.last_error = Set(None);
                 active.update(&*txn).await?;
                 Ok::<_, Error>(())
             })
-            .await?;
-        let saved = self.get(id).await?;
-        self.announce(&saved, Action::Updated);
-        Ok(saved)
+            .await
     }
 
     /// Turns syncing (and scanning) of one library on or off.
@@ -700,30 +891,33 @@ impl MediaServers {
         enabled: bool,
     ) -> Result<MediaServerView> {
         self.inner.events.allow_change()?;
-        let row = library::Entity::find_by_id(library_id)
-            .one(self.inner.db.conn())
-            .await?
-            .filter(|l| l.server_id == id)
-            .ok_or_else(|| Error::not_found(format!("library {library_id} of media server {id}")))?;
-        let mut active: library::ActiveModel = row.into();
-        active.enabled = Set(enabled);
-        active.update(self.inner.db.conn()).await?;
-        if !enabled {
-            self.inner
-                .db
-                .write(|txn| async move {
-                    let library = library::Entity::find_by_id(library_id).one(&*txn).await?;
-                    if let Some(library) = library {
-                        item::Entity::delete_many()
-                            .filter(item::Column::ServerId.eq(id))
-                            .filter(item::Column::LibraryKey.eq(library.key))
-                            .exec(&*txn)
-                            .await?;
-                    }
-                    Ok::<_, Error>(())
-                })
-                .await?;
-        }
+        // In one write, so that a sync storing this library's items comes wholly before it,
+        // and they are removed, or wholly after it, and finds the library off.
+        self.inner
+            .db
+            .write(|txn| async move {
+                let library = library::Entity::find_by_id(library_id)
+                    .one(&*txn)
+                    .await?
+                    .filter(|l| l.server_id == id)
+                    .ok_or_else(|| Error::not_found(format!("library {library_id} of media server {id}")))?;
+                if !enabled {
+                    item::Entity::delete_many()
+                        .filter(item::Column::ServerId.eq(id))
+                        .filter(item::Column::LibraryKey.eq(library.key.clone()))
+                        .exec(&*txn)
+                        .await?;
+                }
+                let mut active: library::ActiveModel = library.into();
+                active.enabled = Set(enabled);
+                if !enabled {
+                    active.last_scan_at = Set(None);
+                    active.item_count = Set(0);
+                }
+                active.update(&*txn).await?;
+                Ok::<_, Error>(())
+            })
+            .await?;
         let saved = self.get(id).await?;
         self.announce(&saved, Action::Updated);
         Ok(saved)
@@ -735,30 +929,46 @@ impl MediaServers {
     pub async fn sync(&self, recent: bool, only: Option<i64>) -> Result<MediaServerSyncResult> {
         let _one_at_a_time = self.inner.syncing.lock().await;
         let mut result = MediaServerSyncResult::default();
-        for row in self.rows().await? {
-            if !row.enabled || only.is_some_and(|only| only != row.id) {
+        for listed in self.rows().await? {
+            if only.is_some_and(|only| only != listed.id) {
                 continue;
             }
+            // Reading the servers before it can take long: what it is set to counts now.
+            let row = match self.row(listed.id).await {
+                Ok(row) if row.enabled => row,
+                Ok(_) | Err(Error::NotFound(_)) => continue,
+                Err(error) => return Err(error),
+            };
             result.servers += 1;
-            match self.sync_server(&row, recent, &mut result).await {
-                Ok(()) => self.note_synced(row.id, None).await?,
-                Err(error) => {
-                    result.failures.push(format!("{}: {error}", row.name));
-                    self.note_synced(row.id, Some(error.to_string())).await?;
-                }
+            // What is added while the server is read is new to the next sync.
+            let started = mediarr_db::now();
+            let (synced, error) = match self.sync_server(&row, recent, &mut result).await {
+                Ok(unread) => (Some(started), unread),
+                Err(error) => (None, Some(error.to_string())),
+            };
+            if let Some(error) = &error {
+                result.failures.push(format!("{}: {error}", row.name));
             }
+            self.note_synced(&row, synced, error).await?;
         }
         self.inner.events.publish("mediaServerItem", Action::Sync, None, &result);
         Ok(result)
     }
 
-    async fn note_synced(&self, id: i64, error: Option<String>) -> Result<()> {
-        let Some(row) = server::Entity::find_by_id(id).one(self.inner.db.conn()).await? else {
-            return Ok(());
-        };
+    /// Keeps how reading the server went: since when what it has is known, if its libraries
+    /// were read, and what went wrong. Nothing is kept when its settings were changed meanwhile, for it was the server
+    /// of the old settings that was read.
+    async fn note_synced(
+        &self,
+        read: &server::Model,
+        synced: Option<DateTime<Utc>>,
+        error: Option<String>,
+    ) -> Result<()> {
+        let row = server::Entity::find_by_id(read.id).one(self.inner.db.conn()).await?;
+        let Some(row) = row.filter(|row| row.updated_at == read.updated_at) else { return Ok(()) };
         let mut active: server::ActiveModel = row.into();
-        if error.is_none() {
-            active.last_sync_at = Set(Some(mediarr_db::now()));
+        if synced.is_some() {
+            active.last_sync_at = Set(synced);
         }
         active.last_error = Set(error);
         let saved = active.update(self.inner.db.conn()).await?;
@@ -768,14 +978,21 @@ impl MediaServers {
         Ok(())
     }
 
+    /// Reads one server. Says why, when its libraries were read but not what was watched.
     async fn sync_server(
         &self,
         row: &server::Model,
         recent: bool,
         result: &mut MediaServerSyncResult,
-    ) -> Result<()> {
+    ) -> Result<Option<String>> {
         let api = self.api(row)?;
-        let since = if recent { row.last_sync_at } else { None };
+        let since =
+            row.last_sync_at.filter(|_| recent).map(|last| last - chrono::Duration::minutes(OVERLAP_MINUTES));
+        // A server that did not answer when it was saved, or that came from another program,
+        // has no libraries here yet.
+        if since.is_none() || self.libraries_of(row.id).await?.is_empty() {
+            self.read_libraries(row, false).await?;
+        }
         let libraries = library::Entity::find()
             .filter(library::Column::ServerId.eq(row.id))
             .filter(library::Column::Enabled.eq(true))
@@ -783,6 +1000,8 @@ impl MediaServers {
             .await?;
         for library in libraries {
             let kind = MediaServerLibraryKind::parse(&library.kind);
+            // Of a library that was never read, everything is new.
+            let since = since.filter(|_| library.last_scan_at.is_some());
             let mut items = api.items(&library.key, kind, since).await?;
             if !row.sync_watch_status {
                 for found in &mut items {
@@ -793,31 +1012,41 @@ impl MediaServers {
             }
             result.libraries += 1;
             result.items += items.len() as u64;
-            self.store_items(row.id, &library, &items, since.is_none()).await?;
+            self.store_items(row, &library, &items, since.is_none()).await?;
         }
-        // Who watched what is read whole, so only with a full read.
-        if row.sync_watch_status && since.is_none() {
-            match api.watches().await {
-                Ok((accounts, watches)) => self.store_watches(row.id, &accounts, &watches).await?,
-                Err(error) => {
-                    result.failures.push(format!("{}: watch status of its users: {error}", row.name))
-                }
-            }
+        // Who watched what is read whole, so only with a full read; but as long as it is not
+        // known, or the last sync had a problem, with every read.
+        let due = since.is_none() || row.watch_synced_at.is_none() || row.last_error.is_some();
+        if !row.sync_watch_status || !due {
+            return Ok(None);
         }
-        Ok(())
+        let read = match api.watches().await {
+            Ok((accounts, watches)) => self.store_watches(row, &accounts, &watches).await,
+            Err(error) => Err(error),
+        };
+        Ok(read.err().map(|error| format!("what its users watched could not be read: {error}")))
     }
 
     /// Keeps what each account of a server watched, replacing what was known.
     async fn store_watches(
         &self,
-        server_id: i64,
+        read: &server::Model,
         accounts: &[MediaServerAccount],
         watches: &[UserWatch],
     ) -> Result<()> {
         let now = mediarr_db::now();
+        let server_id = read.id;
         self.inner
             .db
             .write(|txn| async move {
+                // Settings changed meanwhile may be those of another server, or turn this off.
+                let row = server::Entity::find_by_id(server_id).one(&*txn).await?;
+                let Some(row) = row.filter(|row| row.updated_at == read.updated_at) else {
+                    return Ok(());
+                };
+                let mut active: server::ActiveModel = row.into();
+                active.watch_synced_at = Set(Some(now));
+                active.update(&*txn).await?;
                 account::Entity::delete_many()
                     .filter(account::Column::ServerId.eq(server_id))
                     .exec(&*txn)
@@ -863,7 +1092,7 @@ impl MediaServers {
             MediaServerLibraryKind::Movie => "movie",
             MediaServerLibraryKind::Show => "show",
             MediaServerLibraryKind::Artist => "artist",
-            MediaServerLibraryKind::Other => return Ok(Vec::new()),
+            MediaServerLibraryKind::Mixed | MediaServerLibraryKind::Other => return Ok(Vec::new()),
         };
         let mut condition = mediarr_db::sea_orm::Condition::any();
         let mut any = false;
@@ -897,65 +1126,86 @@ impl MediaServers {
             .collect())
     }
 
-    /// What every account of the servers that have the title watched of it. Only servers set
-    /// to sync watch status count; the rest are left out.
-    pub async fn watched(&self, ids: &TitleIds, kind: MediaServerLibraryKind) -> Result<TitleWatches> {
-        let mut out = TitleWatches::default();
-        for (row, entry) in self.items_of(ids, kind).await? {
-            out.on_servers.push(row.name.clone());
-            if !row.sync_watch_status {
-                continue;
+    /// The enabled servers set to sync watch status whose history was never read, or not since
+    /// their settings were changed.
+    pub async fn unread_histories(&self) -> Result<Vec<String>> {
+        Ok(server::Entity::find()
+            .filter(server::Column::Enabled.eq(true))
+            .filter(server::Column::SyncWatchStatus.eq(true))
+            .filter(server::Column::WatchSyncedAt.is_null())
+            .order_by_asc(server::Column::Id)
+            .all(self.inner.db.conn())
+            .await?
+            .into_iter()
+            .map(|row| row.name)
+            .collect())
+    }
+
+    /// The enabled servers set to sync watch status whose history was not read since `before`,
+    /// or never, each with when it was last read. What people played there since is not known.
+    pub async fn stale_histories(
+        &self,
+        before: DateTime<Utc>,
+    ) -> Result<Vec<(String, Option<DateTime<Utc>>)>> {
+        Ok(server::Entity::find()
+            .filter(server::Column::Enabled.eq(true))
+            .filter(server::Column::SyncWatchStatus.eq(true))
+            .order_by_asc(server::Column::Id)
+            .all(self.inner.db.conn())
+            .await?
+            .into_iter()
+            .filter(|row| row.watch_synced_at.is_none_or(|read| read < before))
+            .map(|row| (row.name, row.watch_synced_at))
+            .collect())
+    }
+
+    /// What the accounts of the servers watched of films, or of series: for asking it about
+    /// each of many titles.
+    pub async fn watch_history(&self, kind: MediaServerLibraryKind) -> Result<WatchHistory> {
+        let db = self.inner.db.conn();
+        let mut history = WatchHistory { unread: self.unread_histories().await?, ..WatchHistory::default() };
+        let top = match kind {
+            MediaServerLibraryKind::Movie => "movie",
+            MediaServerLibraryKind::Show => "show",
+            MediaServerLibraryKind::Artist => "artist",
+            MediaServerLibraryKind::Mixed | MediaServerLibraryKind::Other => return Ok(history),
+        };
+        let rows = server::Entity::find().filter(server::Column::Enabled.eq(true)).all(db).await?;
+        for row in rows {
+            let read = row.sync_watch_status && row.watch_synced_at.is_some();
+            let mut server = ServerHistory { name: row.name, read, ..ServerHistory::default() };
+            if read {
+                server.accounts =
+                    account::Entity::find().filter(account::Column::ServerId.eq(row.id)).all(db).await?;
+                for watch in watch::Entity::find().filter(watch::Column::ServerId.eq(row.id)).all(db).await? {
+                    let of_item = server.watches.entry(watch.item_external_id.clone()).or_default();
+                    of_item.insert(watch.account_id.clone(), watch);
+                }
+                // Episodes of a series: Plex counts them in `leafCount`, Jellyfin with seasons.
+                if kind == MediaServerLibraryKind::Show {
+                    let seasons = item::Entity::find()
+                        .filter(item::Column::ServerId.eq(row.id))
+                        .filter(item::Column::Kind.eq("season"))
+                        .all(db)
+                        .await?;
+                    for season in seasons {
+                        let Some(show) = season.parent_external_id else { continue };
+                        *server.episodes.entry(show).or_default() += season.child_count;
+                    }
+                }
             }
-            out.watch_known = true;
-            let accounts = account::Entity::find()
-                .filter(account::Column::ServerId.eq(row.id))
-                .all(self.inner.db.conn())
-                .await?;
-            let watches: HashMap<String, watch::Model> = watch::Entity::find()
-                .filter(watch::Column::ServerId.eq(row.id))
-                .filter(watch::Column::ItemExternalId.eq(entry.external_id.clone()))
-                .all(self.inner.db.conn())
-                .await?
-                .into_iter()
-                .map(|w| (w.account_id.clone(), w))
-                .collect();
-            // Episodes of a series: Plex counts them in `leafCount`, Jellyfin with seasons.
-            let episodes = if entry.kind == "show" {
-                item::Entity::find()
-                    .filter(item::Column::ServerId.eq(row.id))
-                    .filter(item::Column::ParentExternalId.eq(entry.external_id.clone()))
-                    .filter(item::Column::Kind.eq("season"))
-                    .all(self.inner.db.conn())
-                    .await?
-                    .iter()
-                    .map(|season| season.child_count)
-                    .sum::<i32>()
-            } else {
-                0
-            };
-            for account in accounts {
-                let seen = watches.get(&account.external_id);
-                let plays = seen.map(|w| w.plays).unwrap_or(0);
-                let children = seen.map(|w| w.watched_children).unwrap_or(0);
-                let complete = if entry.kind == "show" {
-                    let total = if episodes > 0 { episodes } else { entry.child_count };
-                    total > 0 && children >= total
-                } else {
-                    plays > 0
-                };
-                out.accounts.push(AccountWatch {
-                    server_id: row.id,
-                    server_name: row.name.clone(),
-                    account_id: account.external_id,
-                    account_name: account.name,
-                    plays,
-                    watched_children: children,
-                    complete,
-                    last_played_at: seen.and_then(|w| w.last_played_at),
-                });
+            history.servers.insert(row.id, server);
+        }
+        history.items = item::Entity::find().filter(item::Column::Kind.eq(top)).all(db).await?;
+        for (at, entry) in history.items.iter().enumerate() {
+            let ids = [&entry.tmdb_id, &entry.tvdb_id, &entry.imdb_id, &entry.musicbrainz_id];
+            for (scheme, id) in ids.into_iter().enumerate() {
+                if let Some(id) = id {
+                    history.by_id.entry((scheme, id.clone())).or_default().push(at);
+                }
             }
         }
-        Ok(out)
+        Ok(history)
     }
 
     /// Takes the title out of the collections of every enabled server that has it. Says, per
@@ -981,46 +1231,77 @@ impl MediaServers {
     }
 
     /// Keeps what a library has. A full read replaces what was known of the library; a read
-    /// of what is new adds to it, replacing the items it read again.
+    /// of what is new adds to it, replacing the items it read again. Nothing is kept when the
+    /// server was removed or moved, or the library turned off or forgotten, while it was read.
     async fn store_items(
         &self,
-        server_id: i64,
+        read: &server::Model,
         library: &library::Model,
         items: &[SyncedItem],
         replace: bool,
     ) -> Result<()> {
         let now = mediarr_db::now();
+        let server_id = read.id;
         let key = library.key.clone();
-        let library_id = library.id;
         let (key, items) = (&key, items);
         self.inner
             .db
             .write(|txn| async move {
-                let mut drop = item::Entity::delete_many()
+                let server = server::Entity::find_by_id(server_id).one(&*txn).await?;
+                if !server.is_some_and(|server| same_place(&server, read)) {
+                    return Ok(());
+                }
+                let library = library::Entity::find()
+                    .filter(library::Column::ServerId.eq(server_id))
+                    .filter(library::Column::Key.eq(key.clone()))
+                    .one(&*txn)
+                    .await?;
+                // What is new adds to what is known, and that is gone when the library was
+                // turned off meanwhile, even if it is on again.
+                let Some(library) = library.filter(|l| l.enabled && (replace || l.last_scan_at.is_some()))
+                else {
+                    return Ok(());
+                };
+                let of_library = item::Entity::delete_many()
                     .filter(item::Column::ServerId.eq(server_id))
                     .filter(item::Column::LibraryKey.eq(key.clone()));
-                if !replace {
+                if replace {
+                    of_library.exec(&*txn).await?;
+                } else {
+                    // A statement takes only so many values.
                     let ids: Vec<String> = items.iter().map(|i| i.external_id.clone()).collect();
-                    drop = drop.filter(item::Column::ExternalId.is_in(ids));
+                    for chunk in ids.chunks(CHUNK) {
+                        let again = item::Column::ExternalId.is_in(chunk.to_vec());
+                        of_library.clone().filter(again).exec(&*txn).await?;
+                    }
                 }
-                drop.exec(&*txn).await?;
-                for chunk in items.chunks(CHUNK) {
+                // A server's id of an item is short; one that is not cannot be stored, and an
+                // id cut short would name nothing.
+                let fitting: Vec<&SyncedItem> =
+                    items.iter().filter(|i| i.external_id.chars().count() <= 200).collect();
+                for chunk in fitting.chunks(CHUNK) {
                     let rows = chunk.iter().map(|found| item::ActiveModel {
                         server_id: Set(server_id),
                         library_key: Set(key.clone()),
                         external_id: Set(found.external_id.clone()),
-                        parent_external_id: Set(found.parent_external_id.clone()),
+                        parent_external_id: Set(found
+                            .parent_external_id
+                            .clone()
+                            .filter(|id| id.chars().count() <= 200)),
                         kind: Set(found.kind.into()),
-                        title: Set(found.title.chars().take(500).collect()),
+                        title: Set(cut(&found.title, 500)),
                         year: Set(found.year),
-                        tmdb_id: Set(found.tmdb_id.clone()),
-                        tvdb_id: Set(found.tvdb_id.clone()),
-                        imdb_id: Set(found.imdb_id.clone()),
-                        musicbrainz_id: Set(found.musicbrainz_id.clone()),
+                        tmdb_id: Set(external(&found.tmdb_id)),
+                        tvdb_id: Set(external(&found.tvdb_id)),
+                        imdb_id: Set(external(&found.imdb_id)),
+                        musicbrainz_id: Set(found.musicbrainz_id.clone().filter(|id| is_mbid(id))),
                         season_number: Set(found.season_number),
                         child_count: Set(found.child_count),
                         viewed_child_count: Set(found.viewed_child_count),
                         is_4k: Set(found.is_4k),
+                        has_standard: Set(found.has_standard),
+                        standard_count: Set(found.standard_count),
+                        four_k_count: Set(found.four_k_count),
                         play_count: Set(found.play_count),
                         last_played_at: Set(found.last_played_at),
                         added_at: Set(found.added_at),
@@ -1033,26 +1314,50 @@ impl MediaServers {
                     .filter(item::Column::ServerId.eq(server_id))
                     .filter(item::Column::LibraryKey.eq(key.clone()))
                     .filter(item::Column::ParentExternalId.is_null())
-                    .all(&*txn)
-                    .await?
-                    .len();
-                let library = library::Entity::find_by_id(library_id).one(&*txn).await?;
-                if let Some(library) = library {
-                    let mut active: library::ActiveModel = library.into();
-                    active.item_count = Set(count as i64);
-                    active.last_scan_at = Set(Some(now));
-                    active.update(&*txn).await?;
-                }
+                    .count(&*txn)
+                    .await?;
+                let mut active: library::ActiveModel = library.into();
+                active.item_count = Set(count as i64);
+                active.last_scan_at = Set(Some(now));
+                active.update(&*txn).await?;
                 Ok::<_, Error>(())
             })
             .await
     }
 
-    /// Asks every server that has one of the folders in a library it syncs to look at it:
-    /// what other parts of the application call after they put files into the library.
-    /// Servers set not to scan after imports, and every server in safe mode, are passed over
-    /// and named in the result with why.
+    /// Asks every server that scans after imports and has one of these folders in a library it
+    /// syncs to look at that folder, and at nothing else: for small changes, of which there
+    /// can be hundreds in a row, such as a new subtitle. Servers set not to scan after
+    /// imports, those that have none of the folders, and every server in safe mode are passed
+    /// over and named in the result with why.
     pub async fn scan_paths(&self, paths: &[String]) -> MediaServerScanResult {
+        self.scan_folders(paths, |_| false).await
+    }
+
+    /// [`Self::scan_paths`] for folders that were just imported into. A server that has a
+    /// folder in none of its libraries, which is how it is where it sees the files under
+    /// another path (another machine, a container), is asked to look through its libraries
+    /// of `kind`, or through all of them when that is not known.
+    pub async fn scan_paths_for(
+        &self,
+        paths: &[String],
+        kind: Option<MediaServerLibraryKind>,
+    ) -> MediaServerScanResult {
+        self.scan_folders(paths, |holds| {
+            let both = holds == MediaServerLibraryKind::Mixed;
+            holds != MediaServerLibraryKind::Other
+                && kind.is_none_or(|kind| kind == holds || (both && kind != MediaServerLibraryKind::Artist))
+        })
+        .await
+    }
+
+    /// Asks for the folders by path, and for folders that no library has, for the whole of
+    /// those libraries whose kind `instead` accepts.
+    async fn scan_folders(
+        &self,
+        paths: &[String],
+        instead: impl Fn(MediaServerLibraryKind) -> bool + Send,
+    ) -> MediaServerScanResult {
         let mut result = MediaServerScanResult::default();
         let rows = match self.rows().await {
             Ok(rows) => rows,
@@ -1073,7 +1378,6 @@ impl MediaServers {
             }
             let libraries = match library::Entity::find()
                 .filter(library::Column::ServerId.eq(row.id))
-                .filter(library::Column::Enabled.eq(true))
                 .all(self.inner.db.conn())
                 .await
             {
@@ -1091,12 +1395,19 @@ impl MediaServers {
                 }
             };
             let mut asked = false;
+            let mut nowhere: Vec<&str> = paths.iter().map(String::as_str).collect();
             for library in &libraries {
                 let locations: Vec<String> =
                     serde_json::from_value(library.locations.clone()).unwrap_or_default();
-                for path in paths {
-                    if !locations.iter().any(|location| inside(path, location)) {
-                        continue;
+                let holds = |path: &str| locations.iter().any(|location| inside(path, location));
+                nowhere.retain(|path| !holds(path));
+                for path in paths.iter().filter(|path| holds(path)) {
+                    // Its folders are known, so no other library has what was put there.
+                    if !library.enabled {
+                        result
+                            .skipped
+                            .push(format!("{} ({}): the library is turned off", row.name, library.name));
+                        break;
                     }
                     match api.scan(&library.key, Some(path)).await {
                         Ok(()) => asked = true,
@@ -1106,10 +1417,32 @@ impl MediaServers {
                     }
                 }
             }
+            if !nowhere.is_empty() {
+                let mut whole: Vec<&library::Model> = libraries
+                    .iter()
+                    .filter(|l| l.enabled && instead(MediaServerLibraryKind::parse(&l.kind)))
+                    .collect();
+                // Jellyfin and Emby look through everything at once.
+                if row.kind != MediaServerKind::Plex.as_str() {
+                    whole.truncate(1);
+                }
+                if whole.is_empty() {
+                    let folders = nowhere.join(", ");
+                    result.skipped.push(format!("{}: none of its libraries has {folders}", row.name));
+                } else {
+                    tracing::info!(server = %row.name, folders = ?nowhere, "no library has the imported folders under this path; asking for whole libraries");
+                }
+                for library in whole {
+                    match api.scan(&library.key, None).await {
+                        Ok(()) => asked = true,
+                        Err(error) => {
+                            result.skipped.push(format!("{} ({}): {error}", row.name, library.name))
+                        }
+                    }
+                }
+            }
             if asked {
                 result.scanned.push(row.name.clone());
-            } else if !paths.is_empty() {
-                result.skipped.push(format!("{}: none of its libraries has these folders", row.name));
             }
         }
         result
@@ -1162,7 +1495,7 @@ impl MediaServers {
             .first_of_kind(MediaServerKind::Plex)
             .await?
             .ok_or_else(|| Error::invalid("no Plex server is set up under Media servers"))?;
-        let hooks = self.plex_tv()?.webhooks(&row.token).await?;
+        let hooks = self.plex_tv()?.webhooks(Self::token(&row)?).await?;
         Ok((row.name, hooks))
     }
 
@@ -1174,6 +1507,7 @@ impl MediaServers {
             .first_of_kind(MediaServerKind::Plex)
             .await?
             .ok_or_else(|| Error::invalid("no Plex server is set up under Media servers"))?;
+        Self::token(&row)?;
         let libraries = library::Entity::find()
             .filter(library::Column::ServerId.eq(row.id))
             .filter(library::Column::Enabled.eq(true))
@@ -1214,7 +1548,7 @@ impl MediaServers {
             tracing::warn!(target: "mediarr::safe_mode", server = %row.name, "changing the Plex webhooks refused");
             return Err(Error::SafeMode("changing the webhooks of the Plex account".into()));
         }
-        let hooks = self.plex_tv()?.set_webhooks(&row.token, urls).await?;
+        let hooks = self.plex_tv()?.set_webhooks(Self::token(&row)?, urls).await?;
         Ok((row.name, hooks))
     }
 
@@ -1234,7 +1568,7 @@ impl MediaServers {
     pub async fn accounts(&self, id: i64) -> Result<Vec<MediaServerAccount>> {
         let row = self.row(id).await?;
         match kind_of(&row)? {
-            MediaServerKind::Plex => self.plex_tv()?.friends(&row.token).await,
+            MediaServerKind::Plex => self.plex_tv()?.friends(Self::token(&row)?).await,
             _ => self.api(&row)?.accounts().await,
         }
     }
@@ -1242,7 +1576,7 @@ impl MediaServers {
     /// The token of a server, for those parts that act with the server's own account (the
     /// Plex owner's watchlist and friends).
     pub async fn token_of(&self, id: i64) -> Result<String> {
-        Ok(self.row(id).await?.token)
+        Ok(Self::token(&self.row(id).await?)?.to_string())
     }
 
     /// Where each enabled server has the title: what it has of it and how much was watched.
@@ -1255,7 +1589,7 @@ impl MediaServers {
             MediaServerLibraryKind::Movie => "movie",
             MediaServerLibraryKind::Show => "show",
             MediaServerLibraryKind::Artist => "artist",
-            MediaServerLibraryKind::Other => return Ok(Vec::new()),
+            MediaServerLibraryKind::Mixed | MediaServerLibraryKind::Other => return Ok(Vec::new()),
         };
         let mut condition = mediarr_db::sea_orm::Condition::any();
         let mut any = false;
@@ -1288,7 +1622,7 @@ impl MediaServers {
                 .filter(item::Column::ParentExternalId.eq(entry.external_id.clone()))
                 .all(self.inner.db.conn())
                 .await?;
-            let api = self.api(row).ok();
+            let api = self.api_of(row).ok();
             out.push(MediaServerPresence {
                 server_id: row.id,
                 server_name: row.name.clone(),
@@ -1298,6 +1632,7 @@ impl MediaServers {
                 }),
                 external_id: entry.external_id.clone(),
                 is_4k: entry.is_4k,
+                has_standard: entry.has_standard,
                 seasons: below
                     .iter()
                     .filter(|b| b.kind == "season")
@@ -1305,6 +1640,8 @@ impl MediaServers {
                         Some(SeasonPresence {
                             season: b.season_number?,
                             episodes: b.child_count,
+                            standard_episodes: b.standard_count,
+                            four_k_episodes: b.four_k_count,
                             watched: b.viewed_child_count,
                         })
                     })
@@ -1323,8 +1660,8 @@ impl MediaServers {
         Ok(out)
     }
 
-    /// For many titles at once, by one kind of id: which of them some enabled server has,
-    /// and whether in 4K. For the marks on lists of titles.
+    /// For many titles at once, by one kind of id: which of them some enabled server has in a
+    /// form other than 4K, and which in 4K. For the marks on lists of titles.
     pub async fn present(
         &self,
         scheme: &str,
@@ -1335,7 +1672,7 @@ impl MediaServers {
             MediaServerLibraryKind::Movie => "movie",
             MediaServerLibraryKind::Show => "show",
             MediaServerLibraryKind::Artist => "artist",
-            MediaServerLibraryKind::Other => return Ok(HashMap::new()),
+            MediaServerLibraryKind::Mixed | MediaServerLibraryKind::Other => return Ok(HashMap::new()),
         };
         let column = match scheme {
             "tmdb" => item::Column::TmdbId,
@@ -1346,7 +1683,7 @@ impl MediaServers {
         if ids.is_empty() {
             return Ok(HashMap::new());
         }
-        let enabled: Vec<i64> = self.rows().await?.into_iter().filter(|r| r.enabled).map(|r| r.id).collect();
+        let enabled = self.enabled_ids().await?;
         let found = item::Entity::find()
             .filter(item::Column::Kind.eq(top))
             .filter(column.is_in(ids.to_vec()))
@@ -1363,19 +1700,28 @@ impl MediaServers {
             };
             let Some(id) = id else { continue };
             let slot = out.entry(id).or_insert((false, false));
-            if entry.is_4k {
-                slot.1 = true;
-            } else {
-                slot.0 = true;
-            }
+            slot.0 |= entry.has_standard;
+            slot.1 |= entry.is_4k;
         }
         Ok(out)
     }
 
-    /// What was added to the servers most recently, newest first.
+    async fn enabled_ids(&self) -> Result<Vec<i64>> {
+        Ok(server::Entity::find()
+            .filter(server::Column::Enabled.eq(true))
+            .all(self.inner.db.conn())
+            .await?
+            .into_iter()
+            .map(|row| row.id)
+            .collect())
+    }
+
+    /// What was added to the enabled servers most recently, newest first.
     pub async fn recently_added(&self, limit: u64) -> Result<Vec<item::Model>> {
         use mediarr_db::sea_orm::QuerySelect;
+        let enabled = self.enabled_ids().await?;
         Ok(item::Entity::find()
+            .filter(item::Column::ServerId.is_in(enabled))
             .filter(item::Column::Kind.is_in(["movie", "show"]))
             .filter(item::Column::AddedAt.is_not_null())
             .order_by_desc(item::Column::AddedAt)

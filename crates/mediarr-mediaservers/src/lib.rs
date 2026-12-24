@@ -7,7 +7,8 @@
 //!   friends to import, watchlists
 //! - [`service::MediaServers`] keeps the servers, syncs what their libraries have (for
 //!   availability and watch status), and asks them to scan after imports
-//!   ([`service::MediaServers::scan_paths`], which other crates call)
+//!   ([`service::MediaServers::scan_paths_for`], and [`service::MediaServers::scan_paths`]
+//!   for small changes, which other crates call)
 //!
 //! The service is put into the core under its type.
 

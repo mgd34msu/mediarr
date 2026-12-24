@@ -31,6 +31,8 @@ pub mod server {
         /// The administrator whose view watch status is read with (Jellyfin and Emby).
         pub admin_user_id: Option<String>,
         pub last_sync_at: Option<DateTimeUtc>,
+        /// When what its accounts watched was last read and kept. None while it is not known.
+        pub watch_synced_at: Option<DateTimeUtc>,
         #[sea_orm(column_type = "Text", nullable)]
         pub last_error: Option<String>,
         pub created_at: DateTimeUtc,
@@ -57,7 +59,7 @@ pub mod library {
         /// The server's id of the library.
         pub key: String,
         pub name: String,
-        /// `movie`, `show`, `artist` or `other`.
+        /// `movie`, `show`, `artist`, `mixed` or `other`.
         pub kind: String,
         /// Synced, and scanned after imports.
         pub enabled: bool,
@@ -102,7 +104,13 @@ pub mod item {
         pub child_count: i32,
         /// How many of those were watched or played.
         pub viewed_child_count: i32,
+        /// There is a copy in 4K; for a season or series, of at least one episode.
         pub is_4k: bool,
+        /// There is a copy that is not in 4K; for a season or series, of at least one episode.
+        pub has_standard: bool,
+        /// Episodes of a series or season that are there in a form other than 4K, and in 4K.
+        pub standard_count: i32,
+        pub four_k_count: i32,
         pub play_count: i32,
         pub last_played_at: Option<DateTimeUtc>,
         pub added_at: Option<DateTimeUtc>,

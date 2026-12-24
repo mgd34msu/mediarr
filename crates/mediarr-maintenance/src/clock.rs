@@ -5,9 +5,12 @@
 //! the question can stay on the local network (a router or a NAS), and the check can be
 //! switched off.
 
+use std::net::Ipv6Addr;
+
 use mediarr_core::Core;
 use mediarr_core::health::{HealthCheck, HealthIssue, Level};
 use mediarr_core::settings::Section;
+use mediarr_http::{HttpClient, ReadAllowlist};
 use serde::{Deserialize, Serialize};
 
 /// The settings of the clock check.
@@ -49,6 +52,21 @@ const ERROR_SECONDS: f64 = 24.0 * 60.0 * 60.0;
 #[derive(Debug)]
 pub struct ClockCheck(pub Core);
 
+/// The client that asks the time server. In safe mode only services that are registered are
+/// asked anything, and asking for the time changes nothing: the server the user chose is
+/// registered for that one question, under the address the question is judged by.
+fn client_for(http: &HttpClient, server: &str) -> HttpClient {
+    let server = server.trim();
+    let host = match server.rsplit_once(':') {
+        _ if server.parse::<Ipv6Addr>().is_ok() => format!("[{server}]"),
+        Some((host, port)) if port.bytes().all(|b| b.is_ascii_digit()) => host.to_string(),
+        _ => server.to_string(),
+    };
+    let allow = ReadAllowlist::builder("time server").get("the time", "/").build();
+    // What is not an address is said by the question itself.
+    http.for_service("time server", &format!("https://{host}/"), allow).unwrap_or_else(|_| http.clone())
+}
+
 fn spoken(seconds: f64) -> String {
     let seconds = seconds.abs();
     if seconds >= 2.0 * 86_400.0 {
@@ -77,7 +95,7 @@ impl HealthCheck for ClockCheck {
         if !settings.enabled {
             return Vec::new();
         }
-        match self.0.http().clock_offset(&settings.server).await {
+        match client_for(self.0.http(), &settings.server).clock_offset(&settings.server).await {
             Ok(reading) => {
                 let offset = reading.offset;
                 let direction = if offset > 0.0 { "behind" } else { "ahead of" };

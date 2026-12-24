@@ -187,11 +187,33 @@ pub struct SyncedItem {
     pub season_number: Option<i32>,
     pub child_count: i32,
     pub viewed_child_count: i32,
+    /// There is a copy in 4K: of the film, or of an episode of the season or series.
     pub is_4k: bool,
+    /// There is a copy that is not in 4K. A title can have both.
+    pub has_standard: bool,
+    /// For a season or series: how many of its episodes are there in a form other than 4K, and
+    /// how many in 4K. An episode with a copy of each counts in both.
+    pub standard_count: i32,
+    pub four_k_count: i32,
     pub play_count: i32,
     pub last_played_at: Option<DateTime<Utc>>,
     pub added_at: Option<DateTime<Utc>>,
 }
+
+impl SyncedItem {
+    /// Keeps in which forms the episodes of a season or series are there. Where the server
+    /// told of none of them in particular, all of them count as not in 4K.
+    pub(crate) fn set_episodes(&mut self, standard: i32, four_k: i32) {
+        self.standard_count = if standard == 0 && four_k == 0 { self.child_count } else { standard };
+        self.four_k_count = four_k;
+        self.is_4k = four_k > 0;
+        self.has_standard = standard > 0 || four_k == 0;
+    }
+}
+
+/// The most series or artists a read of what is new reads again one by one; with more, reading
+/// the whole library is less work.
+pub(crate) const MOST_REREAD: usize = 50;
 
 /// What one account of a server watched of one film or series.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -214,8 +236,8 @@ pub trait ServerApi: Send + Sync + std::fmt::Debug {
 
     async fn libraries(&self) -> Result<Vec<FoundLibrary>>;
 
-    /// Everything in one library. With `since`, only what was added after it, where the
-    /// server can tell.
+    /// Everything in one library. With `since`, what was added after it: of a series or
+    /// artist that got something new, all of it, so that its counts are whole.
     async fn items(
         &self,
         key: &str,
@@ -257,7 +279,8 @@ pub trait ServerApi: Send + Sync + std::fmt::Debug {
 }
 
 /// The id of a provider in a guid such as `tmdb://603`, `imdb://tt0133093` or
-/// `com.plexapp.agents.themoviedb://603?lang=en`.
+/// `com.plexapp.agents.themoviedb://603?lang=en`. The guid of Plex's old Last.fm agent is not
+/// one: it holds the artist's name.
 pub fn guid_id(guid: &str) -> Option<(&'static str, String)> {
     let (scheme, rest) = guid.split_once("://")?;
     let value: String = rest.split(['?', '/']).next()?.trim().to_string();
@@ -269,10 +292,19 @@ pub fn guid_id(guid: &str) -> Option<(&'static str, String)> {
         "tmdb" | "themoviedb" => "tmdb",
         "tvdb" | "thetvdb" => "tvdb",
         "imdb" => "imdb",
-        "mbid" | "musicbrainz" | "lastfm" => "musicbrainz",
+        "mbid" | "musicbrainz" => "musicbrainz",
         _ => return None,
     };
     Some((name, value))
+}
+
+/// Whether `id` is written like the ids MusicBrainz gives out.
+pub(crate) fn is_mbid(id: &str) -> bool {
+    id.len() == 36
+        && id.char_indices().all(|(at, c)| match at {
+            8 | 13 | 18 | 23 => c == '-',
+            _ => c.is_ascii_hexdigit(),
+        })
 }
 
 /// Seconds since 1970 as a time.

@@ -12,11 +12,13 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Utc};
 use mediarr_core::announce::{Body, DeleteReason};
+use mediarr_core::commands::CommandContext;
 use mediarr_core::events::Action as EventAction;
 use mediarr_core::media::library::{Title, VersionChange};
 use mediarr_core::paging::{Page, Paging};
 use mediarr_core::{Core, Error, Result};
 use mediarr_db::sea_orm::ActiveValue::Set;
+use mediarr_db::sea_orm::sea_query::Expr;
 use mediarr_db::sea_orm::{
     ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect,
 };
@@ -38,6 +40,14 @@ pub const COMMAND: &str = "MaintenanceRules";
 pub const RULE_RESOURCE: &str = "maintenanceRule";
 pub const RUN_RESOURCE: &str = "maintenanceRun";
 
+/// How many runs of each rule are kept.
+const KEPT_RUNS: usize = 30;
+/// How long a run that did something is kept beyond those: the record of what was deleted.
+const KEPT_ACTING_DAYS: i64 = 90;
+
+/// The sources that titles carry ratings from.
+const RATING_SOURCES: [&str; 3] = ["tmdb", "tvmaze", "musicbrainz"];
+
 /// Media types whose titles cleanup rules can delete.
 const CLEANUP_TYPES: [&str; 2] = [mediarr_movies::MEDIA_TYPE, mediarr_tv::MEDIA_TYPE];
 
@@ -50,7 +60,18 @@ struct Found {
     name: String,
     reasons: Vec<String>,
     excluded: Option<String>,
+    /// When the newest of its files arrived, for a title that has any.
+    newest_file: Option<DateTime<Utc>>,
     target: Target,
+}
+
+/// What a rule remembers about what it matched.
+#[derive(Debug, Default)]
+struct Remembered {
+    /// Still in their grace period, and until when.
+    waiting: HashMap<String, DateTime<Utc>>,
+    /// Dealt with already and with no newer file since: left alone and not counted.
+    handled: HashSet<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -68,11 +89,25 @@ struct Done {
     note: Option<String>,
 }
 
+/// What asked for a run.
+#[derive(Debug, Clone, Copy)]
+enum Asked {
+    Schedule,
+    /// A person, who may say whether it is a dry run; `was_dry` is what the rule said when
+    /// they asked.
+    Person {
+        dry_run: Option<bool>,
+        was_dry: bool,
+    },
+}
+
 #[derive(Debug)]
 struct Inner {
     core: Core,
-    /// Held while a rule runs or downloads are sampled: one at a time.
+    /// Held while a rule runs: one at a time.
     running: Mutex<()>,
+    /// Held while the queue is sampled: the schedule and a run on request can both ask.
+    sampling: Mutex<()>,
 }
 
 #[derive(Debug, Clone)]
@@ -82,6 +117,15 @@ pub struct Maintenance {
 
 fn kind_of(row: &rule::Model) -> RuleKind {
     RuleKind::parse(&row.kind).unwrap_or_default()
+}
+
+/// A download of a requested title is running because of the request, and whoever asked is
+/// waiting for it: rules for downloads do not keep their hands off it for that.
+fn without_request_guard(kind: RuleKind, mut exclusions: Exclusions) -> Exclusions {
+    if kind == RuleKind::Stalled {
+        exclusions.active_requests = false;
+    }
+    exclusions
 }
 
 fn input_of(row: &rule::Model) -> RuleInput {
@@ -97,7 +141,7 @@ fn input_of(row: &rule::Model) -> RuleInput {
         stalled: definition.stalled,
         cleanup: definition.cleanup,
         filters: definition.filters,
-        exclusions: definition.exclusions,
+        exclusions: without_request_guard(kind_of(row), definition.exclusions),
         actions: definition.actions,
         add_import_exclusion: definition.add_import_exclusion,
     }
@@ -167,6 +211,11 @@ fn days_in(value: Option<i64>, what: &str) -> Result<()> {
     Ok(())
 }
 
+/// A key as the candidate table holds it.
+fn candidate_key(key: &str) -> String {
+    key.chars().take(300).collect()
+}
+
 fn ids_of(title: &Title) -> TitleIds {
     TitleIds {
         tmdb: title.links.get("tmdb").cloned(),
@@ -201,7 +250,7 @@ fn failed(action: Action, message: impl std::fmt::Display) -> ActionResult {
 
 impl Maintenance {
     pub fn new(core: Core) -> Self {
-        Self { inner: Arc::new(Inner { core, running: Mutex::new(()) }) }
+        Self { inner: Arc::new(Inner { core, running: Mutex::new(()), sampling: Mutex::new(()) }) }
     }
 
     fn core(&self) -> &Core {
@@ -367,10 +416,25 @@ impl Maintenance {
                     if rating.source.is_empty() || (rating.below.is_none() && rating.above.is_none()) {
                         return Err(Error::invalid("a rating condition needs a source and a bound"));
                     }
+                    // A rule stored with another source can still be changed or switched off.
+                    if !RATING_SOURCES.contains(&rating.source.as_str()) {
+                        let stored = match except {
+                            Some(id) => input_of(&self.row(id).await?).cleanup.rating,
+                            None => None,
+                        };
+                        if stored.is_none_or(|stored| stored.source != rating.source) {
+                            return Err(Error::invalid(format!(
+                                "no title has a rating from {}; the sources are {}",
+                                rating.source,
+                                RATING_SOURCES.join(", ")
+                            )));
+                        }
+                    }
                 }
             }
         }
         days_in(input.exclusions.requested_within_days, "the request window")?;
+        input.exclusions = without_request_guard(input.kind, input.exclusions);
         Ok(input)
     }
 
@@ -406,6 +470,7 @@ impl Maintenance {
             return Err(Error::invalid("a rule keeps its kind; make a new rule for the other kind"));
         }
         let next = row.last_run_at.unwrap_or(row.created_at) + Duration::minutes(input.interval_minutes);
+        let other_actions = input_of(&row).actions != input.actions;
         let mut active: rule::ActiveModel = row.into();
         active.name = Set(input.name.clone());
         active.enabled = Set(input.enabled);
@@ -415,6 +480,14 @@ impl Maintenance {
         active.next_run_at = Set(Some(next));
         active.updated_at = Set(mediarr_db::now());
         let saved = active.update(self.core().db().conn()).await?;
+        // With other actions there is something new to do to what was dealt with before.
+        if other_actions {
+            candidate::Entity::delete_many()
+                .filter(candidate::Column::RuleId.eq(id))
+                .filter(candidate::Column::ActedAt.is_not_null())
+                .exec(self.core().db().conn())
+                .await?;
+        }
         let view = self.view(saved).await?;
         self.core().events().publish(RULE_RESOURCE, EventAction::Updated, Some(id), &view);
         Ok(view)
@@ -476,17 +549,62 @@ impl Maintenance {
         Ok(RunDetail { run: summary_of(row), items: items.into_iter().map(item_of).collect() })
     }
 
-    /// Deletes the stored runs of a rule, or every run.
-    pub async fn clear_runs(&self, rule_id: Option<i64>) -> Result<()> {
-        self.core().events().allow_change()?;
+    /// One page of what a run found, in the order it was found.
+    pub async fn run_items(&self, id: i64, paging: Paging) -> Result<Page<RunItem>> {
+        run::Entity::find_by_id(id)
+            .one(self.core().db().conn())
+            .await?
+            .ok_or_else(|| Error::not_found(format!("maintenance run {id}")))?;
+        let select = run_item::Entity::find().filter(run_item::Column::RunId.eq(id));
+        let total = select.clone().count(self.core().db().conn()).await?;
+        let rows = select
+            .order_by_asc(run_item::Column::Id)
+            .offset(paging.offset())
+            .limit(paging.page_size())
+            .all(self.core().db().conn())
+            .await?;
+        Ok(paging.page_of(total, rows.into_iter().map(item_of).collect()))
+    }
+
+    /// Removes old runs: of each rule the newest are kept, and for a while longer every real
+    /// run that did something. Says how many were removed.
+    pub(crate) async fn trim_runs(&self) -> Result<usize> {
+        let runs: Vec<(i64, i64, bool, i32, i32, DateTime<Utc>)> = run::Entity::find()
+            .select_only()
+            .column(run::Column::Id)
+            .column(run::Column::RuleId)
+            .column(run::Column::DryRun)
+            .column(run::Column::Acted)
+            .column(run::Column::Failed)
+            .column(run::Column::StartedAt)
+            .order_by_desc(run::Column::StartedAt)
+            .order_by_desc(run::Column::Id)
+            .into_tuple()
+            .all(self.core().db().conn())
+            .await?;
+        let since = mediarr_db::now() - Duration::days(KEPT_ACTING_DAYS);
+        let mut seen: HashMap<i64, usize> = HashMap::new();
+        let mut old = Vec::new();
+        for (id, rule_id, dry_run, acted, failed, started_at) in runs {
+            let newer = seen.entry(rule_id).or_default();
+            *newer += 1;
+            let did_something = !dry_run && (acted > 0 || failed > 0) && started_at > since;
+            if *newer > KEPT_RUNS && !did_something {
+                old.push(id);
+            }
+        }
+        // A few at a time: a run can have very many items, and others want to write too.
+        for chunk in old.chunks(20) {
+            self.delete_runs(chunk.to_vec()).await?;
+        }
+        Ok(old.len())
+    }
+
+    async fn delete_runs(&self, ids: Vec<i64>) -> Result<()> {
+        let ids = &ids;
         self.core()
             .db()
             .write(|txn| async move {
-                let mut runs = run::Entity::find().select_only().column(run::Column::Id);
-                if let Some(rule_id) = rule_id {
-                    runs = runs.filter(run::Column::RuleId.eq(rule_id));
-                }
-                let ids: Vec<i64> = runs.into_tuple().all(&*txn).await?;
                 for chunk in ids.chunks(500) {
                     run_item::Entity::delete_many()
                         .filter(run_item::Column::RunId.is_in(chunk.to_vec()))
@@ -499,7 +617,18 @@ impl Maintenance {
                 }
                 Ok::<_, Error>(())
             })
-            .await?;
+            .await
+    }
+
+    /// Deletes the stored runs of a rule, or every run.
+    pub async fn clear_runs(&self, rule_id: Option<i64>) -> Result<()> {
+        self.core().events().allow_change()?;
+        let mut runs = run::Entity::find().select_only().column(run::Column::Id);
+        if let Some(rule_id) = rule_id {
+            runs = runs.filter(run::Column::RuleId.eq(rule_id));
+        }
+        let ids: Vec<i64> = runs.into_tuple().all(self.core().db().conn()).await?;
+        self.delete_runs(ids).await?;
         self.core().events().publish(RUN_RESOURCE, EventAction::Sync, None, &Value::Null);
         Ok(())
     }
@@ -507,6 +636,11 @@ impl Maintenance {
     /// What the scheduled command does: takes a look at the queue's downloads, then runs
     /// every enabled rule whose time has come.
     pub async fn tick(&self) -> Result<String> {
+        self.tick_for(None).await
+    }
+
+    /// [`Self::tick`] as a command, which can be asked to stop.
+    pub(crate) async fn tick_for(&self, command: Option<&CommandContext>) -> Result<String> {
         if let Err(error) = self.sample().await {
             tracing::warn!(%error, "the queue could not be looked at for stalled downloads");
         }
@@ -521,10 +655,13 @@ impl Maintenance {
             .collect::<Vec<_>>();
         let mut lines = Vec::new();
         for row in due {
-            let name = row.name.clone();
-            match self.run_row(row, None, "scheduled").await {
-                Ok(detail) => lines.push(format!("{name}: {}", detail.run.message)),
-                Err(error) => lines.push(format!("{name}: {error}")),
+            if command.is_some_and(CommandContext::is_cancelled) {
+                break;
+            }
+            match self.run_rule(row.id, Asked::Schedule, command).await {
+                Ok(Some(detail)) => lines.push(format!("{}: {}", row.name, detail.run.message)),
+                Ok(None) => {}
+                Err(error) => lines.push(format!("{}: {error}", row.name)),
             }
         }
         Ok(if lines.is_empty() { "No rule was due".into() } else { lines.join("; ") })
@@ -543,31 +680,101 @@ impl Maintenance {
         if !dry_run {
             self.core().events().allow_change()?;
         }
-        self.run_row(row, Some(dry_run), "manual").await
+        let asked = Asked::Person { dry_run: request.dry_run, was_dry: row.dry_run };
+        self.run_rule(id, asked, None)
+            .await?
+            .ok_or_else(|| Error::not_found(format!("maintenance rule {id}")))
     }
 
-    async fn run_row(&self, row: rule::Model, dry_run: Option<bool>, trigger: &str) -> Result<RunDetail> {
+    /// Why a run must not act on anything more, when it must not.
+    async fn stop_reason(&self, row: &rule::Model, command: Option<&CommandContext>) -> Option<String> {
+        if command.is_some_and(CommandContext::is_cancelled) {
+            return Some("the run was stopped".into());
+        }
+        match self.row(row.id).await {
+            Ok(now) if now.updated_at == row.updated_at => None,
+            Ok(_) | Err(Error::NotFound(_)) => Some("the rule was changed or deleted while it ran".into()),
+            Err(error) => Some(format!("the rule could not be read again: {error}")),
+        }
+    }
+
+    /// Runs a rule as it is when its turn has come: another rule may have been running for a
+    /// long while, and this one changed meanwhile. Nothing, for a scheduled run of a rule that
+    /// is gone, switched off or no longer due.
+    async fn run_rule(
+        &self,
+        id: i64,
+        asked: Asked,
+        command: Option<&CommandContext>,
+    ) -> Result<Option<RunDetail>> {
         let _one_at_a_time = self.inner.running.lock().await;
+        let row = match (self.row(id).await, asked) {
+            (Ok(row), Asked::Schedule)
+                if !row.enabled || row.next_run_at.is_some_and(|next| next > mediarr_db::now()) =>
+            {
+                return Ok(None);
+            }
+            (Err(Error::NotFound(_)), Asked::Schedule) => return Ok(None),
+            (row, _) => row?,
+        };
         let input = input_of(&row);
-        let dry_run = dry_run.unwrap_or(input.dry_run);
+        let (dry_run, trigger) = match asked {
+            Asked::Schedule => (row.dry_run, "scheduled"),
+            // Unless the person said which, a rule that was a dry run when they asked, or is
+            // one now, only reports.
+            Asked::Person { dry_run, was_dry } => (dry_run.unwrap_or(was_dry || row.dry_run), "manual"),
+        };
         let started = mediarr_db::now();
         let refused = !dry_run && input.actions.iter().any(|a| a.deletes()) && self.core().fs().safe_mode();
         let found = match input.kind {
-            RuleKind::Stalled => self.stalled_found(&input, started).await,
+            RuleKind::Stalled => self.stalled_found(&input, started).await.map(|found| (found, None)),
             RuleKind::Cleanup => self.cleanup_found(&input, started).await,
         };
         let (status, done, message) = match found {
             Err(error) => {
                 (RunStatus::Failed, Vec::new(), format!("The rule could not look at everything: {error}"))
             }
-            Ok(found) => {
-                let waiting = self.grace(row.id, &input, &found, started).await?;
+            Ok((found, note)) => {
+                let remembered = self.grace(row.id, &input, &found, started).await?;
+                let waiting = &remembered.waiting;
                 let mut done = Vec::with_capacity(found.len());
+                let mut stopped: Option<String> = None;
+                let mut handled = 0;
                 for item in found {
-                    done.push(self.decide(&input, item, &waiting, dry_run, refused).await);
+                    if item.excluded.is_none() && remembered.handled.contains(&item.key) {
+                        handled += 1;
+                        continue;
+                    }
+                    let acts =
+                        !dry_run && !refused && item.excluded.is_none() && !waiting.contains_key(&item.key);
+                    if acts && stopped.is_none() {
+                        stopped = self.stop_reason(&row, command).await;
+                    }
+                    done.push(match &stopped {
+                        Some(why) if acts => Done {
+                            found: item,
+                            outcome: Outcome::Refused,
+                            actions: Vec::new(),
+                            note: Some(format!("not done: {why}")),
+                        },
+                        _ => self.decide(&input, item, waiting, dry_run, refused).await,
+                    });
+                    // Kept at once, so that a restart in the middle of a run does not forget it.
+                    if let Some(acted) = done.last().filter(|d| d.outcome == Outcome::Acted) {
+                        self.remember_acted(row.id, &acted.found.key).await?;
+                    }
                 }
                 let status = if refused { RunStatus::Refused } else { RunStatus::Completed };
-                let message = Self::message(&input, &done, dry_run, refused);
+                let mut message = Self::message(&input, &done, dry_run, refused);
+                if handled > 0 {
+                    message.push_str(&format!(", {handled} dealt with before"));
+                }
+                if let Some(why) = stopped {
+                    message.push_str(&format!(", stopped: {why}"));
+                }
+                if let Some(note) = note {
+                    message.push_str(&format!(", {note}"));
+                }
                 (status, done, message)
             }
         };
@@ -636,7 +843,7 @@ impl Maintenance {
             self.notify(&input, &done);
         }
         tracing::info!(rule = %row.name, dry_run, status = status.as_str(), "{message}");
-        Ok(detail)
+        Ok(Some(detail))
     }
 
     fn message(input: &RuleInput, done: &[Done], dry_run: bool, refused: bool) -> String {
@@ -703,19 +910,18 @@ impl Maintenance {
         self.core().events().announce(Body::Maintenance { source: input.name.clone(), subject, lines });
     }
 
-    /// The keys still in their grace period. What matches is remembered from the first time
-    /// it matched; what no longer matches is forgotten, so its grace starts over.
+    /// Which of what was found is still in its grace period, and which the rule has dealt
+    /// with already. What matches is remembered from the first time it matched; what no longer
+    /// matches is forgotten, so its grace starts over. Something dealt with starts over too
+    /// when a newer file arrives.
     async fn grace(
         &self,
         rule_id: i64,
         input: &RuleInput,
         found: &[Found],
         now: DateTime<Utc>,
-    ) -> Result<HashMap<String, DateTime<Utc>>> {
-        let matched: Vec<String> =
-            found.iter().filter(|f| f.excluded.is_none()).map(|f| f.key.clone()).collect();
-        let matched = &matched;
-        let firsts: HashMap<String, DateTime<Utc>> = self
+    ) -> Result<Remembered> {
+        let (firsts, handled) = self
             .core()
             .db()
             .write(|txn| async move {
@@ -723,49 +929,96 @@ impl Maintenance {
                     .filter(candidate::Column::RuleId.eq(rule_id))
                     .all(&*txn)
                     .await?;
-                let wanted: HashSet<&String> = matched.iter().collect();
-                let gone: Vec<i64> =
-                    known.iter().filter(|c| !wanted.contains(&c.subject_key)).map(|c| c.id).collect();
+                let listed: HashMap<String, &Found> =
+                    found.iter().map(|f| (candidate_key(&f.key), f)).collect();
+                // What was dealt with is remembered while an exclusion keeps it, too.
+                let gone: Vec<i64> = known
+                    .iter()
+                    .filter(|c| {
+                        listed
+                            .get(&c.subject_key)
+                            .is_none_or(|f| f.excluded.is_some() && c.acted_at.is_none())
+                    })
+                    .map(|c| c.id)
+                    .collect();
                 for chunk in gone.chunks(500) {
                     candidate::Entity::delete_many()
                         .filter(candidate::Column::Id.is_in(chunk.to_vec()))
                         .exec(&*txn)
                         .await?;
                 }
+                candidate::Entity::update_many()
+                    .col_expr(candidate::Column::LastMatchedAt, Expr::value(now))
+                    .filter(candidate::Column::RuleId.eq(rule_id))
+                    .exec(&*txn)
+                    .await?;
                 let mut firsts = HashMap::new();
-                let known: HashMap<&String, &candidate::Model> =
-                    known.iter().map(|c| (&c.subject_key, c)).collect();
-                for key in matched {
-                    match known.get(key) {
-                        Some(row) => {
-                            firsts.insert(key.clone(), row.first_matched_at);
-                            let mut active: candidate::ActiveModel = (*row).clone().into();
-                            active.last_matched_at = Set(now);
-                            active.update(&*txn).await?;
-                        }
+                let mut handled = HashSet::new();
+                let mut new = Vec::new();
+                let mut again = Vec::new();
+                let known: HashMap<&str, &candidate::Model> =
+                    known.iter().map(|c| (c.subject_key.as_str(), c)).collect();
+                for item in found.iter().filter(|f| f.excluded.is_none()) {
+                    let key = candidate_key(&item.key);
+                    let first = match known.get(key.as_str()) {
+                        Some(row) => match row.acted_at {
+                            None => row.first_matched_at,
+                            Some(acted) if item.newest_file.is_some_and(|added| added > acted) => {
+                                again.push(row.id);
+                                now
+                            }
+                            Some(_) => {
+                                handled.insert(item.key.clone());
+                                continue;
+                            }
+                        },
                         None => {
-                            candidate::ActiveModel {
+                            new.push(candidate::ActiveModel {
                                 rule_id: Set(rule_id),
-                                subject_key: Set(key.chars().take(300).collect()),
+                                subject_key: Set(key),
                                 first_matched_at: Set(now),
                                 last_matched_at: Set(now),
+                                acted_at: Set(None),
                                 ..Default::default()
-                            }
-                            .insert(&*txn)
-                            .await?;
-                            firsts.insert(key.clone(), now);
+                            });
+                            now
                         }
-                    }
+                    };
+                    firsts.insert(item.key.clone(), first);
                 }
-                Ok::<_, Error>(firsts)
+                for chunk in again.chunks(500) {
+                    candidate::Entity::update_many()
+                        .col_expr(candidate::Column::FirstMatchedAt, Expr::value(now))
+                        .col_expr(candidate::Column::ActedAt, Expr::value(Option::<DateTime<Utc>>::None))
+                        .filter(candidate::Column::Id.is_in(chunk.to_vec()))
+                        .exec(&*txn)
+                        .await?;
+                }
+                while !new.is_empty() {
+                    let rest = new.split_off(new.len().min(200));
+                    candidate::Entity::insert_many(new).exec(&*txn).await?;
+                    new = rest;
+                }
+                Ok::<_, Error>((firsts, handled))
             })
             .await?;
         let grace = Duration::hours(input.grace_hours);
-        Ok(firsts
+        let waiting = firsts
             .into_iter()
             .filter(|(_, first)| now - *first < grace)
             .map(|(key, first)| (key, first + grace))
-            .collect())
+            .collect();
+        Ok(Remembered { waiting, handled })
+    }
+
+    async fn remember_acted(&self, rule_id: i64, key: &str) -> Result<()> {
+        candidate::Entity::update_many()
+            .col_expr(candidate::Column::ActedAt, Expr::value(Some(mediarr_db::now())))
+            .filter(candidate::Column::RuleId.eq(rule_id))
+            .filter(candidate::Column::SubjectKey.eq(candidate_key(key)))
+            .exec(self.core().db().conn())
+            .await?;
+        Ok(())
     }
 
     async fn decide(
@@ -813,16 +1066,30 @@ impl Maintenance {
             let got = found.records.len();
             out.extend(found.records);
             if got == 0 || out.len() as u64 >= found.total {
-                return Ok(out);
+                break;
             }
             page += 1;
         }
+        // The queue also lists releases that wait to be grabbed. They have negative ids and no
+        // download yet, so there is nothing to look at.
+        let mut seen = HashSet::new();
+        out.retain(|item| item.id >= 0 && !item.download_id.is_empty() && seen.insert(stalled::key_of(item)));
+        Ok(out)
+    }
+
+    /// The longest time between two looks at the queue that still counts as watching it: a
+    /// few rounds of the schedule, so that one late round does not start everything over.
+    async fn max_sample_gap(&self) -> Duration {
+        let every = self.core().scheduler().get(COMMAND).await.map(|task| task.interval_secs).unwrap_or(0);
+        Duration::seconds(every.saturating_mul(3).max(15 * 60))
     }
 
     /// Takes one more look at each download in the queue and keeps what it saw.
     async fn sample(&self) -> Result<()> {
+        let _one_at_a_time = self.inner.sampling.lock().await;
         let items = self.queue().await?;
         let now = mediarr_db::now();
+        let max_gap = self.max_sample_gap().await;
         let items = &items;
         self.core()
             .db()
@@ -842,8 +1109,8 @@ impl Maintenance {
                     let key = stalled::key_of(item);
                     match by_key.remove(&key) {
                         Some(row) => {
-                            let samples =
-                                stalled::next_samples(stalled::parse_samples(&row.samples), item, now);
+                            let previous = stalled::parse_samples(&row.samples);
+                            let samples = stalled::next_samples(previous, item, now, max_gap);
                             let restarted = samples.len() <= 1;
                             let mut active: download_watch::ActiveModel = row.into();
                             active.samples = Set(serde_json::to_value(&samples).unwrap_or(Value::Null));
@@ -854,7 +1121,7 @@ impl Maintenance {
                             active.update(&*txn).await?;
                         }
                         None => {
-                            let samples = stalled::next_samples(Vec::new(), item, now);
+                            let samples = stalled::next_samples(Vec::new(), item, now, max_gap);
                             download_watch::ActiveModel {
                                 client_id: Set(item.download_client_id),
                                 download_id: Set(item.download_id.chars().take(300).collect()),
@@ -943,6 +1210,7 @@ impl Maintenance {
                 name,
                 reasons,
                 excluded,
+                newest_file: None,
                 target: Target::Download { queue_id: item.id },
             });
         }
@@ -1045,7 +1313,45 @@ impl Maintenance {
         Ok(out)
     }
 
-    async fn cleanup_found(&self, input: &RuleInput, now: DateTime<Utc>) -> Result<Vec<Found>> {
+    /// A rule that goes by who watched what must not take an old history for today's: what
+    /// was played since it was read would count as not played. A history is current for two
+    /// rounds of the full sync, and for two days at least.
+    async fn watch_history_is_current(&self, servers: &MediaServers, now: DateTime<Utc>) -> Result<()> {
+        let every = self
+            .core()
+            .scheduler()
+            .get(mediarr_mediaservers::tasks::FULL_SYNC)
+            .await
+            .map(|task| task.interval_secs)
+            .unwrap_or(0);
+        let oldest = now - Duration::seconds(every.saturating_mul(2)).max(Duration::days(2));
+        let stale =
+            servers.stale_histories(oldest).await.map_err(|error| Error::Internal(error.to_string()))?;
+        if stale.is_empty() {
+            return Ok(());
+        }
+        let named: Vec<String> = stale
+            .into_iter()
+            .map(|(name, read)| match read {
+                Some(read) => format!(
+                    "what was watched on {name} was last read on {}",
+                    read.format("%Y-%m-%d %H:%M UTC")
+                ),
+                None => format!("what was watched on {name} has not been read yet"),
+            })
+            .collect();
+        Err(Error::Conflict(format!(
+            "{}; see the media server for why, or stop syncing its watch status",
+            named.join("; ")
+        )))
+    }
+
+    /// The titles that match, and what the report has to say about the conditions.
+    async fn cleanup_found(
+        &self,
+        input: &RuleInput,
+        now: DateTime<Utc>,
+    ) -> Result<(Vec<Found>, Option<String>)> {
         let media_types: Vec<String> = if input.filters.media_types.is_empty() {
             CLEANUP_TYPES
                 .iter()
@@ -1058,13 +1364,26 @@ impl Maintenance {
         let conditions = &input.cleanup;
         let wants_watch = conditions.watched_by.is_some() || conditions.unwatched_days.is_some();
         let servers = if wants_watch { self.servers() } else { None };
+        if let Some(servers) = &servers {
+            self.watch_history_is_current(servers, now).await?;
+        }
         let tag_names = self.tag_names().await?;
         let mut out = Vec::new();
+        let (mut looked_at, mut rated) = (false, false);
         for media_type in media_types {
             let titles = self.core().library().all_titles(&media_type).await?;
             let ids: Vec<i64> = titles.iter().map(|t| t.id).collect();
             let files = self.core().files().of_titles(&ids).await?;
             let requests = self.requests(&ids).await?;
+            let history = match &servers {
+                Some(servers) => Some(
+                    servers
+                        .watch_history(server_kind(&media_type))
+                        .await
+                        .map_err(|e| Error::Internal(e.to_string()))?,
+                ),
+                None => None,
+            };
             let (no_files, no_requests) = (Vec::new(), Vec::new());
             for title in &titles {
                 let mut facts = TitleFacts {
@@ -1076,13 +1395,11 @@ impl Maintenance {
                 if !cleanup::passes(&input.filters, &facts) {
                     continue;
                 }
-                if let Some(servers) = &servers {
-                    facts.watches = servers
-                        .watched(&ids_of(title), server_kind(&media_type))
-                        .await
-                        .map_err(|e| Error::Internal(e.to_string()))
-                        .map(Some)?;
+                looked_at = true;
+                if let Some(rating) = &conditions.rating {
+                    rated |= cleanup::rating_of(title, &rating.source).is_some();
                 }
+                facts.watches = history.as_ref().map(|history| history.of(&ids_of(title)));
                 let Some(reasons) = cleanup::matches(conditions, input.combine, &facts, now) else {
                     continue;
                 };
@@ -1101,11 +1418,17 @@ impl Maintenance {
                     name: named(title),
                     reasons,
                     excluded,
+                    newest_file: facts.files.iter().map(|f| f.added_at).max(),
                     target: Target::Title { title: Box::new(title.clone()) },
                 });
             }
         }
-        Ok(out)
+        let note = conditions
+            .rating
+            .as_ref()
+            .filter(|_| looked_at && !rated)
+            .map(|rating| format!("no title has a rating from {}", rating.source));
+        Ok((out, note))
     }
 
     async fn act_on_title(&self, input: &RuleInput, title: &Title) -> Vec<ActionResult> {

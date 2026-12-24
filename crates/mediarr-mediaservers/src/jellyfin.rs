@@ -2,10 +2,14 @@
 //! provider ids, the administrator's user data for watch status, sign-in by user name and
 //! password, Jellyfin's Quick Connect, and the media-updated notice as a scan of one folder.
 
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 
-use crate::client::{Http, ServerApi, SyncedItem, UserWatch, each, int, request_error, small, text, time};
+use crate::client::{
+    Http, MOST_REREAD, ServerApi, SyncedItem, UserWatch, each, int, request_error, small, text, time,
+};
 use crate::error::{Error, Result};
 use crate::model::{FoundLibrary, MediaServerAccount, MediaServerIdentity, MediaServerLibraryKind};
 
@@ -13,6 +17,12 @@ use crate::model::{FoundLibrary, MediaServerAccount, MediaServerIdentity, MediaS
 const PAGE: usize = 500;
 
 const CLIENT: &str = "Mediarr";
+
+/// What is asked about each item of a library.
+const FIELDS: &str = "ProviderIds,DateCreated,MediaSources,ChildCount,RecursiveItemCount";
+
+/// A video at least this wide is in 4K.
+const FOUR_K_WIDTH: i32 = 3800;
 
 #[derive(Debug, Clone)]
 pub struct Jellyfin {
@@ -98,6 +108,17 @@ impl Jellyfin {
 
     /// Every page of an item query.
     async fn paged(&self, path: &str, query: &[(&str, String)]) -> Result<Vec<Value>> {
+        self.pages(path, query, None).await
+    }
+
+    /// The pages of an item query; with `since`, of one sorted newest first, up to the first
+    /// item that was created before it.
+    async fn pages(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+        since: Option<DateTime<Utc>>,
+    ) -> Result<Vec<Value>> {
         let mut out = Vec::new();
         let mut start = 0usize;
         loop {
@@ -108,12 +129,122 @@ impl Jellyfin {
             let page: Vec<Value> = each(&found, "Items").cloned().collect();
             let total = int(&found, "TotalRecordCount").and_then(|t| usize::try_from(t).ok());
             let got = page.len();
-            out.extend(page);
+            let older = |entry: &Value| {
+                let created = time(entry, "DateCreated");
+                since.is_some_and(|since| created.is_some_and(|created| created < since))
+            };
+            let new = page.iter().position(older);
+            out.extend(page.into_iter().take(new.unwrap_or(got)));
             start += got;
-            if got < PAGE || total.is_some_and(|total| start >= total) {
+            if new.is_some() || got < PAGE || total.is_some_and(|total| start >= total) {
                 return Ok(out);
             }
         }
+    }
+
+    /// The entries of a library that are new since `since`.
+    ///
+    /// The server is asked for what it saved since then, which catches a file that is older
+    /// than its place in the library. Not every server filters by that, so it is asked first
+    /// for what was saved in a time still to come: one that answers with anything does not, and
+    /// is read newest first up to what was created before `since`.
+    async fn new_entries(&self, key: &str, types: &str, since: DateTime<Utc>) -> Result<Vec<Value>> {
+        let path = format!("/Users/{}/Items", self.admin().await?);
+        let mut query = library_query(key, types);
+        query.push(("SortBy", "DateCreated".into()));
+        query.push(("SortOrder", "Descending".into()));
+        let mut probe = query.clone();
+        probe.push(("MinDateLastSaved", "9999-01-01T00:00:00Z".into()));
+        probe.push(("Limit", "1".into()));
+        let answer = self.read(self.get(&path)?.query(&probe)).await?;
+        if int(&answer, "TotalRecordCount") == Some(0) {
+            query.push(("MinDateLastSaved", since.to_rfc3339()));
+            self.paged(&path, &query).await
+        } else {
+            self.pages(&path, &query, Some(since)).await
+        }
+    }
+
+    /// The series that something among `new` belongs to, each read whole. Nothing, when they
+    /// are so many that reading the library is less work.
+    async fn series_of(&self, new: &[Value]) -> Result<Option<Vec<SyncedItem>>> {
+        let ids: BTreeSet<String> = new
+            .iter()
+            .filter_map(|entry| match text(entry, "Type")?.as_str() {
+                "Series" => text(entry, "Id"),
+                // A film belongs to none.
+                _ => text(entry, "SeriesId"),
+            })
+            .collect();
+        if ids.len() > MOST_REREAD {
+            return Ok(None);
+        }
+        if ids.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
+        let mut out = Vec::new();
+        for series in self.by_ids(&ids, "Series").await? {
+            let Some(id) = text(&series, "Id") else { continue };
+            let below = self
+                .paged(
+                    &format!("/Users/{}/Items", self.admin().await?),
+                    &library_query(&id, "Season,Episode"),
+                )
+                .await?;
+            let (episodes, seasons): (Vec<Value>, Vec<Value>) =
+                below.into_iter().partition(|entry| text(entry, "Type").as_deref() == Some("Episode"));
+            let mut read: Vec<SyncedItem> =
+                std::iter::once(&series).chain(&seasons).filter_map(item).collect();
+            let wide: HashMap<String, (bool, bool)> =
+                episodes.iter().filter_map(|entry| Some((text(entry, "Id")?, copies(entry)))).collect();
+            count_episodes(&mut read, &episodes, &wide);
+            out.extend(read);
+        }
+        Ok(Some(out))
+    }
+
+    /// The artists and albums that are new, and the artists of the new albums, whose counts
+    /// changed.
+    async fn new_music(&self, key: &str, since: DateTime<Utc>) -> Result<Vec<SyncedItem>> {
+        let new = self.new_entries(key, "MusicArtist,MusicAlbum", since).await?;
+        let mut out: Vec<SyncedItem> = new.iter().filter_map(item).collect();
+        self.add_album_artists(&mut out).await?;
+        Ok(out)
+    }
+
+    /// Adds the artists that albums in `out` name and that are not in it: of what is new,
+    /// those whose counts changed; of a whole library, those the server does not list as
+    /// being in it, which have no folder of their own there.
+    async fn add_album_artists(&self, out: &mut Vec<SyncedItem>) -> Result<()> {
+        let listed: BTreeSet<&str> =
+            out.iter().filter(|i| i.kind == "artist").map(|i| i.external_id.as_str()).collect();
+        let ids: BTreeSet<String> = out
+            .iter()
+            .filter(|i| i.kind == "album")
+            .filter_map(|i| i.parent_external_id.clone())
+            .filter(|id| !listed.contains(id.as_str()))
+            .collect();
+        if !ids.is_empty() {
+            out.extend(self.by_ids(&ids, "MusicArtist").await?.iter().filter_map(item));
+        }
+        Ok(())
+    }
+
+    /// The items with these ids that are of the given type.
+    async fn by_ids(&self, ids: &BTreeSet<String>, types: &str) -> Result<Vec<Value>> {
+        let path = format!("/Users/{}/Items", self.admin().await?);
+        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let mut out = Vec::new();
+        for chunk in ids.chunks(MOST_REREAD) {
+            let query = vec![
+                ("Ids", chunk.join(",")),
+                ("IncludeItemTypes", types.to_string()),
+                ("Fields", FIELDS.into()),
+                ("EnableUserData", "true".into()),
+            ];
+            out.extend(self.paged(&path, &query).await?);
+        }
+        Ok(out)
     }
 
     /// Signs a user in with a name and password. Neither is kept.
@@ -203,21 +334,115 @@ fn signed_in(found: Value, server: &str) -> Result<SignedIn> {
     })
 }
 
+/// The query for the items of the given types anywhere below `parent`.
+fn library_query(parent: &str, types: &str) -> Vec<(&'static str, String)> {
+    vec![
+        ("ParentId", parent.to_string()),
+        ("Recursive", "true".into()),
+        ("IncludeItemTypes", types.into()),
+        ("Fields", FIELDS.into()),
+        ("EnableUserData", "true".into()),
+    ]
+}
+
 fn library_kind(collection: Option<&str>) -> MediaServerLibraryKind {
     match collection {
         Some("movies") => MediaServerLibraryKind::Movie,
         Some("tvshows") => MediaServerLibraryKind::Show,
         Some("music") => MediaServerLibraryKind::Artist,
+        // A library of films and series together names no type, or says that it is mixed.
+        None | Some("mixed") => MediaServerLibraryKind::Mixed,
         _ => MediaServerLibraryKind::Other,
     }
 }
 
-fn is_4k(entry: &Value) -> bool {
-    small(entry, "Width").is_some_and(|w| w >= 3800)
-        || each(entry, "MediaSources").flat_map(|source| each(source, "MediaStreams")).any(|stream| {
-            text(stream, "Type").as_deref() == Some("Video")
-                && small(stream, "Width").is_some_and(|w| w >= 3800)
+/// How wide the videos of an entry's copies are: each source is one copy, and the entry's own
+/// width is that of the first.
+fn widths(entry: &Value) -> Vec<i32> {
+    each(entry, "MediaSources")
+        .filter_map(|source| {
+            each(source, "MediaStreams")
+                .filter(|stream| text(stream, "Type").as_deref() == Some("Video"))
+                .filter_map(|stream| small(stream, "Width"))
+                .max()
         })
+        .chain(small(entry, "Width"))
+        .collect()
+}
+
+/// Whether an entry has a copy that is not in 4K, and whether it has one in 4K. An entry whose
+/// copies are not described counts as not in 4K.
+fn copies(entry: &Value) -> (bool, bool) {
+    let widths = widths(entry);
+    let four_k = widths.iter().any(|w| *w >= FOUR_K_WIDTH);
+    (!four_k || widths.iter().any(|w| *w < FOUR_K_WIDTH), four_k)
+}
+
+/// One episode of a series: its season, and its number there; its own id where the server
+/// does not number it.
+type Episode = (String, Option<i32>, String);
+
+/// The episodes an entry stands for. A file that holds two or more is one entry, which says
+/// the first and the last number.
+fn episodes_of(entry: &Value) -> Vec<Episode> {
+    let season = text(entry, "SeasonId").or_else(|| text(entry, "ParentIndexNumber")).unwrap_or_default();
+    match small(entry, "IndexNumber") {
+        Some(first) => {
+            let last = small(entry, "IndexNumberEnd")
+                .filter(|last| (first..first.saturating_add(100)).contains(last))
+                .unwrap_or(first);
+            (first..=last).map(|number| (season.clone(), Some(number), String::new())).collect()
+        }
+        None => vec![(season, None, text(entry, "Id").unwrap_or_default())],
+    }
+}
+
+/// The episodes of one season or series.
+#[derive(Debug, Default)]
+struct Tally {
+    there: BTreeSet<Episode>,
+    standard: BTreeSet<Episode>,
+    four_k: BTreeSet<Episode>,
+    played: BTreeSet<Episode>,
+}
+
+/// Counts the episodes of every season and series in `found` from the episodes themselves,
+/// which the server's own counts of entries do not say: how many there are, in which forms,
+/// and how many were played. `wide` says of the entries that have a copy in 4K whether they
+/// have another one too; the rest are not in 4K.
+fn count_episodes(found: &mut [SyncedItem], episodes: &[Value], wide: &HashMap<String, (bool, bool)>) {
+    let mut tallies: HashMap<String, Tally> = HashMap::new();
+    for entry in episodes {
+        // A missing episode is listed too when the server shows those.
+        if text(entry, "LocationType").as_deref() == Some("Virtual") {
+            continue;
+        }
+        let (standard, four_k) =
+            text(entry, "Id").and_then(|id| wide.get(&id).copied()).unwrap_or((true, false));
+        let played = entry["UserData"]["Played"].as_bool() == Some(true);
+        let numbers = episodes_of(entry);
+        for owner in [text(entry, "SeasonId"), text(entry, "SeriesId")].into_iter().flatten() {
+            let tally = tallies.entry(owner).or_default();
+            tally.there.extend(numbers.iter().cloned());
+            if standard {
+                tally.standard.extend(numbers.iter().cloned());
+            }
+            if four_k {
+                tally.four_k.extend(numbers.iter().cloned());
+            }
+            if played {
+                tally.played.extend(numbers.iter().cloned());
+            }
+        }
+    }
+    let count = |set: &BTreeSet<Episode>| i32::try_from(set.len()).unwrap_or(i32::MAX);
+    for item in found.iter_mut().filter(|i| matches!(i.kind, "season" | "show")) {
+        if let Some(tally) = tallies.get(&item.external_id) {
+            item.child_count = count(&tally.there);
+            item.viewed_child_count = count(&tally.played);
+            item.set_episodes(count(&tally.standard), count(&tally.four_k));
+        }
+    }
 }
 
 fn item(entry: &Value) -> Option<SyncedItem> {
@@ -245,7 +470,8 @@ fn item(entry: &Value) -> Option<SyncedItem> {
     let data = &entry["UserData"];
     let child_count = small(entry, "RecursiveItemCount").or_else(|| small(entry, "ChildCount")).unwrap_or(0);
     let unplayed = small(data, "UnplayedItemCount");
-    Some(SyncedItem {
+    let (has_standard, is_4k) = copies(entry);
+    let mut found = SyncedItem {
         external_id: text(entry, "Id")?,
         parent_external_id: parent,
         kind,
@@ -258,11 +484,17 @@ fn item(entry: &Value) -> Option<SyncedItem> {
         season_number: if kind == "season" { small(entry, "IndexNumber") } else { None },
         child_count,
         viewed_child_count: unplayed.map(|u| (child_count - u).max(0)).unwrap_or(0),
-        is_4k: is_4k(entry),
+        is_4k,
+        has_standard,
         play_count: small(data, "PlayCount").unwrap_or(0),
         last_played_at: time(data, "LastPlayedDate"),
         added_at: time(entry, "DateCreated"),
-    })
+        ..SyncedItem::default()
+    };
+    if matches!(kind, "season" | "show") {
+        found.set_episodes(child_count, 0);
+    }
+    Some(found)
 }
 
 #[async_trait::async_trait]
@@ -305,43 +537,60 @@ impl ServerApi for Jellyfin {
             MediaServerLibraryKind::Movie => "Movie",
             MediaServerLibraryKind::Show => "Series,Season",
             MediaServerLibraryKind::Artist => "MusicArtist,MusicAlbum",
+            MediaServerLibraryKind::Mixed => "Movie,Series,Season",
             MediaServerLibraryKind::Other => return Ok(Vec::new()),
         };
-        let admin = self.admin().await?;
-        let mut query: Vec<(&str, String)> = vec![
-            ("ParentId", key.to_string()),
-            ("Recursive", "true".into()),
-            ("IncludeItemTypes", types.into()),
-            ("Fields", "ProviderIds,DateCreated,MediaSources,ChildCount,RecursiveItemCount".into()),
-            ("EnableUserData", "true".into()),
-        ];
+        // Whether the library can hold series, whose episodes are counted.
+        let series = matches!(kind, MediaServerLibraryKind::Show | MediaServerLibraryKind::Mixed);
         if let Some(since) = since {
-            query.push(("MinDateCreated", since.to_rfc3339()));
+            match kind {
+                MediaServerLibraryKind::Show | MediaServerLibraryKind::Mixed => {
+                    let new = self.new_entries(key, &format!("{types},Episode"), since).await?;
+                    // With very many series to read again, reading the library is less work.
+                    if let Some(mut found) = self.series_of(&new).await? {
+                        let films = new.iter().filter(|e| text(e, "Type").as_deref() == Some("Movie"));
+                        found.extend(films.filter_map(item));
+                        return Ok(found);
+                    }
+                }
+                MediaServerLibraryKind::Artist => return self.new_music(key, since).await,
+                _ => return Ok(self.new_entries(key, types, since).await?.iter().filter_map(item).collect()),
+            }
         }
-        let entries = self.paged(&format!("/Users/{admin}/Items"), &query).await?;
+        let admin = self.admin().await?;
+        let entries = self.paged(&format!("/Users/{admin}/Items"), &library_query(key, types)).await?;
         let mut out: Vec<SyncedItem> = entries.iter().filter_map(item).collect();
-        if kind == MediaServerLibraryKind::Show {
-            // A series is in 4K when one of its episodes is, which the series itself does
-            // not say: ask for the episodes in 4K alone.
+        if series {
+            let listed: Vec<(&str, String)> = vec![
+                ("ParentId", key.to_string()),
+                ("Recursive", "true".into()),
+                ("IncludeItemTypes", "Episode".into()),
+                ("EnableUserData", "true".into()),
+                ("EnableImages", "false".into()),
+            ];
+            let episodes = self.paged(&format!("/Users/{admin}/Items"), &listed).await?;
+            // Describing every episode's copies is much to ask for, so which are in 4K is
+            // asked for those alone.
             let wide: Vec<(&str, String)> = vec![
                 ("ParentId", key.to_string()),
                 ("Recursive", "true".into()),
                 ("IncludeItemTypes", "Episode".into()),
-                ("MinWidth", "3800".into()),
-                ("Fields", "SeasonId,SeriesId".into()),
+                ("MinWidth", FOUR_K_WIDTH.to_string()),
+                ("Fields", "MediaSources".into()),
             ];
-            let episodes = self.paged(&format!("/Users/{admin}/Items"), &wide).await?;
-            let seasons: std::collections::HashSet<String> =
-                episodes.iter().filter_map(|e| text(e, "SeasonId")).collect();
-            let series: std::collections::HashSet<String> =
-                episodes.iter().filter_map(|e| text(e, "SeriesId")).collect();
-            for found in &mut out {
-                if (found.kind == "season" && seasons.contains(&found.external_id))
-                    || (found.kind == "show" && series.contains(&found.external_id))
-                {
-                    found.is_4k = true;
-                }
-            }
+            let wide: HashMap<String, (bool, bool)> = self
+                .paged(&format!("/Users/{admin}/Items"), &wide)
+                .await?
+                .iter()
+                .filter_map(|entry| {
+                    let standard = widths(entry).iter().any(|w| *w < FOUR_K_WIDTH);
+                    Some((text(entry, "Id")?, (standard, true)))
+                })
+                .collect();
+            count_episodes(&mut out, &episodes, &wide);
+        }
+        if kind == MediaServerLibraryKind::Artist {
+            self.add_album_artists(&mut out).await?;
         }
         Ok(out)
     }
@@ -391,7 +640,8 @@ impl ServerApi for Jellyfin {
                 ("EnableUserData", "true".into()),
             ];
             let played = self.paged(&format!("/Users/{}/Items", account.external_id), &query).await?;
-            let mut by_top: std::collections::BTreeMap<String, UserWatch> = std::collections::BTreeMap::new();
+            let mut by_top: BTreeMap<String, UserWatch> = BTreeMap::new();
+            let mut seen: BTreeMap<String, BTreeSet<Episode>> = BTreeMap::new();
             for entry in &played {
                 let (top, episode) = match text(entry, "Type").as_deref() {
                     Some("Movie") => (text(entry, "Id"), false),
@@ -402,14 +652,44 @@ impl ServerApi for Jellyfin {
                 let data = &entry["UserData"];
                 let slot = by_top.entry(top.clone()).or_insert_with(|| UserWatch {
                     account_id: account.external_id.clone(),
-                    item_external_id: top,
+                    item_external_id: top.clone(),
                     ..UserWatch::default()
                 });
                 slot.plays += small(data, "PlayCount").unwrap_or(1).max(1);
-                if episode {
-                    slot.watched_children += 1;
+                // An episode that is no longer there is still listed as played when the server
+                // shows missing ones.
+                if episode && text(entry, "LocationType").as_deref() != Some("Virtual") {
+                    let episodes = seen.entry(top).or_default();
+                    episodes.extend(episodes_of(entry));
+                    slot.watched_children = i32::try_from(episodes.len()).unwrap_or(i32::MAX);
                 }
                 let last = time(data, "LastPlayedDate");
+                if last > slot.last_played_at {
+                    slot.last_played_at = last;
+                }
+            }
+            // Something started and not finished was played too, though it counts as no play.
+            let query: Vec<(&str, String)> = vec![
+                ("Recursive", "true".into()),
+                ("Filters", "IsResumable".into()),
+                ("IncludeItemTypes", "Movie,Episode".into()),
+                ("Fields", "SeriesId".into()),
+                ("EnableUserData", "true".into()),
+            ];
+            let started = self.paged(&format!("/Users/{}/Items", account.external_id), &query).await?;
+            for entry in &started {
+                let top = match text(entry, "Type").as_deref() {
+                    Some("Movie") => text(entry, "Id"),
+                    Some("Episode") => text(entry, "SeriesId"),
+                    _ => None,
+                };
+                let Some(top) = top else { continue };
+                let last = time(&entry["UserData"], "LastPlayedDate");
+                let slot = by_top.entry(top.clone()).or_insert_with(|| UserWatch {
+                    account_id: account.external_id.clone(),
+                    item_external_id: top,
+                    ..UserWatch::default()
+                });
                 if last > slot.last_played_at {
                     slot.last_played_at = last;
                 }

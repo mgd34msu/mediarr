@@ -3006,7 +3006,6 @@ dependencies = [
  "getrandom 0.3.4",
  "mediarr-core",
  "mediarr-db",
- "mediarr-fs",
  "mediarr-http",
  "serde",
  "serde_json",

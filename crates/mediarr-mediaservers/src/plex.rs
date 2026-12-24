@@ -5,10 +5,14 @@
 //! Sections are listed in pages. Plex scans on a GET of `/library/sections/{key}/refresh`,
 //! which is a change: refused in safe mode, and not on the read allowlist either.
 
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
-use crate::client::{Http, ServerApi, SyncedItem, UserWatch, each, from_epoch, guid_id, int, small, text};
+use crate::client::{
+    Http, MOST_REREAD, ServerApi, SyncedItem, UserWatch, each, from_epoch, guid_id, int, small, text,
+};
 use crate::error::{Error, Result};
 use crate::model::{FoundLibrary, MediaServerAccount, MediaServerIdentity, MediaServerLibraryKind};
 
@@ -43,7 +47,16 @@ impl Plex {
     }
 
     /// Every page of a section listing.
-    async fn listing(&self, key: &str, kind: Option<&str>, sort_added: bool) -> Result<Vec<Value>> {
+    async fn listing(&self, key: &str, kind: Option<&str>) -> Result<Vec<Value>> {
+        self.pages(key, kind, None).await
+    }
+
+    /// What of a section listing was added since `since`.
+    async fn added_since(&self, key: &str, kind: Option<&str>, since: DateTime<Utc>) -> Result<Vec<Value>> {
+        self.pages(key, kind, Some(since)).await
+    }
+
+    async fn pages(&self, key: &str, kind: Option<&str>, since: Option<DateTime<Utc>>) -> Result<Vec<Value>> {
         let mut out = Vec::new();
         let mut start = 0usize;
         loop {
@@ -55,7 +68,7 @@ impl Plex {
             if let Some(kind) = kind {
                 query.push(("type", kind.into()));
             }
-            if sort_added {
+            if since.is_some() {
                 query.push(("sort", "addedAt:desc".into()));
             }
             let request = self.get(&format!("/library/sections/{key}/all"))?.query(&query);
@@ -63,11 +76,27 @@ impl Plex {
             let page: Vec<Value> = each(&container, "Metadata").cloned().collect();
             let total = int(&container, "totalSize").and_then(|t| usize::try_from(t).ok());
             let got = page.len();
-            out.extend(page);
+            let older = |entry: &Value| {
+                let added = from_epoch(int(entry, "addedAt"));
+                since.is_some_and(|since| added.is_some_and(|added| added < since))
+            };
+            // Newest first, so from the first that was there before on, all of them were.
+            let new = page.iter().position(older);
+            out.extend(page.into_iter().take(new.unwrap_or(got)));
             start += got;
-            if got < PAGE || total.is_some_and(|total| start >= total) {
+            if new.is_some() || got < PAGE || total.is_some_and(|total| start >= total) {
                 return Ok(out);
             }
+        }
+    }
+
+    /// One item, unless it is gone by now.
+    async fn entry(&self, rating_key: &str) -> Result<Option<Value>> {
+        let request = self.get(&format!("/library/metadata/{rating_key}"))?.query(&[("includeGuids", "1")]);
+        match self.container(request).await {
+            Ok(container) => Ok(each(&container, "Metadata").next().cloned()),
+            Err(Error::NotFound(_)) => Ok(None),
+            Err(error) => Err(error),
         }
     }
 
@@ -76,6 +105,63 @@ impl Plex {
             self.get(&format!("/library/metadata/{rating_key}/children"))?.query(&[("includeGuids", "1")]);
         let container = self.container(request).await?;
         Ok(each(&container, "Metadata").cloned().collect())
+    }
+
+    /// Every episode of a series.
+    async fn episodes(&self, rating_key: &str) -> Result<Vec<Value>> {
+        let container =
+            self.container(self.get(&format!("/library/metadata/{rating_key}/allLeaves"))?).await?;
+        Ok(each(&container, "Metadata").cloned().collect())
+    }
+}
+
+/// An episode as the watch history names it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Watched {
+    rating_key: String,
+    season: Option<i32>,
+    number: Option<i32>,
+}
+
+/// The episodes the libraries of series have now.
+#[derive(Debug, Default)]
+struct Episodes {
+    keys: HashSet<String>,
+    /// By series, season and number, for one that was removed and added again.
+    numbered: HashMap<(String, i32, i32), String>,
+}
+
+impl Episodes {
+    /// The key of the episode there is for one of the history.
+    fn find<'a>(&'a self, series: &str, watched: &'a Watched) -> Option<&'a str> {
+        if self.keys.contains(&watched.rating_key) {
+            return Some(&watched.rating_key);
+        }
+        let number = (series.to_string(), watched.season?, watched.number?);
+        self.numbered.get(&number).map(String::as_str)
+    }
+}
+
+impl Plex {
+    async fn episodes_there(&self) -> Result<Episodes> {
+        let mut there = Episodes::default();
+        for library in self.libraries().await? {
+            if library.kind != MediaServerLibraryKind::Show {
+                continue;
+            }
+            for entry in self.listing(&library.key, Some(EPISODE_TYPE)).await? {
+                let Some(key) = text(&entry, "ratingKey") else { continue };
+                if let (Some(series), Some(season), Some(number)) = (
+                    text(&entry, "grandparentRatingKey"),
+                    small(&entry, "parentIndex"),
+                    small(&entry, "index"),
+                ) {
+                    there.numbered.insert((series, season, number), key.clone());
+                }
+                there.keys.insert(key);
+            }
+        }
+        Ok(there)
     }
 }
 
@@ -98,14 +184,51 @@ fn ids(entry: &Value, item: &mut SyncedItem) {
     }
 }
 
-fn is_4k(entry: &Value) -> bool {
-    each(entry, "Media").any(|media| {
-        text(media, "videoResolution").is_some_and(|r| r.eq_ignore_ascii_case("4k"))
+/// Whether an entry has a copy that is not in 4K, and whether it has one in 4K. An entry whose
+/// copies are not described counts as not in 4K.
+fn copies(entry: &Value) -> (bool, bool) {
+    let (mut standard, mut four_k) = (false, false);
+    for media in each(entry, "Media") {
+        if text(media, "videoResolution").is_some_and(|r| r.eq_ignore_ascii_case("4k"))
             || int(media, "width").is_some_and(|w| w >= 3800)
-    })
+        {
+            four_k = true;
+        } else {
+            standard = true;
+        }
+    }
+    (standard || !four_k, four_k)
+}
+
+/// Counts the episodes of every season and series in `found` by the forms they are there in,
+/// which the seasons and series themselves do not say.
+fn count_copies(found: &mut [SyncedItem], episodes: &[Value]) {
+    let mut seasons: HashMap<String, (i32, i32)> = HashMap::new();
+    for episode in episodes {
+        let Some(season) = text(episode, "parentRatingKey") else { continue };
+        let (standard, four_k) = copies(episode);
+        let slot = seasons.entry(season).or_default();
+        slot.0 += i32::from(standard);
+        slot.1 += i32::from(four_k);
+    }
+    let mut shows: HashMap<String, (i32, i32)> = HashMap::new();
+    for season in found.iter_mut().filter(|i| i.kind == "season") {
+        let (standard, four_k) = seasons.get(&season.external_id).copied().unwrap_or_default();
+        season.set_episodes(standard, four_k);
+        if let Some(show) = &season.parent_external_id {
+            let slot = shows.entry(show.clone()).or_default();
+            slot.0 += season.standard_count;
+            slot.1 += season.four_k_count;
+        }
+    }
+    for show in found.iter_mut().filter(|i| i.kind == "show") {
+        let (standard, four_k) = shows.get(&show.external_id).copied().unwrap_or_default();
+        show.set_episodes(standard, four_k);
+    }
 }
 
 fn item(entry: &Value, kind: &'static str) -> Option<SyncedItem> {
+    let (has_standard, is_4k) = copies(entry);
     let mut found = SyncedItem {
         external_id: text(entry, "ratingKey")?,
         parent_external_id: text(entry, "parentRatingKey"),
@@ -115,7 +238,8 @@ fn item(entry: &Value, kind: &'static str) -> Option<SyncedItem> {
         season_number: if kind == "season" { small(entry, "index") } else { None },
         child_count: small(entry, "leafCount").unwrap_or(0),
         viewed_child_count: small(entry, "viewedLeafCount").unwrap_or(0),
-        is_4k: is_4k(entry),
+        is_4k,
+        has_standard,
         play_count: small(entry, "viewCount").unwrap_or(0),
         last_played_at: from_epoch(int(entry, "lastViewedAt")),
         added_at: from_epoch(int(entry, "addedAt")),
@@ -170,58 +294,69 @@ impl ServerApi for Plex {
             MediaServerLibraryKind::Movie => ("movie", None, ""),
             MediaServerLibraryKind::Show => ("show", Some(SEASON_TYPE), "season"),
             MediaServerLibraryKind::Artist => ("artist", Some(ALBUM_TYPE), "album"),
-            MediaServerLibraryKind::Other => return Ok(Vec::new()),
+            // Plex has no libraries of mixed content.
+            MediaServerLibraryKind::Mixed | MediaServerLibraryKind::Other => return Ok(Vec::new()),
         };
+        let Some(since) = since else {
+            let mut out: Vec<SyncedItem> =
+                self.listing(key, None).await?.iter().filter_map(|entry| item(entry, top)).collect();
+            if let Some(child_type) = child_type {
+                out.extend(self.listing(key, Some(child_type)).await?.iter().filter_map(|e| item(e, child)));
+            }
+            if kind == MediaServerLibraryKind::Show {
+                let episodes = self.listing(key, Some(EPISODE_TYPE)).await?;
+                count_copies(&mut out, &episodes);
+            }
+            return Ok(out);
+        };
+        let new: Vec<SyncedItem> =
+            self.added_since(key, None, since).await?.iter().filter_map(|entry| item(entry, top)).collect();
+        if child_type.is_none() {
+            return Ok(new);
+        }
+        // A series or artist keeps the day it was added when something is added to it, so what
+        // is new below them is asked for too.
+        let mut parents: BTreeMap<String, Option<SyncedItem>> =
+            new.into_iter().map(|found| (found.external_id.clone(), Some(found))).collect();
+        let (newest, parent_field) = match kind {
+            MediaServerLibraryKind::Show => (EPISODE_TYPE, "grandparentRatingKey"),
+            _ => (ALBUM_TYPE, "parentRatingKey"),
+        };
+        for entry in self.added_since(key, Some(newest), since).await? {
+            if let Some(parent) = text(&entry, parent_field) {
+                parents.entry(parent).or_insert(None);
+            }
+        }
+        if parents.len() > MOST_REREAD {
+            return self.items(key, kind, None).await;
+        }
         let mut out = Vec::new();
-        match since {
-            None => {
-                out.extend(self.listing(key, None, false).await?.iter().filter_map(|entry| item(entry, top)));
-                if let Some(child_type) = child_type {
-                    out.extend(
-                        self.listing(key, Some(child_type), false)
-                            .await?
-                            .iter()
-                            .filter_map(|e| item(e, child)),
-                    );
-                }
-                if kind == MediaServerLibraryKind::Show {
-                    // A season is in 4K when one of its episodes is; the series when one of its seasons is.
-                    let episodes = self.listing(key, Some(EPISODE_TYPE), false).await?;
-                    let in_4k: std::collections::HashSet<String> = episodes
-                        .iter()
-                        .filter(|e| is_4k(e))
-                        .filter_map(|e| text(e, "parentRatingKey"))
-                        .collect();
-                    let mut shows_4k = std::collections::HashSet::new();
-                    for found in out.iter_mut().filter(|i| i.kind == "season") {
-                        if in_4k.contains(&found.external_id) {
-                            found.is_4k = true;
-                            shows_4k.extend(found.parent_external_id.clone());
-                        }
-                    }
-                    for found in out.iter_mut().filter(|i| i.kind == "show") {
-                        found.is_4k = shows_4k.contains(&found.external_id);
-                    }
+        for (id, found) in parents {
+            let found = match found {
+                Some(found) => found,
+                None => match self.entry(&id).await? {
+                    Some(entry) => match item(&entry, top) {
+                        Some(found) => found,
+                        None => continue,
+                    },
+                    None => continue,
+                },
+            };
+            let mut read = Vec::new();
+            for entry in self.children(&found.external_id).await? {
+                if let Some(mut below) = item(&entry, child) {
+                    below.parent_external_id.get_or_insert_with(|| found.external_id.clone());
+                    read.push(below);
                 }
             }
-            Some(since) => {
-                // Newest first, up to the first that was there before.
-                for entry in self.listing(key, None, true).await? {
-                    let Some(found) = item(&entry, top) else { continue };
-                    if found.added_at.is_some_and(|added| added < since) {
-                        break;
-                    }
-                    if child_type.is_some() {
-                        for entry in self.children(&found.external_id).await? {
-                            if let Some(mut below) = item(&entry, child) {
-                                below.parent_external_id.get_or_insert_with(|| found.external_id.clone());
-                                out.push(below);
-                            }
-                        }
-                    }
-                    out.push(found);
-                }
-            }
+            let episodes = if kind == MediaServerLibraryKind::Show {
+                self.episodes(&found.external_id).await?
+            } else {
+                Vec::new()
+            };
+            read.push(found);
+            count_copies(&mut read, &episodes);
+            out.extend(read);
         }
         Ok(out)
     }
@@ -259,10 +394,7 @@ impl ServerApi for Plex {
             })
             .collect();
         // Everything every account watched, newest first, in pages.
-        let mut seen: std::collections::BTreeMap<
-            (String, String),
-            (UserWatch, std::collections::BTreeSet<String>),
-        > = std::collections::BTreeMap::new();
+        let mut seen: BTreeMap<(String, String), (UserWatch, BTreeSet<Watched>)> = BTreeMap::new();
         let mut start = 0usize;
         loop {
             let request = self.get("/status/sessions/history/all")?.query(&[
@@ -281,7 +413,11 @@ impl ServerApi for Plex {
                             text(entry, "grandparentKey")
                                 .and_then(|k| k.rsplit('/').next().map(str::to_string))
                         }),
-                        text(entry, "ratingKey"),
+                        text(entry, "ratingKey").map(|rating_key| Watched {
+                            rating_key,
+                            season: small(entry, "parentIndex"),
+                            number: small(entry, "index"),
+                        }),
                     ),
                     _ => (None, None),
                 };
@@ -290,7 +426,7 @@ impl ServerApi for Plex {
                 let slot = seen.entry((account.clone(), top.clone())).or_insert_with(|| {
                     (
                         UserWatch { account_id: account, item_external_id: top, ..UserWatch::default() },
-                        std::collections::BTreeSet::new(),
+                        BTreeSet::new(),
                     )
                 });
                 slot.0.plays += 1;
@@ -307,10 +443,19 @@ impl ServerApi for Plex {
                 break;
             }
         }
+        // The history keeps episodes that are gone. Counted, a series whose watched seasons were
+        // removed would look watched to the end with as many new ones.
+        let there = if seen.values().any(|(_, episodes)| !episodes.is_empty()) {
+            self.episodes_there().await?
+        } else {
+            Episodes::default()
+        };
         let watches = seen
             .into_values()
             .map(|(mut watch, episodes)| {
-                watch.watched_children = i32::try_from(episodes.len()).unwrap_or(i32::MAX);
+                let still: BTreeSet<&str> =
+                    episodes.iter().filter_map(|e| there.find(&watch.item_external_id, e)).collect();
+                watch.watched_children = i32::try_from(still.len()).unwrap_or(i32::MAX);
                 watch
             })
             .collect();

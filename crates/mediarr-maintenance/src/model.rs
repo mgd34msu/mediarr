@@ -163,7 +163,8 @@ pub enum WatchedBy {
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 #[schema(as = MaintenanceRating)]
 pub struct Rating {
-    /// The source of the rating as the metadata names it: `imdb`, `tmdb`, `trakt`...
+    /// The source of the rating as the metadata names it: `tmdb`, `tvmaze` (series) or
+    /// `musicbrainz`.
     pub source: String,
     #[schema(required = true)]
     pub below: Option<f64>,
@@ -183,13 +184,14 @@ pub struct CleanupConditions {
     /// Watched whole by every account, or by any, of the media servers that sync watch status.
     #[schema(required = true)]
     pub watched_by: Option<WatchedBy>,
-    /// Nobody played it for this many days (and it has been in the library that long).
+    /// Nobody played it for this many days, and its newest file has been there that long. A
+    /// title without files does not match.
     #[schema(required = true)]
     pub unwatched_days: Option<i64>,
     /// Its files take more than this many GiB.
     #[schema(required = true)]
     pub size_above_gib: Option<f64>,
-    /// Its files take less than this many GiB.
+    /// Its files take less than this many GiB. A title without files does not match.
     #[schema(required = true)]
     pub size_below_gib: Option<f64>,
     /// One of its files has one of these qualities (by name).
@@ -247,7 +249,8 @@ pub struct Exclusions {
     pub title_ids: Vec<i64>,
     /// Titles carrying one of these tags.
     pub tag_ids: Vec<i64>,
-    /// Titles a user has a request open for: pending, approved or partly available.
+    /// Titles a user has a request open for: pending, approved or partly available. For
+    /// cleanup rules; a rule for stalled downloads has this off.
     pub active_requests: bool,
     /// Titles a user requested in this many days.
     #[schema(required = true)]
