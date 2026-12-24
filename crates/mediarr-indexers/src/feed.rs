@@ -98,9 +98,27 @@ fn attr(out: &mut String, prefix: &str, name: &str, value: impl std::fmt::Displa
     ));
 }
 
-/// Search results as RSS. `base` is the address the API is served at, to which the
-/// releases' proxied download links are relative.
-pub fn results(title: &str, protocol: Protocol, releases: &[ReleaseResource], base: &str) -> String {
+/// The link a program fetches a release's file from: the short address each indexer has beside
+/// its feed. The program may ask for it without any header, so the link carries the key.
+fn download_link(link: &str, base: &str, key: Option<&str>) -> String {
+    let link = link.strip_prefix("indexer/").unwrap_or(link);
+    match key.zip(link.split_once('?')) {
+        Some((key, (path, query))) => {
+            format!("{base}{path}?apikey={}&{query}", crate::cardigann::template::url_encode(key))
+        }
+        None => format!("{base}{link}"),
+    }
+}
+
+/// Search results as RSS. `base` is the address Mediarr is served at, `key` the API key the
+/// feed was asked for with.
+pub fn results(
+    title: &str,
+    protocol: Protocol,
+    releases: &[ReleaseResource],
+    base: &str,
+    key: Option<&str>,
+) -> String {
     let (prefix, ns) =
         if protocol == Protocol::Usenet { ("newznab", NEWZNAB_NS) } else { ("torznab", TORZNAB_NS) };
     let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
@@ -112,7 +130,7 @@ pub fn results(title: &str, protocol: Protocol, releases: &[ReleaseResource], ba
     ));
     for r in releases {
         let rel = &r.release;
-        let link = r.proxied_download_url.as_deref().map(|l| format!("{}{l}", base)).unwrap_or_default();
+        let link = r.proxied_download_url.as_deref().map(|l| download_link(l, base, key)).unwrap_or_default();
         out.push_str("    <item>\n");
         out.push_str(&format!("      <title>{}</title>\n", escape(rel.title.as_deref().unwrap_or(""))));
         out.push_str(&format!(

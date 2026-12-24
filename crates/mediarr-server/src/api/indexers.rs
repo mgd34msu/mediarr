@@ -423,6 +423,8 @@ pub struct DownloadParams {
     pub sig: String,
     /// The name to save the file as.
     pub file: Option<String>,
+    /// The API key, in the links of a feed. It is checked before the link is looked at.
+    pub apikey: Option<String>,
 }
 
 /// Fetches a release's file through its indexer. A magnet link is answered with a redirect.
@@ -470,14 +472,26 @@ fn xml(status: StatusCode, body: String) -> Response {
     (status, [(header::CONTENT_TYPE, "application/rss+xml; charset=utf-8")], body).into_response()
 }
 
-fn api_base(core: &Core, headers: &HeaderMap) -> String {
+/// The API key a request was signed in with, as [`crate::auth::authenticate_feed`] finds it.
+fn api_key<'a>(headers: &'a HeaderMap, params: &'a HashMap<String, String>) -> Option<&'a str> {
+    let given = headers.get("x-api-key").and_then(|v| v.to_str().ok()).map(str::trim);
+    given.filter(|key| !key.is_empty()).or_else(|| {
+        params
+            .iter()
+            .find(|(name, key)| name.eq_ignore_ascii_case("apikey") && !key.is_empty())
+            .map(|(_, key)| key.as_str())
+    })
+}
+
+/// The address Mediarr is served at, as the asking program knows it.
+fn own_address(core: &Core, headers: &HeaderMap) -> String {
     let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("localhost");
     let proto = headers
         .get("x-forwarded-proto")
         .and_then(|h| h.to_str().ok())
         .filter(|p| *p == "https")
         .unwrap_or("http");
-    format!("{proto}://{host}{}/api/v1/", core.config().url_base)
+    format!("{proto}://{host}{}/", core.config().url_base)
 }
 
 /// One indexer as a Newznab (Usenet) or Torznab (torrent) API: `t=caps` for its
@@ -527,7 +541,13 @@ pub async fn newznab(
     }
     Ok(xml(
         StatusCode::OK,
-        feed::results(&indexer.name, indexer.protocol, &results.releases, &api_base(&core, &headers)),
+        feed::results(
+            &indexer.name,
+            indexer.protocol,
+            &results.releases,
+            &own_address(&core, &headers),
+            api_key(&headers, &params),
+        ),
     ))
 }
 
