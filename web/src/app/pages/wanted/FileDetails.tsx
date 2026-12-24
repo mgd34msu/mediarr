@@ -10,7 +10,7 @@ import { catalogQuery } from "../settings/profiles/common";
 
 /** What a person set for a file, in place of what the server read from it. */
 export interface Picked {
-  /** The items, or the album, and the title they are of: they count only while the file has that title. */
+  /** The items, or the album or tracks of it, and the title they are of: they count only while the file has that title. */
   items?: { titleId: number; ids: number[] };
   quality?: { mediaType: string; id: number; name: string };
   languages?: string[];
@@ -75,8 +75,9 @@ function byNumber(a: Item, b: Item): number {
 const box = "size-5 shrink-0 cursor-pointer accent-(--color-accent)";
 
 /**
- * Says what one file, or several, are: which episodes or album, which version, what quality,
- * languages and release group. What is left as it is stays as the server read it.
+ * Says what one file, or several, are: which episodes, or which album and tracks of it, which
+ * version, what quality, languages and release group. What is left as it is stays as the server
+ * read it.
  */
 export function FileDetails({
   files,
@@ -105,12 +106,12 @@ export function FileDetails({
   const tops = items.filter((item) => item.parentId === null).sort(byNumber);
   const belowOf = (id: number | undefined) => items.filter((item) => item.parentId === id).sort(byNumber);
 
-  const startTop = topItem(new Map(items.map((item) => [item.id, item])), one?.itemIds?.[0] ?? 0);
+  const byId = new Map(items.map((item) => [item.id, item]));
+  const startTop = topItem(byId, one?.itemIds?.[0] ?? 0);
   // Null until the person chooses; "" is the choice to leave the album to the file's tags.
   const [pickedTop, setPickedTop] = useState<string | null>(null);
   const top = pickedTop === null ? (startTop ?? (albums ? undefined : (tops.find((item) => (item.number ?? 0) > 0) ?? tops[0]))) : tops.find((item) => String(item.id) === pickedTop);
   const [leaves, setLeaves] = useState<number[] | null>(null);
-  const chosenLeaves = leaves ?? (albums ? [] : (one?.itemIds ?? []));
   // Null until the person chooses, then a release or "" for the one that fits.
   const [pickedRelease, setRelease] = useState<string | null>(null);
   const named = albums && top ? [...new Set(files.map((file) => releaseOf(file.path, top.id)))] : [];
@@ -118,6 +119,16 @@ export function FileDetails({
 
   const version = one?.versionId ?? null;
   const [versionId, setVersionId] = useState(one ? String(version ?? "") : "");
+  // The tracks of an album are those of one of its releases: the one chosen, else the one the
+  // file's tracks are of, else the one the version has monitored.
+  const releases = albums ? belowOf(top?.id) : [];
+  const trackRelease =
+    releases.find((item) => String(item.id) === release) ??
+    releases.find((item) => one?.itemIds?.some((id) => byId.get(id)?.parentId === item.id)) ??
+    releases.find((item) => (versionId === "" ? item.monitoredIn.length > 0 : item.monitoredIn.includes(Number(versionId))));
+  /** What the file can hold: the episodes of the season, or the tracks of the release. */
+  const parts = belowOf(albums ? trackRelease?.id : top?.id);
+  const chosenLeaves = leaves ?? (one?.itemIds ?? []).filter((id) => !albums || parts.some((part) => part.id === id));
   const startQuality = one?.qualityId === null || one === undefined ? "" : String(one.qualityId);
   const [quality, setQuality] = useState<string | null>(null);
   const [languages, setLanguages] = useState<string[] | null>(null);
@@ -127,19 +138,20 @@ export function FileDetails({
   const fileLanguages = (catalog.data?.languages ?? []).filter((language) => language.id >= 0);
   const [group, setGroup] = useState<string | null>(null);
 
-  // Several files of a series take one episode each, in the order of their names.
-  const inTurn = !albums && files.length > 1;
+  // Several files take one episode or track each, in the order of their names.
+  const inTurn = files.length > 1;
   const wrongCount = inTurn && leaves !== null && leaves.length > 0 && leaves.length !== files.length;
 
   const apply = () => {
     const picks = new Map<string, Picked>();
     const ordered = [...files].sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true }));
-    const inOrder = belowOf(top?.id).filter((item) => (leaves ?? []).includes(item.id));
+    const inOrder = parts.filter((item) => (leaves ?? []).includes(item.id));
     ordered.forEach((file, index) => {
       const picked: Picked = {};
       if (title) {
-        if (albums) {
-          if (pickedTop !== null) picked.items = { titleId: title.id, ids: top ? [top.id] : [] };
+        if (albums && (leaves ?? []).length === 0) {
+          // No track named: the file is matched within the album.
+          if (pickedTop !== null || leaves !== null) picked.items = { titleId: title.id, ids: top ? [top.id] : [] };
         } else if (leaves !== null) {
           if (!inTurn) picked.items = { titleId: title.id, ids: leaves };
           else if (inOrder[index]) picked.items = { titleId: title.id, ids: [inOrder[index].id] };
@@ -200,32 +212,37 @@ export function FileDetails({
                     label={kinds[1]?.label ?? ""}
                     help={t("Holds for every file of this album in the same folder.")}
                     value={release}
-                    onChange={(event) => setRelease(event.target.value)}
+                    onChange={(event) => {
+                      setRelease(event.target.value);
+                      setLeaves(null);
+                    }}
                   >
                     <option value="">{t("The one that fits")}</option>
-                    {belowOf(top.id).map((item) => (
+                    {releases.map((item) => (
                       <option key={item.id} value={item.id}>
                         {item.name}
                       </option>
                     ))}
                   </SelectField>
                 ) : null
-              ) : (
+              ) : null}
+              {albums && parts.length === 0 ? null : (
                 <fieldset className="flex flex-col">
                   <legend className="mb-1 text-sm font-medium">{kinds.at(-1)?.plural}</legend>
+                  {albums ? <p className="mb-1 text-sm text-ink-muted">{t("With none ticked, the name and the tags of the file say which it is.")}</p> : null}
                   {inTurn ? (
                     <p className={`mb-1 text-sm ${wrongCount ? "text-danger" : "text-ink-muted"}`} role="status">
                       {t("Each file gets one, in the order of the file names: choose {count}.", { count: files.length })}
                     </p>
                   ) : null}
                   <div className="max-h-56 overflow-y-auto rounded-lg border border-line px-3">
-                    {belowOf(top?.id).map((item) => (
+                    {parts.map((item) => (
                       <label key={item.id} className="flex min-h-11 cursor-pointer items-center gap-3 text-sm">
                         <input
                           type="checkbox"
                           className={box}
                           checked={chosenLeaves.includes(item.id)}
-                          onChange={(event) => setLeaves(event.target.checked ? [...chosenLeaves.filter((id) => belowOf(top?.id).some((leaf) => leaf.id === id)), item.id] : chosenLeaves.filter((id) => id !== item.id))}
+                          onChange={(event) => setLeaves(event.target.checked ? [...chosenLeaves.filter((id) => parts.some((part) => part.id === id)), item.id] : chosenLeaves.filter((id) => id !== item.id))}
                         />
                         <span>
                           {itemName(item, type as MediaTypeDescriptor)}
