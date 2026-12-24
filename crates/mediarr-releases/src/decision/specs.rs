@@ -349,6 +349,7 @@ impl std::fmt::Debug for Spec {
 const MOVIE: &[ReleaseKind] = &[ReleaseKind::Movie];
 const EPISODE: &[ReleaseKind] = &[ReleaseKind::Episode];
 const MUSIC: &[ReleaseKind] = &[ReleaseKind::Music];
+const VIDEO: &[ReleaseKind] = &[ReleaseKind::Movie, ReleaseKind::Episode];
 const ALL: &[ReleaseKind] = &[];
 
 use RejectionKind::{Permanent, Temporary};
@@ -450,6 +451,8 @@ pub const SPECS: &[Spec] = &[
         kinds: ALL,
         check: upgrade_disk,
     },
+    // Films and episodes.
+    Spec { name: "PendingSpecification", priority: Database, kind: Temporary, kinds: VIDEO, check: pending },
     // Films.
     Spec {
         name: "AvailabilitySpecification",
@@ -467,7 +470,6 @@ pub const SPECS: &[Spec] = &[
     },
     Spec { name: "LanguageSpecification", priority: Normal, kind: Permanent, kinds: MOVIE, check: language },
     Spec { name: "MovieSpecification", priority: Normal, kind: Permanent, kinds: MOVIE, check: same_title },
-    Spec { name: "PendingSpecification", priority: Database, kind: Temporary, kinds: MOVIE, check: pending },
     Spec {
         name: "RequiredIndexerFlagsSpecification",
         priority: Normal,
@@ -1616,10 +1618,14 @@ fn pending(s: &Subject<'_>) -> Check {
     if s.ctx.source == DecisionSource::Rss || s.ctx.user_invoked() {
         return accept();
     }
-    if !s.ctx.pending.is_empty() {
+    let movie = s.kind() == ReleaseKind::Movie;
+    if s.ctx.pending.iter().any(|p| movie || s.covers(&p.item_ids)) {
+        let what = if movie { "movie" } else { "episode" };
         return reject(
             "MinimumAgeDelayPushed",
-            "Release containing at least one matching movie is already pending, delaying pushed release",
+            format!(
+                "Release containing at least one matching {what} is already pending, delaying pushed release"
+            ),
         );
     }
     accept()
