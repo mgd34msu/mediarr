@@ -1470,19 +1470,52 @@ impl Library {
         }
         let items = items
             .into_iter()
-            .map(|i| Item {
-                monitored_in: monitored.remove(&i.id).unwrap_or_default(),
-                id: i.id,
-                title_id: i.title_id,
-                parent_id: i.parent_id,
-                kind: i.kind,
-                number: i.number,
-                name: i.name,
-                foreign_id: i.foreign_id,
-                data: i.data,
+            .map(|item| {
+                let monitored_in = monitored.remove(&item.id).unwrap_or_default();
+                item_view(item, monitored_in)
             })
             .collect();
         Ok(TitleDetail { title, items })
+    }
+
+    /// Several titles with their items, as [`Library::get_title`] gives each, in the order
+    /// asked for; those that are gone are left out. However many titles, few questions are put
+    /// to the database.
+    pub async fn details(&self, ids: &[i64]) -> Result<Vec<TitleDetail>> {
+        let titles = self.titles(ids).await?;
+        let versions: Vec<i64> = titles.iter().flat_map(|t| t.versions.iter().map(|v| v.id)).collect();
+        let conn = self.db.conn();
+        let mut monitored: HashMap<i64, Vec<i64>> = HashMap::new();
+        for chunk in versions.chunks(500) {
+            let states = version_item::Entity::find()
+                .filter(version_item::Column::VersionId.is_in(chunk.iter().copied()))
+                .filter(version_item::Column::Monitored.eq(true))
+                .all(conn)
+                .await?;
+            for state in states {
+                monitored.entry(state.item_id).or_default().push(state.version_id);
+            }
+        }
+        let title_ids: Vec<i64> = titles.iter().map(|t| t.id).collect();
+        let mut items: HashMap<i64, Vec<Item>> = HashMap::new();
+        for chunk in title_ids.chunks(500) {
+            let rows = item::Entity::find()
+                .filter(item::Column::TitleId.is_in(chunk.iter().copied()))
+                .order_by_asc(item::Column::ParentKey)
+                .order_by_with_nulls(item::Column::Number, Order::Asc, NullOrdering::First)
+                .order_by_asc(item::Column::Id)
+                .all(conn)
+                .await?;
+            for row in rows {
+                let mut monitored_in = monitored.remove(&row.id).unwrap_or_default();
+                monitored_in.sort_unstable();
+                items.entry(row.title_id).or_default().push(item_view(row, monitored_in));
+            }
+        }
+        Ok(titles
+            .into_iter()
+            .map(|title| TitleDetail { items: items.remove(&title.id).unwrap_or_default(), title })
+            .collect())
     }
 
     /// One page of a media type's titles.
@@ -1694,6 +1727,20 @@ impl Library {
             .ok_or_else(|| Error::not_found(format!("title {title_id}")))?;
         self.events.publish("title", Action::Updated, Some(title_id), &title);
         Ok(title)
+    }
+}
+
+fn item_view(item: item::Model, monitored_in: Vec<i64>) -> Item {
+    Item {
+        monitored_in,
+        id: item.id,
+        title_id: item.title_id,
+        parent_id: item.parent_id,
+        kind: item.kind,
+        number: item.number,
+        name: item.name,
+        foreign_id: item.foreign_id,
+        data: item.data,
     }
 }
 
