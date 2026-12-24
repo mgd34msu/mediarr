@@ -19,7 +19,7 @@ use std::sync::{Arc, LazyLock};
 
 use serde_json::Value as Json;
 
-use crate::indexer::{Indexer, IndexerError, IndexerInfo};
+use crate::indexer::{Indexer, IndexerError, IndexerInfo, SessionUpdate};
 use crate::service::{FieldValue, SchemaField};
 
 /// An indexer implemented in code.
@@ -43,6 +43,14 @@ impl std::fmt::Debug for NativeDefinition {
             .field("implementation", &self.implementation)
             .finish_non_exhaustive()
     }
+}
+
+/// What a login leaves for the indexer's record: no cookies, not even those of an earlier login,
+/// so that the ones the client keeps are sent. The answers of a login do not show all of them: a
+/// site does not set again a cookie it was sent, and those a redirect sets are not seen here.
+/// Stored cookies are sent in place of the client's, so a part of them would hide the rest.
+fn session_in_client() -> SessionUpdate {
+    SessionUpdate { cookies: Some(None) }
 }
 
 /// The settings a native indexer was saved with.

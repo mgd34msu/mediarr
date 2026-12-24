@@ -8,6 +8,7 @@ use roxmltree::{Document, Node, ParsingOptions};
 use sha1::Digest;
 
 use super::common::category;
+use crate::cardigann::dom::declares_entities;
 use crate::http::HttpResponse;
 use crate::indexer::IndexerError;
 use crate::magnet;
@@ -109,6 +110,11 @@ pub(super) fn load(response: &HttpResponse) -> Result<String, IndexerError> {
 }
 
 pub(super) fn parse_document(text: &str) -> Result<Document<'_>, IndexerError> {
+    if declares_entities(text) {
+        return Err(IndexerError::Parse(
+            "the feed declares XML entities of its own, which are not read".into(),
+        ));
+    }
     Document::parse_with_options(text, ParsingOptions { allow_dtd: true, ..ParsingOptions::default() })
         .map_err(|e| IndexerError::Parse(format!("the feed is not XML: {e}")))
 }

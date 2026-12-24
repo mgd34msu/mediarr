@@ -10,7 +10,7 @@ use crate::cardigann::dom::{Dom, Kind, NodeId};
 use crate::cardigann::selector;
 use crate::categories::{self, Category, CategoryMap};
 use crate::http::{HttpRequest, HttpResponse};
-use crate::indexer::{IndexerError, IndexerInfo, Session, SessionUpdate};
+use crate::indexer::{IndexerError, IndexerInfo, Session};
 use crate::model::{Capabilities, Privacy, Protocol, SearchParam};
 use crate::native::{NativeSettings, required};
 use crate::service::SchemaField;
@@ -339,7 +339,9 @@ pub(super) fn check_status(response: &HttpResponse) -> Result<(), IndexerError> 
 
 /// Cookies as `name=value` pairs, the later of the same name replacing the earlier.
 #[derive(Debug, Clone, Default)]
-pub(super) struct CookieJar(Vec<(String, String)>);
+pub(super) struct CookieJar {
+    cookies: Vec<(String, String)>,
+}
 
 impl CookieJar {
     /// The cookies of a `Cookie` header.
@@ -362,54 +364,28 @@ impl CookieJar {
 
     pub fn merge(&mut self, cookies: Vec<(String, String)>) {
         for (k, v) in cookies {
-            self.0.retain(|(n, _)| *n != k);
-            self.0.push((k, v));
+            self.cookies.retain(|(n, _)| *n != k);
+            self.cookies.push((k, v));
         }
-    }
-
-    /// The cookies a response sets, added to the jar.
-    pub fn take_from(&mut self, response: &HttpResponse) {
-        self.merge(response.set_cookies());
     }
 
     /// The jar as a `Cookie` header; none when it is empty, so the client sends what it keeps.
     pub fn header(&self) -> Option<String> {
-        if self.0.is_empty() {
+        if self.cookies.is_empty() {
             return None;
         }
-        Some(self.0.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("; "))
-    }
-
-    /// The session a login leaves: these cookies, or the client's own when there are none.
-    pub fn session(&self) -> SessionUpdate {
-        SessionUpdate { cookies: Some(self.header()) }
+        Some(self.cookies.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("; "))
     }
 }
 
 /// A request of a login, as `ExecuteAuth` sends it: within the indexer's rate limit and the
-/// session's time limit, following redirects.
-pub(super) fn auth_request(
-    mut req: HttpRequest,
-    rate_limit: Duration,
-    session: &Session,
-    cookies: &CookieJar,
-) -> HttpRequest {
+/// session's time limit, following redirects. It names no cookies: the client sends the ones it
+/// keeps, and so takes a cookie set by a redirect along to the page the redirect leads to.
+pub(super) fn auth_request(mut req: HttpRequest, rate_limit: Duration, session: &Session) -> HttpRequest {
     req.rate_limit = req.rate_limit.max(rate_limit);
     req.timeout = Some(session.timeout);
     req.follow_redirects = true;
-    req.cookies = cookies.header();
     req
-}
-
-/// Sends a login request and adds the cookies the answer sets to the jar.
-pub(super) async fn send_auth(
-    session: &Session,
-    req: &HttpRequest,
-    jar: &mut CookieJar,
-) -> Result<HttpResponse, IndexerError> {
-    let response = session.http.send(req).await?;
-    jar.take_from(&response);
-    Ok(response)
 }
 
 /// A search request for an HTML page.

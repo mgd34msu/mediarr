@@ -10,6 +10,7 @@ use regex::Regex;
 use serde_json::json;
 
 use crate::cardigann::dom::{Dom, Kind, NodeId};
+use crate::cardigann::is_torrent;
 use crate::cardigann::selector;
 use crate::categories::{self, Category, CategoryMap};
 use crate::http::{HttpRequest, HttpResponse};
@@ -295,6 +296,9 @@ impl Page {
 /// Whether an answer is a page (as opposed to a torrent file), so that its words say whether the
 /// session is logged in.
 pub(super) fn is_page(response: &HttpResponse) -> bool {
+    if is_torrent(response) {
+        return false;
+    }
     if response.content_type().is_some_and(|c| {
         let c = c.to_ascii_lowercase();
         c.contains("html") || c.contains("json") || c.contains("xml") || c.starts_with("text/")
@@ -333,26 +337,6 @@ pub(super) fn parse_cookies(header: Option<&str>) -> Vec<(String, String)> {
             (!k.is_empty()).then(|| (k.to_string(), v.trim().to_string()))
         })
         .collect()
-}
-
-/// Adds cookies to a jar, a newer value replacing an older one.
-pub(super) fn merge_cookies(into: &mut Vec<(String, String)>, from: Vec<(String, String)>) {
-    for (k, v) in from {
-        into.retain(|(n, _)| *n != k);
-        into.push((k, v));
-    }
-}
-
-/// A jar as a `Cookie` header, `None` when it is empty.
-pub(super) fn cookie_header(jar: &[(String, String)]) -> Option<String> {
-    (!jar.is_empty()).then(|| jar.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("; "))
-}
-
-/// What a login leaves for the session: the cookies its answer set when that answer came
-/// straight back, or none at all after redirects, so that the client's own jar (which kept the
-/// cookies every hop set) is used rather than a partial set that would hide it.
-pub(super) fn login_cookies(response: &HttpResponse) -> Option<Option<String>> {
-    if response.redirected() { Some(None) } else { Some(cookie_header(&response.set_cookies())) }
 }
 
 // ---------------------------------------------------------------------------------------------

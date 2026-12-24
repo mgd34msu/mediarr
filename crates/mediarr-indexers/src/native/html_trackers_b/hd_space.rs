@@ -5,8 +5,9 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 
-use super::common::{self, CookieJar, Credentials, Meta, Page, Params, cat};
+use super::common::{self, Credentials, Meta, Page, Params, cat};
 use crate::cardigann::filters::html_decode;
+use crate::cardigann::is_torrent;
 use crate::categories::CategoryMap;
 use crate::dates;
 use crate::http::{HttpRequest, HttpResponse};
@@ -14,7 +15,7 @@ use crate::indexer::{
     Indexer, IndexerError, IndexerInfo, IndexerRequest, RequestTiers, Session, SessionUpdate,
 };
 use crate::model::{Release, SearchParam as P};
-use crate::native::{NativeDefinition, NativeSettings};
+use crate::native::{NativeDefinition, NativeSettings, session_in_client};
 use crate::parse_util;
 use crate::search::{SearchQuery, SearchType};
 use crate::service::SchemaField;
@@ -221,7 +222,8 @@ impl Indexer for HdSpace {
 
     fn requests(&self, query: &SearchQuery) -> Result<RequestTiers, IndexerError> {
         let term = query.sanitized_term();
-        let imdb = query.imdb_id.clone();
+        // The site searches for the digits of an IMDb id, without the `tt`.
+        let imdb = query.full_imdb_id().map(|id| id.trim_start_matches("tt").to_string());
         let request = match query.kind {
             SearchType::Movie => self.request(&term, &query.categories, imdb),
             SearchType::Tv => {
@@ -256,15 +258,13 @@ impl Indexer for HdSpace {
     }
 
     fn login_needed(&self, response: &HttpResponse) -> bool {
-        !logged_in(&response.text(encoding_rs::UTF_8))
+        !is_torrent(response) && !logged_in(&response.text(encoding_rs::UTF_8))
     }
 
     async fn login(&self, session: &Session) -> Result<SessionUpdate, IndexerError> {
-        let mut jar = CookieJar::default();
         let login_url = format!("{}index.php?page=login", self.base_url);
-        let landing =
-            common::auth_request(HttpRequest::get(login_url.as_str()), self.rate_limit(), session, &jar);
-        common::send_auth(session, &landing, &mut jar).await?;
+        let landing = common::auth_request(HttpRequest::get(login_url.as_str()), self.rate_limit(), session);
+        session.http.send(&landing).await?;
         let pairs = vec![
             ("uid".to_string(), self.credentials.username.clone()),
             ("pwd".to_string(), self.credentials.password.clone()),
@@ -272,8 +272,8 @@ impl Indexer for HdSpace {
         let post = HttpRequest::post(login_url.as_str())
             .form(&pairs, encoding_rs::UTF_8)
             .header("Referer", &login_url);
-        let post = common::auth_request(post, self.rate_limit(), session, &jar);
-        let response = common::send_auth(session, &post, &mut jar).await?;
+        let post = common::auth_request(post, self.rate_limit(), session);
+        let response = session.http.send(&post).await?;
         let text = response.text(encoding_rs::UTF_8);
         if !logged_in(&text) {
             let page = Page::parse(&text);
@@ -285,6 +285,6 @@ impl Indexer for HdSpace {
                 .collect();
             return Err(common::auth_failed(Some(messages.join(" ")).filter(|m| !m.is_empty())));
         }
-        Ok(jar.session())
+        Ok(session_in_client())
     }
 }

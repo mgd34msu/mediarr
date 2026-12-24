@@ -16,7 +16,7 @@ use super::dom::{Dom, NodeId};
 use super::encoding::{self, Encoding};
 use super::filters::{self, FilterContext};
 use super::template::{self, TemplateError, Value, Variables};
-use super::{json, selector};
+use super::{is_torrent, json, selector};
 use crate::categories::{self, CategoryMap};
 use crate::http::{HttpRequest, HttpResponse};
 use crate::indexer::{
@@ -932,8 +932,9 @@ impl Cardigann {
             {
                 return Ok(releases);
             }
-            let rows_selector = search.rows.selector.selector.as_deref().unwrap_or("");
-            let Some(rows) = json::rows(&parsed, rows_selector) else {
+            let rows_selector =
+                template::apply(search.rows.selector.selector.as_deref().unwrap_or(""), &vars, None)?;
+            let Some(rows) = json::rows(&parsed, &rows_selector) else {
                 if search.rows.missing_attribute_equals_no_results {
                     return Ok(releases);
                 }
@@ -1069,12 +1070,14 @@ impl Cardigann {
     /// Whether an answer shows the session is gone.
     pub fn check_login_needed(&self, response: &HttpResponse) -> bool {
         let Some(login) = self.login_block() else { return false };
-        if response.redirected() && !response.request_url.as_str().eq(response.url.as_str()) {
-            return true;
+        if is_torrent(response) {
+            return false;
         }
         if response.is_error() {
             return true;
         }
+        // Where the definition says how a page of a logged in user looks, that decides, and
+        // not the way to the page: some sites redirect a search while the session is good.
         if let Some(test) = login.test.as_ref().and_then(|t| t.selector.as_deref()) {
             let html = response.content_type().is_none_or(|ct| ct.contains("text/html"));
             if html {
@@ -1084,7 +1087,9 @@ impl Cardigann {
                     .unwrap_or(true);
             }
         }
-        false
+        // Without such a page a redirect is taken for the way to the login page, unless the
+        // definition's searches expect to be redirected.
+        response.redirected() && !self.def.search.paths.iter().any(|p| p.follow_redirect)
     }
 
     fn check_for_error(

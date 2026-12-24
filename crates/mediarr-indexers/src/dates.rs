@@ -60,6 +60,19 @@ fn utc(naive: NaiveDateTime) -> DateTime<Utc> {
     Utc.from_utc_datetime(&naive)
 }
 
+/// The year of a date written without one: the latest year that does not put it past `latest`,
+/// so that `12-31` read just after New Year belongs to the year that ended.
+fn nearest_year<T: Datelike + PartialOrd + Copy>(date: T, latest: T) -> T {
+    [1, 0, -1]
+        .into_iter()
+        .filter_map(|step| date.with_year(date.year() + step))
+        .find(|candidate| *candidate <= latest)
+        .unwrap_or(date)
+}
+
+/// How far ahead a site's clock can be: its time zone is not known.
+const AHEAD: Duration = Duration::days(1);
+
 /// "2 hours 1 day ago", "now".
 pub fn from_time_ago(text: &str, now: DateTime<Utc>) -> Result<DateTime<Utc>, InvalidDate> {
     static PART: LazyLock<Regex> =
@@ -69,6 +82,8 @@ pub fn from_time_ago(text: &str, now: DateTime<Utc>) -> Result<DateTime<Utc>, In
         return Ok(now);
     }
     let s = s.replace(',', "").replace("ago", "").replace("and", "");
+    // The numbers are the site's: one that no date can hold is refused, not subtracted.
+    let too_long = || InvalidDate(format!("TimeAgo parsing failed, too long ago: {text:?}"));
     let mut ago = Duration::zero();
     for caps in PART.captures_iter(&s) {
         let value = crate::parse_util::coerce_double(&caps[1]).unwrap_or(0.0);
@@ -90,9 +105,11 @@ pub fn from_time_ago(text: &str, now: DateTime<Utc>) -> Result<DateTime<Utc>, In
         } else {
             return Err(InvalidDate(format!("TimeAgo parsing failed, unknown unit: {unit}")));
         };
-        ago += Duration::milliseconds((seconds * 1000.0) as i64);
+        ago = Duration::try_milliseconds((seconds * 1000.0) as i64)
+            .and_then(|part| ago.checked_add(&part))
+            .ok_or_else(too_long)?;
     }
-    Ok(now - ago)
+    now.checked_sub_signed(ago).ok_or_else(too_long)
 }
 
 /// A time of day as `DateTime.Parse` reads one: `14:22`, `2:22 PM`, `14:22:05`.
@@ -185,16 +202,20 @@ pub fn from_unknown(text: &str, now: DateTime<Utc>) -> Result<DateTime<Utc>, Inv
         }
         return Ok(utc(day));
     }
+    let mut year_added = false;
     if let Ok(Some(caps)) = MISSING_YEAR.captures(&s)
         && let Some(date) = caps.get(1)
     {
         let date = date.as_str().to_string();
         s = s.replacen(&date, &format!("{}-{date}", now.year()), 1);
+        year_added = true;
     }
     if let Some(caps) = MISSING_YEAR2.captures(&s) {
         s = format!("{} {} {}", &caps[1], now.year(), &caps[2]);
+        year_added = true;
     }
-    from_fuzzy_time(&s, false, now).map_err(|e| failed(e.0))
+    let found = from_fuzzy_time(&s, false, now).map_err(|e| failed(e.0))?;
+    Ok(if year_added { nearest_year(found, now + AHEAD) } else { found })
 }
 
 /// Free text with a date and or a time in it, by [`DateTimeRoutines`]. `uk` reads `1/2/2010`
@@ -383,7 +404,8 @@ pub fn parse_dotnet_exact(input: &str, format: &str, now: DateTime<Utc>) -> Opti
                 let v = if n <= 2 {
                     take_digits(&s, &mut pos, if n == 1 { 1 } else { 2 }, 2)?
                 } else {
-                    take_digits(&s, &mut pos, 4, 5)?
+                    // Four digits and no more: sites write the hour straight after the year.
+                    take_digits(&s, &mut pos, 4, if n >= 5 { 5 } else { 4 })?
                 };
                 year = Some(if n <= 2 { if v < 50 { 2000 + v } else { 1900 + v } } else { v });
                 date_given = true;
@@ -442,10 +464,10 @@ pub fn parse_dotnet_exact(input: &str, format: &str, now: DateTime<Utc>) -> Opti
                 let hh = take_digits(&s, &mut pos, if n == 1 { 1 } else { 2 }, 2)? as i32;
                 let mut mm = 0;
                 if n >= 3 {
-                    if s.get(pos) != Some(&':') {
-                        return None;
+                    // Both `+02:00` and the `+0200` of RSS feeds.
+                    if s.get(pos) == Some(&':') {
+                        pos += 1;
                     }
-                    pos += 1;
                     mm = take_digits(&s, &mut pos, 2, 2)? as i32;
                 }
                 offset = Some(sign * (hh * 3600 + mm * 60));
@@ -476,13 +498,14 @@ pub fn parse_dotnet_exact(input: &str, format: &str, now: DateTime<Utc>) -> Opti
         today
     };
     let naive = date.and_hms_nano_opt(hour, minute, second, nanos)?;
-    match offset {
+    let time = match offset {
         Some(seconds) => {
             let zone = FixedOffset::east_opt(seconds)?;
-            Some(zone.from_local_datetime(&naive).single()?.with_timezone(&Utc))
+            zone.from_local_datetime(&naive).single()?.with_timezone(&Utc)
         }
-        None => Some(utc(naive)),
-    }
+        None => utc(naive),
+    };
+    Some(if year.is_none() && month.is_some() { nearest_year(time, now + AHEAD) } else { time })
 }
 
 /// Prowlarr's port of the free-text date and time finder (`DateTimeRoutines`), US order by
@@ -592,11 +615,15 @@ pub mod routines {
             let Ok(Some(caps)) = re.captures(text) else { continue };
             let whole = caps.get(0)?;
             let month = month_number(caps.name("month")?.as_str()).unwrap_or(-1);
-            let year = match caps.name("year") {
-                Some(y) if !y.as_str().is_empty() => y.as_str().parse().ok()?,
-                _ => i64::from(today.year()),
+            let written = caps.name("year").map(|y| y.as_str()).filter(|y| !y.is_empty());
+            let year = match written {
+                Some(y) => y.parse().ok()?,
+                None => i64::from(today.year()),
             };
-            let date = convert(year, month, num(&caps, "day")?)?;
+            let mut date = convert(year, month, num(&caps, "day")?)?;
+            if written.is_none() {
+                date = nearest_year(date, today + AHEAD);
+            }
             return Some(Found {
                 index: whole.start(),
                 length: whole.as_str().len(),
@@ -631,24 +658,45 @@ pub mod routines {
         Some(Time { hour, minute, second })
     }
 
+    /// The patterns a time of day is looked for with. Building them costs far more than using
+    /// them, so each of the two sets is built once.
+    struct TimePatterns {
+        after_offset: FancyRegex,
+        after: FancyRegex,
+        around: FancyRegex,
+        alone_offset: FancyRegex,
+        alone: FancyRegex,
+    }
+
+    impl TimePatterns {
+        /// `zone`: the pattern of the zone names that may follow a time.
+        fn new(zone: &str) -> Self {
+            Self {
+                after_offset: rx(
+                    r"^(?:\s*,?\s+|\s*at\s*|\s*[T\-]\s*)(?P<hour>\d{2})\s*:\s*(?P<minute>\d{2})\s*:\s*(?P<second>\d{2})\s+(?P<offset_sign>[\+\-])(?P<offset_hh>\d{2}):?(?P<offset_mm>\d{2})(?=$|[^\d\w])",
+                ),
+                after: rx(&format!(
+                    r"^(?:\s*,?\s+|\s*at\s*|\s*[T\-]\s*)(?P<hour>\d{{1,2}})\s*:\s*(?P<minute>\d{{2}})\s*(?::\s*(?P<second>\d{{2}}))?(?:\s*(?P<ampm>AM|am|PM|pm))?{zone}(?=$|[^\d\w])"
+                )),
+                around: rx(&format!(
+                    r"(?:^|[^\d])(?P<hour>\d{{1,2}})\s*:\s*(?P<minute>\d{{2}})\s*(?::\s*(?P<second>\d{{2}}))?(?:\s*(?P<ampm>AM|am|PM|pm))?{zone}(?=$|[\s,]+)"
+                )),
+                alone_offset: rx(
+                    r"(?:^|\s|T)(?P<hour>\d{2})\s*:\s*(?P<minute>\d{2})\s*:\s*(?P<second>\d{2})\s+(?P<offset_sign>[\+\-])(?P<offset_hh>\d{2}):?(?P<offset_mm>\d{2})?(?=$|[^\d\w])",
+                ),
+                alone: rx(&format!(
+                    r"(?:^|\s|T)(?P<hour>\d{{1,2}})\s*:\s*(?P<minute>\d{{2}})\s*(?::\s*(?P<second>\d{{2}}))?(?:\s*(?P<ampm>AM|am|PM|pm))?{zone}(?=$|[^\d\w])"
+                )),
+            }
+        }
+    }
+
     fn find_time(text: &str, uk: bool, date: Option<&Found>) -> Option<Time> {
-        let zone =
-            if uk { r"(?:\s*(?P<time_zone>UTC|GMT))?" } else { r"(?:\s*(?P<time_zone>UTC|GMT|CST|EST))?" };
-        let after_offset = rx(
-            r"^(?:\s*,?\s+|\s*at\s*|\s*[T\-]\s*)(?P<hour>\d{2})\s*:\s*(?P<minute>\d{2})\s*:\s*(?P<second>\d{2})\s+(?P<offset_sign>[\+\-])(?P<offset_hh>\d{2}):?(?P<offset_mm>\d{2})(?=$|[^\d\w])",
-        );
-        let after = rx(&format!(
-            r"^(?:\s*,?\s+|\s*at\s*|\s*[T\-]\s*)(?P<hour>\d{{1,2}})\s*:\s*(?P<minute>\d{{2}})\s*(?::\s*(?P<second>\d{{2}}))?(?:\s*(?P<ampm>AM|am|PM|pm))?{zone}(?=$|[^\d\w])"
-        ));
-        let around = rx(&format!(
-            r"(?:^|[^\d])(?P<hour>\d{{1,2}})\s*:\s*(?P<minute>\d{{2}})\s*(?::\s*(?P<second>\d{{2}}))?(?:\s*(?P<ampm>AM|am|PM|pm))?{zone}(?=$|[\s,]+)"
-        ));
-        let alone_offset = rx(
-            r"(?:^|\s|T)(?P<hour>\d{2})\s*:\s*(?P<minute>\d{2})\s*:\s*(?P<second>\d{2})\s+(?P<offset_sign>[\+\-])(?P<offset_hh>\d{2}):?(?P<offset_mm>\d{2})?(?=$|[^\d\w])",
-        );
-        let alone = rx(&format!(
-            r"(?:^|\s|T)(?P<hour>\d{{1,2}})\s*:\s*(?P<minute>\d{{2}})\s*(?::\s*(?P<second>\d{{2}}))?(?:\s*(?P<ampm>AM|am|PM|pm))?{zone}(?=$|[^\d\w])"
-        ));
+        static US: LazyLock<TimePatterns> =
+            LazyLock::new(|| TimePatterns::new(r"(?:\s*(?P<time_zone>UTC|GMT|CST|EST))?"));
+        static UK: LazyLock<TimePatterns> =
+            LazyLock::new(|| TimePatterns::new(r"(?:\s*(?P<time_zone>UTC|GMT))?"));
+        let TimePatterns { after_offset, after, around, alone_offset, alone } = if uk { &*UK } else { &*US };
         let first = |re: &FancyRegex, s: &str| -> Option<Time> {
             match re.captures(s) {
                 Ok(Some(caps)) => read_time(&caps),
@@ -663,7 +711,7 @@ pub mod routines {
                 let inside = text.get(found.index..found.index + found.length).unwrap_or("");
                 // Upstream takes the first pattern that matches and then validates it; a match
                 // that fails validation is not retried with the next pattern.
-                for (re, s) in [(&after_offset, tail), (&after, tail), (&around, head), (&around, inside)] {
+                for (re, s) in [(after_offset, tail), (after, tail), (around, head), (around, inside)] {
                     if matched(re, s) {
                         return first(re, s);
                     }
@@ -671,10 +719,10 @@ pub mod routines {
                 None
             }
             None => {
-                if matched(&alone_offset, text) {
-                    return first(&alone_offset, text);
+                if matched(alone_offset, text) {
+                    return first(alone_offset, text);
                 }
-                first(&alone, text)
+                first(alone, text)
             }
         }
     }

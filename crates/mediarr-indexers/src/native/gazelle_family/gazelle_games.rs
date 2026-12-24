@@ -49,6 +49,7 @@ const CATEGORIES: &[(&str, u32)] = &[
     ("Pokemon Mini", 1090),
     ("SNES", 1090),
     ("Switch", 1090),
+    ("Switch 2", 1090),
     ("Virtual Boy", 1090),
     ("Wii", 1030),
     ("Wii U", 1130),

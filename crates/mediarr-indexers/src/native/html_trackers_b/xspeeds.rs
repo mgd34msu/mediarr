@@ -6,7 +6,8 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use regex::Regex;
 
-use super::common::{self, CookieJar, Credentials, Meta, Page, Params, cat};
+use super::common::{self, Credentials, Meta, Page, Params, cat};
+use crate::cardigann::is_torrent;
 use crate::categories::CategoryMap;
 use crate::dates;
 use crate::http::{HttpRequest, HttpResponse};
@@ -14,7 +15,7 @@ use crate::indexer::{
     Indexer, IndexerError, IndexerInfo, IndexerRequest, RequestTiers, Session, SessionUpdate,
 };
 use crate::model::{Release, SearchParam as P};
-use crate::native::{NativeDefinition, NativeSettings};
+use crate::native::{NativeDefinition, NativeSettings, session_in_client};
 use crate::parse_util;
 use crate::search::{SearchQuery, SearchType};
 use crate::service::SchemaField;
@@ -86,6 +87,8 @@ fn categories() -> CategoryMap {
         ("125", cat::OTHER, Some("Other Pictures")),
         ("54", cat::TV_OTHER, Some("Other Soaps")),
         ("83", cat::TV_OTHER, Some("Other Specials")),
+        ("166", cat::PC_MAC, Some("Apps MacOS")),
+        ("167", cat::MOVIES, Some("Weekend Deluxe 4K pack")),
         ("139", cat::TV, Some("TOTM (Freeleech)")),
         ("138", cat::TV, Some("TOTW (x2 upload)")),
         ("139", cat::MOVIES, Some("TOTM (Freeleech)")),
@@ -228,7 +231,8 @@ impl XSpeeds {
             grabs: page.text_of(row, "td:nth-child(6)")?.and_then(|g| parse_util::coerce_int(&g)),
             download_volume_factor: Some(download_volume_factor),
             upload_volume_factor: Some(if double_upload { 2.0 } else { 1.0 }),
-            minimum_ratio: Some(0.8),
+            minimum_ratio: Some(1.0),
+            minimum_seed_time: Some(259_200),
             publish_date,
             ..Release::default()
         }))
@@ -274,15 +278,14 @@ impl Indexer for XSpeeds {
     }
 
     fn login_needed(&self, response: &HttpResponse) -> bool {
-        !logged_in(&response.text(encoding_rs::UTF_8))
+        !is_torrent(response) && !logged_in(&response.text(encoding_rs::UTF_8))
     }
 
     async fn login(&self, session: &Session) -> Result<SessionUpdate, IndexerError> {
-        let mut jar = CookieJar::default();
         let landing_url = format!("{}login.php", self.base_url);
         let landing =
-            common::auth_request(HttpRequest::get(landing_url.as_str()), self.rate_limit(), session, &jar);
-        common::send_auth(session, &landing, &mut jar).await?;
+            common::auth_request(HttpRequest::get(landing_url.as_str()), self.rate_limit(), session);
+        session.http.send(&landing).await?;
         let pairs = vec![
             ("username".to_string(), self.credentials.username.clone()),
             ("password".to_string(), self.credentials.password.clone()),
@@ -290,8 +293,8 @@ impl Indexer for XSpeeds {
         let post = HttpRequest::post(format!("{}takelogin.php", self.base_url))
             .form(&pairs, encoding_rs::UTF_8)
             .header("Referer", &landing_url);
-        let post = common::auth_request(post, self.rate_limit(), session, &jar);
-        let response = common::send_auth(session, &post, &mut jar).await?;
+        let post = common::auth_request(post, self.rate_limit(), session);
+        let response = session.http.send(&post).await?;
         let text = response.text(encoding_rs::UTF_8);
         if !logged_in(&text) {
             let clean = |m: String| m.replace("\n\t", " ");
@@ -300,6 +303,6 @@ impl Indexer for XSpeeds {
                 .or_else(|| common::page_message(&text, "div.notification-body").map(clean));
             return Err(common::auth_failed(message));
         }
-        Ok(jar.session())
+        Ok(session_in_client())
     }
 }

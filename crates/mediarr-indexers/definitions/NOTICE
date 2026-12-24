@@ -10,13 +10,21 @@ Contents: definitions/v11/*.yml and definitions/v12/*.yml with each folder's sch
 
 Licence
 -------
+The files are data that Mediarr reads at run time; they are not compiled into Mediarr's code,
+only embedded as text.
+
 The Prowlarr/Indexers repository carries no licence file at this commit, and its README states
-none. Most definitions are synced from Jackett (https://github.com/Jackett/Jackett, folder
-src/Jackett.Common/Definitions), which is distributed under the GNU General Public License,
-version 2 (GPL-2.0). The files are data that Mediarr reads at run time; they are not compiled
-into Mediarr's code, only embedded as text. Whether this bundling is acceptable for a
-GPL-3.0-or-later program is for the project owner to confirm; it is listed in the M3 report for
-that decision.
+none. Jackett (https://github.com/Jackett/Jackett), from which most definitions are synced, is
+distributed under the GNU General Public License; it ships the text of version 2, and its README
+names no version. Compared with src/Jackett.Common/Definitions at Jackett commit d9eda4a, of the
+586 definition files here:
+
+- 486 are the same text, line endings aside;
+- 92 are also in Jackett, with a different text;
+- 8 are only in Prowlarr/Indexers: alingpt, alingpt-api, astratorrent, brasiltracker,
+  deep-water-api, rudub, torrentproject2 and tr4ker.
+
+No licence is stated for those eight files, or for what Prowlarr/Indexers changed in the others.
 
 Updates
 -------

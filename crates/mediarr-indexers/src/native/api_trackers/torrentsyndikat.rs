@@ -174,7 +174,9 @@ impl Indexer for TorrentSyndikat {
     }
 
     fn requests(&self, query: &SearchQuery) -> Result<RequestTiers, IndexerError> {
-        let imdb = query.imdb_id.as_deref().filter(|i| !i.is_empty());
+        // The API takes the digits of the id, without the `tt`.
+        let imdb = query.full_imdb_id().map(|id| id.trim_start_matches("tt").to_string());
+        let imdb = imdb.as_deref();
         Ok(match query.kind {
             SearchType::Movie => self.request(&query.sanitized_term(), query, imdb),
             SearchType::Tv => self.request(&tv_search_string(query), query, imdb),

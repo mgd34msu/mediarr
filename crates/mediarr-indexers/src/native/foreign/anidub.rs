@@ -17,7 +17,7 @@ use crate::indexer::{
     Indexer, IndexerError, IndexerInfo, IndexerRequest, RequestTiers, Session, SessionUpdate,
 };
 use crate::model::{Privacy, Release, SearchParam as P};
-use crate::native::{NativeDefinition, NativeSettings};
+use crate::native::{NativeDefinition, NativeSettings, session_in_client};
 use crate::parse_util;
 use crate::search::SearchQuery;
 
@@ -321,6 +321,6 @@ impl Indexer for Anidub {
                 .unwrap_or_else(|| "Unknown error message, please report.".to_string());
             return Err(IndexerError::Auth(message));
         }
-        Ok(SessionUpdate { cookies: common::login_cookies(&response) })
+        Ok(session_in_client())
     }
 }

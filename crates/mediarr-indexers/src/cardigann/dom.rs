@@ -66,10 +66,14 @@ impl Dom {
     }
 
     /// Reads an XML document; one that is not well formed is read as HTML instead, which
-    /// keeps whatever structure it has, as lenient parsers do.
+    /// keeps whatever structure it has, as lenient parsers do. So is one that declares
+    /// entities, which the HTML reader leaves as they are written.
     pub fn parse_xml(text: &str) -> Self {
         let options = roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };
-        let Ok(doc) = roxmltree::Document::parse_with_options(text, options) else {
+        let parsed = (!declares_entities(text))
+            .then(|| roxmltree::Document::parse_with_options(text, options).ok())
+            .flatten();
+        let Some(doc) = parsed else {
             let mut dom = Self::parse_html(text);
             dom.html = false;
             return dom;
@@ -227,27 +231,35 @@ impl Dom {
     }
 
     fn write(&self, id: NodeId, out: &mut String) {
-        match &self.nodes[id].kind {
-            Kind::Text(t) => out.push_str(&escape(t)),
-            Kind::Other => {}
-            Kind::Document => {
-                for c in &self.nodes[id].children {
-                    self.write(*c, out);
+        // A stack of its own, not a call for every child: how deep a page nests its tags is up
+        // to the site. A node comes back once its children are written, to be closed.
+        let mut stack = vec![(id, false)];
+        while let Some((id, close)) = stack.pop() {
+            match &self.nodes[id].kind {
+                Kind::Text(t) => out.push_str(&escape(t)),
+                Kind::Other => {}
+                Kind::Document => stack.extend(self.nodes[id].children.iter().rev().map(|c| (*c, false))),
+                Kind::Element { name, .. } if close => {
+                    let _ = write!(out, "</{name}>");
                 }
-            }
-            Kind::Element { name, attrs } => {
-                let _ = write!(out, "<{name}");
-                for (k, v) in attrs {
-                    let _ = write!(out, " {k}=\"{}\"", escape(v).replace('"', "&quot;"));
+                Kind::Element { name, attrs } => {
+                    let _ = write!(out, "<{name}");
+                    for (k, v) in attrs {
+                        let _ = write!(out, " {k}=\"{}\"", escape(v).replace('"', "&quot;"));
+                    }
+                    out.push('>');
+                    stack.push((id, true));
+                    stack.extend(self.nodes[id].children.iter().rev().map(|c| (*c, false)));
                 }
-                out.push('>');
-                for c in &self.nodes[id].children {
-                    self.write(*c, out);
-                }
-                let _ = write!(out, "</{name}>");
             }
         }
     }
+}
+
+/// Whether an XML document declares entities of its own. Every use of one is written out in
+/// full, so a small answer can grow to gigabytes; no feed needs them.
+pub(crate) fn declares_entities(xml: &str) -> bool {
+    xml.contains("<!ENTITY")
 }
 
 fn escape(s: &str) -> String {

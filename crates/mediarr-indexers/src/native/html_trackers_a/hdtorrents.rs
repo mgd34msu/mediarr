@@ -19,7 +19,7 @@ use crate::indexer::{
     Indexer, IndexerError, IndexerInfo, IndexerRequest, RequestTiers, Session, SessionUpdate,
 };
 use crate::model::{IndexerFlag, Release};
-use crate::native::{NativeDefinition, NativeSettings, required};
+use crate::native::{NativeDefinition, NativeSettings, required, session_in_client};
 use crate::parse_util::{bytes, coerce_int, imdb_id, query_argument};
 use crate::search::{SearchQuery, SearchType};
 use crate::service::SchemaField;
@@ -274,6 +274,13 @@ impl Indexer for HdTorrents {
         response: &HttpResponse,
         now: DateTime<Utc>,
     ) -> Result<Vec<Release>, IndexerError> {
+        // A blocked account or address is answered with a page that has no rows.
+        if response.is_error() {
+            return Err(IndexerError::Status {
+                status: response.status,
+                message: "the site refused the search".into(),
+            });
+        }
         self.parse_page(&response.text(encoding_rs::UTF_8), now)
     }
 
@@ -298,8 +305,6 @@ impl Indexer for HdTorrents {
                 page.first_text(page.root(), "div > font[color=\"#FF0000\"]")?.map(|m| m.trim().to_string());
             return Err(IndexerError::Auth(message.unwrap_or_else(|| "Couldn't login".into())));
         }
-        let cookies: Vec<String> =
-            response.set_cookies().into_iter().map(|(k, v)| format!("{k}={v}")).collect();
-        Ok(SessionUpdate { cookies: Some(Some(cookies.join("; ")).filter(|c| !c.is_empty())) })
+        Ok(session_in_client())
     }
 }

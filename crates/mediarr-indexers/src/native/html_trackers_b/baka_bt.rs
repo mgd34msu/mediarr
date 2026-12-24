@@ -8,7 +8,8 @@ use chrono::{DateTime, Duration, Utc};
 use mediarr_http::Url;
 use regex::Regex;
 
-use super::common::{self, CookieJar, Credentials, Meta, Page, Params, cat};
+use super::common::{self, Credentials, Meta, Page, Params, cat};
+use crate::cardigann::is_torrent;
 use crate::cardigann::template::url_encode;
 use crate::categories::{Category, CategoryMap};
 use crate::dates;
@@ -17,7 +18,7 @@ use crate::indexer::{
     Indexer, IndexerError, IndexerInfo, IndexerRequest, RequestTiers, Session, SessionUpdate,
 };
 use crate::model::{Release, SearchParam as P};
-use crate::native::{NativeDefinition, NativeSettings};
+use crate::native::{NativeDefinition, NativeSettings, session_in_client};
 use crate::parse_util;
 use crate::search::SearchQuery;
 use crate::service::SchemaField;
@@ -259,15 +260,13 @@ impl Indexer for BakaBt {
     }
 
     fn login_needed(&self, response: &HttpResponse) -> bool {
-        !logged_in(&response.text(encoding_rs::UTF_8))
+        !is_torrent(response) && !logged_in(&response.text(encoding_rs::UTF_8))
     }
 
     async fn login(&self, session: &Session) -> Result<SessionUpdate, IndexerError> {
-        let mut jar = CookieJar::default();
         let login_url = format!("{}login.php", self.base_url);
-        let landing =
-            common::auth_request(HttpRequest::get(login_url.as_str()), self.rate_limit(), session, &jar);
-        let landing = common::send_auth(session, &landing, &mut jar).await?;
+        let landing = common::auth_request(HttpRequest::get(login_url.as_str()), self.rate_limit(), session);
+        let landing = session.http.send(&landing).await?;
         let mut pairs: Vec<(String, String)> = Vec::new();
         let landing_page = Page::parse(&landing.text(encoding_rs::UTF_8));
         if let Some(input) = landing_page.find(landing_page.root(), "input[name=\"loginKey\"]")? {
@@ -277,24 +276,28 @@ impl Indexer for BakaBt {
         pairs.push(("password".into(), self.credentials.password.clone()));
         pairs.push(("returnto".into(), "/index.php".into()));
         let post = HttpRequest::post(login_url.as_str()).form(&pairs, encoding_rs::UTF_8);
-        let post = common::auth_request(post, self.rate_limit(), session, &jar);
-        let response = common::send_auth(session, &post, &mut jar).await?;
+        let post = common::auth_request(post, self.rate_limit(), session);
+        let response = session.http.send(&post).await?;
         let text = response.text(encoding_rs::UTF_8);
         if !logged_in(&text) {
             return Err(common::auth_failed(common::page_message(&text, "#loginError, .error")));
         }
-        Ok(jar.session())
+        Ok(session_in_client())
     }
 
     /// The details page holds the link to the torrent file; that link is what is downloaded.
     async fn download_request(&self, session: &Session, link: &Url) -> Result<HttpRequest, IndexerError> {
-        let cookies = self.cookies().or_else(|| session.cookies.clone());
         let mut details = HttpRequest::get(link.as_str());
-        details.cookies = cookies.clone();
+        details.cookies = session.cookies.clone();
         details.timeout = Some(session.timeout);
         details.rate_limit = self.rate_limit();
         details.follow_redirects = true;
-        let response = session.http.send(&details).await?;
+        let mut response = session.http.send(&details).await?;
+        // The page shows the link to members only.
+        if self.login_needed(&response) {
+            details.cookies = self.login(session).await?.cookies.flatten();
+            response = session.http.send(&details).await?;
+        }
         common::check_status(&response)?;
         let page = Page::parse(&response.text(encoding_rs::UTF_8));
         let href = page
@@ -302,7 +305,7 @@ impl Indexer for BakaBt {
             .filter(|h| !h.trim().is_empty())
             .ok_or_else(|| IndexerError::Download("Unable to find download link.".into()))?;
         let mut req = HttpRequest::get(format!("{}{}", self.base_url, href));
-        req.cookies = cookies;
+        req.cookies = details.cookies;
         Ok(req)
     }
 }

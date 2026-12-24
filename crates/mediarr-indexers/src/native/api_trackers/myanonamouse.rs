@@ -1,7 +1,8 @@
 //! MyAnonamouse: an ebook and audiobook tracker searched through its JSON search page, signed
 //! in with the `mam_id` session cookie. The site renews that cookie with its answers; the newest
-//! one is kept and sent from then on.
+//! one is kept and sent from then on, and the configured one again when the site refuses it.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -11,12 +12,15 @@ use regex::Regex;
 use serde_json::{Value, json};
 
 use super::common::{
-    ACCEPT_JSON, Modes, OrderedMap, Params, category_map, checkbox, expect_json, field, flag, int, int32,
-    json_body, options, secret_textbox, text, torrent_info, utc_datetime, validate_torrent,
+    ACCEPT_JSON, Modes, OrderedMap, Params, category_map, checkbox, expect_json, expect_ok, field, flag, int,
+    int32, json_body, options, secret_textbox, text, torrent_info, utc_datetime, validate_torrent,
 };
 use crate::cardigann::filters::html_decode;
+use crate::cardigann::is_torrent;
 use crate::http::{HttpRequest, HttpResponse};
-use crate::indexer::{Indexer, IndexerError, IndexerInfo, IndexerRequest, RequestTiers, Session};
+use crate::indexer::{
+    Indexer, IndexerError, IndexerInfo, IndexerRequest, RequestTiers, Session, SessionUpdate,
+};
 use crate::model::{Privacy, Release, SearchParam as P};
 use crate::native::{NativeDefinition, NativeSettings, required};
 use crate::search::{SearchQuery, SearchType};
@@ -254,6 +258,7 @@ fn build(settings: NativeSettings) -> Result<Arc<dyn Indexer>, IndexerError> {
         use_freeleech_wedge: settings.bool("useFreeleechWedge"),
         base_url: settings.base_url,
         session_cookies: Mutex::new(None),
+        restored: AtomicBool::new(false),
         user_class: Mutex::new(None),
     }))
 }
@@ -271,6 +276,8 @@ pub struct MyAnonamouse {
     use_freeleech_wedge: bool,
     /// The cookies the site set last, with a renewed `mam_id`.
     session_cookies: Mutex<Option<String>>,
+    /// Whether the session stored for the indexer was taken over.
+    restored: AtomicBool,
     /// The class of the user and when it was asked for.
     user_class: Mutex<Option<(Instant, Option<String>)>>,
 }
@@ -281,10 +288,81 @@ impl std::fmt::Debug for MyAnonamouse {
     }
 }
 
+/// Whether cookies hold a `mam_id`. A site takes a cookie back by setting it to `deleted`.
+fn holds_session(cookies: &str) -> bool {
+    cookies
+        .split(';')
+        .filter_map(|p| p.trim().split_once('='))
+        .any(|(k, v)| k.trim() == "mam_id" && !matches!(v.trim(), "" | "deleted"))
+}
+
+/// Fails unless the site answered as it does to a member.
+fn check_status(response: &HttpResponse) -> Result<(), IndexerError> {
+    if response.is_cloudflare_challenge() {
+        return Err(IndexerError::Cloudflare);
+    }
+    match response.status {
+        401 => Err(IndexerError::Auth("[401 Unauthorized] - mam_id expired or invalid".into())),
+        403 => Err(IndexerError::Auth("[403 Forbidden] - mam_id expired or invalid".into())),
+        429 => {
+            let wait = response.header("retry-after").and_then(|v| v.trim().parse().ok()).unwrap_or(3600);
+            Err(IndexerError::TooManyRequests { retry_after: Duration::from_secs(wait) })
+        }
+        _ => expect_ok(response),
+    }
+}
+
+/// The answer to a search.
+fn search_answer(response: &HttpResponse) -> Result<Value, IndexerError> {
+    check_status(response)?;
+    expect_json(response)?;
+    json_body(response)
+}
+
+/// Whether an error can mean that the site does not take the `mam_id`, for which it may as well
+/// show a page to log in at. A site in trouble, a limit on requests and a missing page say
+/// nothing about the session.
+fn may_be_refusal(error: &IndexerError) -> bool {
+    match error {
+        IndexerError::Auth(_) | IndexerError::Parse(_) => true,
+        IndexerError::Status { status, .. } => *status < 500 && !matches!(status, 404 | 408),
+        _ => false,
+    }
+}
+
 impl MyAnonamouse {
-    fn store_cookies(&self, cookies: Option<String>) {
-        if let Ok(mut slot) = self.session_cookies.lock() {
-            *slot = cookies;
+    /// The session from the settings.
+    fn configured(&self) -> String {
+        format!("mam_id={}", self.mam_id)
+    }
+
+    /// The renewed session, when there is one.
+    fn renewed(&self) -> Option<String> {
+        self.session_cookies.lock().ok().and_then(|c| c.clone())
+    }
+
+    /// Keeps a session that is newer than the configured one.
+    fn renew(&self, cookies: String) {
+        if holds_session(&cookies)
+            && let Ok(mut slot) = self.session_cookies.lock()
+        {
+            *slot = Some(cookies);
+        }
+    }
+
+    /// Keeps the session an answer renews; most answers do.
+    fn renew_from(&self, response: &HttpResponse) {
+        let cookies: Vec<String> =
+            response.set_cookies().into_iter().map(|(k, v)| format!("{k}={v}")).collect();
+        self.renew(cookies.join("; "));
+    }
+
+    /// Drops a session the site refused, unless another request renewed it in the meantime.
+    fn forget(&self, refused: &str) {
+        if let Ok(mut slot) = self.session_cookies.lock()
+            && slot.as_deref() == Some(refused)
+        {
+            *slot = None;
         }
     }
 
@@ -293,18 +371,52 @@ impl MyAnonamouse {
         class.is_some_and(|c| c.eq_ignore_ascii_case("VIP") || c.eq_ignore_ascii_case("Elite VIP"))
     }
 
-    async fn fetch_user_class(&self, session: &Session) -> Result<Option<String>, IndexerError> {
+    /// Asks for the class of the user with the given session.
+    async fn ask_user_class(
+        &self,
+        session: &Session,
+        cookies: &str,
+    ) -> Result<(Option<String>, HttpResponse), IndexerError> {
         let mut req = HttpRequest::get(format!("{}/jsonLoad.php", self.base_url.trim_end_matches('/')))
             .header("Accept", ACCEPT_JSON);
-        req.cookies = self.cookies();
+        req.cookies = Some(cookies.to_string());
         req.timeout = Some(session.timeout);
         req.rate_limit = self.rate_limit();
         let response = session.http.send(&req).await?;
-        if response.status == 403 {
-            return Err(IndexerError::Auth("[403 Forbidden] - mam_id expired or invalid".into()));
+        check_status(&response)?;
+        let class = text(&json_body(&response)?, "classname").map(|c| c.trim().to_string());
+        Ok((class, response))
+    }
+
+    /// Learns the class of the user, and with it whether the site still takes the renewed session.
+    /// When that is in doubt the configured one is tried, which may have been pasted in anew. The
+    /// renewed one is dropped only when the site takes the other: it may be the only good one.
+    async fn fetch_user_class(&self, session: &Session) -> Result<(), IndexerError> {
+        let sent = self.renewed().unwrap_or_else(|| self.configured());
+        let mut answer = self.ask_user_class(session, &sent).await;
+        let in_doubt = match &answer {
+            // An answer that names no class may be the one for guests.
+            Ok((class, _)) => class.is_none(),
+            Err(e) => may_be_refusal(e),
+        };
+        // Another request may have renewed the session in the meantime.
+        let next = self.renewed().filter(|c| *c != sent).unwrap_or_else(|| self.configured());
+        if in_doubt && next != sent {
+            let second = self.ask_user_class(session, &next).await;
+            let taken = matches!(&second, Ok((class, _)) if class.is_some() || answer.is_err());
+            if taken {
+                self.forget(&sent);
+            }
+            if taken || answer.is_err() {
+                answer = second;
+            }
         }
-        let json = json_body(&response)?;
-        Ok(text(&json, "classname").map(|c| c.trim().to_string()))
+        let (class, response) = answer?;
+        self.renew_from(&response);
+        if let Ok(mut slot) = self.user_class.lock() {
+            *slot = Some((Instant::now(), class));
+        }
+        Ok(())
     }
 
     fn download_url(&self, id: i64, can_use_token: bool) -> String {
@@ -403,20 +515,31 @@ impl Indexer for MyAnonamouse {
     }
 
     fn cookies(&self) -> Option<String> {
-        let stored = self.session_cookies.lock().ok().and_then(|c| c.clone());
-        let has_session = stored.as_deref().is_some_and(|c| {
-            c.split(';')
-                .filter_map(|p| p.trim().split_once('='))
-                .any(|(k, v)| k.trim() == "mam_id" && !v.trim().is_empty())
-        });
-        if has_session { stored } else { Some(format!("mam_id={}", self.mam_id)) }
+        Some(self.renewed().unwrap_or_else(|| self.configured()))
     }
 
-    fn login_needed(&self, _response: &HttpResponse) -> bool {
-        false
+    /// Whether the site may have refused a renewed session, which the configured one can take the
+    /// place of.
+    fn login_needed(&self, response: &HttpResponse) -> bool {
+        if is_torrent(response) {
+            // The only look the indexer gets at a download, which renews the session as well.
+            self.renew_from(response);
+            return false;
+        }
+        self.renewed().is_some() && search_answer(response).is_err_and(|e| may_be_refusal(&e))
+    }
+
+    async fn login(&self, session: &Session) -> Result<SessionUpdate, IndexerError> {
+        self.fetch_user_class(session).await?;
+        Ok(SessionUpdate { cookies: Some(self.renewed()) })
     }
 
     async fn prepare(&self, session: &Session) -> Result<(), IndexerError> {
+        if !self.restored.swap(true, Ordering::Relaxed)
+            && let Some(stored) = &session.cookies
+        {
+            self.renew(stored.clone());
+        }
         let fresh = self
             .user_class
             .lock()
@@ -425,11 +548,7 @@ impl Indexer for MyAnonamouse {
         if fresh {
             return Ok(());
         }
-        let class = self.fetch_user_class(session).await?;
-        if let Ok(mut slot) = self.user_class.lock() {
-            *slot = Some((Instant::now(), class));
-        }
-        Ok(())
+        self.fetch_user_class(session).await
     }
 
     fn requests(&self, query: &SearchQuery) -> Result<RequestTiers, IndexerError> {
@@ -493,21 +612,8 @@ impl Indexer for MyAnonamouse {
         response: &HttpResponse,
         _now: DateTime<Utc>,
     ) -> Result<Vec<Release>, IndexerError> {
-        if response.status == 403 {
-            return Err(IndexerError::Auth("[403 Forbidden] - mam_id expired or invalid".into()));
-        }
-        if response.status != 200 {
-            self.store_cookies(None);
-            return Err(IndexerError::Status {
-                status: response.status,
-                message: format!("Unexpected response status {} code from indexer request", response.status),
-            });
-        }
-        if let Err(e) = expect_json(response) {
-            self.store_cookies(None);
-            return Err(e);
-        }
-        let json = json_body(response)?;
+        let json = search_answer(response)?;
+        self.renew_from(response);
         if text(&json, "error").is_some_and(|e| e.to_lowercase().starts_with("nothing returned, out of")) {
             return Ok(Vec::new());
         }
@@ -519,15 +625,7 @@ impl Indexer for MyAnonamouse {
             )));
         };
         let has_user_vip = self.has_user_vip();
-        let releases = items.iter().map(|item| self.release(item, has_user_vip)).collect();
-
-        // The answer carries a renewed mam_id; it is the one sent from now on.
-        let cookies = response.set_cookies();
-        self.store_cookies(
-            (!cookies.is_empty())
-                .then(|| cookies.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("; ")),
-        );
-        Ok(releases)
+        Ok(items.iter().map(|item| self.release(item, has_user_vip)).collect())
     }
 
     fn validate_download(&self, data: &[u8]) -> Result<(), IndexerError> {

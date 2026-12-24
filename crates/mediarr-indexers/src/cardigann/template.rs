@@ -257,9 +257,9 @@ struct LogicMatch {
 /// Finds the first `and|or|eq|ne` followed by at least two parameters, as the pattern
 /// `\b(and|or|eq|ne)(?:\s+(\(?\.[^\)\s]+\)?|"[^"]+")){2,}` does.
 fn find_logic(s: &str) -> Option<LogicMatch> {
-    let bytes = s.as_bytes();
-    for start in 0..bytes.len() {
-        let boundary = start == 0 || !is_word(bytes[start - 1]);
+    let mut previous = None;
+    for (start, c) in s.char_indices() {
+        let boundary = !previous.replace(c).is_some_and(is_word);
         if !boundary {
             continue;
         }
@@ -292,8 +292,8 @@ fn find_logic(s: &str) -> Option<LogicMatch> {
     None
 }
 
-fn is_word(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_'
+fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
 }
 
 fn apply_logic(template: &str, vars: &Variables) -> Result<String, TemplateError> {

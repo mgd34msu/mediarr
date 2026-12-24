@@ -5,7 +5,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 
-use super::common::{self, CookieJar, Credentials, Meta, Page, Params, cat};
+use super::common::{self, Credentials, Meta, Page, Params, cat};
+use crate::cardigann::is_torrent;
 use crate::categories::CategoryMap;
 use crate::dates;
 use crate::http::{HttpRequest, HttpResponse};
@@ -13,7 +14,7 @@ use crate::indexer::{
     Indexer, IndexerError, IndexerInfo, IndexerRequest, RequestTiers, Session, SessionUpdate,
 };
 use crate::model::{Release, SearchParam as P};
-use crate::native::{NativeDefinition, NativeSettings};
+use crate::native::{NativeDefinition, NativeSettings, session_in_client};
 use crate::parse_util;
 use crate::search::{SearchQuery, SearchType};
 
@@ -207,29 +208,28 @@ impl Indexer for RevolutionTT {
     }
 
     fn login_needed(&self, response: &HttpResponse) -> bool {
-        response.redirected() || !response.text(encoding_rs::UTF_8).contains("/logout.php")
+        !is_torrent(response)
+            && (response.redirected() || !response.text(encoding_rs::UTF_8).contains("/logout.php"))
     }
 
     async fn login(&self, session: &Session) -> Result<SessionUpdate, IndexerError> {
-        let mut jar = CookieJar::default();
         let landing = common::auth_request(
             HttpRequest::get(format!("{}login.php", self.base_url)),
             self.rate_limit(),
             session,
-            &jar,
         );
-        common::send_auth(session, &landing, &mut jar).await?;
+        session.http.send(&landing).await?;
         let pairs = vec![
             ("username".to_string(), self.credentials.username.clone()),
             ("password".to_string(), self.credentials.password.clone()),
         ];
         let post =
             HttpRequest::post(format!("{}takelogin.php", self.base_url)).form(&pairs, encoding_rs::UTF_8);
-        let post = common::auth_request(post, self.rate_limit(), session, &jar);
-        let response = common::send_auth(session, &post, &mut jar).await?;
+        let post = common::auth_request(post, self.rate_limit(), session);
+        let response = session.http.send(&post).await?;
         if !response.text(encoding_rs::UTF_8).contains("/logout.php") {
             return Err(IndexerError::Auth("RevolutionTT authentication failed".into()));
         }
-        Ok(jar.session())
+        Ok(session_in_client())
     }
 }
