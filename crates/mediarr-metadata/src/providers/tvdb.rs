@@ -167,9 +167,11 @@ fn translations(found: &Value) -> Vec<Translation> {
         let Some(language) = text(entry, "language") else { continue };
         match out.iter_mut().find(|known| known.language == language) {
             Some(known) => known.overview = text(entry, "overview"),
-            None => {
-                out.push(Translation { language, overview: text(entry, "overview"), ..Translation::default() })
-            }
+            None => out.push(Translation {
+                language,
+                overview: text(entry, "overview"),
+                ..Translation::default()
+            }),
         }
     }
     out

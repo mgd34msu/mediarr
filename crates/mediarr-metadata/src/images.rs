@@ -38,8 +38,8 @@ use mediarr_db::sea_orm::{
 };
 use mediarr_http::{Request, StatusCode, Url};
 
-use crate::entity::image as image_row;
 use crate::cache::Class;
+use crate::entity::image as image_row;
 use crate::error::{Error, Result};
 use crate::fetch::{Runtime, retry_after};
 use crate::gateway::Gateway;

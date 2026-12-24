@@ -242,7 +242,9 @@ pub(super) async fn answer(
             let results: Vec<Value> = found.into_iter().map(|f| f.summary).collect();
             let total = results.len();
             Ok(Some((
-                body_of(&json!({ "page": page, "results": results, "total_pages": 1, "total_results": total })),
+                body_of(
+                    &json!({ "page": page, "results": results, "total_pages": 1, "total_results": total }),
+                ),
                 index,
             )))
         }
