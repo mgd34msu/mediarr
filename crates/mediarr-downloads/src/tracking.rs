@@ -188,9 +188,10 @@ impl Tracked {
         self.messages.push(StatusMessage::new(title, messages));
     }
 
-    fn reset(&mut self) {
+    /// Forgets what was said about it, and gives that back.
+    fn reset(&mut self) -> Vec<StatusMessage> {
         self.status = TrackedStatus::Ok;
-        self.messages.clear();
+        std::mem::take(&mut self.messages)
     }
 
     /// The queue's id for it: the same for as long as the download is in the client.
@@ -499,7 +500,7 @@ impl Downloads {
         if tracked.state != TrackedState::FailedPending {
             tracked.state = TrackedState::Downloading;
         }
-        tracked.reset();
+        let said = tracked.reset();
         let Some(grab) = tracked.grab.clone() else {
             if tracked.item.status == ItemStatus::Completed {
                 tracked.state = TrackedState::ImportBlocked;
@@ -540,7 +541,7 @@ impl Downloads {
         }
         self.check_completed(stored, tracked, &grab, handling, problems).await;
         if tracked.state == TrackedState::ImportPending && handling.enable_completed_download_handling {
-            self.import(stored, client, tracked, &grab).await;
+            self.import(stored, client, tracked, &grab, &said).await;
         }
     }
 
@@ -597,12 +598,15 @@ impl Downloads {
         tracked.state = TrackedState::ImportPending;
     }
 
+    /// Hands a finished download to its importer. `said` is what the attempt before said about
+    /// it.
     async fn import(
         &self,
         stored: &Stored,
         client: &dyn DownloadClient,
         tracked: &mut Tracked,
         grab: &GrabInfo,
+        said: &[StatusMessage],
     ) {
         tracked.state = TrackedState::Importing;
         let item = match client.import_item(&tracked.item, tracked.previous.as_ref()).await {
@@ -712,13 +716,17 @@ impl Downloads {
         if outcome.files.is_empty() {
             tracked.warn("Nothing to import", vec!["No media files were found in the download.".into()]);
         } else if outcome.imported_any() {
-            self.inner.events.publish(
-                "importIncomplete",
-                Action::Created,
-                Some(grab.id),
-                &serde_json::json!({ "grabId": grab.id, "titleId": grab.title_id, "message": failures.join("; ") }),
-            );
+            let event = serde_json::json!({
+                "grabId": grab.id,
+                "titleId": grab.title_id,
+                "message": failures.join("; "),
+            });
             tracked.warn("Not every file was imported", failures);
+            // The import is tried again at every check until a person or the missing file settles
+            // it. Only news goes to the history.
+            if tracked.messages.last().is_some_and(|now| !said.contains(now)) {
+                self.inner.events.publish("importIncomplete", Action::Created, Some(grab.id), &event);
+            }
         } else {
             tracked.warn("The download could not be imported", failures);
         }
@@ -1145,10 +1153,10 @@ impl Downloads {
                 }
                 let handling = self.handling();
                 let mut problems = Vec::new();
-                tracked.reset();
+                let said = tracked.reset();
                 self.check_completed(&stored, &mut tracked, &grab, &handling, &mut problems).await;
                 if tracked.state == TrackedState::ImportPending {
-                    self.import(&stored, &*client, &mut tracked, &grab).await;
+                    self.import(&stored, &*client, &mut tracked, &grab, &said).await;
                 }
                 self.save(&tracked).await;
             }
