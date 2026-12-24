@@ -173,6 +173,18 @@ pub struct CollectionChange {
     pub tags: Option<Vec<i64>>,
 }
 
+/// A collection another program monitored, and how it added its films.
+#[derive(Debug, Clone)]
+pub struct TakenOver {
+    pub tmdb_id: i64,
+    pub title: String,
+    pub root_folder_id: i64,
+    pub profile_id: Option<i64>,
+    pub minimum_availability: String,
+    pub search_on_add: bool,
+    pub tags: Vec<i64>,
+}
+
 /// Several collections changed at once (upstream's collection editor).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -362,14 +374,57 @@ impl Collections {
         Ok(Some(id))
     }
 
+    /// Monitors a collection as another program did, and returns its id. Its films are known and
+    /// added once it was read from TMDB: see [`refresh_soon`](Self::refresh_soon).
+    pub async fn take_over(&self, taken: TakenOver) -> Result<i64> {
+        self.core.events().allow_change()?;
+        let availability = checked_availability(&taken.minimum_availability)?;
+        let known = self.by_tmdb(taken.tmdb_id).await?;
+        let new = known.is_none();
+        let mut row: entity::ActiveModel = match known {
+            Some(row) => row.into(),
+            None => entity::ActiveModel {
+                tmdb_id: Set(taken.tmdb_id),
+                sort_title: Set(sort_title(&taken.title)),
+                title: Set(taken.title),
+                overview: Set(None),
+                images: Set(json!([])),
+                movies: Set(json!([])),
+                added_at: Set(mediarr_db::now()),
+                last_info_sync: Set(None),
+                ..Default::default()
+            },
+        };
+        row.monitored = Set(true);
+        row.root_folder_id = Set(Some(taken.root_folder_id));
+        row.profile_id = Set(taken.profile_id);
+        row.minimum_availability = Set(availability);
+        row.search_on_add = Set(taken.search_on_add);
+        row.tags = Set(json!(taken.tags));
+        let conn = self.core.db().conn();
+        let (row, action) = if new {
+            (row.insert(conn).await?, mediarr_core::events::Action::Created)
+        } else {
+            (row.update(conn).await?, mediarr_core::events::Action::Updated)
+        };
+        self.core.events().publish(COLLECTION_RESOURCE, action, Some(row.id), &json!({ "id": row.id }));
+        Ok(row.id)
+    }
+
     /// Has a collection read from TMDB in the background, which also adds the films of a
     /// monitored one.
     pub(crate) async fn queue_refresh(&self, id: i64) -> Result<()> {
+        self.refresh_soon(&[id]).await
+    }
+
+    /// Has collections read from TMDB in the background, one after the other, which also adds
+    /// the films of the monitored ones.
+    pub async fn refresh_soon(&self, ids: &[i64]) -> Result<()> {
         self.core
             .commands()
             .push(
                 crate::commands::REFRESH_COLLECTIONS,
-                json!({ "collectionIds": [id] }),
+                json!({ "collectionIds": ids }),
                 Priority::Normal,
                 Trigger::System,
             )
