@@ -15,7 +15,7 @@ use crate::quality::QualityModel;
 
 macro_rules! edition {
     () => {
-        r"\(?\b(?<edition>(((Recut.|Extended.|Ultimate.)?(Director.?s|Collector.?s|Theatrical|Ultimate|Extended|Despecialized|(Special|Rouge|Final|Assembly|Imperial|Diamond|Signature|Hunter|Rekall)(?=(.(Cut|Edition|Version)))|\d{2,3}(th)?.Anniversary)(?:.(Cut|Edition|Version))?(.(Extended|Uncensored|Remastered|Unrated|Uncut|Open.?Matte|IMAX|Fan.?Edit))?|((Uncensored|Remastered|Unrated|Uncut|Open?.Matte|IMAX|Fan.?Edit|Restored|((2|3|4)in1))))))\b\)?"
+        r"\(?\b(?<edition>(((Recut.|Extended.|Ultimate.)?(Director.?s|Collector.?s|Theatrical|Ultimate|Extended|Despecialized|(Special|Rouge|Final|Assembly|Imperial|Diamond|Signature|Hunter|Rekall)(?=(.(Cut|Edition|Version)))|\d{2,3}(th)?.Anniversary)(?:.(Cut|Edition|Version))?(.(Extended|Uncensored|Remastered|Unrated|Uncut|Open.?Matte|IMAX|Fan.?Edit))?|((Uncensored|Remastered|Unrated|Uncut|Open?.Matte|IMAX|Fan.?Edit|Restored|Encore|Redux|((2|3|4)in1))))))\b\)?"
     };
 }
 
@@ -100,6 +100,14 @@ re_list!(
     ]
 );
 
+// Radarr's pattern for folders named with the year first: (1995) Movie Name.
+re!(
+    REPORT_MOVIE_FOLDER,
+    CS,
+    r"^(?:(?:[-_\W](?<![)!]))*(?<year>(19|20)\d{2}(?!p|i|\d+|\W\d+)))+(\W+|_|$)(?<title>.+?)?$"
+);
+re!(BRACKETED_YEAR_FIRST, CS, r"^[\(\[](19|20)\d{2}[\)\]]");
+
 re!(REVERSED_TITLE, CS, r"(?:^|[-._ ])(p027|p0801)[-._ ]");
 re!(ALTERNATIVE_TITLE, I, r"[ ]+(?:AKA|\/)[ ]+");
 re!(BRACKETED_ALTERNATIVE_TITLE, I, r"(.*) \([ ]*AKA[ ]+(.*)\)");
@@ -172,7 +180,13 @@ pub(crate) fn parse_movie_title(original_title: &str) -> Option<MovieParse> {
         }
     });
 
-    for regex in REPORT_MOVIE_TITLE.iter() {
+    // A folder name is not told apart from a release name here: the folder pattern is for
+    // names that open with a bracketed year or say nothing of a quality.
+    let folder = (BRACKETED_YEAR_FIRST.is_match(&simple_title)
+        || parse_quality_name(ReleaseKind::Movie, &title).quality.id == 0)
+        .then_some(&*REPORT_MOVIE_FOLDER);
+
+    for regex in REPORT_MOVIE_TITLE.iter().chain(folder) {
         let Some(found) = regex.captures(&simple_title) else {
             continue;
         };
