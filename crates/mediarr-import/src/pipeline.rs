@@ -2316,9 +2316,9 @@ impl Importer for DownloadImporter {
                 errors: vec![message],
             });
         }
-        // Nothing of the download could be taken in: a person has to decide (upstream's
+        // The download waits for a person, also when a part of it came in (upstream's
         // `ManualInteractionRequiredEvent`).
-        if is_news && !imported_any {
+        if is_news {
             let messages: Vec<String> = files.iter().flat_map(|f| f.errors.iter().cloned()).collect();
             let title = match pipeline.core().library().get_title(title_id).await {
                 Ok(detail) => {
