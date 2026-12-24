@@ -95,7 +95,23 @@ pub async fn list(State(core): State<Core>) -> ApiResult<Vec<ListView>> {
     Ok(Json(service(&core)?.lists().await?))
 }
 
-/// Adds an import list. Its settings are checked, the list is not read; test it for that.
+/// Has a list read now that is in use and has not been read with the settings it has: its next
+/// turn can be hours away.
+async fn read_soon(core: &Core, list: &ListView) {
+    if !list.enabled || list.health.last_sync.is_some() {
+        return;
+    }
+    let body = serde_json::json!({ "listId": list.id });
+    let pushed =
+        core.commands().push(mediarr_importlists::sync::COMMAND, body, Priority::Normal, Trigger::System);
+    if let Err(error) = pushed.await {
+        // It is saved all the same, and read when its turn comes.
+        tracing::warn!(list = %list.name, %error, "the import list is not read at once");
+    }
+}
+
+/// Adds an import list. Its settings are checked before it is saved; when it is enabled, the
+/// command `ImportListSync` then reads it at once. Test it to see first what it holds.
 #[utoipa::path(post, path = "/importlist", operation_id = "createImportList", tag = "Import lists", request_body = ListInput,
     responses((status = 201, description = "The list", body = ListView), answers::Invalid, answers::OtherSite,
         answers::NotFound, answers::Conflict, answers::BodyTooLarge, answers::BodyNotJson, answers::BodyOfWrongShape,
@@ -104,7 +120,9 @@ pub async fn create(
     State(core): State<Core>,
     Body(input): Body<ListInput>,
 ) -> Result<(StatusCode, Json<ListView>), ApiError> {
-    Ok((StatusCode::CREATED, Json(service(&core)?.create(input).await?)))
+    let list = service(&core)?.create(input).await?;
+    read_soon(&core, &list).await;
+    Ok((StatusCode::CREATED, Json(list)))
 }
 
 /// One import list, secrets masked.
@@ -116,7 +134,8 @@ pub async fn get(State(core): State<Core>, Path(id): Path<i64>) -> ApiResult<Lis
 }
 
 /// Changes an import list. A secret sent as `********` keeps the stored one; the kind and the
-/// media type cannot change.
+/// media type cannot change. When its settings changed, the command `ImportListSync` reads it
+/// again at once.
 #[utoipa::path(put, path = "/importlist/{id}", operation_id = "updateImportList", tag = "Import lists", request_body = ListInput,
     params(("id", description = "Id of the list")),
     responses((status = 200, description = "The list", body = ListView), answers::Invalid, answers::OtherSite,
@@ -127,7 +146,9 @@ pub async fn update(
     Path(id): Path<i64>,
     Body(input): Body<ListInput>,
 ) -> ApiResult<ListView> {
-    Ok(Json(service(&core)?.update(id, input).await?))
+    let list = service(&core)?.update(id, input).await?;
+    read_soon(&core, &list).await;
+    Ok(Json(list))
 }
 
 /// Removes an import list and what it returned. Titles it added stay in the library.
@@ -164,6 +185,9 @@ pub async fn bulk_update(
         }
         let one = mediarr_importlists::service::BulkChange { ids: vec![id], ..change.clone() };
         changed.extend(changes.keep(name, service.bulk_update(one).await).into_iter().flatten());
+    }
+    for list in &changed {
+        read_soon(&core, list).await;
     }
     changes.finish("Changed", total)?;
     Ok(Json(changed))
