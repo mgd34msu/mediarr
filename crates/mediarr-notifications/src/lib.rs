@@ -93,7 +93,7 @@ impl Extension for NotificationsExtension {
         core.health().register(Arc::new(health::NotificationStatusCheck(notifications.clone())));
         core.health().register(Arc::new(health::SlackUrlCheck(notifications.clone())));
         notifications.start();
-        health::announce_health(core.events().clone(), notifications.started());
+        health::announce_health(core.health().clone(), core.events().clone(), notifications.started());
         core.provide(Arc::new(notifications));
         Ok(())
     }

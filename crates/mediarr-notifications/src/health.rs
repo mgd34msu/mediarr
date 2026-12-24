@@ -2,10 +2,11 @@
 //! housekeeping of their standing, and the announcing of changes in the application's health.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use mediarr_core::announce::{Body, HealthInfo};
 use mediarr_core::events::{Action, EventBus, Received};
-use mediarr_core::health::{HealthCheck, HealthIssue, Level};
+use mediarr_core::health::{Health, HealthCheck, HealthIssue, Level};
 use mediarr_core::housekeeping::HousekeepingJob;
 
 use crate::service::Notifications;
@@ -184,28 +185,40 @@ fn changes(standings: &mut BTreeMap<String, Standing>, issues: Vec<HealthIssue>)
     out
 }
 
-/// Turns the changes of the application's health into announcements. What was there at the
-/// start is the baseline, and nothing is announced for the first minutes after the start,
-/// while things settle.
-pub fn announce_health(events: EventBus, started: chrono::DateTime<chrono::Utc>) {
+/// How long after the start nothing is announced, while services and mounts come up.
+const SETTLING: Duration = Duration::from_secs(15 * 60);
+
+/// Turns the changes of the application's health into announcements. Nothing is announced
+/// for the first minutes after the start; then the checks run once more, and whatever is
+/// wrong is announced.
+pub fn announce_health(health: Health, events: EventBus, started: chrono::DateTime<chrono::Utc>) {
     let mut subscription = events.subscribe();
     tokio::spawn(async move {
+        let since = (mediarr_db::now() - started).to_std().unwrap_or_default();
+        let settled = tokio::time::sleep(SETTLING.saturating_sub(since));
+        tokio::pin!(settled);
+        let mut settling = true;
         let mut standings = BTreeMap::new();
         loop {
-            match subscription.recv().await {
-                Received::Event(event) if event.resource == "health" && event.action == Action::Sync => {
-                    let Ok(issues) = serde_json::from_value::<Vec<HealthIssue>>(event.body.clone()) else {
-                        continue;
-                    };
-                    let settled = mediarr_db::now() > started + chrono::Duration::minutes(15);
-                    for body in changes(&mut standings, issues) {
-                        if settled {
-                            events.announce(body);
-                        }
-                    }
+            tokio::select! {
+                () = &mut settled, if settling => {
+                    settling = false;
+                    // What was found while things came up may be gone without a check having
+                    // run since.
+                    health.run_all().await;
                 }
-                Received::Event(_) | Received::Skipped(_) => {}
-                Received::Closed => break,
+                received = subscription.recv() => match received {
+                    Received::Event(event) if event.resource == "health" && event.action == Action::Sync => {}
+                    // A change of health may be among what was missed.
+                    Received::Skipped(_) => {}
+                    Received::Event(_) => continue,
+                    Received::Closed => break,
+                },
+            }
+            if !settling {
+                for body in changes(&mut standings, health.issues()) {
+                    events.announce(body);
+                }
             }
         }
     });
