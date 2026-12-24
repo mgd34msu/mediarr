@@ -101,7 +101,8 @@ pub(crate) struct Origin {
     pub score: Option<i32>,
     pub matched: Vec<String>,
     pub not_matched: Vec<String>,
-    pub upgraded_from: Option<i64>,
+    /// The history record of the subtitle it takes the place of, for an upgrade.
+    pub replaces: Option<history::Model>,
 }
 
 /// A subtitle that was written.
@@ -800,14 +801,15 @@ impl Subtitles {
     }
 
     /// Searches for some entries and downloads the best find of each that scores at least
-    /// the minimum (or more than `better_than`, for upgrades).
+    /// the minimum (or, for an upgrade, more than the score given, in place of the subtitle of
+    /// the history record).
     async fn search_entries(
         &self,
         media: &SubtitleMedia,
         video: &Video,
         profile: &SubtitleProfile,
         entries: &[Entry],
-        upgrade: Option<(i32, i64)>,
+        upgrade: Option<(i32, &history::Model)>,
         on_import: bool,
     ) -> Result<Vec<String>> {
         let settings = self.settings();
@@ -825,6 +827,15 @@ impl Subtitles {
         let minimum = score::minimum_points(&settings.scores, movie, minimum_percent);
         let priorities: HashMap<String, i32> =
             self.provider_settings().providers.iter().map(|(k, c)| (k.clone(), c.priority)).collect();
+        let tracks = match upgrade {
+            Some(_) => {
+                file::Entity::find()
+                    .filter(file::Column::MediaFileId.eq(media.file_id))
+                    .all(self.db().conn())
+                    .await?
+            }
+            None => Vec::new(),
+        };
         let mut downloaded = Vec::new();
         for entry in entries {
             let hi_wanted = entry.hi == HiMode::Required;
@@ -873,6 +884,11 @@ impl Subtitles {
                 if self.is_blacklisted(&f.provider, &f.id).await? {
                     continue;
                 }
+                let lang = entry_lang(entry, &f);
+                if upgrade.is_some_and(|(_, old)| !can_replace(&settings, media, profile, &tracks, old, lang))
+                {
+                    continue;
+                }
                 let origin = Origin {
                     action: if upgrade.is_some() {
                         HistoryAction::Upgraded
@@ -883,12 +899,9 @@ impl Subtitles {
                     score: Some(score),
                     matched,
                     not_matched,
-                    upgraded_from: upgrade.map(|(_, id)| id),
+                    replaces: upgrade.map(|(_, old)| old.clone()),
                 };
-                match self
-                    .fetch_and_save(media, video, &f, entry_lang(entry, &f), profile.original_format, origin)
-                    .await
-                {
+                match self.fetch_and_save(media, video, &f, lang, profile.original_format, origin).await {
                     Ok(saved) => {
                         downloaded.push(saved.message);
                         done = true;
@@ -898,6 +911,10 @@ impl Subtitles {
                         tracing::warn!(provider = %f.provider, file = %media.label(), %error, "subtitle not downloaded");
                         if error.is_safe_mode() {
                             return Err(error);
+                        }
+                        // Another find could not take the place of the old subtitle either.
+                        if matches!(error, Error::Conflict(_)) {
+                            break;
                         }
                     }
                 }
@@ -918,7 +935,7 @@ impl Subtitles {
                             score: Some(score),
                             matched,
                             not_matched,
-                            upgraded_from: None,
+                            replaces: None,
                         };
                         if let Ok(saved) = self
                             .fetch_and_save(
@@ -1045,18 +1062,28 @@ impl Subtitles {
         };
         let rows = history::Entity::find()
             .filter(history::Column::CreatedAt.gte(since))
-            .filter(history::Column::Action.is_in(actions.iter().copied()))
+            .filter(history::Column::Action.is_not_in(SAME_SUBTITLE))
             .order_by_desc(history::Column::CreatedAt)
+            .order_by_desc(history::Column::Id)
             .all(self.db().conn())
             .await?;
-        let mut latest: HashMap<(i64, String), history::Model> = HashMap::new();
+        // The newest record of a file says whose subtitle it is now. One that was replaced under
+        // another name is done with, even when the old file could not be removed.
+        let replaced: HashSet<i64> = rows.iter().filter_map(|r| r.upgraded_from).collect();
+        let mut seen: HashSet<(i64, String)> = HashSet::new();
+        let mut latest: Vec<history::Model> = Vec::new();
         for row in rows {
-            let (Some(media), Some(language)) = (row.media_file_id, row.language.clone()) else { continue };
-            latest.entry((media, language)).or_insert(row);
+            let (Some(media), Some(path)) = (row.media_file_id, row.subtitles_path.clone()) else { continue };
+            if seen.insert((media, path))
+                && actions.contains(&row.action.as_str())
+                && !replaced.contains(&row.id)
+            {
+                latest.push(row);
+            }
         }
         let mut tried = 0;
         let mut upgraded = 0;
-        for ((media_file_id, language), row) in latest {
+        for row in latest {
             let (Some(score), Some(out_of)) = (row.score, row.score_out_of) else { continue };
             if score >= out_of - 3 {
                 continue;
@@ -1065,8 +1092,9 @@ impl Subtitles {
             if !self.core().fs().exists(Path::new(path)).await {
                 continue;
             }
+            let Some(media_file_id) = row.media_file_id else { continue };
             let Ok(media) = self.media(media_file_id).await else { continue };
-            let Some(lang) = SubLang::parse_key(&language) else { continue };
+            let Some(lang) = row.language.as_deref().and_then(SubLang::parse_key) else { continue };
             // The file may have been changed on the disk since it was last looked at.
             if let Err(error) = self.index_media(&media).await {
                 tracing::warn!(file = %media.label(), %error, "subtitles of a media file not indexed");
@@ -1088,8 +1116,7 @@ impl Subtitles {
             }];
             tried += 1;
             let video = Video::from_media(&media, settings.use_scene_name);
-            let search =
-                self.search_entries(&media, &video, &profile, &entries, Some((floor, row.id)), false);
+            let search = self.search_entries(&media, &video, &profile, &entries, Some((floor, &row)), false);
             match guarded(search).await {
                 Some(Ok(done)) => upgraded += done.len(),
                 Some(Err(error)) if error.is_safe_mode() => return Err(error),
@@ -1227,7 +1254,7 @@ impl Subtitles {
             score: Some(kept.score),
             matched,
             not_matched,
-            upgraded_from: None,
+            replaces: None,
         };
         let saved = self.fetch_and_save(&media, &video, &kept.found, lang, original, origin).await?;
         let track = self.track_at(media_file_id, &saved.path).await?;
@@ -1312,6 +1339,17 @@ impl Subtitles {
         };
         let path = output::subtitle_path(&media.path, &lang, format, &settings);
         let fs = self.core().fs();
+        // The better subtitle can get another name than the old one, which then goes.
+        let mut leftover = None;
+        if let Some(old) = &origin.replaces {
+            if !self.is_still(old).await? {
+                return Err(Error::Conflict("the subtitle to upgrade was replaced in the meantime".into()));
+            }
+            leftover = old.subtitles_path.as_deref().map(PathBuf::from).filter(|old| *old != path);
+            if leftover.is_some() && fs.exists(&path).await {
+                return Err(Error::Conflict(format!("{} is another subtitle", path.display())));
+            }
+        }
         if let Some(dir) = path.parent() {
             fs.create_dir_all(dir).await?;
         }
@@ -1365,6 +1403,18 @@ impl Subtitles {
                 Err(error) => tracing::warn!(path = %path.display(), %error, "subtitle not synced"),
             }
         }
+        // Syncing takes a while: the user may have put another subtitle there by now.
+        if let (Some(replaced), Some(old)) = (&origin.replaces, leftover)
+            && matches!(self.is_still(replaced).await, Ok(true))
+        {
+            match fs.remove_file(&old).await {
+                Ok(()) => message.push_str(&format!(
+                    " {} was removed.",
+                    old.file_name().unwrap_or_default().to_string_lossy()
+                )),
+                Err(error) => tracing::warn!(path = %old.display(), %error, "replaced subtitle not removed"),
+            }
+        }
         let record = Record {
             language: Some(lang.key()),
             provider: provider.clone(),
@@ -1375,7 +1425,7 @@ impl Subtitles {
             subtitles_path: Some(path.display().to_string()),
             matched: origin.matched.clone(),
             not_matched: origin.not_matched.clone(),
-            upgraded_from: origin.upgraded_from,
+            upgraded_from: origin.replaces.as_ref().map(|old| old.id),
         };
         self.record(media, origin.action, record).await?;
         self.index_media(media).await?;
@@ -1713,7 +1763,7 @@ impl Subtitles {
             score: None,
             matched: Vec::new(),
             not_matched: Vec::new(),
-            upgraded_from: None,
+            replaces: None,
         };
         let saved =
             self.save(&media, &video, &content, lang, original, Some(&input.file_name), origin).await?;
@@ -1991,7 +2041,7 @@ impl Subtitles {
             score: Some(score),
             matched: Vec::new(),
             not_matched: Vec::new(),
-            upgraded_from: None,
+            replaces: None,
         };
         let mut saved = self
             .save(&media, &video, content.as_bytes(), target, false, Some("translated.srt"), origin)
@@ -2034,7 +2084,7 @@ impl Subtitles {
             score: None,
             matched: Vec::new(),
             not_matched: Vec::new(),
-            upgraded_from: None,
+            replaces: None,
         };
         let saved = self.save(&media, &video, &bytes, lang, original, None, origin).await?;
         Ok(SubtitleActionResult {
@@ -2100,6 +2150,36 @@ fn entry_lang(entry: &Entry, found: &Found) -> SubLang {
     let language = Language::from_code2(entry.language)
         .unwrap_or_else(|| found.lang().map(|l| l.language).unwrap_or(Language::all()[0]));
     SubLang::new(language, entry.forced, found.hearing_impaired && !entry.forced)
+}
+
+/// Whether an upgrade may put a find of this language in the place of an old subtitle. Under
+/// another name it must not stand beside, or be written over, a second subtitle of its kind, and
+/// the profile must be as content with it.
+fn can_replace(
+    settings: &SubtitleSettings,
+    media: &SubtitleMedia,
+    profile: &SubtitleProfile,
+    tracks: &[file::Model],
+    old: &history::Model,
+    lang: SubLang,
+) -> bool {
+    let mut others = tracks.iter().filter(|t| {
+        t.path != old.subtitles_path
+            && t.language == lang.code()
+            && t.forced == lang.forced
+            && t.hi == lang.hi
+    });
+    if old.language.as_deref() != Some(lang.key().as_str()) {
+        let content = profile
+            .items
+            .iter()
+            .filter(|i| i.language == lang.code() && i.forced == lang.forced)
+            .all(|i| i.hi == HiMode::Normal || lang.hi == (i.hi == HiMode::Required));
+        return content && others.next().is_none();
+    }
+    // In its own format the find's name is only known once it is there.
+    let path = output::subtitle_path(&media.path, &lang, SubFormat::Srt, settings).display().to_string();
+    !others.any(|t| t.path.is_some() && (profile.original_format || t.path.as_ref() == Some(&path)))
 }
 
 fn capitalize(text: &str) -> String {
