@@ -220,12 +220,18 @@ pub(super) async fn answer(
         }
         ["search", kind @ ("movie" | "tv")] => {
             let (Some(index), Some(words)) = (index, query_of(&url, "query")) else { return Ok(None) };
+            // The index makes one page, in English. Others are TMDB's to make.
+            let page: u32 = query_of(&url, "page").and_then(|p| p.parse().ok()).unwrap_or(1);
+            let english = query_of(&url, "language").is_none_or(|l| l.starts_with("en"));
+            if (page > 1 || !english) && !only {
+                return Ok(None);
+            }
             let year = query_of(&url, if *kind == "movie" { "year" } else { "first_air_date_year" })
                 .and_then(|y| y.parse().ok());
             let kind = if *kind == "movie" { MOVIE } else { TV };
             let mut found = Vec::new();
             for title in store.search(kind, &words, year, 40).await? {
-                if found.len() < 20 && !(hide_adult && is_adult(store, kind, &title).await?) {
+                if page == 1 && found.len() < 20 && !(hide_adult && is_adult(store, kind, &title).await?) {
                     found.push(title);
                 }
             }
@@ -236,7 +242,7 @@ pub(super) async fn answer(
             let results: Vec<Value> = found.into_iter().map(|f| f.summary).collect();
             let total = results.len();
             Ok(Some((
-                body_of(&json!({ "page": 1, "results": results, "total_pages": 1, "total_results": total })),
+                body_of(&json!({ "page": page, "results": results, "total_pages": 1, "total_results": total })),
                 index,
             )))
         }
