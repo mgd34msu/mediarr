@@ -19,7 +19,7 @@ use mediarr_core::{Core, Error, Result};
 use mediarr_db::sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 use mediarr_downloads::Downloads;
 use mediarr_downloads::import::{self, ImportJob, ImportOutcome, ImportedFile, Importer};
-use mediarr_fs::Program;
+use mediarr_fs::{Fs, Program};
 use mediarr_mediaservers::model::MediaServerLibraryKind;
 use mediarr_releases::ReleaseKind;
 use mediarr_releases::custom_formats::{CustomFormat, FileFormats, original_language_of};
@@ -321,6 +321,20 @@ pub(crate) fn version_said(
 
 fn version_names<'a>(versions: impl IntoIterator<Item = &'a Version>) -> String {
     versions.into_iter().map(|v| v.name.as_str()).collect::<Vec<_>>().join(", ")
+}
+
+/// The recorded file that lies at `place`. On a disk that takes upper and lower case for one, its
+/// name can be recorded in other letters.
+async fn recorded_at<'a>(fs: &Fs, recorded: &'a [MediaFile], place: &Path) -> Option<&'a MediaFile> {
+    if let Some(file) = recorded.iter().find(|file| Path::new(&file.path) == place) {
+        return Some(file);
+    }
+    for file in recorded {
+        if crate::moving::is_respelling(fs, Path::new(&file.path), place).await {
+            return Some(file);
+        }
+    }
+    None
 }
 
 /// Whether a recorded file of a version is one that a new file holding `items` takes the place
@@ -1531,7 +1545,7 @@ impl Pipeline {
         let mut apart = HashSet::new();
         for (_, file) in ready.iter() {
             let place = PathBuf::from(join_path(&file.version.path, &file.local.file_name()));
-            let holder = recorded[&file.version.id].iter().find(|f| Path::new(&f.path) == place);
+            let holder = recorded_at(self.core.fs(), &recorded[&file.version.id], &place).await;
             let taken = match holder {
                 _ if place == file.local.path => false,
                 Some(old) => {
@@ -1591,22 +1605,19 @@ impl Pipeline {
         let mut destination = PathBuf::from(join_path(&version.path, &relative));
         let mut replaced: Vec<MediaFile> =
             existing.iter().filter(|f| takes_the_place_of(handler.kind(), &items, f)).cloned().collect();
+        let there = recorded_at(self.core.fs(), &existing, &destination).await;
+        let is_replaced = |files: &[MediaFile]| there.is_some_and(|old| files.iter().any(|f| f.id == old.id));
         // A file of another release of the album can have the very name of the new one.
-        let named_alike = existing.iter().find(|f| {
-            Path::new(&f.path) == destination
-                && !f.item_ids.is_empty()
-                && f.item_ids.iter().all(|track| outdated.contains(track))
-        });
-        if let Some(old) = named_alike
-            && !replaced.iter().any(|f| f.id == old.id)
+        if let Some(old) = there
+            && !is_replaced(&replaced)
+            && !old.item_ids.is_empty()
+            && old.item_ids.iter().all(|track| outdated.contains(track))
         {
             replaced.push(old.clone());
         }
         self.score_as_now(&mut replaced, detail, &version, &formats).await;
-        if self.core.fs().symlink_metadata(&destination).await.is_ok()
-            && !replaced.iter().any(|f| Path::new(&f.path) == destination)
-        {
-            let whose = if existing.iter().any(|f| Path::new(&f.path) == destination) {
+        if self.core.fs().symlink_metadata(&destination).await.is_ok() && !is_replaced(&replaced) {
+            let whose = if there.is_some() {
                 "is recorded in the library as something else"
             } else {
                 "is not a file of the library"

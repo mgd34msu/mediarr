@@ -81,8 +81,11 @@ pub fn aside(file: &MediaFile) -> PathBuf {
 
 /// Whether a script that is told `destination` may write to `path`: the same place, or the same
 /// name with another ending, for a script that makes another container of the file.
+///
+/// Upper and lower case count as one, as they do for some disks.
 fn is_in_the_way(path: &Path, destination: &Path) -> bool {
-    path.parent() == destination.parent() && path.file_stem() == destination.file_stem()
+    let bare = |path: &Path| path.with_extension("").to_string_lossy().to_lowercase();
+    bare(path) == bare(destination)
 }
 
 /// Puts those of the files to be replaced aside that are in the way of the script.
