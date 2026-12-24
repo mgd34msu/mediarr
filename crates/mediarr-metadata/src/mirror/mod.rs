@@ -664,6 +664,18 @@ where
     Ok(Some(Pumped { done, failed }))
 }
 
+/// The mark that a copy is being updated, taken away however the update ends.
+struct Running<'a> {
+    copies: &'a Copies,
+    source: &'static str,
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        self.copies.finish(self.source);
+    }
+}
+
 /// What a fill or an update hands its work: where to report and when to stop.
 pub(crate) struct Run<'a> {
     pub copies: &'a Copies,
@@ -742,6 +754,7 @@ impl Gateway {
                 }
                 running.insert(source, CopyProgress { phase: "starting".into(), done: 0, total: 0 });
             }
+            let running = Running { copies, source };
             let run = Run { copies, source, ctx };
             let started = Utc::now();
             let outcome = match copies.room().await {
@@ -752,7 +765,7 @@ impl Gateway {
                     _ => whole::sync(self, &store, &run).await,
                 },
             };
-            copies.finish(source);
+            drop(running);
             match outcome {
                 Ok(Some(summary)) => {
                     store.set_state("ready", "1").await?;
