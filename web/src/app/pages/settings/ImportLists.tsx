@@ -763,9 +763,10 @@ function Exclusions({ schema }: { schema: ImportListSchema }) {
     refresh: ["importListExclusion"],
     done: (_, ids) => (ids.length === 1 ? t("The exclusion was removed") : t("{length} exclusions were removed", { length: ids.length })),
     failed: t("The exclusions were not removed."),
-    onDone: () => {
+    onDone: (_, ids) => {
       setRemoving(null);
-      setSelected(new Set());
+      // Only what is gone leaves the ticks.
+      setSelected((current) => new Set([...current].filter((id) => !ids.includes(Number(id)))));
     },
   });
   const columns: Column<ImportListExclusionResource>[] = [
