@@ -583,27 +583,41 @@ no update checks. It talks only to the services you set up and the metadata sour
 you use. On a new installation these include TVmaze, TheXEM and Anime-Lists from the first start,
 for their [local copies](#local-copies).
 
-- **Proxy.** The proxy set in Settings › General carries the web requests Mediarr makes, not
-  only those of indexers: download clients, media servers, metadata, lists, subtitle providers
-  and the notifications sent over the web. Hosts in its bypass list are reached directly, and so
-  are this machine and private networks unless you turn that off. An indexer that shares a tag
-  with one of the proxies under Indexers › Proxies goes through that one instead.
+- **Proxy.** The proxy set in Settings › General carries the web requests Mediarr makes, in safe
+  mode too, and not only those of indexers: download clients, media servers, metadata, lists,
+  subtitle providers, the notifications sent over the web, and `git`, `bun` and `cargo` of an
+  [in-place update](install.md#updating-in-place). An indexer that shares a tag with one of the
+  proxies under Indexers › Proxies goes through that one instead.
+  - *Hosts reached directly* lists names, addresses and networks that do not go through it.
+  - *Reach this machine and private networks directly* is on unless you turn it off. It covers
+    private addresses, `localhost`, names without a dot, and names ending in `.localhost`, `.local`,
+    `.lan`, `.home.arpa` or `.internal`. Any other name goes to the proxy, also when it leads to a
+    machine of yours; put it on the list.
+  - Host names are left to the proxy to look up. In safe mode, or with a
+    [read-only services](#read-only-services) file, they are looked up on this machine as well.
 - **What the proxy does not carry.** These connect directly, so they show your own address, and
   fail on a network that only lets the proxy out:
   - mail: the connection to your mail server;
   - the clock check, which asks the time server over UDP;
-  - the programs Mediarr runs: `git`, `bun` and `cargo` of an
-    [in-place update](install.md#updating-in-place), and your custom scripts. They read
-    `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` from Mediarr's own environment, so set those for
-    the service if they should use a proxy;
-  - everything in [safe mode](#safe-mode), which uses no proxy at all.
+  - your custom scripts. They read `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` from Mediarr's own
+    environment, so set those for the service if they should use a proxy;
+  - the reading of your existing installs during an [import](migration.md).
+- **Certificates.** *Certificate validation* in Settings › General, Host, holds for web requests and
+  for mail alike; certificates are checked against the store of the system. With *Disabled for local
+  addresses*, a name that goes through the proxy counts as local only when it is written as one, as
+  above.
 - **Clock check.** A health check asks a time server whether this machine's clock is right,
   because indexer sign-ins and signed requests fail when it is off: a warning at five minutes,
   an error at a day. The server is `pool.ntp.org` by default; set *Time server* in
   Settings › General (a host name or address, with `:port` when it is not 123) to your router
   or NAS to keep the question on your network.
-- **TRaSH guide.** Once you have picked something from the guide, Mediarr reads the guide from
-  GitHub once a day to keep what you picked current.
+- **TRaSH guide.** Once you have picked something from the guide, Mediarr asks `api.github.com`
+  once a day whether the guide has changed, and downloads it from `codeload.github.com` when it
+  has. With nothing picked, GitHub is asked only when you press **Check for changes**.
+- **Anime in import lists.** Lists of AniList, MyAnimeList and Simkl with anime that have no id at
+  TheTVDB or TMDB read the ids from the project
+  [Fribb/anime-lists](https://github.com/Fribb/anime-lists) (`raw.githubusercontent.com`), at most
+  once a day.
 
 ## Backups
 
