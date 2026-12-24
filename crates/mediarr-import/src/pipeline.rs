@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
-use mediarr_core::announce::{Body, DeleteReason, FileInfo};
+use mediarr_core::announce::{Body, DeleteReason, FileInfo, TitleInfo};
 use mediarr_core::files::{MediaFile, NewMediaFile, relative_to};
 use mediarr_core::history::{HistoryEventType, NewHistory};
 use mediarr_core::media::library::{TitleDetail, Version};
@@ -999,45 +999,29 @@ impl Pipeline {
         }
         let settings = self.settings();
         let title = title_info(&self.core, &detail.title, Some(&version)).await;
-        let title_folder = Path::new(&version.path).file_name().map(|n| n.to_string_lossy().into_owned());
-        // Upgrades: the files it replaces go to the recycle bin first.
-        let mut deleted: Vec<FileInfo> = Vec::new();
-        for old in &replaced {
-            let names = format_names(&formats, &old.custom_formats);
-            crate::extras::delete_extras_of(self, old).await;
-            if self.core.fs().exists(Path::new(&old.path)).await {
-                self.core.recycle_bin().delete_file(Path::new(&old.path), title_folder.as_deref()).await?;
-            }
-            self.core.files().remove(old.id).await?;
-            let info = file_info(old, &names, None);
-            self.core
-                .history()
-                .record(NewHistory {
-                    media_type: detail.title.media_type.clone(),
-                    title_id: Some(detail.title.id),
-                    version_id: Some(version.id),
-                    item_ids: old.item_ids.clone(),
-                    event_type: Some(HistoryEventType::FileDeleted),
-                    source_title: old.relative_path.clone(),
-                    quality: Some(old.quality.clone()),
-                    quality_name: Some(old.quality_name.clone()),
-                    languages: old.languages.clone(),
-                    custom_formats: names,
-                    custom_format_score: old.custom_format_score,
-                    download_id: None,
-                    data: [("reason".to_string(), "Upgrade".to_string())].into_iter().collect(),
-                })
-                .await?;
-            self.core.events().announce(Body::FileDelete {
-                title: title.clone(),
-                items: item_infos(&detail.items, &old.item_ids),
-                file: info.clone(),
-                reason: DeleteReason::Upgrade,
-            });
-            deleted.push(info);
-        }
-        let moved =
-            self.put_in_place(handler, detail, &version, &local, &source, &destination, request).await?;
+        // The new file first, then the old ones go, so that an import that fails leaves them. An
+        // import script puts the file at its final place itself, so there they go first.
+        let by_script = settings.use_script_import && !settings.script_import_path.trim().is_empty();
+        let (deleted, moved) = if by_script {
+            let deleted = self.delete_replaced(detail, &version, &title, &replaced, &formats).await?;
+            let moved =
+                self.put_in_place(handler, detail, &version, &local, &source, &destination, request).await?;
+            (deleted, moved)
+        } else {
+            let fs = self.core.fs();
+            let (mode, must_stay) = (request.mode, request.source_must_stay);
+            let staged = transfer::stage(fs, &settings, &source, &destination, mode, must_stay)
+                .await
+                .map_err(Error::invalid)?;
+            let deleted = match self.delete_replaced(detail, &version, &title, &replaced, &formats).await {
+                Ok(deleted) => deleted,
+                Err(error) => {
+                    staged.take_back(fs).await;
+                    return Err(error);
+                }
+            };
+            (deleted, staged.finish(fs, &settings).await.map_err(Error::invalid)?)
+        };
         tracing::info!(from = %source.display(), to = %destination.display(), how = ?moved, "imported a file");
         transfer::set_file_date(
             self.core.fs(),
@@ -1144,6 +1128,56 @@ impl Pipeline {
         })
     }
 
+    /// Deletes the files a new one takes the place of (into the recycle bin when one is set),
+    /// with what lies beside them, and tells of it.
+    async fn delete_replaced(
+        &self,
+        detail: &TitleDetail,
+        version: &Version,
+        title: &TitleInfo,
+        replaced: &[MediaFile],
+        formats: &[CustomFormat],
+    ) -> Result<Vec<FileInfo>> {
+        let title_folder = Path::new(&version.path).file_name().map(|n| n.to_string_lossy().into_owned());
+        let mut deleted: Vec<FileInfo> = Vec::new();
+        for old in replaced {
+            let names = format_names(formats, &old.custom_formats);
+            // The file before its subtitles: when it cannot be deleted, it keeps them.
+            if self.core.fs().exists(Path::new(&old.path)).await {
+                self.core.recycle_bin().delete_file(Path::new(&old.path), title_folder.as_deref()).await?;
+            }
+            crate::extras::delete_extras_of(self, old).await;
+            self.core.files().remove(old.id).await?;
+            let info = file_info(old, &names, None);
+            self.core
+                .history()
+                .record(NewHistory {
+                    media_type: detail.title.media_type.clone(),
+                    title_id: Some(detail.title.id),
+                    version_id: Some(version.id),
+                    item_ids: old.item_ids.clone(),
+                    event_type: Some(HistoryEventType::FileDeleted),
+                    source_title: old.relative_path.clone(),
+                    quality: Some(old.quality.clone()),
+                    quality_name: Some(old.quality_name.clone()),
+                    languages: old.languages.clone(),
+                    custom_formats: names,
+                    custom_format_score: old.custom_format_score,
+                    download_id: None,
+                    data: [("reason".to_string(), "Upgrade".to_string())].into_iter().collect(),
+                })
+                .await?;
+            self.core.events().announce(Body::FileDelete {
+                title: title.clone(),
+                items: item_infos(&detail.items, &old.item_ids),
+                file: info.clone(),
+                reason: DeleteReason::Upgrade,
+            });
+            deleted.push(info);
+        }
+        Ok(deleted)
+    }
+
     /// Tells that every file of a download was imported (upstream's `DownloadCompletedEvent`
     /// and `OnImportComplete`): one announcement with all the files and what they hold.
     async fn announce_complete(
@@ -1246,7 +1280,7 @@ impl Pipeline {
         });
     }
 
-    /// Transfers the file, through the import script when one is set.
+    /// Has the import script put the file in place, or does it when the script leaves that to us.
     #[allow(clippy::too_many_arguments)]
     async fn put_in_place(
         &self,
@@ -1259,10 +1293,8 @@ impl Pipeline {
         request: &ImportRequest,
     ) -> Result<transfer::Transferred> {
         let settings = self.settings();
-        if settings.use_script_import
-            && !settings.script_import_path.trim().is_empty()
-            && let Some(done) =
-                self.script_import(handler, detail, version, local, source, destination, request).await?
+        if let Some(done) =
+            self.script_import(handler, detail, version, local, source, destination, request).await?
         {
             return Ok(done);
         }
