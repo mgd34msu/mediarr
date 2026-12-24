@@ -322,9 +322,15 @@ impl<M: Clone + PartialEq> Changes<M> {
 }
 
 /// `foreign` are the rows whose file was changed outside Mediarr: it is not the provider's any
-/// more.
-fn merged_track(old: &file::Model, new: &file::Model, foreign: &HashSet<i64>) -> Option<file::Model> {
-    if old.path != new.path || old.embedded_track != new.embedded_track {
+/// more. `moved` are those of [`moved_rows`].
+fn merged_track(
+    old: &file::Model,
+    new: &file::Model,
+    foreign: &HashSet<i64>,
+    moved: &HashMap<i64, String>,
+) -> Option<file::Model> {
+    let path = moved.get(&old.id).or(old.path.as_ref());
+    if path != new.path.as_ref() || old.embedded_track != new.embedded_track {
         return None;
     }
     let same = new.path.is_some() && !foreign.contains(&old.id);
@@ -360,12 +366,55 @@ async fn stored_rows<C: ConnectionTrait>(
     Ok((tracks, open))
 }
 
+/// The stored rows of providers' subtitles whose files were renamed, as they are with their
+/// video, each with the new path: that of a file which has no row yet and is the same by its
+/// language, marks, kind, size and time. `gone` are the paths where nothing is any more.
+async fn moved_rows<C: ConnectionTrait>(
+    conn: &C,
+    tracks: &[file::Model],
+    found: &[file::Model],
+    gone: &HashSet<String>,
+    on_disk: &HashMap<String, Stamp>,
+) -> Result<HashMap<i64, String>> {
+    let left: HashMap<i64, &file::Model> = tracks
+        .iter()
+        .filter(|t| t.provider.is_some() && t.path.as_ref().is_some_and(|path| gone.contains(path)))
+        .map(|t| (t.id, t))
+        .collect();
+    let mut moved = HashMap::new();
+    if left.is_empty() {
+        return Ok(moved);
+    }
+    let known: HashSet<&str> = tracks.iter().filter_map(|t| t.path.as_deref()).collect();
+    let mut new: Vec<&file::Model> =
+        found.iter().filter(|f| f.path.as_deref().is_some_and(|path| !known.contains(path))).collect();
+    let rows = written::Entity::find()
+        .filter(written::Column::Id.is_in(left.keys().copied()))
+        .order_by_asc(written::Column::Id)
+        .all(conn)
+        .await?;
+    for row in rows {
+        let Some(old) = left.get(&row.id) else { continue };
+        let same = |f: &&file::Model| {
+            (&f.language, f.forced, f.hi, &f.codec) == (&old.language, old.forced, old.hi, &old.codec)
+                && f.path.as_ref().and_then(|path| on_disk.get(path)).is_some_and(|stamp| stamp.is_of(&row))
+        };
+        if let Some(at) = new.iter().position(same)
+            && let Some(path) = new.swap_remove(at).path.clone()
+        {
+            moved.insert(row.id, path);
+        }
+    }
+    Ok(moved)
+}
+
 /// Of the stored rows that name a provider or a score, those whose file is not as it was
 /// written. The time of a file that has none noted yet is noted.
 async fn foreign_rows<C: ConnectionTrait>(
     conn: &C,
     tracks: &[file::Model],
     on_disk: &HashMap<String, Stamp>,
+    moved: &HashMap<i64, String>,
 ) -> Result<HashSet<i64>> {
     let marked: Vec<i64> =
         tracks.iter().filter(|t| t.provider.is_some() || t.score.is_some()).map(|t| t.id).collect();
@@ -374,7 +423,7 @@ async fn foreign_rows<C: ConnectionTrait>(
         return Ok(foreign);
     }
     for row in written::Entity::find().filter(written::Column::Id.is_in(marked)).all(conn).await? {
-        match row.path.as_ref().and_then(|path| on_disk.get(path)) {
+        match moved.get(&row.id).or(row.path.as_ref()).and_then(|path| on_disk.get(path)) {
             Some(stamp) if stamp.is_of(&row) => {
                 if row.modified.is_none() {
                     written::Entity::update_many()
@@ -822,24 +871,46 @@ impl Subtitles {
         let on_disk: HashMap<String, Stamp> =
             external.iter().map(|(path, _, stamp)| (path.display().to_string(), *stamp)).collect();
         let (tracks, open) = stored_rows(self.db().conn(), media.file_id).await?;
-        let foreign = foreign_rows(self.db().conn(), &tracks, &on_disk).await?;
-        if Changes::between(tracks, &rows, |old, new| merged_track(old, new, &foreign)).is_empty()
+        let mut gone = HashSet::new();
+        for track in tracks.iter().filter(|t| t.provider.is_some()) {
+            if let Some(path) = track.path.as_ref().filter(|path| !on_disk.contains_key(*path))
+                && !self.core().fs().exists(Path::new(path)).await
+            {
+                gone.insert(path.clone());
+            }
+        }
+        let moved = moved_rows(self.db().conn(), &tracks, &rows, &gone, &on_disk).await?;
+        let foreign = foreign_rows(self.db().conn(), &tracks, &on_disk, &moved).await?;
+        if Changes::between(tracks, &rows, |old, new| merged_track(old, new, &foreign, &moved)).is_empty()
             && Changes::between(open, &wanted_rows, merged_wanted).is_empty()
         {
             return Ok(missing);
         }
         let media_file_id = media.file_id;
-        let wanted_changed = self
+        let (wanted_changed, history_changed) = self
             .db()
             .write(|txn| {
                 let rows = rows.clone();
                 let wanted_rows = wanted_rows.clone();
                 let on_disk = on_disk.clone();
+                let gone = gone.clone();
                 async move {
                     // Read again: another run may have written since.
                     let (tracks, open) = stored_rows(&*txn, media_file_id).await?;
-                    let foreign = foreign_rows(&*txn, &tracks, &on_disk).await?;
-                    let tracks = Changes::between(tracks, &rows, |old, new| merged_track(old, new, &foreign));
+                    let moved = moved_rows(&*txn, &tracks, &rows, &gone, &on_disk).await?;
+                    // The history knows a subtitle by its path.
+                    for track in &tracks {
+                        let (Some(old), Some(new)) = (&track.path, moved.get(&track.id)) else { continue };
+                        history::Entity::update_many()
+                            .col_expr(history::Column::SubtitlesPath, Expr::value(new.as_str()))
+                            .filter(history::Column::MediaFileId.eq(media_file_id))
+                            .filter(history::Column::SubtitlesPath.eq(old.as_str()))
+                            .exec(&*txn)
+                            .await?;
+                    }
+                    let foreign = foreign_rows(&*txn, &tracks, &on_disk, &moved).await?;
+                    let tracks =
+                        Changes::between(tracks, &rows, |old, new| merged_track(old, new, &foreign, &moved));
                     for row in tracks.removed {
                         file::Entity::delete_by_id(row.id).exec(&*txn).await?;
                     }
@@ -864,10 +935,13 @@ impl Subtitles {
                         row.id = NotSet;
                         row.insert(&*txn).await?;
                     }
-                    Ok::<_, Error>(changed)
+                    Ok::<_, Error>((changed, !moved.is_empty()))
                 }
             })
             .await?;
+        if history_changed {
+            self.publish(HISTORY_RESOURCE, Action::Sync, None, &Value::Null);
+        }
         self.publish(
             SUBTITLE_RESOURCE,
             Action::Updated,
@@ -1308,7 +1382,8 @@ impl Subtitles {
         if languages.is_empty() {
             return Ok((Vec::new(), Reached::NothingMissing));
         }
-        let Answers { found, failures, reached, .. } = self.search_providers(media, video, &languages).await?;
+        let Answers { found, failures, reached, .. } =
+            self.search_providers(media, video, &languages).await?;
         // Nobody looked, so there is nothing to translate in a provider's place either.
         if reached == Reached::AllPaused {
             return Ok((Vec::new(), reached));
@@ -2884,8 +2959,9 @@ impl Subtitles {
         let mut message =
             format!("{} subtitles from {provider} are on the blacklist.", language_name(&language));
         if input.delete_and_search {
-            // The file may have been changed on the disk since it was last looked at.
+            // The file may have been changed or renamed on the disk since it was last looked at.
             self.index_media(&media).await?;
+            let row = history::Entity::find_by_id(row.id).one(self.db().conn()).await?.unwrap_or(row);
             let mut kept = false;
             if let Some(path) = row.subtitles_path.as_deref().map(Path::new)
                 && self.core().fs().exists(path).await
