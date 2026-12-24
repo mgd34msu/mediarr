@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 
 use crate::error::{Error, Result};
 use crate::kinds;
-use crate::model::ListItem;
+use crate::model::{ListItem, identifies};
 use crate::service::{ImportLists, retry_of};
 use crate::settings::CleanLevel;
 use crate::store::{Stored, links_of};
@@ -120,7 +120,7 @@ impl ImportLists {
             let links = links_of(&row.links);
             let primary = self.kind_of(&row.media_type).primary();
             if let Some(id) = links.get(primary) {
-                for (scheme, other) in links.iter().filter(|(s, _)| s.as_str() != primary) {
+                for (scheme, other) in links.iter().filter(|(s, _)| s.as_str() != primary && identifies(s)) {
                     known.insert(format!("{primary}|{scheme}:{other}"), id.clone());
                 }
             }
@@ -216,7 +216,7 @@ impl ImportLists {
         }
         let mut out = Vec::with_capacity(items.len());
         for mut item in items {
-            let links = item.links();
+            let links = item.identifiers();
             if item.id_at(primary).is_none()
                 && let Some(id) =
                     links.iter().find_map(|(scheme, other)| known.get(&format!("{primary}|{scheme}:{other}")))
@@ -227,7 +227,7 @@ impl ImportLists {
             if item.id_at(primary).is_none() && !present && *lookups < MAX_LOOKUPS {
                 *lookups += 1;
                 if let Some(id) = self.find_id(media_type, primary, &item).await {
-                    for (scheme, other) in &item.links() {
+                    for (scheme, other) in &links {
                         known.insert(format!("{primary}|{scheme}:{other}"), id.clone());
                     }
                     set_id(&mut item, primary, &id);
@@ -246,7 +246,7 @@ impl ImportLists {
     /// else by its name and year.
     async fn find_id(&self, media_type: &str, primary: &str, item: &ListItem) -> Option<String> {
         let gateway = self.inner.gateway.as_ref()?;
-        for (scheme, id) in item.links() {
+        for (scheme, id) in item.identifiers() {
             if let Ok((hits, _)) = gateway.lookup(media_type, &scheme, &id).await
                 && let Some(found) = hits.iter().find_map(|h| h.ids.get(primary))
             {

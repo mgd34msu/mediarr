@@ -17,6 +17,7 @@ use serde_json::Value;
 
 use crate::entity::exclusion;
 use crate::error::{Error, Result};
+use crate::model::ALBUM_TITLE;
 use crate::store::links_of;
 
 /// The event resource of exclusions.
@@ -84,8 +85,16 @@ pub struct ExclusionSet(std::collections::HashSet<(String, String)>);
 impl ExclusionSet {
     /// Whether any of the identifiers is one of an exclusion.
     pub fn contains(&self, links: &BTreeMap<String, String>) -> bool {
-        links.iter().any(|(source, value)| self.0.contains(&(source.clone(), value.clone())))
+        links
+            .iter()
+            .any(|(source, value)| excludes(source) && self.0.contains(&(source.clone(), value.clone())))
     }
+}
+
+/// Whether a link can keep a title out. The name of an album cannot: albums of different
+/// artists share one.
+fn excludes(source: &str) -> bool {
+    source != ALBUM_TITLE
 }
 
 #[derive(Debug, Clone)]
@@ -134,7 +143,7 @@ fn check(input: &ExclusionInput) -> Result<Checked> {
 fn shares(row: &exclusion::Model, media_type: &str, links: &BTreeMap<String, String>) -> bool {
     row.media_type == media_type && {
         let own = links_of(&row.links);
-        links.iter().any(|(source, value)| own.get(source).is_some_and(|v| v == value))
+        links.iter().any(|(source, value)| excludes(source) && own.get(source).is_some_and(|v| v == value))
     }
 }
 

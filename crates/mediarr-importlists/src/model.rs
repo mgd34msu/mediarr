@@ -77,6 +77,12 @@ pub const ALBUM_LINK: &str = "musicbrainzAlbum";
 /// The link a music list's item names its album by, when only the title is known.
 pub const ALBUM_TITLE: &str = "albumTitle";
 
+/// Whether a link says which title an item is, rather than which of the title's albums a
+/// list named: albums of different artists share a name.
+pub fn identifies(scheme: &str) -> bool {
+    !matches!(scheme, ALBUM_LINK | ALBUM_TITLE)
+}
+
 /// A MusicBrainz id, written the one way MusicBrainz writes them.
 pub fn mbid_of(text: &str) -> Option<String> {
     let id = text.trim().to_ascii_lowercase();
@@ -160,6 +166,11 @@ impl ListItem {
             links.insert(scheme.clone(), id.clone());
         }
         links
+    }
+
+    /// The links that say which title this is.
+    pub fn identifiers(&self) -> BTreeMap<String, String> {
+        self.links().into_iter().filter(|(scheme, _)| identifies(scheme)).collect()
     }
 
     /// The item as the store keeps it: from its ids by provider.
