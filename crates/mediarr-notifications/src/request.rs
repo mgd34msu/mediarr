@@ -139,7 +139,18 @@ pub fn absolute(ctx: &Ctx, path: &str) -> String {
 
 /// The poster of the notice, at an address a service can fetch.
 pub fn image(ctx: &Ctx, notice: &RequestNotice) -> Option<String> {
-    notice.image.as_deref().filter(|i| !i.is_empty()).map(|i| absolute(ctx, i))
+    let image = notice.image.as_deref().filter(|i| !i.is_empty())?;
+    let path = image.trim_start_matches('/');
+    let path = path.strip_prefix("api/v1/").unwrap_or(path);
+    // The application's own copy is served to signed-in users only, which a service is not:
+    // it is given the address of the provider, which the address of the copy names.
+    match path.strip_prefix("metadata/image?") {
+        Some(query) => url::form_urlencoded::parse(query.as_bytes())
+            .find(|(key, _)| key == "url")
+            .map(|(_, url)| url.into_owned())
+            .filter(|url| url.starts_with("http://") || url.starts_with("https://")),
+        None => Some(absolute(ctx, image)),
+    }
 }
 
 /// The page of the notice in the interface.
