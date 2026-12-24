@@ -349,7 +349,10 @@ In safe mode Mediarr reads but does not change anything outside its own data dir
 - no programs are run except the readers `ffprobe`, `mediainfo` and `fpcalc`;
 - no state-changing call goes to download clients or media servers (no grabs, no removals,
   no library scans);
-- everything else works: browsing, searching, metadata, the request workflow, reports.
+- no notification and no mail is sent, not even as a test. That is not counted as a failure of
+  the service. What happens in safe mode is not sent later either;
+- everything else works: browsing, searching the indexers, metadata, the request workflow,
+  reports.
 
 Turn it on with `--safe-mode`, `MEDIARR_SAFE_MODE=true` or `safe-mode = true`.
 

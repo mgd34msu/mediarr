@@ -203,8 +203,9 @@ way can simply be started again.
 
 In safe mode Mediarr shows the imported library, searches indexers, follows the queue of the
 download clients, takes requests and reports what it would do, but it does not grab, import,
-rename, delete, or tell media servers to scan. The old installs keep doing the work. This is the
-time to:
+rename, delete, or tell media servers to scan. It sends no notifications either: nobody is told
+of a new request, so look at the requests page now and then. The old installs keep doing the
+work. This is the time to:
 
 - compare the library, wanted lists and calendars with the old installs;
 - fill in the credentials listed in the report (download client passwords, indexer keys,
@@ -237,8 +238,9 @@ When Mediarr shows what you expect, hand the work over to it:
    The flag is required: it says that you know Mediarr will from then on change real files and
    real programs. Lifting is only possible from the command line, on the stopped application.
 6. **Remove `--safe-mode` / `MEDIARR_SAFE_MODE`** from the options if you had set it.
-7. **Start Mediarr.** It now grabs, imports, renames and talks to download clients and media
-   servers.
+7. **Start Mediarr.** It now grabs, imports, renames, talks to download clients and media
+   servers, and sends notifications. Try each notification under Settings › Notifications: in
+   safe mode they could not be tried.
 8. **Point other programs at Mediarr**: download clients' category paths if they changed,
    programs that used Prowlarr's Newznab and Torznab feeds (Mediarr serves them in the same
    form, `/<indexer id>/api` with an `apikey` parameter, where the id is the indexer's id in
