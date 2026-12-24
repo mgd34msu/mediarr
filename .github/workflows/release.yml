@@ -1,11 +1,15 @@
-# Builds a release from a version tag (v0.1.0): Linux archives for x86_64 and aarch64 and the
-# container image for linux/amd64 and linux/arm64. The archives go to a draft GitHub release,
-# with the CHANGELOG section of the version as its notes, to be completed and published by
-# hand. The image is pushed to ghcr.io/<owner>/mediarr with the full version as its only tag;
-# publishing the release moves `latest` to it (see published.yml).
+# Builds a release from a version tag (v0.1.0): Linux archives for x86_64 and aarch64, and the
+# container image for linux/amd64 and linux/arm64 with the programs of these archives in it.
+# The archives go to a draft GitHub release, with the CHANGELOG section of the version as its
+# notes, to be completed and published by hand. The image is pushed to
+# ghcr.io/<owner>/mediarr with the full version as its only tag; publishing the release moves
+# `latest` to it (see published.yml).
 #
-# Run by hand (Actions, Release, Run workflow) it builds the archives only, as workflow
-# artifacts, and publishes nothing.
+# Every archive and the image are started on a machine of their architecture first: nothing is
+# pushed and no draft is made before all of them answer.
+#
+# Run by hand (Actions, Release, Run workflow) it does the same, but pushes no image and makes
+# no draft. The archives stay with the run as artifacts.
 name: Release
 
 on:
@@ -24,7 +28,7 @@ jobs:
       matrix:
         target: [x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: The tag names the version in Cargo.toml
         if: startsWith(github.ref, 'refs/tags/')
         run: |
@@ -36,11 +40,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-      - uses: mlugg/setup-zig@v2
-        with:
-          version: 0.14.1
-      - name: cargo-zigbuild
-        run: cargo install cargo-zigbuild --locked
+      # Zig is the C compiler and linker for both architectures; it comes as a Python package.
+      - name: cargo-zigbuild and Zig
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install cargo-zigbuild==0.25.1 ziglang==0.14.1
+          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
@@ -48,7 +53,7 @@ jobs:
         env:
           CROSS: zigbuild
         run: scripts/build-release ${{ matrix.target }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: mediarr-${{ matrix.target }}
           path: |
@@ -56,41 +61,127 @@ jobs:
             target/dist/*.tar.gz.sha256
           if-no-files-found: error
 
-  image:
-    if: startsWith(github.ref, 'refs/tags/')
-    # Nothing is pushed before the archives are built, so after the tag was compared with the
-    # version in Cargo.toml.
+  try-archives:
     needs: archives
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            machine: ubuntu-24.04
+          - target: aarch64-unknown-linux-gnu
+            machine: ubuntu-24.04-arm
+    runs-on: ${{ matrix.machine }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: mediarr-${{ matrix.target }}
+      - name: Unpack it, start it and ask it
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          sha256sum --check ./*.tar.gz.sha256
+          tar -xzf ./*.tar.gz
+          cd mediarr-*-"$TARGET"
+          ./mediarr --version
+          ./mediarr --data-dir "$RUNNER_TEMP/data" --port 7979 & server=$!
+          for _ in $(seq 1 60); do
+            curl --fail --silent --max-time 2 http://127.0.0.1:7979/api/v1/ping && break
+            sleep 1
+          done
+          curl --fail --silent --show-error http://127.0.0.1:7979/api/v1/ping
+          curl --fail --silent --show-error http://127.0.0.1:7979/ | grep 'id="root"'
+          kill -TERM "$server"
+          wait "$server"
+
+  try-image:
+    needs: archives
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            machine: ubuntu-24.04
+          - target: aarch64-unknown-linux-gnu
+            machine: ubuntu-24.04-arm
+    runs-on: ${{ matrix.machine }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: mediarr-${{ matrix.target }}
+          path: archives
+      - name: Put the programs of the archives where the Dockerfile takes them from
+        run: |
+          for archive in archives/*.tar.gz; do
+            case "$archive" in
+              *-x86_64-*) arch=amd64 ;;
+              *-aarch64-*) arch=arm64 ;;
+            esac
+            mkdir -p "built/out/$arch"
+            tar -xzf "$archive" -C "built/out/$arch" --strip-components=1 \
+              --wildcards '*/mediarr' '*/THIRD-PARTY-LICENSES.txt'
+          done
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          build-contexts: build=./built
+          push: false
+          load: true
+          tags: mediarr:try
+      - name: Start it
+        run: scripts/try-image mediarr:try
+
+  # The programs come from the archives: compiling them here for both architectures at once
+  # would need 16 GB of memory, all this machine has, and take as long as the archives again.
+  image:
+    needs: [try-archives, try-image]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: archives
+          merge-multiple: true
+      - name: Put the programs of the archives where the Dockerfile takes them from
+        run: |
+          for archive in archives/*.tar.gz; do
+            case "$archive" in
+              *-x86_64-*) arch=amd64 ;;
+              *-aarch64-*) arch=arm64 ;;
+            esac
+            mkdir -p "built/out/$arch"
+            tar -xzf "$archive" -C "built/out/$arch" --strip-components=1 \
+              --wildcards '*/mediarr' '*/THIRD-PARTY-LICENSES.txt'
+          done
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - if: startsWith(github.ref, 'refs/tags/')
+        uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@v6
         with:
           images: ghcr.io/${{ github.repository_owner }}/mediarr
           # `latest` and `0.1` are for published releases, which this one is not yet.
           flavor: latest=false
           tags: |
             type=semver,pattern={{version}}
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@v7
         with:
           context: .
+          build-contexts: build=./built
           platforms: linux/amd64,linux/arm64
-          push: true
+          push: ${{ startsWith(github.ref, 'refs/tags/') }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
 
   draft:
     if: startsWith(github.ref, 'refs/tags/')
@@ -99,8 +190,8 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true

@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Starts a Mediarr container image with an empty data folder and stops it again. Fails unless
+# the server answers, the health check of the image passes, the programs Mediarr calls are in
+# the image, its files belong to PUID and PGID, and it stops within the time the guide allows.
+#
+#   scripts/try-image mediarr:latest
+set -euo pipefail
+
+image="${1:?usage: scripts/try-image <image>}"
+name="mediarr-try-$$"
+data="$(mktemp -d)"
+
+finish() {
+    code=$?
+    if [ "$code" -ne 0 ]; then docker logs "$name" 2>&1 | tail -n 50 || true; fi
+    docker rm --force --volumes "$name" > /dev/null 2>&1 || true
+    rm -rf "${data:?}"
+    exit "$code"
+}
+trap finish EXIT
+die() { echo "try-image: $*" >&2; exit 1; }
+
+docker run --detach --name "$name" \
+    --env PUID="$(id -u)" --env PGID="$(id -g)" \
+    --volume "$data:/config" --publish 127.0.0.1::7979 \
+    "$image" > /dev/null
+
+state=starting
+for _ in $(seq 1 90); do
+    [ "$(docker inspect --format '{{.State.Running}}' "$name")" = true ] || die "the container ended by itself"
+    state="$(docker inspect --format '{{.State.Health.Status}}' "$name")"
+    [ "$state" = starting ] || break
+    sleep 1
+done
+[ "$state" = healthy ] || die "the health check says $state"
+
+address="http://$(docker port "$name" 7979/tcp | head -n 1)"
+curl --fail --silent --show-error --max-time 10 "$address/api/v1/ping" > /dev/null
+page="$(curl --fail --silent --show-error --max-time 10 "$address/")"
+[[ "$page" == *'id="root"'* ]] || die "the web interface is not in the image"
+
+docker exec "$name" ffmpeg -version > /dev/null
+docker exec "$name" ffprobe -version > /dev/null
+docker exec "$name" fpcalc -version > /dev/null
+docker exec "$name" gpg --version > /dev/null
+docker exec "$name" test -s /usr/share/doc/mediarr/THIRD-PARTY-LICENSES.txt
+[ "$(stat -c %u:%g "$data/mediarr.db")" = "$(id -u):$(id -g)" ] || die "the database does not belong to PUID and PGID"
+
+docker stop -t 45 "$name" > /dev/null
+code="$(docker inspect --format '{{.State.ExitCode}}' "$name")"
+[ "$code" = 0 ] || die "it stopped with exit code $code"
+echo "try-image: $image starts, answers and stops"
