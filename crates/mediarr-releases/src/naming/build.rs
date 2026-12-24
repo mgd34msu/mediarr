@@ -269,6 +269,24 @@ fn add_quality_tokens(handlers: &mut Handlers<'_>, kind: ReleaseKind, file: &Nam
     handlers.text("{Quality Real}", real);
 }
 
+/// The name a video codec goes by in a file name (upstream's `FormatVideoCodec`). Media
+/// analysis calls every H.264 stream `x264` and every H.265 stream `x265`, which are the names
+/// of two encoders: the release or the file says which spelling is right, else `h264` and
+/// `h265` are.
+fn video_codec_name(codec: &str, file: &NamingFile) -> String {
+    let spellings = match codec {
+        "x264" | "h264" => ["AVC", "x264", "h264"],
+        "x265" | "h265" | "hevc" => ["HEVC", "x265", "h265"],
+        _ => return codec.to_string(),
+    };
+    let source = match file.scene_name.as_deref().filter(|s| !s.trim().is_empty()) {
+        Some(scene) => scene.to_lowercase(),
+        None => original_file_name(file, true).to_lowercase(),
+    };
+    let [.., plain] = spellings;
+    spellings.into_iter().find(|s| source.contains(&s.to_lowercase())).unwrap_or(plain).to_string()
+}
+
 fn add_media_info_tokens<'a>(handlers: &mut Handlers<'a>, kind: ReleaseKind, file: &'a NamingFile) {
     let Some(info) = &file.media_info else { return };
     let channels =
@@ -291,7 +309,7 @@ fn add_media_info_tokens<'a>(handlers: &mut Handlers<'a>, kind: ReleaseKind, fil
         handlers.text("{MediaInfo AudioSampleRate}", format!("{rate}kHz"));
         return;
     }
-    let video = info.video_codec.clone();
+    let video = video_codec_name(&info.video_codec, file);
     let audio = info.audio_codec.clone();
     let bit_depth = if info.video_bit_depth > 0 { info.video_bit_depth } else { 8 };
     handlers.text("{MediaInfo Video}", video.clone());
