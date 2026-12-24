@@ -15,11 +15,13 @@ use mediarr_db::sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter
 use tokio::sync::{RwLock, RwLockReadGuard};
 
 use super::library::{
-    Library, PATH_MAX, below, check_folder_below, clean_folder_name, find_title, find_version, join, place,
+    Library, below, check_folder_below, clean_folder_name, find_title, find_version, given_folder, join,
+    place,
 };
 use crate::entity::{root_folder, title, title_version};
 use crate::error::{Error, Result};
 use crate::folders::{Relation, relation};
+use crate::text::{composed, order_key};
 
 /// The most bytes a folder name can have on the usual file systems.
 const NAME_BYTES: usize = 255;
@@ -47,6 +49,28 @@ enum For {
     New,
 }
 
+/// Why a version cannot have a folder now.
+#[derive(Debug)]
+enum Taken {
+    /// These versions are in the way; none by name when it is a title that is being added.
+    By(Vec<FolderOfVersion>),
+    /// The version itself is being moved already, to this folder.
+    Moving(FolderOfVersion),
+}
+
+impl Taken {
+    /// The refusal of `path` for a version of the title `title_id`.
+    fn refusal(&self, path: &str, title_id: i64) -> Error {
+        match self {
+            Taken::By(others) => refusal(path, others, title_id),
+            Taken::Moving(version) => Error::conflict(format!(
+                "the version \"{}\" of {} is being moved to {} at the moment",
+                version.version, version.title, version.path
+            )),
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Promise {
     number: u64,
@@ -64,10 +88,10 @@ pub(super) struct Promises {
     recording: Arc<RwLock<()>>,
 }
 
-/// Compared without regard to case on every disk: a promise is short, and refusing a name
-/// that differs only in case does no harm.
+/// Compared without regard to case or to how an accent is written, on every disk: a promise is
+/// short, and refusing a name that differs only in that does no harm.
 fn related_as_written(a: &str, b: &str) -> bool {
-    relation(Path::new(&a.to_lowercase()), Path::new(&b.to_lowercase())).is_some()
+    relation(Path::new(&order_key(a)), Path::new(&order_key(b))).is_some()
 }
 
 impl Promises {
@@ -77,13 +101,26 @@ impl Promises {
         self.recording.read().await
     }
 
-    /// Promises `path`, unless it is in the way of another promise, which is then returned.
-    async fn make(&self, path: &str, whose: For) -> std::result::Result<Promised, For> {
+    /// Promises `path`, unless the version already has a promise or the path is in the way of
+    /// another promise.
+    async fn make(&self, path: &str, whose: For) -> std::result::Result<Promised, Taken> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let _nobody_records = self.recording.write().await;
         let mut all = self.all.lock().unwrap_or_else(|e| e.into_inner());
+        // Whatever the folder: of two moves of one version, each would take a part of its files.
+        if let For::Version(version) = &whose
+            && let Some(moving) = all.iter().find_map(|p| match &p.whose {
+                For::Version(other) if other.version_id == version.version_id => Some(other),
+                _ => None,
+            })
+        {
+            return Err(Taken::Moving(moving.clone()));
+        }
         if let Some(other) = all.iter().find(|p| related_as_written(&p.path, path)) {
-            return Err(other.whose.clone());
+            return Err(Taken::By(match &other.whose {
+                For::Version(version) => vec![version.clone()],
+                For::New => Vec::new(),
+            }));
         }
         let number = NEXT.fetch_add(1, Ordering::Relaxed);
         all.push(Promise { number, path: path.to_string(), whose });
@@ -181,7 +218,9 @@ pub(super) fn candidates(wanted: &str, distinction: Option<&str>) -> impl Iterat
     let distinct = distinction
         .map(str::trim)
         .filter(|text| !text.is_empty())
-        .map(|text| clean_folder_name(text).chars().take(80).collect::<String>().trim_end().to_string())
+        .map(|text| {
+            clean_folder_name(&composed(text)).chars().take(80).collect::<String>().trim_end().to_string()
+        })
         // `Heat (1995)` is not made `Heat (1995) (1995)`.
         .filter(|text| !wanted.to_lowercase().contains(&text.to_lowercase()))
         .map(|text| with_addition(wanted, &text));
@@ -192,46 +231,46 @@ pub(super) fn candidates(wanted: &str, distinction: Option<&str>) -> impl Iterat
 }
 
 /// Where the versions in one root folder are: their folders as they lie below it, and every
-/// folder on the way to one, in lower case.
-pub(super) struct Taken {
+/// folder on the way to one, each as its [`order_key`].
+pub(super) struct UsedFolders {
     folders: HashSet<String>,
     around: HashSet<String>,
 }
 
-impl Taken {
+impl UsedFolders {
     /// Whether the folder lies inside the folder of a version.
     pub(super) fn is_inside(&self, folder: &str) -> bool {
-        let folder = folder.to_lowercase();
+        let folder = order_key(folder);
         folder.match_indices('/').any(|(end, _)| self.folders.contains(&folder[..end]))
     }
 
     /// Whether the folder is that of a version, has one inside it, or lies inside one.
     pub(super) fn is_taken(&self, folder: &str) -> bool {
-        let name = folder.to_lowercase();
+        let name = order_key(folder);
         self.folders.contains(&name) || self.around.contains(&name) || self.is_inside(folder)
     }
 }
 
 /// The folders below the root folder `root` that versions have, going by the paths in the
 /// database.
-pub(super) async fn names_used<C: ConnectionTrait>(conn: &C, root: &str) -> Result<Taken> {
+pub(super) async fn names_used<C: ConnectionTrait>(conn: &C, root: &str) -> Result<UsedFolders> {
     let paths: Vec<String> = title_version::Entity::find()
         .select_only()
         .column(title_version::Column::Path)
         .into_tuple()
         .all(conn)
         .await?;
-    let mut taken = Taken { folders: HashSet::new(), around: HashSet::new() };
+    let mut used = UsedFolders { folders: HashSet::new(), around: HashSet::new() };
     for folder in paths.iter().filter_map(|path| below(path, root)) {
-        let folder = folder.to_lowercase();
-        taken.around.extend(folder.match_indices('/').map(|(end, _)| folder[..end].to_string()));
-        taken.folders.insert(folder);
+        let folder = order_key(&folder);
+        used.around.extend(folder.match_indices('/').map(|(end, _)| folder[..end].to_string()));
+        used.folders.insert(folder);
     }
-    Ok(taken)
+    Ok(used)
 }
 
 /// Why a folder cannot be used, going by who is in the way.
-fn refusal(path: &str, others: &[FolderOfVersion], title_id: i64) -> Error {
+pub(super) fn refusal(path: &str, others: &[FolderOfVersion], title_id: i64) -> Error {
     let Some(other) = others.iter().find(|o| o.title_id != title_id).or_else(|| others.first()) else {
         return Error::conflict(format!("{path} is kept for a title that is being added"));
     };
@@ -249,9 +288,9 @@ fn refusal(path: &str, others: &[FolderOfVersion], title_id: i64) -> Error {
 
 impl Library {
     /// The versions whose folders are `folder`, lie inside it or contain it, leaving out those
-    /// for which `leave_out` (given the title and the version) is true. Links are followed, and
-    /// upper and lower case count only where the disk tells them apart. A version whose own
-    /// folder is a link counts where the link is, not where it leads.
+    /// for which `leave_out` (given the title and the version) is true. The folders are compared
+    /// as they are on disk (see [`Folders::relation`](crate::folders::Folders::relation)). A
+    /// version whose own folder is a link counts where the link is, not where it leads.
     pub(crate) async fn folders_related(
         &self,
         folder: &Path,
@@ -268,18 +307,20 @@ impl Library {
         // Links are followed in the folders that hold the versions' folders, of which there
         // are few, and not in every version's folder.
         let mut real_folders: HashMap<PathBuf, PathBuf> = HashMap::new();
-        let asked = [self.real_entry(folder, &mut real_folders).await, self.folders.real(folder).await];
+        let entry = self.real_entry(folder, &mut real_folders).await;
+        let real = self.folders.real(folder).await;
+        let mut seen = self.folders.seen(&entry).await;
+        if real != entry {
+            seen.extend(self.folders.seen(&real).await);
+        }
         let mut found: BTreeMap<i64, (i64, String, Relation)> = BTreeMap::new();
         for (title_id, version_id, path) in rows {
             if path.is_empty() || leave_out(title_id, version_id) {
                 continue;
             }
             let theirs = self.real_entry(Path::new(&path), &mut real_folders).await;
-            for asked in &asked {
-                if let Some(relation) = self.folders.relation_of_real(asked, &theirs).await {
-                    found.insert(version_id, (title_id, path, relation));
-                    break;
-                }
+            if let Some(relation) = self.folders.relation_of_seen(&seen, &theirs).await {
+                found.insert(version_id, (title_id, path, relation));
             }
         }
         if found.is_empty() {
@@ -358,7 +399,11 @@ impl Library {
     /// `root_folder_id` and `folder` are what [`Library::update_version`] would be given, and
     /// the same rules apply. The folder must also not be the folder of another version, lie
     /// inside one or contain one, whether that version is there already or is being moved there
-    /// at the moment. The refusal names the title that is in the way.
+    /// at the moment. The refusal names the title that is in the way. While the folder is kept,
+    /// the version is promised no other: a second move of it is refused, wherever it goes.
+    ///
+    /// Look up where the files are only after this has answered: another move of the version
+    /// may have ended just before.
     ///
     /// Nothing is changed, in the library or on disk, and nothing is said about whether the disk
     /// is there (see [`RootFolders::refusal`](crate::root_folders::RootFolders::refusal)).
@@ -370,12 +415,13 @@ impl Library {
     ) -> Result<HeldFolder> {
         let (title, version) = self.title_and_version(version_id).await?;
         let (root, path) = self.placed(&title, &version, root_folder_id, folder).await?;
-        self.hold(&title, &version, root, &path).await?.map_err(|others| refusal(&path, &others, title.id))
+        self.hold(&title, &version, root, &path).await?.map_err(|taken| taken.refusal(&path, title.id))
     }
 
     /// As [`Library::hold_folder`], for a version that may step aside for another version of its
     /// own title: when only those are in the way, the folder is called `<folder> (<name of the
-    /// version>)`. So [`HeldFolder::path`] is where the files go, not what was asked for.
+    /// version>)`. So [`HeldFolder::path`] is where the files go, not what was asked for. It
+    /// does not step aside for itself: a second move of the version is refused here as well.
     pub async fn hold_folder_apart(
         &self,
         version_id: i64,
@@ -384,20 +430,23 @@ impl Library {
     ) -> Result<HeldFolder> {
         let (title, version) = self.title_and_version(version_id).await?;
         let (root, path) = self.placed(&title, &version, root_folder_id, folder).await?;
-        let others = match self.hold(&title, &version, root, &path).await? {
+        let taken = match self.hold(&title, &version, root, &path).await? {
             Ok(held) => return Ok(held),
-            Err(others) => others,
+            Err(taken) => taken,
+        };
+        let own_title = match &taken {
+            Taken::By(others) => !others.is_empty() && others.iter().all(|other| other.title_id == title.id),
+            Taken::Moving(_) => false,
         };
         let asked = Path::new(&path);
-        let (Some(parent), Some(name)) = (asked.parent().and_then(Path::to_str), asked.file_name()) else {
-            return Err(refusal(&path, &others, title.id));
+        let (true, Some(parent), Some(name)) =
+            (own_title, asked.parent().and_then(Path::to_str), asked.file_name())
+        else {
+            return Err(taken.refusal(&path, title.id));
         };
-        if others.is_empty() || others.iter().any(|other| other.title_id != title.id) {
-            return Err(refusal(&path, &others, title.id));
-        }
         let name = with_addition(&name.to_string_lossy(), &clean_folder_name(&version.name));
         let apart = join(parent, &name);
-        self.hold(&title, &version, root, &apart).await?.map_err(|others| refusal(&apart, &others, title.id))
+        self.hold(&title, &version, root, &apart).await?.map_err(|taken| taken.refusal(&apart, title.id))
     }
 
     async fn title_and_version(&self, version_id: i64) -> Result<(title::Model, title_version::Model)> {
@@ -414,19 +463,22 @@ impl Library {
         root_folder_id: Option<i64>,
         folder: Option<&str>,
     ) -> Result<(i64, String)> {
-        let folder = crate::text::optional("the folder of a version", folder, PATH_MAX)?;
-        place(self.db.conn(), title, version, root_folder_id, folder.as_deref()).await
+        let folder = given_folder(folder)?;
+        let (root, path) = place(self.db.conn(), title, version, root_folder_id, folder.as_deref()).await?;
+        // The whole path is what is recorded in the end. A name from another program can hold
+        // what is refused then, and by that time the files are moved.
+        given_folder(Some(&path))?;
+        Ok((root, path))
     }
 
-    /// Keeps `path` for the version, or says who is in the way; nobody by name when that is a
-    /// title that is being added.
+    /// Keeps `path` for the version, or says why it cannot have it.
     async fn hold(
         &self,
         title: &title::Model,
         version: &title_version::Model,
         root_folder_id: i64,
         path: &str,
-    ) -> Result<std::result::Result<HeldFolder, Vec<FolderOfVersion>>> {
+    ) -> Result<std::result::Result<HeldFolder, Taken>> {
         let whose = For::Version(FolderOfVersion {
             title_id: title.id,
             title: with_year(title),
@@ -439,12 +491,11 @@ impl Library {
         // one sees the other, either here or in the database.
         let promised = match self.promises.make(path, whose).await {
             Ok(promised) => promised,
-            Err(For::Version(other)) => return Ok(Err(vec![other])),
-            Err(For::New) => return Ok(Err(Vec::new())),
+            Err(taken) => return Ok(Err(taken)),
         };
         let others = self.folders_related(Path::new(path), |_, id| id == version.id).await?;
         if !others.is_empty() {
-            return Ok(Err(others));
+            return Ok(Err(Taken::By(others)));
         }
         let name = Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         Ok(Ok(HeldFolder { path: path.to_string(), name, root_folder_id, _promised: promised }))
@@ -457,9 +508,10 @@ impl Library {
     /// already.
     ///
     /// For names the program makes itself. A folder that a person names stays as it is, and is
-    /// refused when it is taken. Upper and lower case do not count as a difference, so that the
-    /// folders stay apart on every disk. Whether there is a folder of that name on disk is not
-    /// looked at: one that belongs to no title is the title's own, from before it was added.
+    /// refused when it is taken. Upper and lower case do not count as a difference, nor does the
+    /// way an accent is written, so that the folders stay apart on every disk. Whether there is
+    /// a folder of that name on disk is not looked at: one that belongs to no title is the
+    /// title's own, from before it was added.
     ///
     /// The same library gives the same name. The folder is kept until the answer is dropped, so
     /// that two titles added at once do not get the same one: hold it until the title is added.
@@ -469,7 +521,8 @@ impl Library {
         wanted: &str,
         distinction: Option<&str>,
     ) -> Result<HeldFolder> {
-        let wanted = wanted.trim();
+        // As a name that is given for a new version is stored.
+        let wanted = &composed(wanted.trim());
         check_folder_below(wanted)?;
         let root = root_folder::Entity::find_by_id(root_folder_id)
             .one(self.db.conn())
@@ -478,7 +531,7 @@ impl Library {
         // Of a folder of several levels, the last one is the title's own and gets the addition.
         let (above, own) = match wanted.rsplit_once('/') {
             Some((above, own)) => (Some(above), own),
-            None => (None, wanted),
+            None => (None, wanted.as_str()),
         };
         // Limited, so that a folder above that stays kept by another cannot be tried for ever.
         for own in candidates(own, distinction).take(10_000) {
