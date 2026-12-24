@@ -744,6 +744,7 @@ impl Provider for VladoonMooo {
             let kind = jstr(item, "type");
             let imdb = jstr(item, "imdb_id");
             let releases = strings(item, "release_names");
+            let mut numbered = false;
             if video.is_movie() {
                 if !kind.is_empty() && kind != "movie" {
                     continue;
@@ -767,10 +768,12 @@ impl Provider for VladoonMooo {
                 let season = jint(item, "season").map(|s| s as i32);
                 let episode = jint(item, "episode").map(|e| e as i32);
                 let wanted = (video.season.unwrap_or(-1), video.episode.unwrap_or(-1));
-                let hit = (season == video.season && episode == video.episode)
-                    || releases.iter().any(|r| episode_tuple(r) == Some(wanted))
-                    || (jstr(item, "episode_type") == "season" && season == video.season);
-                if !hit {
+                // An item for the episode, or for the whole season of it.
+                numbered = season.is_some()
+                    && season == video.season
+                    && ((episode.is_some() && episode == video.episode)
+                        || jstr(item, "episode_type") == "season");
+                if !numbered && !releases.iter().any(|r| episode_tuple(r) == Some(wanted)) {
                     continue;
                 }
             }
@@ -782,16 +785,23 @@ impl Provider for VladoonMooo {
             if title.is_empty() {
                 title = jstr(item, "title");
             }
-            let matched_imdb = !imdb.is_empty()
+            let mut matches = Vec::new();
+            if !imdb.is_empty()
                 && (video.imdb_id.as_deref() == Some(imdb.as_str())
-                    || video.series_imdb_id.as_deref() == Some(imdb.as_str()));
+                    || video.series_imdb_id.as_deref() == Some(imdb.as_str()))
+            {
+                matches.push("imdb_id");
+            }
+            if numbered {
+                matches.extend(["season", "episode"]);
+            }
             let link = format!("{VLADOON}/download/{id}");
             let shown = if releases.is_empty() { vec![title.clone()] } else { releases };
             let mut found = Found::new("vladoonmooo", id, lang)
                 .releases(shown)
                 .link(link.clone())
                 .uploader(jstr(item, "uploaded_by"))
-                .matched(if matched_imdb { &["imdb_id"][..] } else { &[] })
+                .matched(&matches)
                 .data(json!({ "url": link }));
             found.releases.insert(0, title);
             out.push(found);
