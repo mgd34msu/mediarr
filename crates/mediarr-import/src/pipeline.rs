@@ -1072,7 +1072,11 @@ impl Pipeline {
                 local.media_info = found.media_info.clone();
             }
         }
+        // The tracks a person names are the ones, whatever the tags were matched to. Naming an
+        // album only narrows the matching.
+        let track = |id: &i64| detail.items.iter().any(|i| i.id == *id && i.kind == "track");
         let items = match (identified.map(|f| &f.items), &item.item_ids) {
+            (Some(_), Some(ids)) if request.manual && !ids.is_empty() && ids.iter().all(track) => ids.clone(),
             (Some(Ok(ids)), _) => ids.clone(),
             (Some(Err(reason)), _) => {
                 return Ok(Err(Box::new(ImportResult::unmatched(&item.path, reason.clone()))));
