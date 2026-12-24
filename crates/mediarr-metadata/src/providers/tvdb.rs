@@ -161,13 +161,15 @@ fn translations(found: &Value) -> Vec<Translation> {
     let mut out: Vec<Translation> = Vec::new();
     for entry in each(part, "nameTranslations") {
         let Some(language) = text(entry, "language") else { continue };
-        out.push(Translation { language, title: text(entry, "name"), overview: None });
+        out.push(Translation { language, title: text(entry, "name"), ..Translation::default() });
     }
     for entry in each(part, "overviewTranslations") {
         let Some(language) = text(entry, "language") else { continue };
         match out.iter_mut().find(|known| known.language == language) {
             Some(known) => known.overview = text(entry, "overview"),
-            None => out.push(Translation { language, title: None, overview: text(entry, "overview") }),
+            None => {
+                out.push(Translation { language, overview: text(entry, "overview"), ..Translation::default() })
+            }
         }
     }
     out

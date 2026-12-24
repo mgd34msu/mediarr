@@ -130,6 +130,7 @@ fn translations(value: &Value, title: &str) -> Vec<Translation> {
             let (name, overview) = (text(&entry["data"], title), text(&entry["data"], "overview"));
             (name.is_some() || overview.is_some()).then(|| Translation {
                 language: text(entry, "iso_639_1").unwrap_or_default(),
+                region: text(entry, "iso_3166_1"),
                 title: name,
                 overview,
             })
