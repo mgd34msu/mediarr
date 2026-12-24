@@ -382,10 +382,14 @@ impl Trash {
         let half = guide
             .app(app)
             .ok_or_else(|| Error::conflict("the guide in use has nothing for this media type"))?;
+        // What was picked already may have left the guide since. It can be saved again as it
+        // is, or the other picks could not be changed; the sync says what is missing.
+        let (before, _) = self.selection_of(media_type).await?;
         let mut seen = std::collections::BTreeSet::new();
         for profile in &mut selection.profiles {
             profile.trash_id = profile.trash_id.trim().to_ascii_lowercase();
-            if half.profile(&profile.trash_id).is_none() {
+            let had = before.profiles.iter().find(|p| p.trash_id == profile.trash_id);
+            if had.is_none() && half.profile(&profile.trash_id).is_none() {
                 return Err(Error::invalid(format!("the guide has no profile {}", profile.trash_id)));
             }
             if !seen.insert(profile.trash_id.clone()) {
@@ -401,7 +405,7 @@ impl Trash {
             profile.groups.sort();
             profile.groups.dedup();
             for group in &profile.groups {
-                if half.group(group).is_none() {
+                if half.group(group).is_none() && !had.is_some_and(|p| p.groups.contains(group)) {
                     return Err(Error::invalid(format!("the guide has no format group {group}")));
                 }
             }
@@ -409,7 +413,7 @@ impl Trash {
             profile.formats.sort();
             profile.formats.dedup();
             for format in &profile.formats {
-                if !half.formats.contains_key(format) {
+                if !half.formats.contains_key(format) && !had.is_some_and(|p| p.formats.contains(format)) {
                     return Err(Error::invalid(format!("the guide has no custom format {format}")));
                 }
             }
@@ -417,25 +421,22 @@ impl Trash {
         let names: Vec<String> = selection
             .profiles
             .iter()
-            .map(|p| {
-                p.name
-                    .clone()
-                    .or_else(|| half.profile(&p.trash_id).map(|g| g.name.clone()))
-                    .unwrap_or_default()
-                    .to_lowercase()
-            })
+            .filter_map(|p| p.name.clone().or_else(|| half.profile(&p.trash_id).map(|g| g.name.clone())))
+            .map(|name| name.to_lowercase())
             .collect();
         if names.iter().enumerate().any(|(i, n)| names[..i].contains(n)) {
             return Err(Error::invalid("two picked profiles would have the same name"));
         }
         if let Some(sizes) = &selection.quality_sizes
             && half.sizes(sizes).is_none()
+            && before.quality_sizes.as_ref() != Some(sizes)
         {
             return Err(Error::invalid(format!("the guide has no quality size preset {sizes}")));
         }
         for (slot, preset) in &selection.naming {
             if plan::naming_slot(slot).is_none()
                 || !half.naming.iter().any(|s| &s.slot == slot && s.options.contains_key(preset))
+                    && before.naming.get(slot) != Some(preset)
             {
                 return Err(Error::invalid(format!("the guide has no {slot} naming preset {preset:?}")));
             }
