@@ -8,6 +8,7 @@ use mediarr_core::commands::{Priority, Trigger};
 use mediarr_core::entity::{item, media_file, title_version, version_item};
 use mediarr_core::media::library::{Item, ItemChange, NewVersion};
 use mediarr_db::sea_orm::ActiveValue::Set;
+use mediarr_db::sea_orm::sea_query::Expr;
 use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 use mediarr_mediaservers::model::{MediaServerLibraryKind, MediaServerPresence};
 use mediarr_mediaservers::service::TitleIds;
@@ -24,6 +25,25 @@ use crate::service::Users;
 pub const SEARCH_COMMAND: &str = "TitleSearch";
 /// The command that reads albums with their releases and tracks, when the installation has one.
 const REFRESH_ALBUMS_COMMAND: &str = "RefreshAlbum";
+/// The command that reads an artist and the albums that are due, when the installation has one.
+const REFRESH_ARTIST_COMMAND: &str = "RefreshArtist";
+
+/// Whether an event says that a command which reads albums has ended.
+pub(crate) fn albums_were_read(event: &serde_json::Value) -> bool {
+    let text = |key: &str| event.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
+    [REFRESH_ALBUMS_COMMAND, REFRESH_ARTIST_COMMAND, "BulkRefreshArtist"].contains(&text("name"))
+        && !["queued", "started"].contains(&text("status"))
+}
+
+/// A request that was put into the library.
+#[derive(Debug)]
+pub(crate) struct Placed {
+    pub title_id: i64,
+    pub version_id: i64,
+    pub note: Option<String>,
+    /// The albums of the request that are searched for once their tracks are known.
+    pub search_due: Vec<i64>,
+}
 
 pub(crate) fn library_kind(kind: Kind) -> MediaServerLibraryKind {
     match kind {
@@ -338,11 +358,7 @@ impl Users {
     /// Puts an approved request into the library: the title, made when it is not there, the
     /// request's version, made when the title lacks it, and what was asked for monitored in
     /// it. Then the title is searched for, when the installation can.
-    pub(crate) async fn place(
-        &self,
-        row: &request::Model,
-        summary: &Summary,
-    ) -> Result<(i64, i64, Option<String>)> {
+    pub(crate) async fn place(&self, row: &request::Model, summary: &Summary) -> Result<Placed> {
         let core = self.core();
         let library = core.library();
         let root_folder_id = match row.root_folder_id {
@@ -489,6 +505,8 @@ impl Users {
         // of an artist is what its metadata profile keeps, so nothing is added to that.
         let mut asked: Vec<i64> = Vec::new();
         let mut added: Vec<i64> = Vec::new();
+        let mut unread: Vec<i64> = Vec::new();
+        let mut search_due: Vec<i64> = Vec::new();
         if summary.kind != Kind::Movie {
             let detail = library.get_title(title_id).await?;
             let missing: Vec<_> = items
@@ -547,6 +565,17 @@ impl Users {
                 })
                 .map(|item| item.id)
                 .collect();
+            if summary.kind == Kind::Music {
+                let read = with_tracks(&detail.items);
+                let later: Vec<_> =
+                    top.iter().filter(|have| asked.contains(&have.id) && !read.contains(&have.id)).collect();
+                unread = later.iter().map(|have| have.id).collect();
+                search_due = items
+                    .iter()
+                    .filter(|item| later.iter().any(|have| same_part(item, have)))
+                    .map(|item| item.id)
+                    .collect();
+            }
             if named_albums {
                 let kept: Vec<ItemChange> = top
                     .iter()
@@ -582,30 +611,108 @@ impl Users {
             };
             library.update_version(version_id, change).await?;
         }
-        // The tracks of albums added here come with a refresh, which a new artist gets anyway.
-        if named_albums
-            && !title_is_new
-            && !added.is_empty()
-            && core.commands().names().contains(&REFRESH_ALBUMS_COMMAND)
-        {
-            let body = serde_json::json!({ "albumIds": added });
-            core.commands().push(REFRESH_ALBUMS_COMMAND, body, Priority::High, Trigger::System).await?;
+        // The tracks of albums added here come with a refresh. The one a new artist gets may
+        // have looked at its albums before these were there, so another follows it, which
+        // reads only what the first did not.
+        if named_albums && !added.is_empty() {
+            let (command, body) = if title_is_new {
+                (REFRESH_ARTIST_COMMAND, serde_json::json!({ "artistId": title_id }))
+            } else {
+                (REFRESH_ALBUMS_COMMAND, serde_json::json!({ "albumIds": added }))
+            };
+            if core.commands().names().contains(&command) {
+                core.commands().push(command, body, Priority::High, Trigger::System).await?;
+            }
         }
         let mut note = None;
-        if self.request_settings().of(&row.media_type).search_on_approve {
-            if named_albums && asked.is_empty() {
-                note = Some("Nothing was searched for: MusicBrainz no longer lists the albums that were asked for under this artist.".to_string());
-            } else if core.commands().names().contains(&SEARCH_COMMAND) {
+        if !self.request_settings().of(&row.media_type).search_on_approve {
+            search_due.clear();
+        } else if named_albums && asked.is_empty() {
+            note = Some("Nothing was searched for: MusicBrainz no longer lists the albums that were asked for under this artist.".to_string());
+        } else if core.commands().names().contains(&SEARCH_COMMAND) {
+            asked.retain(|id| !unread.contains(id));
+            if unread.is_empty() || !asked.is_empty() {
                 let mut body = serde_json::json!({ "titleId": title_id, "versionIds": [version_id] });
-                if named_albums {
+                if named_albums || !unread.is_empty() {
                     body["itemIds"] = serde_json::json!(asked);
                 }
                 core.commands().push(SEARCH_COMMAND, body, Priority::Normal, Trigger::System).await?;
-            } else {
-                note = Some("Added to the library. No search was started: this installation has no title search; the title is picked up by the next search of wanted items.".to_string());
+            }
+        } else {
+            search_due.clear();
+            note = Some("Added to the library. No search was started: this installation has no title search; the title is picked up by the next search of wanted items.".to_string());
+        }
+        Ok(Placed { title_id, version_id, note, search_due })
+    }
+
+    /// Searches for the requested albums that waited for their tracks, as far as those are
+    /// known now. Without the length of its tracks every release of an album is refused.
+    pub(crate) async fn search_read_albums(&self) -> Result<()> {
+        let due = request_item::Entity::find()
+            .filter(request_item::Column::SearchDue.eq(true))
+            .order_by_asc(request_item::Column::Id)
+            .all(self.conn())
+            .await?;
+        let mut by_request: BTreeMap<i64, Vec<request_item::Model>> = BTreeMap::new();
+        for item in due {
+            by_request.entry(item.request_id).or_default().push(item);
+        }
+        for (id, due) in by_request {
+            let row = match self.request_row(id).await {
+                Ok(row) => row,
+                Err(Error::NotFound(_)) => continue,
+                Err(other) => return Err(other),
+            };
+            let waiting = matches!(
+                MediaRequestStatus::parse(&row.status),
+                MediaRequestStatus::Approved | MediaRequestStatus::PartiallyAvailable
+            );
+            let detail = match (row.title_id, waiting) {
+                (Some(title_id), true) => match self.core().library().get_title(title_id).await {
+                    Ok(detail) => Some(detail),
+                    Err(mediarr_core::Error::NotFound(_)) => None,
+                    Err(other) => return Err(other.into()),
+                },
+                _ => None,
+            };
+            let mut settled: Vec<i64> = due.iter().map(|item| item.id).collect();
+            if let (Some(detail), Some(version_id)) = (&detail, row.version_id) {
+                let read = with_tracks(&detail.items);
+                let album = |item| detail.items.iter().find(|have| same_part(item, have));
+                settled = due
+                    .iter()
+                    .filter(|item| album(item).is_none_or(|have| read.contains(&have.id)))
+                    .map(|item| item.id)
+                    .collect();
+                let mut wanted: Vec<i64> = due.iter().filter_map(album).map(|have| have.id).collect();
+                wanted.retain(|id| read.contains(id));
+                if !wanted.is_empty() {
+                    let mut body =
+                        serde_json::json!({ "titleId": detail.title.id, "versionIds": [version_id] });
+                    if !row.whole || settled.len() < due.len() {
+                        body["itemIds"] = serde_json::json!(wanted);
+                    }
+                    self.core()
+                        .commands()
+                        .push(SEARCH_COMMAND, body, Priority::Normal, Trigger::System)
+                        .await?;
+                }
+            }
+            if !settled.is_empty() {
+                self.set_search_due(&settled, false).await?;
             }
         }
-        Ok((title_id, version_id, note))
+        Ok(())
+    }
+
+    /// Notes for some albums of a request whether they are still to be searched for.
+    pub(crate) async fn set_search_due(&self, items: &[i64], due: bool) -> Result<()> {
+        request_item::Entity::update_many()
+            .col_expr(request_item::Column::SearchDue, Expr::value(due))
+            .filter(request_item::Column::Id.is_in(items.iter().copied()))
+            .exec(self.conn())
+            .await?;
+        Ok(())
     }
 
     /// The library title a summary already is, found by any of its ids.
@@ -743,6 +850,16 @@ fn is_part(part: &Part, have: &Item) -> bool {
         "season" => have.kind == "season" && have.number == part.number,
         _ => have.kind == "album" && same_album(part.foreign_id.as_deref(), have.foreign_id.as_deref()),
     }
+}
+
+/// The albums whose tracks are known, by the items of their artist.
+fn with_tracks(items: &[Item]) -> HashSet<i64> {
+    let album_of: HashMap<i64, i64> = items.iter().filter_map(|i| Some((i.id, i.parent_id?))).collect();
+    items
+        .iter()
+        .filter(|item| item.kind == "track")
+        .filter_map(|track| album_of.get(&track.parent_id?).copied())
+        .collect()
 }
 
 /// Marks the data of an album as asked for by name: as one added by hand, it stays in the

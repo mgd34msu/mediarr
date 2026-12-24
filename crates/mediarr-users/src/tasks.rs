@@ -4,6 +4,7 @@ use mediarr_core::commands::{CommandContext, CommandHandler, Exclusivity};
 use mediarr_core::events::{EventBus, Received};
 use mediarr_core::housekeeping::HousekeepingJob;
 
+use crate::placement::albums_were_read;
 use crate::service::Users;
 
 pub const WATCHLIST_SYNC: &str = "PlexWatchlistSync";
@@ -117,6 +118,8 @@ impl CommandHandler for AvailabilityCommand {
 
     async fn run(&self, _ctx: &CommandContext, _body: serde_json::Value) -> Result<Option<String>, String> {
         let changed = self.0.refresh_availability().await.map_err(|e| e.to_string())?;
+        // For albums whose tracks came while nobody was listening.
+        self.0.search_read_albums().await.map_err(|e| e.to_string())?;
         Ok(Some(format!("{changed} {} changed", if changed == 1 { "request" } else { "requests" })))
     }
 }
@@ -142,7 +145,8 @@ impl HousekeepingJob for Cleanup {
     }
 }
 
-/// Follows imports and media server syncs, for the status of requests.
+/// Follows imports and media server syncs, for the status of requests, and the refreshes that
+/// tell the tracks of requested albums, for the search that waits for them.
 pub fn follow(users: Users, events: &EventBus) {
     let mut subscription = events.subscribe();
     tokio::spawn(async move {
@@ -159,6 +163,11 @@ pub fn follow(users: Users, events: &EventBus) {
                 Received::Event(event) if event.resource == "mediaServerItem" => {
                     if let Err(error) = users.refresh_waiting().await {
                         tracing::warn!(%error, "the availability of requests could not be updated");
+                    }
+                }
+                Received::Event(event) if event.resource == "command" && albums_were_read(&event.body) => {
+                    if let Err(error) = users.search_read_albums().await {
+                        tracing::warn!(%error, "requested albums could not be searched for");
                     }
                 }
                 Received::Event(_) | Received::Skipped(_) => {}

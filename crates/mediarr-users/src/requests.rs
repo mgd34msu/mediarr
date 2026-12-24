@@ -946,16 +946,23 @@ impl Users {
             self.place(&row, summary).await
         };
         match placed {
-            Ok((title_id, version_id, note)) => {
+            Ok(placed) => {
                 let mut active: request::ActiveModel = row.into();
                 active.status = Set(MediaRequestStatus::Approved.as_str().into());
-                active.title_id = Set(Some(title_id));
-                active.version_id = Set(Some(version_id));
-                active.note = Set(note);
+                active.title_id = Set(Some(placed.title_id));
+                active.version_id = Set(Some(placed.version_id));
+                active.note = Set(placed.note);
                 active.update(self.conn()).await?;
                 self.set_item_status(id, MediaRequestStatus::Approved).await?;
                 // What the servers already have counts at once.
                 self.refresh_request(id).await?;
+                if !placed.search_due.is_empty() {
+                    self.set_search_due(&placed.search_due, true).await?;
+                    // The refresh that reads them may have ended before they were noted.
+                    if let Err(error) = self.search_read_albums().await {
+                        tracing::warn!(request = id, %error, "the albums of the request could not be searched for");
+                    }
+                }
                 let view = self.request_view(id).await?;
                 self.core().events().publish("mediaRequest", Action::Updated, Some(id), &view);
                 if by.is_some() {

@@ -15,6 +15,7 @@ pub fn all() -> Vec<Box<dyn MigrationTrait>> {
         Box::new(Accounts),
         Box::new(RuleSeriesType),
         Box::new(WatchlistRequested),
+        Box::new(SearchDue),
     ]
 }
 
@@ -437,6 +438,29 @@ impl MigrationTrait for WatchlistRequested {
             Table::alter()
                 .table("user_watchlist")
                 .add_column(timestamp_with_time_zone_null("requested_at"))
+                .to_owned(),
+        )
+        .await
+    }
+}
+
+/// Which requested albums wait for their tracks before they are searched for.
+#[derive(Debug)]
+pub struct SearchDue;
+
+impl MigrationName for SearchDue {
+    fn name(&self) -> &str {
+        "users_0009_search_due"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for SearchDue {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.alter_table(
+            Table::alter()
+                .table("media_request_item")
+                .add_column(boolean("search_due").default(false))
                 .to_owned(),
         )
         .await

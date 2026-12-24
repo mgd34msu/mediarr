@@ -183,6 +183,9 @@ pub mod request_item {
         pub name: String,
         pub expected: i32,
         pub status: String,
+        /// An approved album that is still to be searched for: its tracks are not known yet,
+        /// and without their length every release is refused.
+        pub search_due: bool,
     }
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
