@@ -601,7 +601,9 @@ async fn read_feed(
             break;
         }
     }
-    let dated = || result.releases.iter().filter_map(|r| Some((r.publish_date?, r)));
+    // From the end: of several with one date, `max_by_key` then takes the one listed first, which
+    // the next check meets first.
+    let dated = || result.releases.iter().rev().filter_map(|r| Some((r.publish_date?, r)));
     // A date in the future is a mistake of the site; reading back to it would find nothing new.
     let newest = dated()
         .filter(|(date, _)| *date <= session.now)
