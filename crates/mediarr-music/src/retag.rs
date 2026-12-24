@@ -164,7 +164,7 @@ pub async fn preview(core: &Core, title_id: i64, album_id: Option<i64>) -> Resul
         let current = match tags::read(core, Path::new(&file.path)).await {
             Ok(current) => current,
             Err(error) => {
-                tracing::debug!(file = %file.path, %error, "the tags of a file could not be read");
+                tracing::warn!(file = %file.path, %error, "a file whose tags could not be read is left out");
                 continue;
             }
         };

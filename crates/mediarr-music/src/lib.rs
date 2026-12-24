@@ -9,6 +9,7 @@
 //! The core knows this media type only through [`MediaModule`]; everything specific to it
 //! lives in this crate.
 
+mod asf;
 pub mod commands;
 pub mod data;
 pub mod fingerprint;

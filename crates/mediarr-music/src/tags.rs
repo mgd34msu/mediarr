@@ -25,6 +25,8 @@ use tokio::runtime::Handle;
 use tokio::sync::Semaphore;
 use utoipa::ToSchema;
 
+use crate::asf;
+
 /// What the tags and the audio properties of a file say.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -254,6 +256,13 @@ pub fn read_bytes(bytes: Vec<u8>) -> std::result::Result<FileTags, String> {
 }
 
 fn read_from<R: Read + Seek>(mut file: R) -> std::result::Result<FileTags, String> {
+    let failed = |e: std::io::Error| format!("the file could not be read: {e}");
+    let mut start = [0; 16];
+    let is_asf = file.read_exact(&mut start).is_ok() && asf::is_asf(&start);
+    file.rewind().map_err(failed)?;
+    if is_asf {
+        return asf::read(&mut file);
+    }
     let probe = Probe::new(&mut file)
         .options(ParseOptions::new())
         .guess_file_type()
@@ -482,6 +491,9 @@ pub fn write_bytes(
     scrub: bool,
     cover: Option<Vec<u8>>,
 ) -> std::result::Result<Vec<u8>, String> {
+    if asf::is_asf(&bytes) {
+        return asf::write(&bytes, wanted, scrub, cover);
+    }
     let probe = Probe::new(Cursor::new(bytes.clone()))
         .options(ParseOptions::new())
         .guess_file_type()
