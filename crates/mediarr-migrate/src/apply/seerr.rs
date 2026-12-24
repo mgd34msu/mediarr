@@ -925,11 +925,11 @@ pub async fn issues(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 None => ctx.tally.skipped(&src.key, "issueComment", &label, "its writer was not imported"),
             }
         }
-        ctx.tally.imported(&src.key, "issue");
-        for _ in &kept {
-            ctx.tally.imported(&src.key, "issueComment");
-        }
         if ctx.dry_run {
+            ctx.tally.imported(&src.key, "issue");
+            for _ in &kept {
+                ctx.tally.imported(&src.key, "issueComment");
+            }
             continue;
         }
         let now = mediarr_db::now();
@@ -949,6 +949,8 @@ pub async fn issues(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             status: Set(issue_status(record).into()),
             season: Set(v::i32_of(record, "problemSeason").filter(|s| *s > 0)),
             episode: Set(v::i32_of(record, "problemEpisode").filter(|e| *e > 0)),
+            // Seerr does not say of an issue whether it is about the 4K copy.
+            is_4k: Set(false),
             created_by: Set(created_by),
             modified_by: Set(user_of(ctx, src, record, "modifiedBy").filter(|u| *u > 0)),
             created_at: Set(v::date(record, "createdAt").unwrap_or(now)),
@@ -988,6 +990,10 @@ pub async fn issues(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             .await;
         match saved {
             Ok((saved, comments)) => {
+                ctx.tally.imported(&src.key, "issue");
+                for _ in &kept {
+                    ctx.tally.imported(&src.key, "issueComment");
+                }
                 ctx.note_key(key, saved);
                 for (key, comment) in comments {
                     ctx.note_key(key, comment);
