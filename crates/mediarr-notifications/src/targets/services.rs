@@ -452,6 +452,15 @@ pub const EMAIL: Kind = Kind {
 
 struct Email(Cfg);
 
+/// The text and HTML of a message as they are handed on: where the settings ask for PGP,
+/// only the armored text, so that nothing of the message goes out beside it.
+async fn pgp_applied(ctx: &Ctx, cfg: &Cfg, text: &str, html: String) -> Result<(String, Option<String>)> {
+    Ok(match crate::pgp::protect(ctx, cfg, text).await? {
+        Some(armored) => (armored, None),
+        None => (text.to_string(), Some(html)),
+    })
+}
+
 fn escape_html(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
@@ -474,15 +483,12 @@ impl Email {
         if !self.addressed() {
             return Err(Error::invalid("Email: give at least one recipient address"));
         }
-        self.mail(ctx, title, text, Some(html_body(title, text))).await
+        self.mail(ctx, title, text, html_body(title, text)).await
     }
 
-    async fn mail(&self, ctx: &Ctx, title: &str, text: &str, html: Option<String>) -> Result<()> {
+    async fn mail(&self, ctx: &Ctx, title: &str, text: &str, html: String) -> Result<()> {
         let c = &self.0;
-        let (text, html) = match crate::pgp::protect(ctx, c, text).await? {
-            Some(armored) => (armored, None),
-            None => (text.to_string(), html),
-        };
+        let (text, html) = pgp_applied(ctx, c, text, html).await?;
         let server = MailServer {
             host: c.text("server"),
             port: c.int("port") as u16,
@@ -518,7 +524,7 @@ impl Target for Email {
             }
             let to = notice.recipients.first().filter(|_| notice.recipients.len() == 1);
             let (subject, text, html) = request::email(ctx, &self.0, notice, to);
-            return self.mail(ctx, &subject, &text, Some(html)).await;
+            return self.mail(ctx, &subject, &text, html).await;
         }
         let note = note_of(ctx, announcement);
         let text = match &announcement.body {
@@ -592,8 +598,9 @@ impl Mailgun {
         let mut form: Vec<(&str, String)> = vec![("from", c.text("from"))];
         form.extend(c.list("recipients").into_iter().map(|r| ("to", r)));
         form.push(("subject", title.to_string()));
-        form.push(("text", text.to_string()));
-        form.push(("html", html_body(title, text)));
+        let (text, html) = pgp_applied(ctx, c, text, html_body(title, text)).await?;
+        form.push(("text", text));
+        form.extend(html.map(|html| ("html", html)));
         let url = format!("{base}/{}/messages", c.text("senderDomain"));
         let request = built(Request::post(&url))?
             .header("Authorization", &net::basic("api", c.str("apiKey")))
@@ -662,16 +669,16 @@ struct SendGrid(Cfg);
 impl SendGrid {
     async fn push(&self, ctx: &Ctx, title: &str, text: &str) -> Result<()> {
         let c = &self.0;
+        let (text, html) = pgp_applied(ctx, c, text, html_body(title, text)).await?;
+        let mut content = vec![json!({ "type": "text/plain", "value": text })];
+        content.extend(html.map(|html| json!({ "type": "text/html", "value": html })));
         let payload = json!({
             "from": { "email": c.text("from") },
             "personalizations": [{
                 "to": c.list("recipients").into_iter().map(|r| json!({ "email": r })).collect::<Vec<_>>(),
                 "subject": title,
             }],
-            "content": [
-                { "type": "text/plain", "value": text },
-                { "type": "text/html", "value": html_body(title, text) },
-            ],
+            "content": content,
         });
         let request = built(Request::post("https://api.sendgrid.com/v3/mail/send"))?
             .header("Authorization", &format!("Bearer {}", c.str("apiKey")))
