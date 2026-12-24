@@ -148,8 +148,10 @@ The data directory belongs to Mediarr. It holds:
 | `config.toml` | The configuration file, when you write one here. |
 | `logs/` | Log files. Their level, size and how many are kept are set in Settings › General, Logging. |
 | `backups/` | Backups, in a folder per kind (`manual/`, `scheduled/`, `update/`). The folder can be moved in Settings › General. |
-| `cache/` and other folders | Metadata answers, artwork, subtitle and guide data Mediarr keeps to work offline and faster. They can be deleted while Mediarr is stopped; it fills them again. |
-| `copies/` | The [local copies](#local-copies) of metadata sources, one `SOURCE.sqlite` file each, unless another folder is set in Settings › Metadata. |
+| `cache/`, `metadata/` | Scratch files of the subtitle work, and downloaded artwork. They can be deleted while Mediarr is stopped; it fills them again. |
+| `copies/` | The [local copies](#local-copies) of metadata sources, one `SOURCE.sqlite` file each, unless another folder is set in Settings › Metadata. They can be deleted while Mediarr is stopped; it fills them again, which for TMDB takes a day or more. |
+| `Definitions/Custom/` | Indexer definitions of your own (Cardigann `.yml` files). You put them there, and nothing can bring them back. Not part of a [backup](#backups). |
+| `restore/` | A restored backup on SQLite that waits for the next start. |
 | `updates/` | The cloned repository (`updates/source`) and the build output (`updates/target`) of [in-place updates](install.md#updating-in-place). |
 | `token.key` | The key that the tokens of the media servers, and of the people who sign in with Plex, are encrypted with in the database. Made when the first token is stored. Not part of a [backup](#backups). |
 | `mediarr.lock` | Held while Mediarr runs, so that a second process on the same data stops at once. |
@@ -530,6 +532,9 @@ it off).
 A backup is restored on the kind of database it was made on. One made with SQLite can be
 uploaded to an installation on PostgreSQL, and the other way round, but restoring it there is
 refused.
+
+A backup does not hold your own indexer definitions: keep a copy of `Definitions/Custom/`, and
+put it into the data directory when you move.
 
 A backup does not hold `token.key`, so that it gives none of the tokens encrypted with it away.
 To restore into a new data directory, such as on another machine, copy `token.key` from the old
