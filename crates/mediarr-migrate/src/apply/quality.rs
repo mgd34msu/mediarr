@@ -21,6 +21,7 @@ use mediarr_releases::language::Language;
 use mediarr_releases::profiles::{
     DelayProfile, FormatScore, PreferredTerm, ProfileItem, QualityProfile, ReleaseProfile,
 };
+use mediarr_releases::quality;
 use mediarr_releases::service::{
     CustomFormatInput, DelayProfileInput, FormatScoreInput, QualityDefinitionInput, QualityProfileInput,
     ReleaseProfileInput, Releases,
@@ -224,6 +225,26 @@ pub async fn custom_formats(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     Ok(())
 }
 
+/// An install of an older version knows fewer qualities, and a profile has to list every one.
+/// Those it does not name are put in as not wanted, below the first that ranks higher.
+fn add_missing(kind: ReleaseKind, items: &mut Vec<ProfileItem>) {
+    if items.is_empty() {
+        return;
+    }
+    let catalog = quality::catalog(kind);
+    for (rank, missing) in catalog.iter().enumerate() {
+        if items.iter().any(|i| i.qualities().contains(&missing.id)) {
+            continue;
+        }
+        let higher = &catalog[rank + 1..];
+        let at = items
+            .iter()
+            .position(|i| i.qualities().iter().any(|id| higher.iter().any(|q| q.id == *id)))
+            .unwrap_or(items.len());
+        items.insert(at, ProfileItem::quality(missing.id, false));
+    }
+}
+
 /// A profile item of the source in Mediarr's form.
 fn profile_item(item: &Value) -> Option<ProfileItem> {
     let allowed = v::flag(item, "allowed");
@@ -287,7 +308,8 @@ pub async fn quality_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     for record in records {
         let Some(id) = v::source_id(record) else { continue };
         let name = v::name_of(record);
-        let items: Vec<ProfileItem> = v::arr(record, "items").iter().filter_map(profile_item).collect();
+        let mut items: Vec<ProfileItem> = v::arr(record, "items").iter().filter_map(profile_item).collect();
+        add_missing(kind, &mut items);
         let mut dropped_formats = 0;
         let format_items: Vec<FormatScoreInput> = v::arr(record, "formatItems")
             .iter()
