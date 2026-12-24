@@ -178,7 +178,10 @@ impl Users {
                         identity.has_any(&[p::AUTO_REQUEST, p::AUTO_REQUEST_TV]),
                     ),
                 };
-                if !wants || !may {
+                // The same switches as for a request made by hand.
+                let open = self.request_settings().of(&media_type).enabled
+                    && Self::may_request(&identity, kind, false).is_ok();
+                if !wants || !may || !open {
                     continue;
                 }
                 // A watchlist asks for a title once: not again after it was declined or

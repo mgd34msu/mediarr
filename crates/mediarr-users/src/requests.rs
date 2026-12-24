@@ -319,7 +319,7 @@ impl Users {
     // ---- making ----
 
     /// Fails unless `who` may request `kind`, and in 4K when asked.
-    fn may_request(who: &Identity, kind: Kind, four_k: bool) -> Result<()> {
+    pub(crate) fn may_request(who: &Identity, kind: Kind, four_k: bool) -> Result<()> {
         let (base, four) = match kind {
             Kind::Movie => (p::REQUEST_MOVIE, p::REQUEST_4K_MOVIE),
             Kind::Series => (p::REQUEST_TV, p::REQUEST_4K_TV),
