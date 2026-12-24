@@ -161,8 +161,25 @@ impl Batch {
     }
 }
 
-fn like_prefix(prefix: &str) -> String {
-    format!("{}%", prefix.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"))
+/// Deletes every answer whose address starts with `prefix`.
+///
+/// Asked as a range of keys, which the index on the key finds. A `LIKE` cannot use it,
+/// because it ignores upper and lower case and the index does not, so it reads every answer.
+fn delete_under(prefix: &str) -> Statement {
+    // Keys are compared byte by byte, which for UTF-8 is the order of the characters: all
+    // that start with `prefix` come before the prefix with its last character raised by one.
+    let mut end: Vec<char> = prefix.chars().collect();
+    while let Some(last) = end.pop() {
+        if let Some(next) = (u32::from(last) + 1..=u32::from(char::MAX)).find_map(char::from_u32) {
+            end.push(next);
+            let end: String = end.into_iter().collect();
+            return Store::statement(
+                "DELETE FROM doc WHERE key >= ? AND key < ?",
+                vec![prefix.into(), end.into()],
+            );
+        }
+    }
+    Store::statement("DELETE FROM doc WHERE key >= ?", vec![prefix.into()])
 }
 
 async fn write_item<C: ConnectionTrait>(
@@ -306,11 +323,8 @@ impl Store {
     }
 
     pub async fn remove_docs_under(&self, prefix: &str) -> Result<()> {
-        self.run(
-            "DELETE FROM doc WHERE key = ? OR key LIKE ? ESCAPE '\\'",
-            vec![prefix.into(), like_prefix(prefix).into()],
-        )
-        .await
+        self.conn.execute_raw(delete_under(prefix)).await.map_err(|e| store_error(&self.path, e))?;
+        Ok(())
     }
 
     pub async fn doc_count(&self) -> Result<i64> {
@@ -362,12 +376,7 @@ impl Store {
                 .map_err(fail)?;
             }
             for prefix in prefixes {
-                txn.execute_raw(Self::statement(
-                    "DELETE FROM doc WHERE key = ? OR key LIKE ? ESCAPE '\\'",
-                    vec![prefix.clone().into(), like_prefix(&prefix).into()],
-                ))
-                .await
-                .map_err(fail)?;
+                txn.execute_raw(delete_under(&prefix)).await.map_err(fail)?;
             }
         }
         txn.commit().await.map_err(fail)
