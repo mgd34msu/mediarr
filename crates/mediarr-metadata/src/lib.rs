@@ -55,7 +55,7 @@ pub use gateway::{Gateway, MediaType, Parts};
 pub use needs::{Kind, Needs};
 
 /// Registers the hosts of `providers` with the outbound HTTP gate as web content: read
-/// only, each under its path, and the one sign-in a provider needs.
+/// only, each under its path, and the one path a provider may be posted to.
 pub fn register_hosts(
     policy: &mut Policy,
     providers: &[Arc<dyn provider::Provider>],

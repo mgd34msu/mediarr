@@ -388,14 +388,6 @@ impl Gateway {
         user_headers: &[(&str, &str)],
         mode: crate::fetch::Mode,
     ) -> Result<serde_json::Value> {
-        let runtime = self.runtime(provider_id)?.clone();
-        if let Some(report) = self.unusable(&runtime).await {
-            return Err(Error::Unavailable {
-                reason: report.detail.clone().unwrap_or_default(),
-                sources: vec![report],
-            });
-        }
-        let session = self.session(&runtime, mode);
         let mut ask = crate::fetch::Ask::at(address)?;
         for (name, value) in query {
             ask = ask.query(name, value);
@@ -406,7 +398,19 @@ impl Gateway {
         for (name, value) in user_headers {
             ask = ask.user_header(name, value);
         }
-        session.json(crate::cache::Class::Search, ask).await
+        self.answer(provider_id, ask, mode).await
+    }
+
+    /// The answer of one provider to one question, as JSON.
+    async fn answer(&self, provider_id: &str, ask: Ask, mode: Mode) -> Result<serde_json::Value> {
+        let runtime = self.runtime(provider_id)?.clone();
+        if let Some(report) = self.unusable(&runtime).await {
+            return Err(Error::Unavailable {
+                reason: report.detail.clone().unwrap_or_default(),
+                sources: vec![report],
+            });
+        }
+        self.session(&runtime, mode).json(Class::Search, ask).await
     }
 
     /// The MusicBrainz recordings an audio fingerprint is, from AcoustID with the user's own
@@ -416,23 +420,9 @@ impl Gateway {
         fingerprint: &str,
         duration: u32,
     ) -> Result<Vec<crate::providers::acoustid::AcoustIdMatch>> {
-        let duration = duration.to_string();
-        let found = self
-            .provider_json(
-                crate::providers::acoustid::ID,
-                &format!("{}/lookup", crate::providers::acoustid::API),
-                &[
-                    ("meta", "recordingids"),
-                    ("format", "json"),
-                    ("duration", &duration),
-                    ("fingerprint", fingerprint),
-                ],
-                &[],
-                &[],
-                crate::fetch::Mode::Normal,
-            )
-            .await?;
-        crate::providers::acoustid::matches(&found)
+        use crate::providers::acoustid;
+        let ask = acoustid::lookup_ask(fingerprint, duration)?;
+        acoustid::matches(&self.answer(acoustid::ID, ask, Mode::Normal).await?)
     }
 
     /// The IMDb rating, the Rotten Tomatoes critics' score and the Metascore of a title, from

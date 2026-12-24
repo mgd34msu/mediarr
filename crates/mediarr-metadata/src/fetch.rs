@@ -1,7 +1,7 @@
 //! How a provider reads from its site: through the cache, within its rate limit, and without
 //! its credentials ever being written anywhere.
 //!
-//! A provider describes one GET as an [`Ask`] and gives it to its [`Session`]. The session
+//! A provider describes one request as an [`Ask`] and gives it to its [`Session`]. The session
 //!
 //! 1. answers from the cache while the cached answer is within its lifetime;
 //! 2. otherwise waits for the provider's rate limit, lets the provider sign the request, and
@@ -14,7 +14,7 @@
 //!    rate limit is further away than the user is willing to wait) serves the cached answer
 //!    past its time and says since when it has been out of date.
 //!
-//! The address of an `Ask` is the cache key. A key or token is added only to the request
+//! The address of an `Ask` is the cache key, with what stands for its form when it has one. A key or token is added only to the request
 //! that is sent ([`Ask::secret_query`], [`Ask::secret_header`]), and every message this
 //! module produces is passed through [`Runtime::redact`], which blanks out the user's
 //! credentials wherever they appear.
@@ -26,6 +26,7 @@
 //! health page can say the provider asks for more.
 
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -36,6 +37,7 @@ use mediarr_db::Db;
 use mediarr_db::sea_orm::sea_query::OnConflict;
 use mediarr_db::sea_orm::{ActiveValue::Set, EntityTrait};
 use mediarr_http::{HttpClient, Request, StatusCode, Url};
+use sha2::{Digest, Sha256};
 
 use crate::cache::{Class, Entry, Store};
 use crate::entity::{cache, provider as provider_row};
@@ -60,10 +62,11 @@ const REFUSED_KEY_REST: chrono::TimeDelta = chrono::TimeDelta::hours(1);
 /// The event resource that tells of a change in a provider's state.
 pub const PROVIDER_EVENT: &str = "metadataProvider";
 
-/// One GET a provider wants answered.
+/// One question a provider wants answered: a GET, or a POST when it has a form.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ask {
     url: Url,
+    form: Vec<(String, String)>,
     accept: String,
     headers: Vec<(String, String)>,
     secret_query: Vec<(String, String)>,
@@ -93,6 +96,7 @@ impl Ask {
     fn of(url: Url) -> Self {
         Self {
             url,
+            form: Vec::new(),
             accept: "application/json".to_string(),
             headers: Vec::new(),
             secret_query: Vec::new(),
@@ -103,6 +107,13 @@ impl Ask {
 
     pub fn query(mut self, name: &str, value: &str) -> Self {
         self.url.query_pairs_mut().append_pair(name, value);
+        self
+    }
+
+    /// A field of a form that is sent as the body, for a question that is too long to be an
+    /// address. What identifies the user goes into the body as well then.
+    pub fn form(mut self, name: &str, value: &str) -> Self {
+        self.form.push((name.to_string(), value.to_string()));
         self
     }
 
@@ -136,9 +147,14 @@ impl Ask {
         self
     }
 
-    /// The address without anything that identifies the user: what the answer is kept under.
+    /// What the answer is kept under: the address without anything that identifies the user,
+    /// and what stands for the form when there is one.
     pub fn key(&self) -> String {
-        self.url.to_string()
+        if self.form.is_empty() {
+            return self.url.to_string();
+        }
+        let form = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(&self.form).finish();
+        format!("{}#{}", self.url, hex::encode(Sha256::digest(form.as_bytes())))
     }
 
     fn host(&self) -> &str {
@@ -756,7 +772,7 @@ impl Session {
         for attempt in 0..3 {
             let signed = self.runtime.provider.sign(self, ask.clone()).await?;
             self.wait(patience).await?;
-            let mut request = self.request(Request::get(signed.url.as_str()), &signed)?;
+            let mut request = self.request(Self::question(&signed), &signed)?;
             if let Some(row) = cached.filter(|row| row.found) {
                 if let Some(etag) = &row.etag {
                     request =
@@ -905,11 +921,31 @@ impl Session {
     }
 
     /// Puts the common headers and the signature on a request.
+    /// The bare request of a question: a GET, or a POST when it has a form. The form is packed,
+    /// because what is asked this way is long.
+    fn question(signed: &Ask) -> mediarr_http::Result<Request> {
+        if signed.form.is_empty() {
+            return Request::get(signed.url.as_str());
+        }
+        let form = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(&signed.form)
+            .extend_pairs(&signed.secret_query)
+            .finish();
+        let mut packed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        let body = packed
+            .write_all(form.as_bytes())
+            .and_then(|()| packed.finish())
+            .map_err(|error| mediarr_http::Error::Encode(error.to_string()))?;
+        Request::post(signed.url.as_str())?
+            .body("application/x-www-form-urlencoded", body)?
+            .header("content-encoding", "gzip")
+    }
+
     fn request(&self, request: mediarr_http::Result<Request>, signed: &Ask) -> Result<Request> {
         let mut request = request
             .map_err(|error| self.unexpected(error.to_string()))?
             .timeout(mediarr_http::api_request_timeout(TIMEOUT));
-        if !signed.secret_query.is_empty() {
+        if !signed.secret_query.is_empty() && signed.form.is_empty() {
             request = request.query(&signed.secret_query);
         }
         let (agent, contact_missing) = self.shared.user_agent(&self.runtime);
@@ -994,8 +1030,7 @@ impl Session {
                 if sign { self.runtime.provider.sign(self, ask.clone()).await? } else { ask.clone() };
             self.wait(Duration::from_secs(120)).await?;
             // TMDB's lists of every title are large; they get the time they need.
-            let request =
-                self.request(Request::get(signed.url.as_str()), &signed)?.timeout(Duration::from_secs(900));
+            let request = self.request(Self::question(&signed), &signed)?.timeout(Duration::from_secs(900));
             let response = match self.shared.http.execute(request).await {
                 Ok(response) => response,
                 Err(error) => {

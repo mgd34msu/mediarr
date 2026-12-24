@@ -46,7 +46,8 @@ pub struct Host {
     pub subdomains: bool,
     /// Only paths under this prefix; empty for the whole host.
     pub path: &'static str,
-    /// The one path a key is exchanged for a token at, with a POST.
+    /// The one path something is posted to: where a key is exchanged for a token, or where a
+    /// question is asked that is too long to be an address.
     pub login: Option<&'static str>,
     /// Pictures are served from this host.
     pub images: bool,
