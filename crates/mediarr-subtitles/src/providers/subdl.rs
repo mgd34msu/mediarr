@@ -839,9 +839,11 @@ impl Provider for SubDl {
             Checked::Ok(_) => return Err(cx.err(ProviderErrorKind::Other, "the download was empty")),
             Checked::Rejected(m) => return Err(cx.err(ProviderErrorKind::Other, m)),
         };
-        if crate::archive::kind(&bytes).is_none()
-            && !found.data.get("direct").and_then(|v| v.as_bool()).unwrap_or(false)
-        {
+        // Line endings are only for text: an archive with bytes changed cannot be opened.
+        if crate::archive::kind(&bytes).is_some() {
+            return Ok(bytes);
+        }
+        if !found.data.get("direct").and_then(|v| v.as_bool()).unwrap_or(false) {
             return Err(cx.parse_error("the download is not an archive"));
         }
         Ok(fix_line_ending(bytes))
