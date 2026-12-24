@@ -859,7 +859,8 @@ impl Provider for SubDl {
     /// request down, as an empty result.
     async fn test(&self, cx: &Cx) -> PResult<String> {
         let key = self.key(cx)?;
-        let query = [("api_key", key.as_str()), ("imdb_id", "tt0133093"), ("type", "movie"), ("languages", "EN")];
+        let query =
+            [("api_key", key.as_str()), ("imdb_id", "tt0133093"), ("type", "movie"), ("languages", "EN")];
         let answer = self
             .checked(cx, || Ok(cx.get(&format!("{SERVER}subtitles"))?.query(&query)))
             .await
@@ -878,7 +879,8 @@ impl Provider for SubDl {
             .ok_or_else(|| cx.parse_error("SubDL's answer could not be read"))?;
         if ["success", "status"].iter().any(|k| payload.get(k) == Some(&Value::Bool(false))) {
             let why = jstr(&payload, "error");
-            let why = if why.is_empty() { message_of(&payload, "SubDL turned the request down") } else { why };
+            let why =
+                if why.is_empty() { message_of(&payload, "SubDL turned the request down") } else { why };
             return Err(cx.err(ProviderErrorKind::Other, why));
         }
         let found = jarr(&payload, "subtitles").len();
