@@ -12,44 +12,53 @@ use serde_json::Value;
 use crate::announce::{item_infos, release_info, title_info};
 use crate::pipeline::Pipeline;
 
+/// The events of the download service that go into the history.
+const FOLLOWED: [&str; 4] = ["grab", "downloadFailed", "downloadIgnored", "importIncomplete"];
+
 /// Follows the event bus until it closes.
 pub fn spawn(pipeline: Arc<Pipeline>) {
     let mut events = pipeline.core().events().subscribe();
+    // The bus forgets what a slow follower has not taken yet, and a library refresh publishes
+    // much in a short time. So what matters here is taken off it at once and queued.
+    let (queue, mut queued) = tokio::sync::mpsc::unbounded_channel();
     tokio::spawn(async move {
         loop {
             match events.recv().await {
                 Received::Event(event) => {
-                    let outcome = match (event.resource.as_str(), event.action) {
-                        ("grab", Action::Created) => match event.id {
-                            Some(id) => grabbed(&pipeline, id).await,
-                            None => Ok(()),
-                        },
-                        ("downloadFailed", Action::Created) => match event.id {
-                            Some(id) => failed(&pipeline, id, &event.body).await,
-                            None => Ok(()),
-                        },
-                        ("downloadIgnored", Action::Created) => match event.id {
-                            Some(id) => {
-                                noted(&pipeline, id, &event.body, HistoryEventType::DownloadIgnored).await
-                            }
-                            None => Ok(()),
-                        },
-                        ("importIncomplete", Action::Created) => match event.id {
-                            Some(id) => {
-                                noted(&pipeline, id, &event.body, HistoryEventType::ImportIncomplete).await
-                            }
-                            None => Ok(()),
-                        },
-                        _ => Ok(()),
-                    };
-                    if let Err(error) = outcome {
-                        tracing::warn!(%error, resource = %event.resource, "the history of a download could not be recorded");
+                    if FOLLOWED.contains(&event.resource.as_str()) && queue.send(event).is_err() {
+                        break;
                     }
                 }
                 Received::Skipped(count) => {
                     tracing::warn!(count, "the history follower fell behind; some grabs were not recorded");
                 }
                 Received::Closed => break,
+            }
+        }
+    });
+    tokio::spawn(async move {
+        while let Some(event) = queued.recv().await {
+            let outcome = match (event.resource.as_str(), event.action) {
+                ("grab", Action::Created) => match event.id {
+                    Some(id) => grabbed(&pipeline, id).await,
+                    None => Ok(()),
+                },
+                ("downloadFailed", Action::Created) => match event.id {
+                    Some(id) => failed(&pipeline, id, &event.body).await,
+                    None => Ok(()),
+                },
+                ("downloadIgnored", Action::Created) => match event.id {
+                    Some(id) => noted(&pipeline, id, &event.body, HistoryEventType::DownloadIgnored).await,
+                    None => Ok(()),
+                },
+                ("importIncomplete", Action::Created) => match event.id {
+                    Some(id) => noted(&pipeline, id, &event.body, HistoryEventType::ImportIncomplete).await,
+                    None => Ok(()),
+                },
+                _ => Ok(()),
+            };
+            if let Err(error) = outcome {
+                tracing::warn!(%error, resource = %event.resource, "the history of a download could not be recorded");
             }
         }
     });
