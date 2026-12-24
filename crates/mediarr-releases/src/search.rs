@@ -821,12 +821,15 @@ impl ReleaseSearch {
                 indexers.for_use(usage).await?.into_iter().map(|i| (i.id, i)).collect();
             let planner = self.planner(media_type);
             let index = self.title_index(kind, media_type).await?;
-            let mut by_title: HashMap<i64, Vec<(ReleaseResource, ParsedRelease)>> = HashMap::new();
+            // With each release, the versions it is decided on for: all of them when the feed
+            // lists it (`None`), else those it waits for.
+            type Listed = (ReleaseResource, ParsedRelease, Option<Vec<i64>>);
+            let mut by_title: HashMap<i64, Vec<Listed>> = HashMap::new();
             for resource in results.releases {
                 let name = resource.release.title.clone().unwrap_or_default();
                 let parsed = parser::parse(kind, &name);
                 if let Some(title_id) = index.find(kind, &parsed, &resource) {
-                    by_title.entry(title_id).or_default().push((resource, parsed));
+                    by_title.entry(title_id).or_default().push((resource, parsed, None));
                 }
             }
             // The releases that wait are decided on again with what the feeds brought.
@@ -835,10 +838,15 @@ impl ReleaseSearch {
             for pending in &waiting {
                 let Some(resource) = pending.fresh_resource(now) else { continue };
                 let pool = by_title.entry(pending.title_id).or_default();
-                if pool.iter().any(|(r, _)| pending.is_release(pending.title_id, r)) {
-                    continue;
+                match pool.iter_mut().find(|(r, ..)| pending.is_release(pending.title_id, r)) {
+                    Some((.., Some(versions))) => versions.push(pending.version_id),
+                    Some(_) => {}
+                    None => pool.push((
+                        resource,
+                        parser::parse(kind, &pending.title),
+                        Some(vec![pending.version_id]),
+                    )),
                 }
-                pool.push((resource, parser::parse(kind, &pending.title)));
             }
             for (title_id, releases) in by_title {
                 total.mapped += releases.len();
@@ -859,7 +867,10 @@ impl ReleaseSearch {
                         }
                     };
                     let mut candidates = Vec::new();
-                    for (resource, parsed) in &releases {
+                    for (resource, parsed, waits_for) in &releases {
+                        if waits_for.as_ref().is_some_and(|versions| !versions.contains(&version.id)) {
+                            continue;
+                        }
                         let mapped = match planner.as_ref().and_then(|p| {
                             p.map_items(&detail, &SearchScope::Title, &[], parsed, &resource.release)
                         }) {

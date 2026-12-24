@@ -205,9 +205,13 @@ impl PendingStore {
                         .map(Pending::of)
                         .collect();
                     for entry in entries {
+                        // Each version waits for itself: another one's row is not its own.
                         let matching: Vec<&Pending> = waiting
                             .iter()
-                            .filter(|p| p.is_release(entry.title_id, &entry.resource))
+                            .filter(|p| {
+                                p.version_id == entry.version_id
+                                    && p.is_release(entry.title_id, &entry.resource)
+                            })
                             .collect();
                         if let Some(first) = matching.first() {
                             if first.reason != entry.reason
