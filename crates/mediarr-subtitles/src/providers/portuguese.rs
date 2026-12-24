@@ -604,6 +604,42 @@ impl Pipocas {
         cx.remember("signed_in", "1").await;
         Ok(())
     }
+
+    /// What a request answers, signing in first. The site drops a session after a while and
+    /// says so only by answering with its sign-up page: it is then signed in to once more.
+    async fn signed_in(
+        &self,
+        cx: &Cx,
+        build: impl Fn() -> PResult<super::Req>,
+        during: &str,
+    ) -> PResult<Vec<u8>> {
+        self.login(cx, false).await?;
+        let bytes = cx.bytes_of(build()?).await?;
+        if !is_sign_up_page(&bytes) {
+            return Ok(bytes);
+        }
+        cx.forget("signed_in").await;
+        self.login(cx, true).await?;
+        let bytes = cx.bytes_of(build()?).await?;
+        if !is_sign_up_page(&bytes) {
+            return Ok(bytes);
+        }
+        cx.forget("signed_in").await;
+        Err(cx.err(
+            ProviderErrorKind::Authentication,
+            format!("Pipocas.tv :: not authenticated during {during}"),
+        ))
+    }
+}
+
+/// Whether an answer is the page offering to create an account, and not an archive or a
+/// subtitle that happens to hold the same words.
+fn is_sign_up_page(bytes: &[u8]) -> bool {
+    if archive::kind(bytes).is_some() {
+        return false;
+    }
+    let text = String::from_utf8_lossy(bytes);
+    text.contains("Cria uma conta") && !crate::format::is_valid(&text)
 }
 
 #[async_trait::async_trait]
@@ -618,7 +654,6 @@ impl Provider for Pipocas {
     }
 
     async fn search(&self, cx: &Cx, video: &Video, languages: &[SubLang]) -> PResult<Vec<Found>> {
-        self.login(cx, false).await?;
         let query = if video.is_episode() {
             match (video.season, video.episode) {
                 (Some(s), Some(e)) => format!("{} S{s:02}E{e:02}", video.title),
@@ -638,21 +673,16 @@ impl Provider for Pipocas {
                 _ => continue,
             };
             tokio::time::sleep(Duration::from_secs(5)).await;
-            let page = cx
-                .text_of(self.req(cx, mediarr_http::Method::GET, &format!("{PIPOCAS}/legendas"))?.query(&[
+            let search = || {
+                Ok(self.req(cx, mediarr_http::Method::GET, &format!("{PIPOCAS}/legendas"))?.query(&[
                     ("t", "rel"),
                     ("l", site),
                     ("page", "1"),
                     ("s", query.as_str()),
                 ]))
-                .await?;
-            if page.contains("Cria uma conta") {
-                cx.forget("signed_in").await;
-                return Err(cx.err(
-                    ProviderErrorKind::Authentication,
-                    "Pipocas.tv :: not authenticated during search",
-                ));
-            }
+            };
+            let page = self.signed_in(cx, search, "search").await?;
+            let page = String::from_utf8_lossy(&page).into_owned();
             let details: Vec<String> = {
                 let html = parse_html(&page);
                 doc_all(&html, "a.text-dark.no-decoration[href]")
@@ -663,7 +693,9 @@ impl Provider for Pipocas {
                     .collect()
             };
             for url in details {
-                let page = cx.text_of(self.req(cx, mediarr_http::Method::GET, &url)?).await?;
+                let detail = || self.req(cx, mediarr_http::Method::GET, &url);
+                let page = self.signed_in(cx, detail, "search").await?;
+                let page = String::from_utf8_lossy(&page).into_owned();
                 let parsed = {
                     let html = parse_html(&page);
                     let release = doc_first(&html, "h3.title span.font-normal").map(text).unwrap_or_default();
@@ -726,22 +758,12 @@ impl Provider for Pipocas {
     }
 
     async fn download(&self, cx: &Cx, found: &Found) -> PResult<Vec<u8>> {
-        self.login(cx, false).await?;
-        let bytes = cx
-            .bytes_of(
-                self.req(cx, mediarr_http::Method::GET, &found.data_str("url"))?
-                    .timeout(Duration::from_secs(10)),
-            )
-            .await?;
+        let url = found.data_str("url");
+        let download = || Ok(self.req(cx, mediarr_http::Method::GET, &url)?.timeout(Duration::from_secs(10)));
+        let bytes = self.signed_in(cx, download, "download").await?;
         if bytes.is_empty() {
             return Err(
                 cx.err(ProviderErrorKind::ServiceUnavailable, "Pipocas.tv :: empty download response")
-            );
-        }
-        if archive::kind(&bytes).is_none() && String::from_utf8_lossy(&bytes).contains("Cria uma conta") {
-            cx.forget("signed_in").await;
-            return Err(
-                cx.err(ProviderErrorKind::Authentication, "Pipocas.tv :: not authenticated during download")
             );
         }
         subtitle_or_archive(cx, bytes, "Pipocas.tv")
