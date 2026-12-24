@@ -40,6 +40,7 @@ import type {
   UserRole,
   UserWatchlistEntry,
 } from "./shapes";
+import { pageRows } from "./uiSettings";
 import type { Tone } from "@/ui/feedback";
 import { t } from "@/lib/i18n";
 
@@ -74,7 +75,8 @@ export function pictureOf(images: readonly Image[], height: number | undefined, 
 
 // ---- users ----
 
-export const PAGE = 25;
+// Rows on a page of the lists of users, requests and issues.
+export { pageRows as PAGE };
 
 export interface UserListView {
   page: number;
@@ -84,8 +86,8 @@ export interface UserListView {
 
 export const usersQuery = (view: UserListView) =>
   queryOptions({
-    queryKey: ["user", "list", view],
-    queryFn: ({ signal }) => apiGet<UserPage>(withQuery("/user", { page: view.page, pageSize: PAGE, search: view.search, sort: view.sort }), signal),
+    queryKey: ["user", "list", view, pageRows],
+    queryFn: ({ signal }) => apiGet<UserPage>(withQuery("/user", { page: view.page, pageSize: pageRows, search: view.search, sort: view.sort }), signal),
     placeholderData: keepPreviousData,
   });
 
@@ -137,10 +139,10 @@ export interface RequestListView {
 
 export const requestsQuery = (view: RequestListView, me: number) =>
   queryOptions({
-    queryKey: ["mediaRequest", "list", view],
+    queryKey: ["mediaRequest", "list", view, pageRows],
     queryFn: ({ signal }) =>
       apiGet<MediaRequestPage>(
-        withQuery("/request", { page: view.page, pageSize: PAGE, filter: view.filter, sort: view.sort, requestedBy: view.mine ? me : view.userId }),
+        withQuery("/request", { page: view.page, pageSize: pageRows, filter: view.filter, sort: view.sort, requestedBy: view.mine ? me : view.userId }),
         signal,
       ),
     placeholderData: keepPreviousData,
@@ -191,8 +193,8 @@ export interface IssueListView {
 
 export const issuesQuery = (view: IssueListView) =>
   queryOptions({
-    queryKey: ["issue", "list", view],
-    queryFn: ({ signal }) => apiGet<IssuePage>(withQuery("/issue", { page: view.page, pageSize: PAGE, filter: view.filter, sort: view.sort }), signal),
+    queryKey: ["issue", "list", view, pageRows],
+    queryFn: ({ signal }) => apiGet<IssuePage>(withQuery("/issue", { page: view.page, pageSize: pageRows, filter: view.filter, sort: view.sort }), signal),
     placeholderData: keepPreviousData,
   });
 

@@ -4,6 +4,7 @@
 
 import { keepPreviousData, queryOptions } from "@tanstack/react-query";
 import { apiGet } from "./api";
+import { pageRows } from "./uiSettings";
 import type {
   BackupInfo,
   DownloadClientKind,
@@ -145,8 +146,8 @@ export interface ExclusionView {
 
 export const importListExclusionsQuery = (view: ExclusionView) =>
   queryOptions({
-    queryKey: ["importListExclusion", view],
-    queryFn: ({ signal }) => apiGet<Page<ImportListExclusionResource>>(withQuery("/exclusions", { page: view.page, pageSize: PAGE_SIZE, search: view.search }), signal),
+    queryKey: ["importListExclusion", view, pageRows],
+    queryFn: ({ signal }) => apiGet<Page<ImportListExclusionResource>>(withQuery("/exclusions", { page: view.page, pageSize: pageRows, search: view.search }), signal),
     placeholderData: keepPreviousData,
   });
 
