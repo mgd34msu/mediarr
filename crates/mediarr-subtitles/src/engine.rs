@@ -1054,6 +1054,14 @@ impl Subtitles {
                 if score < floor {
                     break;
                 }
+                // The subtitle that is there already, which would count as better only because
+                // the rules it is scored by have changed since.
+                if upgrade.is_some_and(|(_, old)| {
+                    old.provider.as_deref() == Some(f.provider.as_str())
+                        && old.subtitle_id.as_deref() == Some(f.id.as_str())
+                }) {
+                    continue;
+                }
                 // Asking a provider that has refused for its other finds counts against the
                 // account and can prolong a ban.
                 if self.left_alone(&f.provider, &refused).await?
@@ -1356,18 +1364,12 @@ impl Subtitles {
             let (profile, _) = self.profile_of(&media).await?;
             let Some(profile) = profile else { continue };
             // Nothing better is wanted of a language the profile no longer asks for.
-            if !profile.items.iter().any(|i| i.language == lang.code() && i.forced == lang.forced) {
-                continue;
-            }
+            let Some(hi) = upgrade_hi(&profile, lang) else { continue };
             let movie = media.kind == MediaKind::Movie;
             let minimum_percent =
                 if movie { settings.minimum_score_movie } else { settings.minimum_score_episode };
             let floor = score.max(score::minimum_points(&settings.scores, movie, minimum_percent));
-            let entries = [Entry {
-                language: lang.language.code2,
-                forced: lang.forced,
-                hi: if lang.hi { HiMode::Required } else { HiMode::Normal },
-            }];
+            let entries = [Entry { language: lang.language.code2, forced: lang.forced, hi }];
             tried += 1;
             let video = Video::from_media(&media, settings.use_scene_name);
             let search = self.search_entries(&media, &video, &profile, &entries, Some((floor, &row)), false);
@@ -2423,6 +2425,21 @@ fn entry_lang(entry: &Entry, found: &Found) -> SubLang {
     let language = Language::from_code2(entry.language)
         .unwrap_or_else(|| found.lang().map(|l| l.language).unwrap_or(Language::all()[0]));
     SubLang::new(language, entry.forced, found.hearing_impaired && !entry.forced)
+}
+
+/// The hearing-impaired rule an upgrade of a subtitle is searched with: that of the profile's
+/// item it serves, whatever the subtitle itself is. `None` when the profile does not ask for its
+/// language.
+fn upgrade_hi(profile: &SubtitleProfile, lang: SubLang) -> Option<HiMode> {
+    let modes: Vec<HiMode> = profile
+        .items
+        .iter()
+        .filter(|i| i.language == lang.code() && i.forced == lang.forced)
+        .map(|i| i.hi)
+        .collect();
+    // A profile can ask for both kinds: each subtitle then serves the item of its own.
+    let own = if lang.hi { HiMode::Required } else { HiMode::Excluded };
+    [own, HiMode::Normal].into_iter().find(|m| modes.contains(m)).or_else(|| modes.first().copied())
 }
 
 /// Whether an upgrade may put a find of this language in the place of an old subtitle. Under
