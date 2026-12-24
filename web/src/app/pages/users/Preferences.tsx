@@ -6,7 +6,7 @@ import { mediaTypesQuery, rootFoldersQuery } from "@/lib/queries";
 import { NOTIFICATION_LABEL } from "@/lib/requests";
 import type { NotificationType, PushSubscriptionView, UserMediaDefaults, UserPreferences, UserQuotaLimit, UserQuotaStatus, WebPushInfo } from "@/lib/shapes";
 import { Button } from "@/ui/Button";
-import { SelectField, Switch, TextAreaField, TextField } from "@/ui/form";
+import { SelectField, Switch, TextAreaField, TextField, type TextFieldProps } from "@/ui/form";
 import { languageOptions, t } from "@/lib/i18n";
 import { ProfileField } from "../requests/ProfileField";
 
@@ -19,6 +19,27 @@ function numberOrNull(text: string): number | null {
   if (trimmed === "") return null;
   const number = Number(trimmed);
   return Number.isSafeInteger(number) ? number : null;
+}
+
+/**
+ * A whole number that is always set, typed freely: the box can be emptied and filled anew. What
+ * is in it takes effect as soon as it is a number, and leaving the box shows the value again.
+ */
+function NumberField({ value, onChange, ...rest }: Omit<TextFieldProps, "value" | "onChange"> & { value: number | undefined; onChange: (value: number) => void }) {
+  const [typed, setTyped] = useState<string | null>(null);
+  return (
+    <TextField
+      {...rest}
+      inputMode="numeric"
+      value={typed ?? (value === undefined ? "" : String(value))}
+      onChange={(event) => {
+        setTyped(event.target.value);
+        const number = numberOrNull(event.target.value);
+        if (number !== null && number >= 0) onChange(number);
+      }}
+      onBlur={() => setTyped(null)}
+    />
+  );
 }
 
 function Card({ title, about, children }: { title: string; about?: string; children: React.ReactNode }) {
@@ -281,13 +302,7 @@ export function RequestPreferences({
                   setQuota(limit === null ? null : { limit, days: quota?.days ?? 7 });
                 }}
               />
-              <TextField
-                label={t("In this many days")}
-                inputMode="numeric"
-                disabled={!quota}
-                value={quota ? String(quota.days) : ""}
-                onChange={(event) => quota && setQuota({ ...quota, days: numberOrNull(event.target.value) ?? 1 })}
-              />
+              <NumberField label={t("In this many days")} disabled={!quota} value={quota?.days} onChange={(days) => quota && setQuota({ ...quota, days })} />
               <SelectField
                 label={t("Root folder")}
                 value={defaults.rootFolderId === null ? "" : String(defaults.rootFolderId)}
