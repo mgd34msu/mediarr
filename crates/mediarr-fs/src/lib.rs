@@ -43,6 +43,7 @@
 mod copy;
 mod file;
 mod folders;
+mod mounts;
 mod process;
 mod resolve;
 mod sandbox;
@@ -54,7 +55,8 @@ use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
 
 pub use file::{ReadFile, WriteFile};
-pub use folders::{FilesBelow, FolderState};
+pub use folders::{FilesBelow, FolderState, Identity};
+pub use mounts::AlsoAt;
 pub use process::{Program, ProgramOutput, restart_as, restart_current_process};
 pub use resolve::{Last, resolve, resolve_with};
 use sandbox::{Open, Outcome, Stop};
@@ -948,8 +950,9 @@ impl Fs {
     /// An existing file at `to` is replaced; until then it stays as it is. When `to` is a
     /// link, the file it leads to is replaced, or made, and the link stays. A target that is a
     /// hard link to the original becomes a file of its own. When `from` and `to` are the same
-    /// file under the same name, nothing is done and the call fails: a caller who then deleted
-    /// the original would delete the only one.
+    /// entry of the same folder, nothing is done and the call fails, also when the folder is
+    /// reached through two mounts and when the file has other hard links: a caller who then
+    /// deleted the original would delete the only one.
     ///
     /// When it fails, the temporary file is removed and whatever was at `to` is as before. The
     /// one exception is a disk that reports an error after the copy has got its name: then the

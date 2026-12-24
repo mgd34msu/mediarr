@@ -4,9 +4,14 @@
 //! out of date as soon as a format changes and was never there for a file brought over from
 //! another application.
 //!
+//! A file has up to three names: that of the release it came from, the one it had before it
+//! came into the library, and the one it has there. Each can say something the others do not:
+//! the first two what its makers wrote, the last what the naming settings put in, such as what
+//! was found in the file. So all of them are looked at.
+//!
 //! A file that is about to be imported and the same file in the library go through the one
-//! function [`FileFormats::matching`], so the two can be compared: importing a file never
-//! changes what it matches.
+//! function [`FileFormats::matching`], so the two can be compared. Given the name the file will
+//! have, importing it does not change what it matches.
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -33,10 +38,10 @@ use crate::service::Releases;
 pub struct KnownFile<'a> {
     /// The name of the release it came from.
     pub scene_name: Option<&'a str>,
-    /// Where it was before it was imported; none when it was found in its place, or is about
-    /// to be imported from `path`.
+    /// Where it was before it was imported, or before it was renamed; none when it was found in
+    /// its place.
     pub original_path: Option<&'a str>,
-    /// Where it is.
+    /// Where it is in the library, or will be once it is imported.
     pub path: &'a str,
     pub quality: Quality,
     pub languages: &'a [Language],
@@ -50,12 +55,11 @@ pub struct KnownFile<'a> {
     pub release_type: Option<EpisodeReleaseType>,
 }
 
-impl KnownFile<'_> {
-    /// The name its owner gave the file before Mediarr did. The name Mediarr gives a file says
-    /// what the naming settings put in it, so it is only used when there is no other.
-    fn given_name(&self) -> &str {
-        let original = self.original_path.map(last_part).filter(|n| !n.trim().is_empty());
-        original.unwrap_or_else(|| last_part(self.path))
+impl<'a> KnownFile<'a> {
+    /// The name the file had before, when that is another one.
+    fn original_name(&self) -> Option<&'a str> {
+        let name = last_part(self.path);
+        self.original_path.map(last_part).filter(|n| !n.trim().is_empty() && *n != name)
     }
 }
 
@@ -170,10 +174,12 @@ impl FileFormats {
         if self.formats.is_empty() {
             return Vec::new();
         }
-        let given = file.given_name();
-        let release = file.scene_name.map(str::trim).filter(|n| !n.is_empty()).unwrap_or(given);
+        let name = last_part(file.path);
+        let original = file.original_name();
+        let release = file.scene_name.map(str::trim).filter(|n| !n.is_empty()).or(original).unwrap_or(name);
         let flags = flag_bits_by_name(self.kind, file.indexer_flags);
-        let known = (release, given, file.quality.id, file.languages, file.release_group, file.edition);
+        let names = (release, original, name);
+        let known = (names, file.quality.id, file.languages, file.release_group, file.edition);
         let key =
             (self.set, hash_of((known, file.size, flags, file.release_type, original_language, title_year)));
         if let Some(found) = remembered().get(&key) {
@@ -188,12 +194,18 @@ impl FileFormats {
             original_language,
             title_year,
         )
-        .with_filename(given);
+        .with_filename(name);
+        input.original_filename = original.map(str::to_string);
         input.quality = Some(file.quality);
         input.release_group = file.release_group.map(str::to_string);
         input.edition = file.edition.map(str::to_string);
-        if let Some(release_type) = file.release_type {
-            input.release_type = release_type;
+        input.release_type = file.release_type.unwrap_or(input.release_type);
+        if self.kind == ReleaseKind::Episode && input.release_type == EpisodeReleaseType::Unknown {
+            // The first name need not say which episodes the file holds; another one can.
+            let others = [original, Some(name)].into_iter().flatten().filter(|n| *n != release);
+            let types = others.filter_map(|n| parser::parse(self.kind, n).episode).map(|e| e.release_type());
+            input.release_type =
+                types.into_iter().find(|t| *t != EpisodeReleaseType::Unknown).unwrap_or_default();
         }
         let prepared = self.prepared.get_or_init(|| self.formats.iter().map(Prepared::new).collect());
         let found: Box<[usize]> = (self.formats.iter().zip(prepared).enumerate())
