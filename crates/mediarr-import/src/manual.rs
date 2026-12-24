@@ -4,20 +4,25 @@
 use std::path::PathBuf;
 
 use mediarr_core::{Error, Result};
+use mediarr_releases::custom_formats::original_language_of;
 use mediarr_releases::quality::StoredQuality;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::group::source_folder_name;
-use crate::local::Rejection;
+use crate::local::{LocalFile, Rejection};
 use crate::pipeline::{ImportItem, ImportRequest, ImportResult, Pipeline, version_said};
 use crate::transfer::ImportMode;
+
+fn language_names(local: &LocalFile) -> Vec<String> {
+    local.languages.iter().map(|l| l.name().to_string()).collect()
+}
 
 /// A candidate whose items wait for the rest of its group.
 struct Pending {
     /// Where it is among the candidates.
     index: usize,
-    local: crate::local::LocalFile,
+    local: LocalFile,
     detail: mediarr_core::media::library::TitleDetail,
     /// None when the quality of the group has to say it.
     version: Option<mediarr_core::media::library::Version>,
@@ -169,7 +174,7 @@ impl Pipeline {
                     item_ids: Vec::new(),
                     quality: local.quality.stored(),
                     quality_name: local.quality.quality.name.to_string(),
-                    languages: local.languages.iter().map(|l| l.name().to_string()).collect(),
+                    languages: language_names(&local),
                     release_group: local.release_group.clone(),
                     edition: local.edition.clone(),
                     custom_formats: Vec::new(),
@@ -183,6 +188,8 @@ impl Pipeline {
                     continue;
                 };
                 let detail = self.core().library().get_title(title_id).await?;
+                local.fill_in_languages(original_language_of(&detail.title));
+                item.languages = language_names(&local);
                 let said = version_said(&detail, None, grab.as_ref())?;
                 item.title_id = Some(title_id);
                 item.title_name = Some(detail.title.name.clone());
@@ -245,7 +252,7 @@ impl Pipeline {
             let detail = first.detail.clone();
             let given: Vec<i64> =
                 grab.filter(|g| g.title_id == Some(title_id)).map(|g| g.item_ids.clone()).unwrap_or_default();
-            let locals: Vec<crate::local::LocalFile> = members.iter().map(|m| m.local.clone()).collect();
+            let locals: Vec<LocalFile> = members.iter().map(|m| m.local.clone()).collect();
             let context = crate::group::GroupContext { new_download: true, manual: true };
             let (version, found) =
                 self.identify_group(group, &detail, version_id, &locals, &given, context).await?;

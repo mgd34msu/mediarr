@@ -169,7 +169,8 @@ fn aggregate_quality(kind: ReleaseKind, local: &LocalFile) -> QualityModel {
 }
 
 /// Upstream's `AggregateLanguage`: the file name, else the folder, else the grabbed release,
-/// else the audio of the file.
+/// else the audio of the file. What the title says of it comes later, when the title is known
+/// ([`LocalFile::fill_in_languages`]).
 fn aggregate_languages(local: &LocalFile) -> Vec<Language> {
     let known = |langs: &[Language]| langs.iter().any(|l| *l != Language::UNKNOWN);
     if known(&local.file_info.languages) {
@@ -355,6 +356,24 @@ impl LocalFile {
                     self.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
                 parser::is_scene_title(kind, &stem).then_some(stem)
             });
+    }
+
+    /// Puts the title's original language where nothing said which language the file is in, and
+    /// where a name only says `Original`: release names leave the language out when it is the
+    /// original one. Releases are judged the same way, so a file must not count for less than
+    /// the release it came from.
+    pub fn fill_in_languages(&mut self, original: Option<Language>) {
+        let Some(original) = original.filter(|l| *l != Language::UNKNOWN && *l != Language::ORIGINAL) else {
+            return;
+        };
+        if self.languages.iter().all(|l| *l == Language::UNKNOWN) {
+            self.languages = vec![original];
+        } else if self.languages.contains(&Language::ORIGINAL) {
+            self.languages.retain(|l| *l != Language::ORIGINAL);
+            if !self.languages.contains(&original) {
+                self.languages.push(original);
+            }
+        }
     }
 
     /// The custom formats the file matches and their score in the profile. Once the file is

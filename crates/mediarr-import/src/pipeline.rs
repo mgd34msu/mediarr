@@ -536,7 +536,8 @@ impl Pipeline {
         }
     }
 
-    /// Fills in the formats and score of a file for its title and version.
+    /// Fills in what a file's title and version say of it: its languages when nothing else does,
+    /// and its formats and score.
     pub async fn score(
         &self,
         local: &mut LocalFile,
@@ -548,6 +549,7 @@ impl Pipeline {
         let formats = self.releases.custom_formats(media_type).await.unwrap_or_default();
         let profile = self.profile_of(media_type, version).await;
         let original = original_language_of(&detail.title);
+        local.fill_in_languages(original);
         local.score(kind, &formats, profile.as_ref(), original, detail.title.year);
         formats
     }
