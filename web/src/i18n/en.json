@@ -1758,6 +1758,7 @@
   "Of the interface and of what Discover lists. Saving it shows the page again in the language chosen.": "Of the interface and of what Discover lists. Saving it shows the page again in the language chosen.",
   "Off": "Off",
   "Off, characters a file name cannot hold are removed instead.": "Off, characters a file name cannot hold are removed instead.",
+  "Off, files are named after their release where it is known, and otherwise keep the names they came with.": "Off, files are named after their release where it is known, and otherwise keep the names they came with.",
   "Off, files keep the names they came with.": "Off, files keep the names they came with.",
   "Off, finished downloads wait in the queue until they are imported by hand.": "Off, finished downloads wait in the queue until they are imported by hand.",
   "Off, only existing users get in.": "Off, only existing users get in.",
