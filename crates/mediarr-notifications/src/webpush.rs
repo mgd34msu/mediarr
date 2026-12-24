@@ -60,6 +60,19 @@ fn fitting(text: &str, room: usize) -> String {
     out
 }
 
+/// The page a push message opens. While no address was set for the application, a whole one
+/// would name this machine, which a phone cannot open: the path alone is opened by the service
+/// worker on the site the browser subscribed at.
+fn page(ctx: &Ctx, notice: &RequestNotice) -> String {
+    if ctx.public_url().is_some() {
+        return request::link(ctx, notice);
+    }
+    match notice.link.as_deref().unwrap_or("/requests").trim_start_matches('/') {
+        "" => "./".to_string(),
+        path => path.to_string(),
+    }
+}
+
 /// The installation's VAPID keys, as stored.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -447,7 +460,7 @@ impl WebPush {
             "notificationType": notice.event.upstream_name(),
             "subject": crate::targets::cut_text(&notice.subject, 250),
             "message": "",
-            "actionUrl": request::link(ctx, notice),
+            "actionUrl": page(ctx, notice),
             "actionUrlTitle": format!("View in {}", ctx.app_title()),
             "requestId": notice.request.as_ref().map(|r| r.id),
             "issueId": notice.issue.as_ref().map(|i| i.id),
