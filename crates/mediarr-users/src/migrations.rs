@@ -5,6 +5,8 @@ use mediarr_db::sea_orm::DbErr;
 use mediarr_db::sea_orm_migration::prelude::*;
 use mediarr_db::sea_orm_migration::schema::*;
 
+use crate::permissions;
+
 pub fn all() -> Vec<Box<dyn MigrationTrait>> {
     vec![
         Box::new(Users),
@@ -16,6 +18,7 @@ pub fn all() -> Vec<Box<dyn MigrationTrait>> {
         Box::new(RuleSeriesType),
         Box::new(WatchlistRequested),
         Box::new(SearchDue),
+        Box::new(OneOwner),
     ]
 }
 
@@ -461,6 +464,49 @@ impl MigrationTrait for SearchDue {
             Table::alter()
                 .table("media_request_item")
                 .add_column(boolean("search_due").default(false))
+                .to_owned(),
+        )
+        .await
+    }
+}
+
+/// At most one owner, also when two processes that share the database are set up at once.
+#[derive(Debug)]
+pub struct OneOwner;
+
+impl MigrationName for OneOwner {
+    fn name(&self) -> &str {
+        "users_0010_one_owner"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for OneOwner {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        // The first stays the owner and the others become administrators, as the housekeeping
+        // leaves them.
+        let first = Query::select()
+            .expr(Expr::col("id").min())
+            .from("app_user")
+            .and_where(Expr::col("is_owner").eq(true))
+            .to_owned();
+        m.get_connection()
+            .execute(
+                Query::update()
+                    .table("app_user")
+                    .value("is_owner", false)
+                    .value("permissions", permissions::ADMIN)
+                    .and_where(Expr::col("is_owner").eq(true))
+                    .and_where(Expr::col("id").not_in_subquery(first)),
+            )
+            .await?;
+        m.create_index(
+            Index::create()
+                .name("ux_app_user_owner")
+                .table("app_user")
+                .col("is_owner")
+                .unique()
+                .and_where(Expr::col("is_owner").eq(true))
                 .to_owned(),
         )
         .await
