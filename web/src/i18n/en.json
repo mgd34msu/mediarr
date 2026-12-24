@@ -999,6 +999,7 @@
   "Import without looking at the free space of the destination first.": "Import without looking at the free space of the destination first.",
   "Import {count}": "Import {count}",
   "Import {name}": "Import {name}",
+  "Import {title} by hand": "Import {title} by hand",
   "Imported": "Imported",
   "Importing": "Importing",
   "Imports can run. Nothing outside the data directory is changed, and download clients and media servers are not told to do anything.": "Imports can run. Nothing outside the data directory is changed, and download clients and media servers are not told to do anything.",
