@@ -1154,6 +1154,8 @@ pub struct DiscoverTitle {
     pub four_k_version_name: Option<String>,
     /// Whether seasons can be asked for one by one; otherwise a request is for every season.
     pub partial_requests: bool,
+    /// Whether the specials can be asked for.
+    pub allow_specials: bool,
     pub stale: bool,
 }
 
