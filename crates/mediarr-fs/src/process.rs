@@ -227,11 +227,19 @@ impl Fs {
     }
 }
 
+/// The exit code of a process that asks the service wrapper to start it again: any but zero,
+/// which the wrapper takes for an orderly stop.
+#[cfg(not(unix))]
+const RESTART_EXIT_CODE: i32 = 75;
+
 /// Starts this program again, with the arguments it was started with, in place of the running
 /// process: on Unix the process image is replaced, keeping its process id for the service
-/// manager; elsewhere a new process is started and this one ends. Returns only when the new
-/// program could not be started, with the reason. Called after the application has closed
-/// its database and let go of its data directory.
+/// manager; elsewhere a new process is started and this one ends. Run as a Windows service
+/// through WinSW, this process ends with an exit code that makes the service start again
+/// instead: a process started from here would run outside the service, which would count as
+/// stopped and could not stop it. Returns only when the new program could not be started, with
+/// the reason. Called after the application has closed its database and let go of its data
+/// directory.
 pub fn restart_current_process() -> std::io::Error {
     match std::env::current_exe() {
         Ok(program) => restart_as(&program),
@@ -253,6 +261,11 @@ pub fn restart_as(program: &Path) -> std::io::Error {
     }
     #[cfg(not(unix))]
     {
+        // Set by WinSW for the program it runs. The service starts the program it is set up
+        // for, which is this one's path, where an update puts the new program.
+        if std::env::var_os("WINSW_SERVICE_ID").is_some() {
+            std::process::exit(RESTART_EXIT_CODE);
+        }
         match command.spawn() {
             Ok(_) => std::process::exit(0),
             Err(error) => error,
