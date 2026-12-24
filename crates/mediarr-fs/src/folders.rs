@@ -205,6 +205,16 @@ fn real(path: &Path) -> PathBuf {
     followed
 }
 
+/// A link in a folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Link {
+    /// The link itself, without links in the folders above it.
+    pub path: PathBuf,
+    /// The place it names, as a whole path. Whether anything is there, and whether it is a link
+    /// again, was not looked at.
+    pub written: PathBuf,
+}
+
 /// What [`Fs::files_below`] found.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FilesBelow {
@@ -249,6 +259,25 @@ impl Fs {
     /// uses [`Fs::files_below`], which ends there.
     pub async fn read_dir_through_links(&self, path: &Path) -> Result<Vec<Entry>> {
         Ok(self.look_through_links(path).await?.0)
+    }
+
+    /// The links directly in a folder. Nothing they lead to is asked, so this has an answer also
+    /// when that is on a share whose server is away.
+    pub async fn links_in(&self, folder: &Path) -> Result<Vec<Link>> {
+        // `..` in a link starts from where the folder that holds it really is.
+        let holder = self.real_path(folder).await;
+        let mut links = Vec::new();
+        for entry in self.read_dir(&holder).await?.into_iter().filter(|entry| entry.is_symlink) {
+            let written = match self.read_link(&entry.path).await {
+                Ok(written) => tidy(&holder.join(written)),
+                Err(error) => {
+                    tracing::debug!(%error, "a link cannot be read");
+                    entry.path.clone()
+                }
+            };
+            links.push(Link { path: entry.path, written });
+        }
+        Ok(links)
     }
 
     /// The entries of a folder as [`Fs::read_dir_through_links`] gives them, and the links that

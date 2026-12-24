@@ -323,15 +323,15 @@ impl Library {
             seen.extend(self.folders.seen(&real).await);
         }
         let mut found: BTreeMap<i64, (i64, String, Relation)> = BTreeMap::new();
+        let mut may_be_links = Vec::new();
         for (title_id, version_id, path) in rows {
             if path.is_empty() || leave_out(title_id, version_id) {
                 continue;
             }
             let theirs = self.real_entry(Path::new(&path), &mut real_folders).await;
-            let mut relation = self.folders.relation_of_seen(&seen, &theirs).await;
-            if relation.is_none()
-                && let (Some(above), Some(name)) = (theirs.parent(), theirs.file_name())
-            {
+            if let Some(relation) = self.folders.relation_of_seen(&seen, &theirs).await {
+                found.insert(version_id, (title_id, path, relation));
+            } else if let (Some(above), Some(name)) = (theirs.parent(), theirs.file_name()) {
                 let links = match links_in.get(above) {
                     Some(links) => links,
                     None => {
@@ -340,11 +340,18 @@ impl Library {
                     }
                 };
                 if links.may_have(&name.to_string_lossy()) {
-                    let leads_to = self.folders.real(&theirs).await;
-                    relation = self.folders.relation_of_seen(&seen, &leads_to).await;
+                    may_be_links.push((title_id, version_id, path, theirs, links.clone()));
                 }
             }
-            if let Some(relation) = relation {
+        }
+        let asked = may_be_links.iter().map(|(_, _, _, theirs, _)| theirs.clone()).collect();
+        let real = self.folders.real_of_each(asked).await;
+        for (title_id, version_id, path, theirs, links) in may_be_links {
+            let Some(leads_to) = real.get(&theirs).map(PathBuf::as_path).or_else(|| links.target(&theirs))
+            else {
+                continue;
+            };
+            if let Some(relation) = self.folders.relation_of_seen(&seen, leads_to).await {
                 found.insert(version_id, (title_id, path, relation));
             }
         }
