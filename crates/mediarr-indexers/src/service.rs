@@ -830,6 +830,33 @@ pub fn cardigann_fields(def: &Definition) -> Vec<SchemaField> {
     out
 }
 
+/// What is known of an indexer whose definition cannot be bundled: the settings that every
+/// indexer with a definition has. None for any other definition.
+pub fn unbundled_schema(id: &str) -> Option<IndexerSchema> {
+    if !cardigann::NOT_BUNDLED.contains(&id) {
+        return None;
+    }
+    let mut fields = vec![SchemaField::new("baseUrl", "Base URL", "textbox", json!(""))];
+    fields.extend(common_fields(Protocol::Torrent));
+    Some(IndexerSchema {
+        implementation: "Cardigann".into(),
+        definition: Some(id.into()),
+        name: id.into(),
+        description: cardigann::missing_definition(id),
+        language: String::new(),
+        protocol: Protocol::Torrent,
+        privacy: Privacy::Private,
+        links: Vec::new(),
+        supports_rss: false,
+        supports_search: false,
+        supports_redirect: false,
+        supports_pagination: false,
+        capabilities: CapabilitiesResource::from(&Capabilities::default()),
+        fields,
+        source: "custom".into(),
+    })
+}
+
 /// The fields of a Newznab or Torznab indexer.
 pub fn newznab_fields(protocol: Protocol, base_url: &str, api_path: &str) -> Vec<SchemaField> {
     let mut out = vec![
@@ -1250,7 +1277,7 @@ impl Indexers {
                 let def = self
                     .catalog()
                     .get(&id)
-                    .ok_or_else(|| Error::invalid(format!("the definition {id:?} is not available")))?;
+                    .ok_or_else(|| Error::invalid(cardigann::missing_definition(&id)))?;
                 Ok(Arc::new(Cardigann::new(def, cardigann_settings(&fields))))
             }
             "Newznab" | "Torznab" => {
@@ -1514,9 +1541,16 @@ impl Indexers {
                 None => (None, Vec::new(), true),
             },
         };
+        // Where it is known why the definition is not there, that stands in place of what the
+        // definition would say.
+        let why_missing = row
+            .definition
+            .as_deref()
+            .filter(|d| cardigann::NOT_BUNDLED.contains(d))
+            .map(cardigann::missing_definition);
         let info = info.unwrap_or_else(|| IndexerInfo {
             name: row.name.clone(),
-            description: String::new(),
+            description: why_missing.unwrap_or_default(),
             language: String::new(),
             protocol,
             privacy: Privacy::Private,
@@ -1610,8 +1644,13 @@ impl Indexers {
                 .definition
                 .as_deref()
                 .ok_or_else(|| Error::invalid("a Cardigann indexer needs a definition"))?;
-            if self.catalog().get(id).is_none() {
-                return Err(Error::invalid(format!("the definition {id:?} is not available")));
+            // An indexer that lost its definition can still be renamed or switched off, and one
+            // whose definition cannot be bundled can still be brought over from Prowlarr.
+            let known = self.catalog().get(id).is_some()
+                || existing.is_some_and(|e| e.definition.as_deref() == Some(id))
+                || cardigann::NOT_BUNDLED.contains(&id);
+            if !known {
+                return Err(Error::invalid(cardigann::missing_definition(id)));
             }
         }
         if !(1..=50).contains(&input.priority) {

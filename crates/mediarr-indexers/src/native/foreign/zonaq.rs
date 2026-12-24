@@ -246,10 +246,12 @@ impl Indexer for ZonaQ {
 
     fn parse(
         &self,
-        _request: &IndexerRequest,
+        request: &IndexerRequest,
         response: &HttpResponse,
         now: DateTime<Utc>,
     ) -> Result<Vec<Release>, IndexerError> {
+        // A blocked account or address is answered with a page that has no rows.
+        common::check_status(response, &request.http.url)?;
         let page = Page::parse(&response.text(UTF_8));
         let base = Url::parse(&self.base_url).map_err(IndexerError::parse)?;
         Ok(page

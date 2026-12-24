@@ -256,10 +256,12 @@ impl Indexer for Anidub {
     /// torrents on them are read in [`Indexer::complete`].
     fn parse(
         &self,
-        _request: &IndexerRequest,
+        request: &IndexerRequest,
         response: &HttpResponse,
         _now: DateTime<Utc>,
     ) -> Result<Vec<Release>, IndexerError> {
+        // A blocked account or address is answered with a page that has no rows.
+        common::check_status(response, &request.http.url)?;
         let page = Page::parse(&response.text(UTF_8));
         let base = Url::parse(&self.base_url).map_err(IndexerError::parse)?;
         page.find_all(

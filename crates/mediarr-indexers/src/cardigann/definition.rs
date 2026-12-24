@@ -1,6 +1,6 @@
-//! Cardigann definitions: the YAML read into types, checked against the definition schema
-//! (the keys and values `schema.json` allows), and completed the way the original reader
-//! completes them (default settings, encoding, login method and search paths).
+//! Cardigann definitions: the YAML read into types, checked against the keys and values the
+//! format allows, and completed the way the original reader completes them (default settings,
+//! encoding, login method and search paths).
 
 use super::yaml::Node;
 

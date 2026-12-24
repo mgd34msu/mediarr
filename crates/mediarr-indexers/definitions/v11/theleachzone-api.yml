@@ -63,7 +63,7 @@ login:
     - selector: a[href*="/login"]
       message:
         text: "The API key was not accepted by {{ .Config.sitelink }}."
-  inputs: {} # TODO: remove in v10
+    - selector: :root:contains("Account is Banned")
 
 search:
   paths:

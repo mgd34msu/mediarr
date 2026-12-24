@@ -1,4 +1,5 @@
 ---
+# Changed for Mediarr on 2026-12-24: the message about a two-factor code does not point to a definition that is not here.
 id: hdtorrents
 name: HD-Torrents
 description: "HD-Torrents (HDT) is a Private Torrent Tracker for HD MOVIES / TV / MUSIC / 3X"
@@ -98,6 +99,9 @@ login:
       attribute: value
   error:
     - selector: div > font[color="#FF0000"]
+    - selector: td:contains("Two-factor code")
+      message:
+        text: "Your HD-Torrents account asks for a two-factor code, which this indexer cannot enter."
   test:
     path: /
     selector: a[href^="logout.php?check_hash="]
@@ -109,11 +113,12 @@ search:
     $raw: "{{ range .Categories }}category[]={{.}}&{{end}}"
     search: "{{ if .Query.IMDBID }}{{ .Query.IMDBID }}{{ else }}{{ .Keywords }}{{ end }}"
     # 0 All, 1 ActiveOnly, 2 DeadOnly, 5 Free, 6 50, 7 25, 8 75
-    active: "{{ if .Config.freeleech }}5{{ else }}0{{ end }}"
+    active: 0
     # 0 title, 3 title and descr, 1 genre, 2 imdb
-    options: 0
+    options: "{{ if .Query.IMDBID }}2{{ else }}0{{ end }}"
     order: "{{ .Config.sort }}"
     by: "{{ .Config.type }}"
+    free: "{{ if .Config.freeleech }}1{{ else }}{{ end }}"
 
   keywordsfilters:
     # manually url encode parenthesis to prevent "hacking" detection, remove . as not used in titles
@@ -125,7 +130,7 @@ search:
       args: ["\\)", "%29"]
 
   rows:
-    selector: "table.mainblockcontenttt > tbody > tr:has(td.mainblockcontent):not(:first-of-type){{ if .Config.freeleech }}:has(img[src=\"images/sign_free.png\"]){{ else }}{{ end }}"
+    selector: "table.mainblockcontenttt > tbody > tr:has(td.mainblockcontent):not(:first-of-type){{ if .Config.freeleech }}:has(img[src$=\"free.png\"]){{ else }}{{ end }}"
 
   fields:
     _has_freeleech:

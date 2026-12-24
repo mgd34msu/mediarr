@@ -308,7 +308,7 @@ pub(super) fn is_page(response: &HttpResponse) -> bool {
     matches!(response.body.iter().find(|b| !b.is_ascii_whitespace()), Some(b'<' | b'{' | b'['))
 }
 
-/// Turns error answers of a page fetched on the side into the errors they are.
+/// Turns an error answer into the error it is, for search pages and for pages fetched besides.
 pub(super) fn check_status(response: &HttpResponse, url: &str) -> Result<(), IndexerError> {
     if response.status == 429 {
         let retry = response.header("retry-after").and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(3600);

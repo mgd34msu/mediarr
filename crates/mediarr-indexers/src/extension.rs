@@ -14,8 +14,9 @@ use mediarr_core::housekeeping::HousekeepingJob;
 use mediarr_core::scheduler::TaskDefinition;
 use mediarr_db::sea_orm::{ActiveModelTrait, ActiveValue::Set, EntityTrait};
 
+use crate::cardigann;
 use crate::http::IndexerHttp;
-use crate::service::{Catalog, IndexerSettings, IndexerUse, Indexers};
+use crate::service::{Catalog, IndexerResource, IndexerSettings, IndexerUse, Indexers};
 use crate::store::{self, indexer_status};
 
 /// The folder custom definitions are read from, below the application's data.
@@ -180,18 +181,27 @@ impl HealthCheck for NoDefinitionCheck {
 
     async fn check(&self) -> Vec<HealthIssue> {
         let Ok(list) = self.indexers.list().await else { return Vec::new() };
-        let missing: Vec<&str> =
-            list.iter().filter(|i| i.definition_missing).map(|i| i.name.as_str()).collect();
+        let missing: Vec<&IndexerResource> = list.iter().filter(|i| i.definition_missing).collect();
         if missing.is_empty() {
             return Vec::new();
         }
-        vec![HealthIssue::new(
-            Level::Error,
-            format!(
-                "Indexers have no definition and will not work: {}. Delete them, or put their definition back in the custom definitions folder",
-                missing.join(", ")
-            ),
-        )]
+        let names: Vec<&str> = missing.iter().map(|i| i.name.as_str()).collect();
+        let mut message = format!(
+            "Indexers have no definition and will not work: {}. Delete them, or put their definition back in the folder {CUSTOM_DEFINITIONS} of the data directory",
+            names.join(", ")
+        );
+        let mut files: Vec<String> = missing
+            .iter()
+            .filter_map(|i| i.definition.as_deref())
+            .filter(|d| cardigann::NOT_BUNDLED.contains(d))
+            .map(|d| format!("{d}.yml"))
+            .collect();
+        files.sort();
+        files.dedup();
+        if !files.is_empty() {
+            message.push_str(&format!(". Not bundled for licence reasons: {}", files.join(", ")));
+        }
+        vec![HealthIssue::new(Level::Error, message)]
     }
 }
 

@@ -1,4 +1,5 @@
 ---
+# Changed for Mediarr on 2026-12-24: a search that has both an IMDb id and a name asks for the id alone, and names are searched at the address the comments give, with the season and episode.
 id: rutor
 name: RuTor
 description: "RuTor is a RUSSIAN Public site for MOVIES / TV / GENERAL"
@@ -38,6 +39,7 @@ caps:
     tv-search: [q, season, ep, imdbid]
     movie-search: [q, imdbid]
     music-search: [q]
+  allowtvsearchimdb: true
 
 settings:
   - name: stripcyrillic
@@ -69,7 +71,7 @@ search:
     # http://rutor.info/search/0/0/010/0/tt10288566 # search title and descr for imdb
     # http://rutor.info/search/0/0/100/0/gotham%2004x01 # search title for query
     # http://rutor.info/ # search keywordless
-    - path: "{{ if .Query.IMDBID }}search/0/0/010/{{ .Config.sort }}/{{ .Query.IMDBID }}{{ else }}{{ end }}{{ if .Keywords }}search/0/0/100/{{ .Config.sort }}/{{ .Keywords }}/{{ else }}{{ end }}{{ if or .Keywords .Query.IMDBID }}{{ else }}/{{ end }}"
+    - path: "{{ if or .Keywords .Query.IMDBID }}search/0/0/{{ else }}/{{ end }}{{ if .Query.IMDBID }}010/{{ else }}{{ end }}{{ if and (.Keywords) (eq .Query.IMDBID .False) }}100/{{ else }}{{ end }}{{ if or .Keywords .Query.IMDBID }}{{ .Config.sort }}/{{ else }}{{ end }}{{ or .Query.IMDBID .Keywords }}"
 
   rows:
     selector: tr:has(td:has(a[href^="magnet:?xt="]))

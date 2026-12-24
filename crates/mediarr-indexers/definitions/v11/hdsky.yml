@@ -1,4 +1,5 @@
 ---
+# Changed for Mediarr on 2026-12-24: a download names the site's list of torrents as the page it comes from, as Jackett names one for every download.
 id: hdsky
 name: HDSky
 description: "HDSky is a CHINESE Private Torrent Tracker for HD MOVIES / TV"

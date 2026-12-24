@@ -70,6 +70,8 @@ function CaptchaLoader({ source, draft }: { source: IndexerSchema | IndexerResou
 /** Adds an indexer from what can be added, or changes one that was. */
 export function IndexerForm({ source, onClose }: { source: IndexerSchema | IndexerResource; onClose: () => void }) {
   const added = "id" in source;
+  // The description of an indexer without its definition says what became of it, where that is known.
+  const missing = added && source.definitionMissing;
   const [draft, setDraft] = useState<IndexerDraft>(() => draftOf(source));
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [tested, setTested] = useState<IndexerTestResult | null>(null);
@@ -137,10 +139,12 @@ export function IndexerForm({ source, onClose }: { source: IndexerSchema | Index
           <Badge>{PRIVACY_LABEL[source.privacy] ?? source.privacy}</Badge>
           {source.language ? <Badge>{source.language}</Badge> : null}
         </div>
-        {source.description ? <p className="text-sm text-ink-muted">{source.description}</p> : null}
-        {added && source.definitionMissing ? (
-          <Banner tone="warn" title={t("This indexer is outdated")}>
-            {t("The definition it was added from is no longer available, so it cannot be used. Add the indexer again from a current definition.")}
+        {source.description && !missing ? <p className="text-sm text-ink-muted">{source.description}</p> : null}
+        {missing ? (
+          <Banner tone="warn" title={t("This indexer has no definition")}>
+            {source.description
+              ? t("Not used: {reason}", { reason: source.description })
+              : t("The definition it was added from is no longer available, so it cannot be used. Add the indexer again from a current definition.")}
           </Banner>
         ) : null}
         {tested ? (

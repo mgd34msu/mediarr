@@ -96,7 +96,7 @@ function SchemaPicker({ onPick, onClose }: { onPick: (schema: IndexerSchema) => 
   );
 }
 
-/** Whether the indexer is in use, outdated or backing off after failures, and why. */
+/** Whether the indexer is in use, without its definition or backing off after failures, and why. */
 function StatusCell({ indexer }: { indexer: IndexerResource }) {
   const status = indexer.status ?? null;
   const until = status?.disabledTill ?? null;
@@ -106,10 +106,12 @@ function StatusCell({ indexer }: { indexer: IndexerResource }) {
     <div className="flex flex-col items-start gap-1 max-md:items-end">
       <span className="flex flex-wrap gap-1 max-md:justify-end">
         {indexer.enable ? <Badge tone={backingOff || indexer.definitionMissing ? "warn" : "ok"}>{t("Enabled")}</Badge> : <Badge>{t("Disabled")}</Badge>}
-        {indexer.definitionMissing ? <Badge tone="danger">{t("Outdated")}</Badge> : null}
+        {indexer.definitionMissing ? <Badge tone="danger">{t("No definition")}</Badge> : null}
         {backingOff ? <Badge tone="warn">{t("Backing off")}</Badge> : failing ? <Badge tone="warn">{t("Failed recently")}</Badge> : null}
       </span>
-      {indexer.definitionMissing ? <span className="text-xs text-ink-muted">{t("Its definition is no longer available; it is not used until added again.")}</span> : null}
+      {indexer.definitionMissing ? (
+        <span className="text-xs text-ink-muted wrap-anywhere">{indexer.description ? t("Not used: {reason}", { reason: indexer.description }) : t("Its definition is no longer available; it is not used until added again.")}</span>
+      ) : null}
       {backingOff && until ? (
         <span className="text-xs text-ink-muted">
           {tn("Not used until {dateTime} ({relative}), after one failure.", "Not used until {dateTime} ({relative}), after {count} failures in a row.", status?.escalationLevel ?? 0, { dateTime: formatDateTime(until), relative: formatRelative(until) })}
