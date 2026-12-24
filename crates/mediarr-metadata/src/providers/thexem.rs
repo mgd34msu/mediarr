@@ -79,6 +79,16 @@ impl Provider for TheXem {
         &INFO
     }
 
+    /// A failure TheXEM reports, other than that it does not map a series, comes with status
+    /// 200.
+    fn unusable_answer(&self, body: &[u8]) -> Option<String> {
+        let answer = serde_json::from_slice(body).ok()?;
+        match data(answer) {
+            Err(Error::Unexpected { detail, .. }) => Some(detail),
+            _ => None,
+        }
+    }
+
     async fn test(&self, session: &Session) -> Result<String> {
         Ok(format!("TheXEM lists scene numbering for {} series", mapped(session).await?.len()))
     }

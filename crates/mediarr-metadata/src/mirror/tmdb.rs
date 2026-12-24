@@ -326,7 +326,8 @@ async fn export(session: &Session, kind: &str) -> Result<(NaiveDate, Vec<u8>)> {
     let mut last = None;
     for back in 0..3 {
         let day = today() - Duration::days(back);
-        match session.fetch_raw(&Ask::at(&export_name(kind, day))?, false).await {
+        let ask = Ask::at(&export_name(kind, day))?.accept("*/*");
+        match session.fetch_raw(&ask, false).await {
             Ok(bytes) => return Ok((day, bytes)),
             Err(Error::NotFound(what)) => last = Some(what),
             // Not published yet answers 403 at TMDB's file host.

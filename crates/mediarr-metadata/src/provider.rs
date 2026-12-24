@@ -183,6 +183,12 @@ pub trait Provider: Send + Sync + 'static {
         None
     }
 
+    /// Why the body of an answer with status 200 cannot be used, when the provider can tell.
+    /// Such an answer is not kept, and what was kept before stays.
+    fn unusable_answer(&self, _body: &[u8]) -> Option<String> {
+        None
+    }
+
     /// Asks the provider for something small to see that it answers and accepts the user's
     /// credentials. Says in a few words what it saw.
     async fn test(&self, session: &Session) -> Result<String>;

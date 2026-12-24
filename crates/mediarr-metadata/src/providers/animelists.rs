@@ -146,6 +146,16 @@ impl Provider for AnimeLists {
         &INFO
     }
 
+    /// Whatever else comes with status 200, such as a maintenance page, is not the list.
+    fn unusable_answer(&self, body: &[u8]) -> Option<String> {
+        match parse(&String::from_utf8_lossy(body)) {
+            Ok(list) if !list.is_empty() => None,
+            Ok(_) => Some("the list has no entries".into()),
+            Err(Error::Unexpected { detail, .. }) => Some(detail),
+            Err(error) => Some(error.to_string()),
+        }
+    }
+
     async fn test(&self, session: &Session) -> Result<String> {
         Ok(format!("the anime list has {} entries", self.list(session).await?.len()))
     }

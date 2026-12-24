@@ -847,6 +847,10 @@ impl Session {
             if status.is_success() {
                 let (etag, last_modified) = (header("etag"), header("last-modified"));
                 let body = self.body(response).await?;
+                if let Err(error) = self.readable(ask, body.as_bytes()) {
+                    self.shared.failed(&self.runtime, &error).await;
+                    return Err(error.into());
+                }
                 let fetched_at = self
                     .shared
                     .store
@@ -915,6 +919,21 @@ impl Session {
         let error = Error::RateLimited { provider: self.name(), retry_after: UNSAID_RETRY };
         self.shared.failed(&self.runtime, &error).await;
         Err(error.into())
+    }
+
+    /// Whether an answer with status 200 is one that can be used: a protection service or a
+    /// maintenance page answers with that status too, and must not take the place of what
+    /// the provider said before.
+    fn readable(&self, ask: &Ask, body: &[u8]) -> Result<()> {
+        if ask.accept == "application/json"
+            && let Err(error) = serde_json::from_slice::<serde::de::IgnoredAny>(body)
+        {
+            return Err(self.unexpected(format!("the answer is not JSON: {error}")));
+        }
+        match self.runtime.provider.unusable_answer(body) {
+            Some(why) => Err(self.unexpected(why)),
+            None => Ok(()),
+        }
     }
 
     /// What an answer that is none comes to: a refused key, a key that is used up, one
@@ -1053,7 +1072,8 @@ impl Session {
 
     /// One GET for a local copy: within the provider's rate limit, signed when `sign` is
     /// set, and neither read from nor written to the cache. A refusal to go faster is waited
-    /// out; a connection that fails is tried a few times. The body as it came.
+    /// out; a connection that fails or a server error is tried a few times. The body as it came,
+    /// when it is of the kind asked for.
     pub(crate) async fn fetch_raw(&self, ask: &Ask, sign: bool) -> Result<Vec<u8>> {
         let covered = self.runtime.provider.info().hosts.iter().any(|host| host.covers(ask.host()));
         if !covered || ask.url.scheme() != "https" {
@@ -1082,7 +1102,9 @@ impl Session {
             };
             let status = response.status();
             if status.is_success() {
-                return self.bytes(response, LARGEST_COPY_BODY).await;
+                let bytes = self.bytes(response, LARGEST_COPY_BODY).await?;
+                self.readable(ask, &bytes)?;
+                return Ok(bytes);
             }
             if status == StatusCode::NOT_FOUND || status == StatusCode::GONE {
                 return Err(Error::NotFound(format!("{} at {}", ask.key(), self.name())));
