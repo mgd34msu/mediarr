@@ -505,6 +505,7 @@ impl Pipeline {
                 Err(error) => result.skipped.push(format!("{}: {error}", path.display())),
             }
         }
+        self.leave_second_names(&mut files, result).await;
         self.sort_by_worth(detail, version, &mut files).await;
         let mut holding = recorded.to_vec();
         let group = self.group_handler(&detail.title.media_type);
@@ -595,6 +596,37 @@ impl Pipeline {
                     profile.compare(&local.quality, &stored.resolve(kind), false) == Ordering::Greater
                 })
         })
+    }
+
+    /// Takes out links to files that are there as well and hold the same. Were the link the one
+    /// that is recorded, its name would say the quality, and an upgrade would delete the link and
+    /// leave the file.
+    async fn leave_second_names(&self, files: &mut Vec<(LocalFile, Vec<i64>)>, result: &mut ScanResult) {
+        let fs = self.core().fs();
+        let mut links = HashSet::new();
+        if files.len() > 1 {
+            for (local, _) in files.iter() {
+                if fs.symlink_metadata(&local.path).await.is_ok_and(|meta| meta.file_type().is_symlink()) {
+                    links.insert(local.path.clone());
+                }
+            }
+        }
+        let mut second = HashSet::new();
+        for (link, items) in files.iter().filter(|(local, _)| links.contains(&local.path)) {
+            let real = fs.real_path(&link.path).await;
+            for (file, held) in files.iter().filter(|(local, _)| !links.contains(&local.path)) {
+                if held == items
+                    && file.path.file_name() == real.file_name()
+                    && fs.is_one_place(&file.path, &link.path).await
+                {
+                    second.insert(link.path.clone());
+                }
+            }
+        }
+        for link in &second {
+            result.skipped.push(format!("{}: it is a link to a file that is there as well", link.display()));
+        }
+        files.retain(|(local, _)| !second.contains(&local.path));
     }
 
     /// Sorts files so that of several for the same item the first is the one to record: the one
