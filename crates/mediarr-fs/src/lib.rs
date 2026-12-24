@@ -551,23 +551,40 @@ impl Fs {
     /// name, through which writing them would change a file somewhere else.
     pub fn database_file(&self, path: &Path) -> Result<PathBuf> {
         let real = resolve_with(path, Last::Follow).map_err(io("resolve", path))?;
-        let Some(rule) = self.held() else {
-            return Ok(real);
-        };
-        let rel = match Self::locate(rule, &real, Last::Keep) {
+        if let Some(rule) = self.held()
+            && let Some(op) = self.database_refusal(rule, &real)?
+        {
+            return Err(self.refuse(op, path));
+        }
+        Ok(real)
+    }
+
+    /// Whether [`Fs::database_file`] would let the database at `path` be opened in safe mode.
+    /// The answer is the same before safe mode is on, so that whoever is about to turn it on
+    /// can ask first: a process whose database lies outside the data directory could not start
+    /// again afterwards.
+    pub fn database_fits_safe_mode(&self, path: &Path) -> Result<bool> {
+        let real = resolve_with(path, Last::Follow).map_err(io("resolve", path))?;
+        Ok(self.database_refusal(self.held().unwrap_or(&self.inner), &real)?.is_none())
+    }
+
+    /// What safe mode refuses about opening the database whose real location is `real`, if it
+    /// refuses anything.
+    fn database_refusal(&self, rule: &Inner, real: &Path) -> Result<Option<Mutation>> {
+        let rel = match Self::locate(rule, real, Last::Keep) {
             Some(rel) if !rel.as_os_str().is_empty() && !is_marker(&rel) => rel,
-            _ => return Err(self.refuse(Mutation::CreateFile, path)),
+            _ => return Ok(Some(Mutation::CreateFile)),
         };
         let root = Self::root_of(rule)
             .map_err(|stop| self.stopped(stop, Mutation::CreateFile, "open", &rule.app_data))?;
         for suffix in ["", "-wal", "-shm", "-journal"] {
             let mut name = rel.as_os_str().to_owned();
             name.push(suffix);
-            if !sandbox::plain_file_or_nothing(&root, Path::new(&name)).map_err(io("stat", path))? {
-                return Err(self.refuse(Mutation::Write, path));
+            if !sandbox::plain_file_or_nothing(&root, Path::new(&name)).map_err(io("stat", real))? {
+                return Ok(Some(Mutation::Write));
             }
         }
-        Ok(real)
+        Ok(None)
     }
 
     /// Carries out a safe-mode mutation through the handle on the data directory.

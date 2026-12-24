@@ -429,7 +429,21 @@ impl Core {
     /// Marks the data as imported from real installs: the data directory, which holds this
     /// process and every later one to safe mode, and the database, which carries the mark
     /// wherever it is opened or restored. There is no way back from inside the application.
+    ///
+    /// Refused, with nothing marked, when the database is a SQLite file that safe mode would
+    /// not open: the application could not start again.
     pub async fn mark_safe_mode(&self) -> Result<()> {
+        if let mediarr_db::DbConfig::Sqlite { path } = self.inner.config.database.to_db_config()
+            && !self.inner.fs.database_fits_safe_mode(&path)?
+        {
+            return Err(Error::conflict(format!(
+                "the database {} is not a file of its own inside the data directory {}, and safe mode \
+                 changes nothing outside that directory; stop Mediarr, move the database into the data \
+                 directory, start Mediarr with the new path and try again",
+                path.display(),
+                self.inner.fs.app_data().display()
+            )));
+        }
         self.inner.fs.mark_safe_mode().await?;
         self.inner.db.mark_safe_mode().await?;
         Ok(())
