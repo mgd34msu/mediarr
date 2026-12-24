@@ -65,6 +65,20 @@ interface MappingDraft {
   to: string;
 }
 
+/** A row nothing has been typed into. */
+function untouched(draft: SourceDraft): boolean {
+  return (
+    draft.mode === "api" &&
+    [
+      draft.instance,
+      draft.url,
+      draft.apiKey,
+      draft.liveEnv,
+      draft.sqlitePath,
+    ].every((value) => value === "")
+  );
+}
+
 /** The installs and folders typed in, kept in this browser across restarts; never the API keys. */
 const SAVED = "mediarr.migration";
 
@@ -961,7 +975,8 @@ function Wizard({
               icon="key"
               onClick={() =>
                 change([
-                  ...drafts.filter((draft) => draftProblem(draft) === ""),
+                  // What was typed stays, finished or not.
+                  ...drafts.filter((draft) => !untouched(draft)),
                   ...live
                     .filter(
                       (entry) =>
