@@ -91,6 +91,9 @@ struct Made {
     changed_at: DateTime<Utc>,
     mappings: Vec<RemotePathMapping>,
     handling: DownloadHandling,
+    /// A client made outside safe mode is not on the list of services safe mode lets through,
+    /// so it is of no use once safe mode is on.
+    safe_mode: bool,
     client: Arc<dyn DownloadClient>,
 }
 
@@ -465,8 +468,8 @@ impl Downloads {
     }
 
     /// Makes a working client. `cache` is the stored client's last change: a client made
-    /// from the same settings, mappings and handling settings is used again, so that it keeps
-    /// what it learned (a session, the version of the client's API).
+    /// from the same settings, mappings and handling settings, in the same mode, is used again,
+    /// so that it keeps what it learned (a session, the version of the client's API).
     async fn build(
         &self,
         definition: &Definition,
@@ -482,12 +485,15 @@ impl Downloads {
         })?;
         let remap = self.inner.mappings.remap().await?;
         let handling = self.handling();
+        // Read before the client is made: safe mode turned on in between makes it anew.
+        let safe_mode = self.safe_mode();
         if let Some(at) = cache
             && let Ok(clients) = self.inner.clients.lock()
             && let Some(made) = clients.get(&definition.id)
             && made.changed_at == at
             && made.mappings == remap.mappings()
             && made.handling == handling
+            && made.safe_mode == safe_mode
         {
             return Ok(made.client.clone());
         }
@@ -517,6 +523,7 @@ impl Downloads {
                     changed_at: at,
                     mappings: remap.mappings().to_vec(),
                     handling,
+                    safe_mode,
                     client: client.clone(),
                 },
             );
