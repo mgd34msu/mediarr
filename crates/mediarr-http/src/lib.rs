@@ -62,6 +62,13 @@
 //! made with one client is therefore not seen by a client with a store of its own
 //! ([`HttpClient::with_own_cookies`], [`HttpClient::for_service`]).
 //!
+//! # Answers
+//!
+//! [`Response::bytes`], [`Response::text`] and [`Response::json`] hold the whole answer in
+//! memory, unpacked, and refuse one larger than [`LARGEST_ANSWER`] (or what the request allows,
+//! [`Request::largest_answer`]): a broken or hostile server can send a few kilobytes that
+//! unpack to gigabytes. [`Response::chunk`] hands over a part at a time and sets no limit.
+//!
 //! # Proxies
 //!
 //! A client can be given an HTTP, SOCKS4 or SOCKS5 proxy the user configured
@@ -115,6 +122,9 @@ pub use policy::{
     WEB_LOGIN_BODY_LIMIT, WebContent, servarr_domain,
 };
 
+/// How large an answer may be that is read as a whole, unless the request says otherwise.
+pub const LARGEST_ANSWER: usize = 64 * 1024 * 1024;
+
 /// Why a request came to nothing.
 ///
 /// These texts reach people: they are answers of the API, notifications and rows of the
@@ -133,6 +143,9 @@ pub enum Error {
     TooManyRedirects(String),
     #[error("cannot encode request body: {0}")]
     Encode(String),
+    /// The answer was larger than is read into memory. `url` is the address without its path.
+    #[error("the answer of {url} is larger than {} MB and was not read", .limit >> 20)]
+    TooLarge { url: String, limit: usize },
     /// The live environment file exists but cannot be turned into guards. No client is built.
     #[error("live environment file: {0}")]
     LiveEnv(String),
@@ -171,6 +184,9 @@ pub struct Request {
     pub timeout: Option<Duration>,
     /// Whether [`HttpClient::execute`] follows redirects (it does unless told otherwise).
     pub follow_redirects: bool,
+    /// How large an answer may be that is read as a whole ([`LARGEST_ANSWER`] unless told
+    /// otherwise).
+    pub largest_answer: usize,
 }
 
 impl Request {
@@ -180,7 +196,15 @@ impl Request {
         if !matches!(url.scheme(), "http" | "https") {
             return Err(invalid());
         }
-        Ok(Self { method, url, headers: HeaderMap::new(), body: None, timeout: None, follow_redirects: true })
+        Ok(Self {
+            method,
+            url,
+            headers: HeaderMap::new(),
+            body: None,
+            timeout: None,
+            follow_redirects: true,
+            largest_answer: LARGEST_ANSWER,
+        })
     }
 
     pub fn get(url: &str) -> Result<Self> {
@@ -244,6 +268,13 @@ impl Request {
         self
     }
 
+    /// Allows an answer of up to `bytes` to be read as a whole, for a download that is known
+    /// to be large.
+    pub fn largest_answer(mut self, bytes: usize) -> Self {
+        self.largest_answer = bytes;
+        self
+    }
+
     /// Hands back a redirect as it is instead of following it, for callers that must read
     /// what the redirect itself says (its cookies, where it points).
     pub fn without_redirects(mut self) -> Self {
@@ -256,6 +287,7 @@ impl Request {
 #[derive(Debug)]
 pub struct Response {
     inner: reqwest::Response,
+    limit: usize,
 }
 
 impl Response {
@@ -272,16 +304,48 @@ impl Response {
         self.inner.url()
     }
 
-    pub async fn bytes(self) -> Result<Bytes> {
-        Ok(self.inner.bytes().await?)
+    /// The whole body; an error when it is larger than the request allows.
+    pub async fn bytes(mut self) -> Result<Bytes> {
+        let limit = self.limit;
+        let too_large = Error::TooLarge { url: audit::address_of(self.inner.url()).to_string(), limit };
+        // Told beforehand, when the answer is not packed.
+        if self.inner.content_length().is_some_and(|length| length > limit as u64) {
+            return Err(too_large);
+        }
+        let mut body = Vec::new();
+        while let Some(part) = self.inner.chunk().await? {
+            if part.len() > limit - body.len() {
+                return Err(too_large);
+            }
+            body.extend_from_slice(&part);
+        }
+        Ok(body.into())
     }
 
+    /// The whole body as text; an error when it is larger than the request allows.
     pub async fn text(self) -> Result<String> {
-        Ok(self.inner.text().await?)
+        Ok(self.read().await?.text().await?)
     }
 
+    /// The whole body read as JSON; an error when it is larger than the request allows.
     pub async fn json<T: serde::de::DeserializeOwned>(self) -> Result<T> {
-        Ok(self.inner.json().await?)
+        let asked = self.inner.url().clone();
+        self.read().await?.json().await.map_err(|mut error| {
+            // The answer that was put together for decoding has no address of its own.
+            if let Some(url) = error.url_mut() {
+                *url = asked;
+            }
+            error.into()
+        })
+    }
+
+    /// The answer with its body read, within the limit, for the transport to decode.
+    async fn read(self) -> Result<reqwest::Response> {
+        let mut answer = http::Response::new(Bytes::new());
+        *answer.status_mut() = self.inner.status();
+        *answer.headers_mut() = self.inner.headers().clone();
+        *answer.body_mut() = self.bytes().await?;
+        Ok(answer.into())
     }
 
     /// Next chunk of the body, or `None` at the end.
@@ -952,15 +1016,16 @@ impl HttpClient {
 
             let status = response.status();
             let location = response.headers().get(LOCATION).map(|value| address_in_header(value.as_bytes()));
+            let limit = req.largest_answer;
             let (true, true, Some(location)) = (req.follow_redirects, status.is_redirection(), location)
             else {
-                return Ok(Response { inner: response });
+                return Ok(Response { inner: response, limit });
             };
             let Ok(next) = req.url.join(&location) else {
-                return Ok(Response { inner: response });
+                return Ok(Response { inner: response, limit });
             };
             if !matches!(next.scheme(), "http" | "https") {
-                return Ok(Response { inner: response });
+                return Ok(Response { inner: response, limit });
             }
 
             // 303 always becomes GET; 301/302 become GET unless the request was GET/HEAD already.
