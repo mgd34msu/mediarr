@@ -230,8 +230,12 @@ impl Facts {
             Some(Value::Array(items)) => items
                 .iter()
                 .filter_map(|item| {
+                    let language = text(item.get("language"))?;
                     Some(Translation {
-                        language: text(item.get("language"))?,
+                        language: match text(item.get("region")) {
+                            Some(region) => format!("{language}-{region}"),
+                            None => language,
+                        },
                         title: text(item.get("title")),
                         overview: text(item.get("overview")),
                     })
