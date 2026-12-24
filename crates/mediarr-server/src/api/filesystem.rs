@@ -146,7 +146,28 @@ pub async fn list(State(core): State<Core>, Query(query): Query<ListingQuery>) -
             .into());
         }
     };
-    let truncated = entries.len() > MOST_ENTRIES;
+    let mut entries: Vec<_> = entries
+        .into_iter()
+        .filter(|e| query.include_hidden || !e.file_name.to_string_lossy().starts_with('.'))
+        .collect();
+    entries.sort_by_cached_key(|e| e.file_name.to_string_lossy().to_lowercase());
+    // Folders and files are told apart before the listing is cut, so that a folder full of
+    // files still gives all its subfolders.
+    let mut folders_found = Vec::new();
+    let mut files_found = Vec::new();
+    for entry in entries {
+        // A link is followed to see what it points at.
+        let is_dir = entry.is_dir
+            || (entry.is_symlink && core.fs().metadata(&entry.path).await.is_ok_and(|m| m.is_dir()));
+        if is_dir {
+            folders_found.push(entry.path);
+        } else if query.include_files {
+            files_found.push(entry.path);
+        }
+    }
+    let truncated = folders_found.len() + files_found.len() > MOST_ENTRIES;
+    folders_found.truncate(MOST_ENTRIES);
+    files_found.truncate(MOST_ENTRIES - folders_found.len());
     let mut directories = Vec::new();
     let mut files = Vec::new();
     if let Some(parent) = path.parent() {
@@ -154,21 +175,11 @@ pub async fn list(State(core): State<Core>, Query(query): Query<ListingQuery>) -
         entry.name = "..".into();
         directories.push(entry);
     }
-    let mut entries: Vec<_> = entries
-        .into_iter()
-        .filter(|e| query.include_hidden || !e.file_name.to_string_lossy().starts_with('.'))
-        .take(MOST_ENTRIES)
-        .collect();
-    entries.sort_by_key(|e| e.file_name.to_string_lossy().to_lowercase());
-    for entry in entries {
-        // A link is followed to see what it points at.
-        let is_dir = entry.is_dir
-            || (entry.is_symlink && core.fs().metadata(&entry.path).await.is_ok_and(|m| m.is_dir()));
-        if is_dir {
-            directories.push(entry_of(&core, EntryKind::Folder, &entry.path).await);
-        } else if query.include_files {
-            files.push(entry_of(&core, EntryKind::File, &entry.path).await);
-        }
+    for found in folders_found {
+        directories.push(entry_of(&core, EntryKind::Folder, &found).await);
+    }
+    for found in files_found {
+        files.push(entry_of(&core, EntryKind::File, &found).await);
     }
     Ok(Json(Listing {
         path: path.display().to_string(),
