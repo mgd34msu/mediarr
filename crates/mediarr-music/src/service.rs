@@ -1937,8 +1937,8 @@ impl ArtistService {
 
     /// Changes some artists of [`Self::edit`], all in a few writes. Gives those that are changed
     /// and the versions whose files are to move; `failed` gets those that cannot be changed, with
-    /// the reason. They are read here, shortly before they are changed: tags are added to and
-    /// taken from what an artist has at that moment.
+    /// the reason. They are read shortly before they are changed: tags are added to and taken from
+    /// what an artist has at that moment.
     async fn edit_some(
         &self,
         ids: &[i64],
@@ -1958,11 +1958,11 @@ impl ArtistService {
                             .filter(|v| v.root_folder_id != Some(root.id))
                             .map(|v| json!({ "artistId": title.id, "versionId": v.id })),
                     );
-                    placed.push(title);
+                    placed.push(title.id);
                     continue;
                 }
                 match self.place_in(title.id, change, root).await {
-                    Ok(()) => placed.push(title),
+                    Ok(()) => placed.push(title.id),
                     // The trouble of this one alone, such as a folder another artist uses, or
                     // files that are being moved.
                     Err(error @ (Error::Invalid(_) | Error::Conflict(_) | Error::NotFound(_))) => {
@@ -1971,7 +1971,8 @@ impl ArtistService {
                     Err(error) => return Err(error),
                 }
             }
-            titles = placed;
+            // Read again: others may have given artists tags while this waited for its turn.
+            titles = library.titles(&placed).await?;
         }
         let mut versions = Vec::new();
         let mut tags = Vec::new();
