@@ -243,7 +243,7 @@ impl Pipeline {
         let name = build_folder_name(handler.kind(), &config, &handler.naming_title(detail))
             .map_err(|e| Error::invalid(format!("the folder name could not be built: {e}")))?;
         let Some(root_id) = version.root_folder_id else { return Ok(None) };
-        let root = self.core().root_folders().get(root_id).await?;
+        let root = self.core().root_folders().get_without_unmapped(root_id).await?;
         let mut path = PathBuf::from(&root.path).join(name);
         if detail.title.versions.len() > 1 {
             let apart = |open: char, close: char| {
