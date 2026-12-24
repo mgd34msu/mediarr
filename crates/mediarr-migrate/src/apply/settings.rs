@@ -157,14 +157,12 @@ pub async fn naming(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         return Ok(());
     }
     if ctx.dry_run {
-        let kind = releases.kind_of(media_type)?;
-        let config = config.completed(kind);
-        match config.validate(kind) {
-            Ok(()) => {
+        match releases.check_naming(media_type, config) {
+            Ok(config) => {
                 ctx.tally.merged(&src.key, "naming");
                 ctx.plan(sort, vec![config]);
             }
-            Err(e) => ctx.tally.failed(&src.key, "naming", "naming", e),
+            Err(e) => ctx.tally.failed(&src.key, "naming", "naming", e.to_string()),
         }
         return Ok(());
     }
