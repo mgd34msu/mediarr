@@ -22,15 +22,13 @@ pub const SEARCH_WANTED: &str = "SubtitleSearchWanted";
 pub const UPGRADE: &str = "SubtitleUpgrade";
 pub const INDEX: &str = "SubtitleIndex";
 pub const SEARCH_FILE: &str = "SubtitleSearchFile";
+/// The search for a file that was just imported.
+pub const SEARCH_IMPORTED: &str = "SubtitleSearchImported";
 pub const SEARCH_TITLE: &str = "SubtitleSearchTitle";
 pub const INDEX_TITLE: &str = "SubtitleIndexTitle";
 pub const CLEANUP: &str = "SubtitleCacheCleanup";
 
 const GROUP: Exclusivity = Exclusivity::Group("subtitles");
-/// The searches for one file or title, one at a time: an imported season queues one for every
-/// episode, and they would take every worker from the checks of the downloads. Not of [`GROUP`],
-/// where they would wait for hours behind the search of the whole library.
-const SEARCHES: Exclusivity = Exclusivity::Group("subtitle searches");
 
 fn message(found: &[String]) -> Option<String> {
     Some(if found.is_empty() { "No subtitle was downloaded".into() } else { found.join(" ") })
@@ -142,21 +140,29 @@ impl CommandHandler for Index {
     }
 }
 
+/// Searches for one media file: because somebody asked or started to watch it, or, as a command
+/// of its own, because it was imported.
 #[derive(Debug)]
-struct SearchFile(Subtitles);
+struct SearchFile {
+    subtitles: Subtitles,
+    imported: bool,
+}
 
 #[async_trait::async_trait]
 impl CommandHandler for SearchFile {
     fn name(&self) -> &'static str {
-        SEARCH_FILE
+        if self.imported { SEARCH_IMPORTED } else { SEARCH_FILE }
     }
 
     fn label(&self) -> String {
-        "Search for Subtitles".into()
+        if self.imported { "Search for Subtitles after Import" } else { "Search for Subtitles" }.into()
     }
 
+    /// Nobody waits for the searches after an import: an imported season queues one for every
+    /// episode, and together they would take every worker from the checks of the downloads and
+    /// from the searches somebody does wait for.
     fn exclusivity(&self) -> Exclusivity {
-        SEARCHES
+        if self.imported { Exclusivity::Type } else { Exclusivity::None }
     }
 
     fn validate(&self, body: &Value) -> Result<(), String> {
@@ -165,8 +171,8 @@ impl CommandHandler for SearchFile {
 
     async fn run(&self, _ctx: &CommandContext, body: Value) -> Result<Option<String>, String> {
         let id = id_of(&body, "mediaFileId")?;
-        let on_import = body.get("onImport").and_then(Value::as_bool).unwrap_or(false);
-        let found = self.0.search_file(id, on_import).await.map_err(|e| e.to_string())?;
+        let on_import = self.imported || body.get("onImport").and_then(Value::as_bool).unwrap_or(false);
+        let found = self.subtitles.search_file(id, on_import).await.map_err(|e| e.to_string())?;
         Ok(message(&found))
     }
 }
@@ -185,7 +191,7 @@ impl CommandHandler for SearchTitle {
     }
 
     fn exclusivity(&self) -> Exclusivity {
-        SEARCHES
+        Exclusivity::None
     }
 
     fn validate(&self, body: &Value) -> Result<(), String> {
@@ -323,7 +329,8 @@ pub fn register(core: &Core, subtitles: &Subtitles) -> mediarr_core::Result<()> 
     commands.register(Arc::new(SearchWanted(subtitles.clone())))?;
     commands.register(Arc::new(Upgrade(subtitles.clone())))?;
     commands.register(Arc::new(Index(subtitles.clone())))?;
-    commands.register(Arc::new(SearchFile(subtitles.clone())))?;
+    commands.register(Arc::new(SearchFile { subtitles: subtitles.clone(), imported: false }))?;
+    commands.register(Arc::new(SearchFile { subtitles: subtitles.clone(), imported: true }))?;
     commands.register(Arc::new(SearchTitle(subtitles.clone())))?;
     commands.register(Arc::new(IndexTitle(subtitles.clone())))?;
     commands.register(Arc::new(Cleanup(subtitles.clone())))?;
@@ -496,9 +503,9 @@ pub fn follow(core: &Core, subtitles: &Subtitles) {
                     if !me.settings().search_on_import {
                         continue;
                     }
-                    let body = json!({ "mediaFileId": file.id, "onImport": true });
+                    let body = json!({ "mediaFileId": file.id });
                     if let Err(error) =
-                        commands.push(SEARCH_FILE, body, Priority::Normal, Trigger::System).await
+                        commands.push(SEARCH_IMPORTED, body, Priority::Normal, Trigger::System).await
                     {
                         tracing::debug!(%error, "subtitle search on import not queued");
                     }

@@ -1257,6 +1257,7 @@ impl Subtitles {
     /// [`Self::search_media`], saying how far the search got. It only counts as a search of the
     /// wanted entries when a provider was asked.
     async fn search_missing(&self, media: &SubtitleMedia, on_import: bool) -> Result<(Vec<String>, Reached)> {
+        let _alone = self.inner.searched.take(media.file_id).await;
         let _slot = self.inner.jobs.take(self.settings().concurrent_jobs).await;
         let missing = self.index_media(media).await?;
         if missing.is_empty() {

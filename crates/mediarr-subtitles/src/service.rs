@@ -2,7 +2,7 @@
 //! blacklist). Finding, writing and changing subtitles is in [`crate::engine`].
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use chrono::{Duration as ChronoDuration, Utc};
@@ -16,7 +16,7 @@ use mediarr_db::sea_orm::{
     ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set,
 };
 use serde_json::{Map, Value};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedMutexGuard, OwnedSemaphorePermit, Semaphore};
 
 use crate::entity::{blacklist, file, history, profile, title_profile, wanted};
 use crate::error::{Error, Result};
@@ -54,11 +54,33 @@ pub(crate) struct Inner {
     pub kept: Mutex<HashMap<String, Kept>>,
     /// "Media files searched at once".
     pub jobs: Arc<Slots>,
+    /// The media files that are being searched for: each by one search at a time, so that a
+    /// second one sees what the first has downloaded.
+    pub searched: OneEach,
     /// "Syncs at once".
     pub syncs: Arc<Slots>,
     /// The media files that came or changed and are being looked at: as many as are searched.
     pub probes: Arc<Slots>,
     pub anidb: tokio::sync::Mutex<crate::anidb::Cache>,
+}
+
+/// Lets one at a time work on each media file.
+#[derive(Debug, Default)]
+pub(crate) struct OneEach(Mutex<HashMap<i64, Weak<tokio::sync::Mutex<()>>>>);
+
+impl OneEach {
+    /// Waits until nobody else works on this media file, and keeps others from it until the
+    /// answer is dropped.
+    pub(crate) async fn take(&self, id: i64) -> OwnedMutexGuard<()> {
+        let one = {
+            let mut all = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            all.retain(|_, one| one.strong_count() > 0);
+            let one = all.get(&id).and_then(Weak::upgrade).unwrap_or_default();
+            all.insert(id, Arc::downgrade(&one));
+            one
+        };
+        one.lock_owned().await
+    }
 }
 
 /// So many places for work that only so many may do at once. Their number is a setting, which
@@ -196,6 +218,7 @@ impl Subtitles {
                 pool: Pool::new(core.db().clone(), core.fs().clone(), core.http().clone()),
                 kept: Mutex::default(),
                 jobs: Slots::new(settings.concurrent_jobs),
+                searched: OneEach::default(),
                 syncs: Slots::new(settings.sync.concurrent_syncs),
                 probes: Slots::new(settings.concurrent_jobs),
                 anidb: tokio::sync::Mutex::default(),
