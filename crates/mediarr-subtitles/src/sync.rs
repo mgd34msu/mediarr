@@ -344,7 +344,12 @@ async fn builtin(job: &Job<'_>) -> Result<Outcome, String> {
             subtitle_activity(&doc, 0)
         }
     };
-    Ok(align(job.doc, &reference, job.settings))
+    // The search for the shift can take a minute of computing, too long to hold up one of
+    // the runtime's threads.
+    let (doc, settings) = (job.doc.clone(), job.settings.clone());
+    tokio::task::spawn_blocking(move || align(&doc, &reference, &settings))
+        .await
+        .map_err(|e| format!("the alignment stopped: {e}"))
 }
 
 async fn program(job: &Job<'_>, configured: &str, names: &[&str]) -> Result<PathBuf, String> {
