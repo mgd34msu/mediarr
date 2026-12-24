@@ -11,7 +11,8 @@ use futures_util::FutureExt;
 use mediarr_core::events::Action;
 use mediarr_db::sea_orm::sea_query::Expr;
 use mediarr_db::sea_orm::{
-    ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect, Set,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, NotSet, QueryFilter, QueryOrder,
+    QuerySelect, Set,
 };
 use mediarr_import::local::is_media;
 use mediarr_releases::ReleaseKind;
@@ -208,6 +209,75 @@ pub fn detect_language(text: &str) -> Option<Language> {
         .map(|(code, list)| (code, words.iter().filter(|w| list.contains(&w.as_str())).count()))
         .max_by_key(|(_, n)| *n)?;
     (hits * 100 / words.len() >= 8).then(|| Language::from_code2(best)).flatten()
+}
+
+/// What has to be done to the stored rows of a media file so that they are what was found. The
+/// rows that are right are left alone, and keep their ids: a page left open still names them.
+struct Changes<M> {
+    added: Vec<M>,
+    changed: Vec<M>,
+    removed: Vec<M>,
+}
+
+impl<M: Clone + PartialEq> Changes<M> {
+    /// `merge` gives the new form of a stored row when a found one is about the same subtitle.
+    fn between(mut stored: Vec<M>, found: &[M], merge: fn(&M, &M) -> Option<M>) -> Self {
+        let (mut added, mut changed) = (Vec::new(), Vec::new());
+        for new in found {
+            match stored.iter().enumerate().find_map(|(at, old)| Some((at, merge(old, new)?))) {
+                Some((at, merged)) => {
+                    if stored.remove(at) != merged {
+                        changed.push(merged);
+                    }
+                }
+                None => added.push(new.clone()),
+            }
+        }
+        Self { added, changed, removed: stored }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.added.is_empty() && self.changed.is_empty() && self.removed.is_empty()
+    }
+}
+
+fn merged_track(old: &file::Model, new: &file::Model) -> Option<file::Model> {
+    if old.path != new.path || old.embedded_track != new.embedded_track {
+        return None;
+    }
+    // A file of another size was changed outside Mediarr: it is not the provider's any more.
+    let same = new.path.is_some() && old.size == new.size;
+    Some(file::Model {
+        id: old.id,
+        added_at: old.added_at,
+        provider: old.provider.clone().filter(|_| same),
+        score: old.score.filter(|_| same),
+        ..new.clone()
+    })
+}
+
+fn merged_wanted(old: &wanted::Model, new: &wanted::Model) -> Option<wanted::Model> {
+    if old.language != new.language || old.forced != new.forced || old.hi != new.hi {
+        return None;
+    }
+    Some(wanted::Model {
+        id: old.id,
+        added_at: old.added_at,
+        first_search_at: old.first_search_at,
+        last_search_at: old.last_search_at,
+        searches: old.searches,
+        ..new.clone()
+    })
+}
+
+async fn stored_rows<C: ConnectionTrait>(
+    conn: &C,
+    media_file_id: i64,
+) -> Result<(Vec<file::Model>, Vec<wanted::Model>)> {
+    let tracks = file::Entity::find().filter(file::Column::MediaFileId.eq(media_file_id)).all(conn).await?;
+    let open =
+        wanted::Entity::find().filter(wanted::Column::MediaFileId.eq(media_file_id)).all(conn).await?;
+    Ok((tracks, open))
 }
 
 /// How often each letter of a script occurs in a text, to tell apart the languages that write
@@ -537,49 +607,36 @@ impl Subtitles {
                 }
             }
         }
-        let old = file::Entity::find()
-            .filter(file::Column::MediaFileId.eq(media.file_id))
-            .all(self.db().conn())
-            .await?;
         let now = mediarr_db::now();
-        let mut rows: Vec<file::ActiveModel> = Vec::new();
+        let track = |lang: &SubLang| file::Model {
+            id: 0,
+            media_file_id: media.file_id,
+            title_id: media.title_id,
+            language: lang.language.code2.to_string(),
+            forced: lang.forced,
+            hi: lang.hi,
+            path: None,
+            size: 0,
+            embedded_track: None,
+            codec: None,
+            provider: None,
+            score: None,
+            added_at: now,
+        };
+        let mut rows: Vec<file::Model> = Vec::new();
         for (path, lang, size) in &external {
-            let path_text = path.display().to_string();
-            let before = old.iter().find(|o| o.path.as_deref() == Some(path_text.as_str()));
-            // A file of another size was changed outside Mediarr: it is not the provider's any more.
-            let same = before.filter(|b| b.size == *size as i64);
-            rows.push(file::ActiveModel {
-                media_file_id: Set(media.file_id),
-                title_id: Set(media.title_id),
-                language: Set(lang.language.code2.to_string()),
-                forced: Set(lang.forced),
-                hi: Set(lang.hi),
-                path: Set(Some(path_text.clone())),
-                size: Set(*size as i64),
-                embedded_track: Set(None),
-                codec: Set(path.extension().map(|e| e.to_string_lossy().to_lowercase())),
-                provider: Set(same.and_then(|b| b.provider.clone())),
-                score: Set(same.and_then(|b| b.score)),
-                added_at: Set(before.map(|b| b.added_at).unwrap_or(now)),
-                ..Default::default()
+            rows.push(file::Model {
+                path: Some(path.display().to_string()),
+                size: *size as i64,
+                codec: path.extension().map(|e| e.to_string_lossy().to_lowercase()),
+                ..track(lang)
             });
         }
         for (stream, lang) in &embedded_tracks {
-            let before = old.iter().find(|o| o.embedded_track == Some(stream.index));
-            rows.push(file::ActiveModel {
-                media_file_id: Set(media.file_id),
-                title_id: Set(media.title_id),
-                language: Set(lang.language.code2.to_string()),
-                forced: Set(lang.forced),
-                hi: Set(lang.hi),
-                path: Set(None),
-                size: Set(0),
-                embedded_track: Set(Some(stream.index)),
-                codec: Set(Some(stream.codec.clone())),
-                provider: Set(None),
-                score: Set(None),
-                added_at: Set(before.map(|b| b.added_at).unwrap_or(now)),
-                ..Default::default()
+            rows.push(file::Model {
+                embedded_track: Some(stream.index),
+                codec: Some(stream.codec.clone()),
+                ..track(lang)
             });
         }
         // What the media file has, for the profile.
@@ -614,56 +671,68 @@ impl Subtitles {
             }
             None => Vec::new(),
         };
-        let old_wanted = wanted::Entity::find()
-            .filter(wanted::Column::MediaFileId.eq(media.file_id))
-            .all(self.db().conn())
-            .await?;
         let label = media.label();
-        let wanted_rows: Vec<wanted::ActiveModel> = missing
+        let wanted_rows: Vec<wanted::Model> = missing
             .iter()
-            .map(|entry| {
-                let hi = entry.hi == HiMode::Required;
-                let before = old_wanted
-                    .iter()
-                    .find(|w| w.language == entry.language && w.forced == entry.forced && w.hi == hi);
-                wanted::ActiveModel {
-                    media_file_id: Set(media.file_id),
-                    title_id: Set(media.title_id),
-                    media_type: Set(media.media_type.clone()),
-                    kind: Set(media.kind.as_str().to_string()),
-                    language: Set(entry.language.to_string()),
-                    forced: Set(entry.forced),
-                    hi: Set(hi),
-                    label: Set(label.clone()),
-                    added_at: Set(before.map(|b| b.added_at).unwrap_or(now)),
-                    first_search_at: Set(before.and_then(|b| b.first_search_at)),
-                    last_search_at: Set(before.and_then(|b| b.last_search_at)),
-                    searches: Set(before.map(|b| b.searches).unwrap_or(0)),
-                    ..Default::default()
-                }
+            .map(|entry| wanted::Model {
+                id: 0,
+                media_file_id: media.file_id,
+                title_id: media.title_id,
+                media_type: media.media_type.clone(),
+                kind: media.kind.as_str().to_string(),
+                language: entry.language.to_string(),
+                forced: entry.forced,
+                hi: entry.hi == HiMode::Required,
+                label: label.clone(),
+                added_at: now,
+                first_search_at: None,
+                last_search_at: None,
+                searches: 0,
             })
             .collect();
+        // Nothing is written or announced when the rows are right: an index of a whole library
+        // would make hundreds of thousands of writes, and every open page read its lists again.
+        let (tracks, open) = stored_rows(self.db().conn(), media.file_id).await?;
+        if Changes::between(tracks, &rows, merged_track).is_empty()
+            && Changes::between(open, &wanted_rows, merged_wanted).is_empty()
+        {
+            return Ok(missing);
+        }
         let media_file_id = media.file_id;
-        self.db()
+        let wanted_changed = self
+            .db()
             .write(|txn| {
                 let rows = rows.clone();
                 let wanted_rows = wanted_rows.clone();
                 async move {
-                    file::Entity::delete_many()
-                        .filter(file::Column::MediaFileId.eq(media_file_id))
-                        .exec(&*txn)
-                        .await?;
-                    wanted::Entity::delete_many()
-                        .filter(wanted::Column::MediaFileId.eq(media_file_id))
-                        .exec(&*txn)
-                        .await?;
-                    for row in rows {
+                    // Read again: another run may have written since.
+                    let (tracks, open) = stored_rows(&*txn, media_file_id).await?;
+                    let tracks = Changes::between(tracks, &rows, merged_track);
+                    for row in tracks.removed {
+                        file::Entity::delete_by_id(row.id).exec(&*txn).await?;
+                    }
+                    for row in tracks.changed {
+                        file::ActiveModel::from(row).reset_all().update(&*txn).await?;
+                    }
+                    for row in tracks.added {
+                        let mut row = file::ActiveModel::from(row).reset_all();
+                        row.id = NotSet;
                         row.insert(&*txn).await?;
                     }
-                    for row in wanted_rows {
+                    let open = Changes::between(open, &wanted_rows, merged_wanted);
+                    let changed = !open.is_empty();
+                    for row in open.removed {
+                        wanted::Entity::delete_by_id(row.id).exec(&*txn).await?;
+                    }
+                    for row in open.changed {
+                        wanted::ActiveModel::from(row).reset_all().update(&*txn).await?;
+                    }
+                    for row in open.added {
+                        let mut row = wanted::ActiveModel::from(row).reset_all();
+                        row.id = NotSet;
                         row.insert(&*txn).await?;
                     }
-                    Ok::<_, Error>(())
+                    Ok::<_, Error>(changed)
                 }
             })
             .await?;
@@ -673,7 +742,9 @@ impl Subtitles {
             Some(media.file_id),
             &json!({"titleId": media.title_id}),
         );
-        self.publish(WANTED_RESOURCE, Action::Sync, None, &Value::Null);
+        if wanted_changed {
+            self.publish(WANTED_RESOURCE, Action::Sync, None, &Value::Null);
+        }
         Ok(missing)
     }
 

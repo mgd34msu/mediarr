@@ -573,7 +573,8 @@ impl Subtitles {
         active.update(self.db().conn()).await?;
         let view = self.profile(id).await?;
         self.publish(PROFILE_RESOURCE, Action::Updated, Some(id), &view);
-        self.queue_reindex_profile(id).await;
+        // What is missing changed for its titles, and tags can give it to others.
+        self.queue_index().await;
         Ok(view)
     }
 
@@ -600,31 +601,6 @@ impl Subtitles {
         // Its titles go back to the default.
         self.queue_index().await;
         Ok(())
-    }
-
-    /// Has the titles with this profile looked at again, as their missing subtitles changed.
-    async fn queue_reindex_profile(&self, id: i64) {
-        let titles: Vec<i64> = match title_profile::Entity::find()
-            .filter(title_profile::Column::ProfileId.eq(id))
-            .all(self.db().conn())
-            .await
-        {
-            Ok(rows) => rows.into_iter().map(|r| r.title_id).collect(),
-            Err(_) => return,
-        };
-        let me = self.clone();
-        tokio::spawn(async move {
-            for title in titles {
-                if let Err(error) = me.index_title(title).await {
-                    tracing::warn!(title, %error, "subtitles of a title could not be indexed again");
-                }
-            }
-            if let Ok(all) = me.inner.files.all().await {
-                for media in all {
-                    let _ = me.index_media(&media).await;
-                }
-            }
-        });
     }
 
     /// The profile a title uses, and whether it comes from the default.

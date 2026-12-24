@@ -121,8 +121,10 @@ impl CommandHandler for Index {
         "Index Subtitles from Disk".into()
     }
 
+    // Not of the subtitle group: what is missing changes with a profile or a setting, and a
+    // search of the whole library, which takes hours, must not hold that back.
     fn exclusivity(&self) -> Exclusivity {
-        GROUP
+        Exclusivity::Type
     }
 
     fn long_running(&self) -> bool {
