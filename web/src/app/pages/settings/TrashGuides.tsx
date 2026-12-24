@@ -220,6 +220,17 @@ function draftOf(selection: TrashMediaSelection): SelectionDraft {
   };
 }
 
+/**
+ * What is picked, in the one form the server keeps it in, for comparing. Unticking something
+ * and ticking it again puts it at the end of its list, and a blank after a name is not kept:
+ * neither is a change, and saving it would leave the picks counted as unsaved.
+ */
+function pickedOf(draft: SelectionDraft): string {
+  const picks = draft.profiles.map((pick) => [pick.trashId, pick.name?.trim() || null, pick.scoreSet, [...pick.groups].sort(), [...pick.formats].sort()]);
+  // The id comes first in each and is there once, so that it alone decides the order.
+  return JSON.stringify([picks.sort(), Object.entries(draft.naming).sort(), draft.qualitySizes, draft.rename]);
+}
+
 function groupsOffered(catalog: TrashCatalog, profile: TrashCatalogProfile) {
   return catalog.groups.filter((group) => profile.groups.includes(group.trashId));
 }
@@ -408,7 +419,7 @@ function SelectionEditor({ catalog, saved: stored }: { catalog: TrashCatalog; sa
       const rest = current.profiles.filter((item) => item.trashId !== trashId);
       return { ...current, profiles: pick ? [...rest, pick] : rest };
     });
-  const dirty = JSON.stringify(draft) !== JSON.stringify(saved);
+  const dirty = pickedOf(draft) !== pickedOf(saved);
   const leaving = useUnsaved(dirty);
   const gone = goneFrom(catalog, draft);
 
