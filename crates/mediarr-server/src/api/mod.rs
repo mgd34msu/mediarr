@@ -49,6 +49,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use mediarr_core::Core;
+use mediarr_db::WriteError as _;
 use utoipa::OpenApi as _;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -552,6 +553,18 @@ impl From<mediarr_core::Error> for ApiError {
                 Self { status: StatusCode::FORBIDDEN, code: "refused", message: error.to_string() }
             }
             _ => {
+                // A value PostgreSQL will not store is bad input, not a fault inside: too long
+                // for its column (22001), or a byte it cannot encode such as a NUL (22021, 22P05).
+                // Answer 400, as the request extractors do for input that is wrong before it
+                // reaches the database. SQLite does not enforce these and reports numeric result
+                // codes, so its errors never match here and only PostgreSQL is answered this way.
+                if let Some(code) = error.database_error().and_then(mediarr_db::engine_code)
+                    && matches!(code.as_str(), "22001" | "22021" | "22P05")
+                {
+                    return Self::invalid(
+                        "a value in the request is too long or has characters that cannot be stored",
+                    );
+                }
                 // What went wrong inside is for the log, not for whoever is asking.
                 tracing::error!(error = %error, "request failed with an internal error");
                 Self {
