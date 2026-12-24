@@ -412,7 +412,8 @@ impl Pipeline {
         let mut seen = HashSet::new();
         for mut file in request.files.into_iter().filter(|file| seen.insert(file.path.clone())) {
             // The download is finished with once its files were imported, however they were found.
-            if file.download_id.is_none() {
+            // A listing of a folder sends it empty.
+            if file.download_id.as_deref().is_none_or(str::is_empty) {
                 file.download_id = self.download_holding(&file.path).await;
             }
             match batches.iter_mut().find(|(id, _)| *id == file.download_id) {
