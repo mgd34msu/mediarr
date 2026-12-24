@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use chrono::{Duration as ChronoDuration, Utc};
 use mediarr_core::Core;
+use mediarr_core::commands::{Priority, Status, Trigger};
 use mediarr_core::events::Action;
 use mediarr_core::paging::{Page, Paging};
 use mediarr_db::sea_orm::{
@@ -142,8 +143,30 @@ impl Subtitles {
 
     pub async fn save_settings(&self, settings: SubtitleSettings) -> Result<SubtitleSettings> {
         self.inner.core.events().allow_change()?;
+        let before = self.settings();
         self.inner.core.settings().set(&settings).await?;
+        if changes_missing(&before, &settings) {
+            self.queue_index().await;
+        }
         Ok(settings)
+    }
+
+    /// Has the whole library looked at again, as what is missing may have changed. One run that
+    /// is still waiting is enough; one that is running has read some files already.
+    pub(crate) async fn queue_index(&self) {
+        let commands = self.inner.core.commands();
+        let waiting = commands.list(0).await.is_ok_and(|list| {
+            list.iter().any(|c| c.name == crate::tasks::INDEX && c.status == Status::Queued)
+        });
+        if waiting {
+            return;
+        }
+        // A body of its own: a command equal to the running one would be taken for that one.
+        let body = serde_json::json!({ "changed": Utc::now().timestamp_micros() });
+        if let Err(error) = commands.push(crate::tasks::INDEX, body, Priority::Normal, Trigger::System).await
+        {
+            tracing::warn!(%error, "subtitle index not queued");
+        }
     }
 
     pub fn secrets_view(&self) -> crate::settings::SubtitleSecretsView {
@@ -299,8 +322,8 @@ impl Subtitles {
                 .push(
                     crate::tasks::SEARCH_FILE,
                     body,
-                    mediarr_core::commands::Priority::High,
-                    mediarr_core::commands::Trigger::System,
+                    Priority::High,
+                    Trigger::System,
                 )
                 .await
                 .map_err(|e| Error::Internal(e.to_string()))?;
@@ -422,6 +445,10 @@ impl Subtitles {
         .await?;
         let view = Self::profile_view(row, 0);
         self.publish(PROFILE_RESOURCE, Action::Created, Some(view.id), &view);
+        // Titles can get it at once, by their tag.
+        if view.tag.is_some() && self.settings().default_profiles.values().any(|d| d.enabled && d.by_tag) {
+            self.queue_index().await;
+        }
         Ok(view)
     }
 
@@ -475,6 +502,8 @@ impl Subtitles {
             })
             .await?;
         self.inner.core.events().deleted(PROFILE_RESOURCE, id);
+        // Its titles go back to the default.
+        self.queue_index().await;
         Ok(())
     }
 
