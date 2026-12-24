@@ -13,9 +13,9 @@ import { SelectField, TextField } from "@/ui/form";
 import { t } from "@/lib/i18n";
 
 const UNITS = [
-  { name: "minutes", seconds: 60 },
-  { name: "hours", seconds: 3600 },
-  { name: "days", seconds: 86_400 },
+  { name: t("minutes"), seconds: 60 },
+  { name: t("hours"), seconds: 3600 },
+  { name: t("days"), seconds: 86_400 },
 ];
 
 /** The largest unit that says the interval as a whole number. */
