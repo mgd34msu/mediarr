@@ -40,7 +40,7 @@ export function RequestsPage() {
     <>
       <PageHeader title={t("Requests")} icon="inbox" description={seeAll ? undefined : t("What you asked for and where it stands.")} />
       {counts.data ? (
-        <dl className="mb-6 grid grid-cols-3 gap-3 sm:grid-cols-6">
+        <div role="group" aria-label={t("Requests by status")} className="mb-6 grid grid-cols-3 gap-3 sm:grid-cols-6">
           {(
             [
               [t("Pending"), counts.data.pending, "pending"],
@@ -54,14 +54,15 @@ export function RequestsPage() {
             <button
               key={label}
               type="button"
+              aria-pressed={search.filter === filter}
               onClick={() => go({ filter })}
               className={cn("rounded-xl border bg-surface p-3 text-start hover:border-accent", search.filter === filter ? "border-accent" : "border-line")}
             >
-              <dt className="text-xs text-ink-muted">{label}</dt>
-              <dd className="text-2xl font-semibold">{count}</dd>
+              <span className="block text-xs text-ink-muted">{label}</span>
+              <span className="block text-2xl font-semibold">{count}</span>
             </button>
           ))}
-        </dl>
+        </div>
       ) : null}
       <div className="mb-4 flex flex-wrap items-end gap-3">
         {seeAll ? (
