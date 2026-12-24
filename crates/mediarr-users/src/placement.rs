@@ -13,7 +13,7 @@ use mediarr_db::sea_orm::{
     ActiveModelTrait, ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, QuerySelect,
 };
 use mediarr_mediaservers::entity::item as server_item;
-use mediarr_mediaservers::model::{MediaServerLibraryKind, MediaServerPresence};
+use mediarr_mediaservers::model::{MediaServerLibraryKind, MediaServerPresence, SeasonPresence};
 use mediarr_mediaservers::service::TitleIds;
 use mediarr_metadata::Kind;
 
@@ -80,10 +80,21 @@ impl Form {
     fn kept_by(self) -> Self {
         Self { four_k_counts: true, ..self }
     }
-    /// Whether a server has the title in this form. Of a series a server tells no more than
-    /// that something of it is in 4K, so what it has counts for the normal form all the same.
-    pub(crate) fn on(self, kind: Kind, server: &MediaServerPresence) -> bool {
-        if self.four_k { server.is_4k } else { self.four_k_counts || kind != Kind::Movie || !server.is_4k }
+
+    /// Whether a server has the title in this form, of a series at least one episode.
+    pub(crate) fn on(self, server: &MediaServerPresence) -> bool {
+        if self.four_k { server.is_4k } else { self.four_k_counts || server.has_standard }
+    }
+
+    /// How many episodes of a season a server has in this form.
+    fn episodes(self, season: &SeasonPresence) -> i32 {
+        if self.four_k {
+            season.four_k_episodes
+        } else if self.four_k_counts {
+            season.episodes
+        } else {
+            season.standard_episodes
+        }
     }
 }
 
@@ -97,13 +108,13 @@ pub(crate) fn part_status(
     expected: i32,
     presence: &[MediaServerPresence],
 ) -> MediaRequestStatus {
-    let mut presence = presence.iter().filter(|server| form.on(kind, server));
+    let mut presence = presence.iter().filter(|server| form.on(server));
     match kind {
         Kind::Series => {
             let have = presence
                 .flat_map(|p| p.seasons.iter())
                 .filter(|s| Some(s.season) == number)
-                .map(|s| s.episodes)
+                .map(|s| form.episodes(s))
                 .max()
                 .unwrap_or(0);
             if have > 0 && have >= expected.max(1) {
@@ -154,7 +165,7 @@ impl Holding {
         self.on_silent_server
             || self.in_library()
             || self.others.iter().any(|version| version.newest_file.is_some())
-            || self.presence.iter().any(|server| self.form.kept_by().on(self.kind, server))
+            || self.presence.iter().any(|server| self.form.kept_by().on(server))
     }
 
     /// The same for a season or album that is asked for.
@@ -179,7 +190,7 @@ impl Holding {
     /// Whether the film is there.
     pub(crate) fn film(&self) -> bool {
         if self.by_servers {
-            self.presence.iter().any(|server| self.form.on(self.kind, server))
+            self.presence.iter().any(|server| self.form.on(server))
         } else {
             self.in_library()
         }

@@ -235,7 +235,7 @@ impl Users {
                     let copies = self.presence_of(kind, &ids).await?;
                     for (there, form) in there.iter_mut().zip(forms) {
                         let believed = self.believed(&copies, set, form.four_k).await?;
-                        *there &= believed.iter().any(|copy| form.on(kind, copy));
+                        *there &= believed.iter().any(|copy| form.on(copy));
                     }
                 }
                 let marks = out.entry(id).or_default();
@@ -728,7 +728,7 @@ impl Users {
                     let availability = if form.four_k { p.availability_4k } else { p.availability };
                     availability == MediaAvailability::Available
                 });
-            let on_server = copies(form).iter().any(|server| form.on(kind, server));
+            let on_server = copies(form).iter().any(|server| form.on(server));
             let have = if complete || (on_server && kind == Kind::Movie) {
                 MediaAvailability::Available
             } else if on_server {
