@@ -45,7 +45,8 @@ export function HistoryPage() {
   });
 
   const columns: Column<HistoryRecord>[] = [
-    { id: "what", header: t("What"), primary: true, cell: (record) => record.title ?? record.query ?? (record.eventType === "rss" ? t("Newest releases") : (record.message ?? eventName(record.eventType))) },
+    // A search without words is stored with an empty query, which names nothing either.
+    { id: "what", header: t("What"), primary: true, cell: (record) => record.title || record.query || (record.eventType === "rss" ? t("Newest releases") : record.message || eventName(record.eventType)) },
     { id: "event", header: t("Event"), cell: (record) => <Badge tone={record.successful ? "neutral" : "danger"}>{record.successful ? eventName(record.eventType) : t("{event}, failed", { event: eventName(record.eventType) })}</Badge> },
     { id: "indexer", header: t("Indexer"), cell: (record) => names.get(record.indexerId) ?? t("Indexer {id}", { id: record.indexerId }) },
     { id: "results", header: t("Results"), align: "end", cell: (record) => (record.results ?? "").toLocaleString(locale()), wideOnly: true },
