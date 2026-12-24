@@ -548,8 +548,9 @@ impl IndexerHttp {
     }
 
     fn prepare(&self, req: &HttpRequest) -> Result<Request, HttpError> {
+        // Errors do not repeat the address: it can hold a key, and they are kept in the history.
         let url = Url::parse(&req.url)
-            .map_err(|_| HttpError::Invalid(format!("{:?} is not an address", req.url)))?;
+            .map_err(|_| HttpError::Invalid("the address to ask is not an address".into()))?;
         let host = url.host_str().unwrap_or("");
         if is_servarr_host(host) {
             return Err(HttpError::Refused(format!(
@@ -646,7 +647,8 @@ impl IndexerHttp {
                 None => return Ok(HttpResponse { request_url, elapsed, ..response }),
             }
         }
-        Err(HttpError::Transport(format!("too many redirects from {}", req.url)))
+        let site = asked.map(|url| url.origin().ascii_serialization()).unwrap_or_default();
+        Err(HttpError::Transport(format!("too many redirects from {site}")))
     }
 
     async fn transmit(

@@ -1550,7 +1550,7 @@ impl Cardigann {
                     }
                 }
             }
-            return Err(IndexerError::Download(format!("download selectors didn't match for {link}")));
+            return Err(IndexerError::Download("the definition's download selectors did not match".into()));
         }
         Ok(make(link.as_str(), method))
     }
