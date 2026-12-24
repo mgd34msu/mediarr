@@ -4,7 +4,7 @@
 //! popular each is, and keeps lists of what changed on each day. The copy is
 //!
 //! 1. an index of every title from those daily lists, which makes search and lookups work
-//!    for any title, popular or not;
+//!    for any title, popular or not (adult titles have lists of their own);
 //! 2. the full answers (details, seasons with their episodes) of every title, asked exactly
 //!    as Mediarr asks for them, so that the copy answers the same questions word for word,
 //!    the most popular first;
@@ -359,17 +359,19 @@ async fn read_title(session: &Session, kind: &'static str, id: &str) -> Result<B
     Ok(batch)
 }
 
-fn export_name(kind: &str, day: NaiveDate) -> String {
+/// TMDB lists adult titles apart from the others.
+fn export_name(kind: &str, adult: bool, day: NaiveDate) -> String {
+    let apart = if adult { "adult_" } else { "" };
     let list = if kind == MOVIE { "movie_ids" } else { "tv_series_ids" };
-    format!("https://files.tmdb.org/p/exports/{list}_{}.json.gz", day.format("%m_%d_%Y"))
+    format!("https://files.tmdb.org/p/exports/{apart}{list}_{}.json.gz", day.format("%m_%d_%Y"))
 }
 
 /// The newest daily list of a kind: today's when it is out, else yesterday's.
-async fn export(session: &Session, kind: &str) -> Result<(NaiveDate, Vec<u8>)> {
+async fn export(session: &Session, kind: &str, adult: bool) -> Result<(NaiveDate, Vec<u8>)> {
     let mut last = None;
     for back in 0..3 {
         let day = today() - Duration::days(back);
-        let ask = Ask::at(&export_name(kind, day))?.accept("*/*");
+        let ask = Ask::at(&export_name(kind, adult, day))?.accept("*/*");
         match session.fetch_raw(&ask, false).await {
             Ok(bytes) => return Ok((day, bytes)),
             Err(Error::NotFound(what)) => last = Some(what),
@@ -378,44 +380,53 @@ async fn export(session: &Session, kind: &str) -> Result<(NaiveDate, Vec<u8>)> {
             Err(error) => return Err(error),
         }
     }
-    Err(Error::Unexpected {
-        provider: "TMDB".into(),
-        detail: format!(
-            "its daily list of {kind} identifiers could not be found ({})",
-            last.unwrap_or_default()
-        ),
-    })
+    Err(Error::NotFound(format!(
+        "TMDB's daily list of {}{kind} identifiers ({})",
+        if adult { "adult " } else { "" },
+        last.unwrap_or_default()
+    )))
 }
 
-/// What a daily list holds: every title, as `(id, name, popularity, adult)`, and every
+/// What the daily lists hold: every title, as `(id, name, popularity, adult)`, and every
 /// identifier listed.
 type Listed = (Vec<(String, String, f64, bool)>, HashSet<String>);
 
-/// Reads a daily list into the index; titles no longer listed are taken out.
+/// Reads the daily lists of a kind into the index; titles no longer listed are taken out.
 async fn index(session: &Session, store: &Store, run: &Run<'_>, kind: &'static str) -> Result<String> {
     run.report(
         if kind == MOVIE { "reading TMDB's list of movies" } else { "reading TMDB's list of series" },
         0,
         0,
     );
-    let (day, gz) = export(session, kind).await?;
+    let (day, gz) = export(session, kind, false).await?;
+    let adult = match export(session, kind, true).await {
+        Ok((_, gz)) => Some(gz),
+        Err(Error::NotFound(what)) => {
+            tracing::warn!("{what} could not be found; no title is taken out of the copy without it");
+            None
+        }
+        Err(error) => return Err(error),
+    };
+    let all_listed = adult.is_some();
     let entries = tokio::task::spawn_blocking(move || -> Result<Listed> {
         let mut kept = Vec::new();
         let mut listed = HashSet::new();
-        for line in BufReader::new(GzDecoder::new(gz.as_slice())).lines() {
-            let line =
-                line.map_err(|e| Error::Unexpected { provider: "TMDB".into(), detail: e.to_string() })?;
-            let Ok(entry) = serde_json::from_str::<Value>(&line) else { continue };
-            let Some(id) = entry["id"].as_i64() else { continue };
-            listed.insert(id.to_string());
-            let name =
-                entry["original_title"].as_str().or(entry["original_name"].as_str()).unwrap_or_default();
-            kept.push((
-                id.to_string(),
-                name.to_string(),
-                entry["popularity"].as_f64().unwrap_or(0.0),
-                entry["adult"].as_bool().unwrap_or(false),
-            ));
+        for (gz, adult) in [Some((gz, false)), adult.map(|gz| (gz, true))].into_iter().flatten() {
+            for line in BufReader::new(GzDecoder::new(gz.as_slice())).lines() {
+                let line =
+                    line.map_err(|e| Error::Unexpected { provider: "TMDB".into(), detail: e.to_string() })?;
+                let Ok(entry) = serde_json::from_str::<Value>(&line) else { continue };
+                let Some(id) = entry["id"].as_i64() else { continue };
+                listed.insert(id.to_string());
+                let name =
+                    entry["original_title"].as_str().or(entry["original_name"].as_str()).unwrap_or_default();
+                kept.push((
+                    id.to_string(),
+                    name.to_string(),
+                    entry["popularity"].as_f64().unwrap_or(0.0),
+                    entry["adult"].as_bool().unwrap_or(adult),
+                ));
+            }
         }
         Ok((kept, listed))
     })
@@ -425,7 +436,8 @@ async fn index(session: &Session, store: &Store, run: &Run<'_>, kind: &'static s
     run.report("indexing", 0, entries.len() as u64);
     let added = store.put_index(kind, &entries).await?;
     let mut gone = 0;
-    for (id, _) in store.ids(kind).await? {
+    let known = if all_listed { store.ids(kind).await? } else { Vec::new() };
+    for (id, _) in known {
         if !listed.contains(&id) {
             forget(store, kind, &id).await?;
             gone += 1;
