@@ -515,8 +515,9 @@ export function LoginPage({ status }: { status: AuthStatus }) {
   const params = new URLSearchParams(window.location.search);
   const ssoError = params.get("ssoError");
   // With single sign-on as the method, the page goes on to the provider by itself, unless it
-  // just came back from there with a problem or the visitor asked for the other ways.
-  const straightToSso = status.oidcLogin && status.method === "oidc" && !status.setupRequired && ssoError === null && !params.has("local");
+  // just came back from there with a problem, the visitor asked for the other ways, or the
+  // address is a link to set a new password.
+  const straightToSso = status.oidcLogin && status.method === "oidc" && !status.setupRequired && ssoError === null && !params.has("local") && token === null;
   useEffect(() => {
     if (straightToSso) window.location.replace(ssoStart());
   }, [straightToSso]);
