@@ -1260,12 +1260,8 @@ impl Indexers {
             "Newznab" | "Torznab" => {
                 let protocol = protocol_of(&row.implementation);
                 let settings = newznab_settings(&fields);
-                let known = row
-                    .capabilities
-                    .as_ref()
-                    .and_then(|c| c.get("xml"))
-                    .and_then(Json::as_str)
-                    .and_then(|xml| newznab::parse_caps(xml, "").ok());
+                let known = stored_caps(row)
+                    .and_then(|(xml, read_at)| Some((newznab::parse_caps(xml, "").ok()?, read_at)));
                 Ok(Arc::new(Newznab::new(protocol, settings, known)))
             }
             other => match native::find(other) {
@@ -2269,9 +2265,13 @@ impl Indexers {
     /// Keeps what the indexer said it can do. When that is new or changed, the history gets an
     /// information event (upstream's `IndexerInfo`), so a change of an indexer's categories or
     /// search modes can be traced.
-    async fn store_caps(&self, row: &indexer_row::Model, xml: &str) -> Result<()> {
-        let value = json!({ "xml": xml });
-        if row.capabilities.as_ref() == Some(&value) {
+    async fn store_caps(
+        &self,
+        row: &indexer_row::Model,
+        (xml, read_at): &(String, DateTime<Utc>),
+    ) -> Result<()> {
+        let is_news = |row: &indexer_row::Model| stored_caps(row).is_none_or(|(_, at)| at < *read_at);
+        if !is_news(row) {
             return Ok(());
         }
         // While it was asked, the indexer may have been deleted or given another address, or
@@ -2280,14 +2280,18 @@ impl Indexers {
             .one(self.db.conn())
             .await?
             .filter(|now| same_service(&now.settings, &row.settings))
-            .filter(|now| now.capabilities.as_ref() != Some(&value))
+            .filter(is_news)
         else {
             return Ok(());
         };
         let first = current.capabilities.is_none();
+        let unchanged = stored_caps(&current).is_some_and(|(kept, _)| kept == xml);
         let mut active: indexer_row::ActiveModel = current.into();
-        active.capabilities = Set(Some(value));
+        active.capabilities = Set(Some(json!({ "xml": xml, "readAt": read_at })));
         active.update(self.db.conn()).await?;
+        if unchanged {
+            return Ok(());
+        }
         self.add_history(indexer_history::ActiveModel {
             indexer_id: Set(row.id),
             date: Set(mediarr_db::now()),
@@ -3966,7 +3970,17 @@ fn capabilities_unknown(indexer: &IndexerResource) -> bool {
         && indexer.capabilities.limits_max.is_none()
 }
 
-fn known_caps(indexer: &dyn Indexer) -> Option<String> {
+/// What an indexer's record holds of what it said it can do, and when it said so: at the
+/// beginning of time where that was not written down.
+fn stored_caps(row: &indexer_row::Model) -> Option<(&str, DateTime<Utc>)> {
+    let kept = row.capabilities.as_ref()?;
+    let read_at = kept.get("readAt").and_then(Json::as_str).and_then(|t| t.parse::<DateTime<Utc>>().ok());
+    // A time still to come was written while the clock was wrong.
+    let read_at = read_at.filter(|at| *at <= Utc::now()).unwrap_or(DateTime::UNIX_EPOCH);
+    Some((kept.get("xml")?.as_str()?, read_at))
+}
+
+fn known_caps(indexer: &dyn Indexer) -> Option<(String, DateTime<Utc>)> {
     let any: &dyn std::any::Any = indexer.as_any();
     any.downcast_ref::<Newznab>().and_then(Newznab::caps_document)
 }
@@ -4244,7 +4258,7 @@ pub fn aggregate(rows: &[indexer_history::Model], names: &HashMap<i64, String>) 
 
 /// Caps from a Newznab indexer, kept with its record.
 impl Newznab {
-    pub fn caps_document(&self) -> Option<String> {
+    pub fn caps_document(&self) -> Option<(String, DateTime<Utc>)> {
         self.caps_xml()
     }
 }
