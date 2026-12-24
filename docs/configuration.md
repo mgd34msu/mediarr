@@ -42,7 +42,7 @@ left empty counts as not set.
 | `--sqlite-path FILE` | `MEDIARR_SQLITE_PATH` | `[database] sqlite-path` | `mediarr.db` | SQLite database file. A relative path is inside the data directory. [Safe mode](#safe-mode), and so an import from other applications, needs it inside the data directory. |
 | `--log-level LEVEL` | `MEDIARR_LOG_LEVEL` | `[log] level` | `info` | Lowest level shown on the console: `trace`, `debug`, `info`, `warn` or `error`. |
 | `--safe-mode [BOOL]` | `MEDIARR_SAFE_MODE` | `safe-mode` | `false` | Run in safe mode. `--safe-mode` alone means `true`. See [Safe mode](#safe-mode). |
-| `--workers N` | `MEDIARR_WORKERS` | `workers` | `4` | How many background commands may run at once, 1 to 64. |
+| `--workers N` | `MEDIARR_WORKERS` | `workers` | `4` | How many background commands may run at once, 1 to 64. The update of the [local copies](#local-copies) of metadata, which takes many hours the first time, runs beside them. |
 | `--auth-method METHOD` | `MEDIARR_AUTH_METHOD` | `[auth] method` | the stored setting (`forms`) | Sign-in method: `none`, `basic`, `forms` or `external`. Overrides Settings › Users. |
 | `--trusted-proxy NETWORK` (repeatable) | `MEDIARR_TRUSTED_PROXIES` (comma-separated) | `[auth] trusted-proxies` (list) | none | Address (`192.168.1.2`) or network (`172.30.0.0/24`, `fd00:30::/64`) of a reverse proxy whose forwarded headers are believed. Added to the proxies named in Settings › Users. |
 | `--auth-user-header HEADER` | `MEDIARR_AUTH_USER_HEADER` | `[auth] user-header` | the stored setting (`Remote-User`) | Header a trusted proxy names the signed-in user in, with the `external` method. |
@@ -57,7 +57,8 @@ Other environment variables:
 | `MEDIARR_LOG` | Console levels per component, for troubleshooting: levels separated by commas, each for everything (`debug`) or for one component (`mediarr_db=debug`), such as `warn,mediarr_indexers=debug`. A value that is not understood stops the start. |
 | `MEDIARR_LIVE_ENV` | Names a read-only services file. See [Read-only services](#read-only-services). |
 | `TZ` | Time zone of schedules, such as the hour of the scheduled backup, where the system does not set one (containers). Log files and the console always write times in UTC, which end in `Z`. |
-| `PATH` | Where `ffprobe`, `ffmpeg` and `fpcalc` are looked for, unless their location is set in Settings. |
+| `PATH` | Where `ffprobe`, `ffmpeg`, `fpcalc` and the other [programs Mediarr runs](install.md) are looked for, unless their location is set in Settings. |
+| `MEDIARR_PACKAGE`, `MEDIARR_PACKAGE_MESSAGE` | For those who package Mediarr, set where it runs or where it is built. The first names what updates it (`docker` in the container image, or the name of a package manager) and turns off [updating in place](install.md#updating-in-place). The second is shown in System › Health; it may start with `Warn:` or `Error:`. |
 | `MEDIARR_DB_CONNECT_LOG` | Development only: names a file where each database connection is recorded. An installation has no use for it. |
 
 The container image also reads `PUID`, `PGID`, `UMASK` and `EXTRA_GIDS`; see
@@ -95,8 +96,7 @@ Then `mediarr_cli lift-safe-mode --real-data-may-change`, for example.
 - Do not run a command with `sudo` alone: what it creates belongs to root, such as
   [`token.key`](#the-data-directory), and the service cannot read it
   (`sudo chown -R mediarr:mediarr /var/lib/mediarr` repairs that).
-- `sudo -u mediarr` does not read `mediarr.env`, and the program stops when it is started in a
-  folder the `mediarr` user may not look into, such as your home folder.
+- `sudo -u mediarr` does not read `mediarr.env`.
 - A file a command is given, such as a database copy, needs its full path and must be readable
   by `mediarr`.
 - `sudo` writes the whole command to the system log, API keys included. How to leave them out is
