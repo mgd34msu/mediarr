@@ -123,21 +123,23 @@ export function LogsPage() {
 
   return (
     <>
-      <div className="mb-2 grid gap-3 sm:grid-cols-[1fr_14rem_auto] sm:items-end">
-        <SearchBox key={view.q} label={t("Search the log")} describedBy={searchNote} value={view.q} onSearch={(q) => void navigate({ search: { level: view.level, q } })} />
-        <SelectField
-          label={t("Least serious level shown")}
-          value={view.level}
-          onChange={(event) => void navigate({ search: { level: event.target.value as LogLevel | "", q: view.q } })}
-        >
-          <option value="">{t("All levels")}</option>
-          {LEVELS.map((level) => (
-            <option key={level} value={level}>
-              {LEVEL_NAME[level]}
-            </option>
-          ))}
-        </SelectField>
-        <div className="flex gap-2">
+      <div className="mb-2 flex flex-wrap items-end gap-3">
+        <SearchBox key={view.q} label={t("Search the log")} describedBy={searchNote} value={view.q} onSearch={(q) => void navigate({ search: { level: view.level, q } })} className="min-w-0 grow basis-72" />
+        <div className="min-w-0 grow basis-56 sm:grow-0">
+          <SelectField
+            label={t("Least serious level shown")}
+            value={view.level}
+            onChange={(event) => void navigate({ search: { level: event.target.value as LogLevel | "", q: view.q } })}
+          >
+            <option value="">{t("All levels")}</option>
+            {LEVELS.map((level) => (
+              <option key={level} value={level}>
+                {LEVEL_NAME[level]}
+              </option>
+            ))}
+          </SelectField>
+        </div>
+        <div className="flex max-w-full flex-wrap gap-2">
           <Button icon="refresh" onClick={() => void queryClient.invalidateQueries({ queryKey: ["log"] })}>
             {t("Refresh")}
           </Button>

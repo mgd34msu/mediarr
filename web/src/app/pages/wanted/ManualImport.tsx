@@ -443,7 +443,7 @@ export function ManualImportPage() {
       primary: true,
       cell: (file) => (
         // Never narrower than this; with many columns the table scrolls sideways instead.
-        <span className="block min-w-48">
+        <span className="block md:min-w-48">
           <span className="block wrap-anywhere">{file.relativePath}</span>
           {/* What the library has of it is now this very file, until it is chosen once more. */}
           {imported.has(file.path) && !selected.has(file.path) ? (

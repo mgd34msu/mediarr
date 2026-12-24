@@ -1,6 +1,7 @@
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import { t } from "@/lib/i18n";
 import { IconButton } from "./Button";
+import { scrollRow } from "./scrollRow";
 
 /**
  * A row of pictures that scrolls sideways, as streaming services show them. A finger swipes it,
@@ -31,11 +32,7 @@ export function ArtworkRow({ title, action, children, className }: { title: stri
   }, [read]);
 
   const move = (direction: 1 | -1) => {
-    const list = strip.current;
-    if (!list) return;
-    const rtl = getComputedStyle(list).direction === "rtl";
-    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    list.scrollBy({ left: direction * (rtl ? -1 : 1) * list.clientWidth * 0.85, behavior: reduce ? "auto" : "smooth" });
+    if (strip.current) scrollRow(strip.current, direction);
   };
 
   return (

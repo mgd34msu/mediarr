@@ -15,7 +15,7 @@ import { Badge } from "@/ui/feedback";
 import { SelectField, Switch } from "@/ui/form";
 import { Icon } from "@/ui/Icon";
 import { MetadataProfileSelect } from "../AddToLibrary";
-import { Artwork } from "../MetadataSearch";
+import { Artwork } from "../../components/Artwork";
 import { ReleaseSearch } from "../ReleaseSearch";
 import { metadataProfilesQuery } from "../settings/profiles/MetadataProfiles";
 import { t, tn } from "@/lib/i18n";
@@ -287,7 +287,7 @@ function AlbumCard({
   const complete = figures && figures.totalTrackCount > 0 && figures.trackFileCount >= figures.totalTrackCount;
   return (
     <li className={`${card} flex flex-col overflow-hidden`}>
-      <button type="button" className="group cursor-pointer text-start" onClick={onOpen} aria-label={t("Open {name}", { name: album.name })}>
+      <button type="button" className="group cursor-pointer text-start" onClick={onOpen}>
         <div className="relative aspect-square w-full bg-line/40">
           {cover ? <img src={pictureSrc(cover, 250)} alt="" loading="lazy" className="peer size-full object-cover transition-opacity group-hover:opacity-90" /> : null}
           <div className={cn("absolute inset-0 items-center justify-center text-ink-muted", cover ? "hidden peer-data-missing:flex" : "flex")}>
@@ -301,7 +301,7 @@ function AlbumCard({
           <p className="text-xs text-ink-muted">{year || t("Date unknown")}</p>
         </div>
       </button>
-      <div className="mt-auto flex items-center justify-between gap-2 px-3 pb-2">
+      <div className="mt-auto flex flex-wrap items-center justify-between gap-x-2 px-3 pb-2">
         {figures ? (
           <Badge tone={complete ? "ok" : figures.trackFileCount > 0 ? "warn" : monitored ? "danger" : "neutral"}>
             {figures.trackFileCount}/{figures.totalTrackCount || figures.trackCount}
@@ -637,7 +637,7 @@ export function RetagDialog({ artistId, albumId, name, onClose }: { artistId: nu
                           <span key={difference.field} className="contents">
                             <span className="text-ink-muted">{difference.field}</span>
                             <span className="wrap-anywhere line-through decoration-ink-muted">{difference.old || "—"}</span>
-                            <Icon name="forward" className="size-3 text-ink-muted" />
+                            <Icon name="chevronRight" className="size-3 text-ink-muted" />
                             <span className="wrap-anywhere">{difference.new || "—"}</span>
                           </span>
                         ))}

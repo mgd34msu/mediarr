@@ -75,7 +75,7 @@ export function ActivityBlocklistPage() {
         <h2 id="blocklist-heading" className="text-lg font-semibold">
           {t("Blocklist")}
         </h2>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <Button icon="trash" disabled={selected.length === 0} busy={removeSelected.isPending} onClick={() => removeSelected.mutate(undefined)}>
             {t("Remove selected")}
           </Button>

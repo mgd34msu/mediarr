@@ -540,12 +540,12 @@ function ItemRow({
   const what = (
     <span className="min-w-0 flex-1">
       <span className="font-medium">{label}</span>
-      {name ? <span className="text-ink-muted"> · {name}</span> : null}
+      {name ? <span className="text-ink-muted"> · <bdi>{name}</bdi></span> : null}
       {listed.length > 0 ? <span className="block text-xs text-ink-muted">{listed.join(" · ")}</span> : null}
     </span>
   );
   const tools = (
-    <span className="ms-auto flex shrink-0 items-center gap-1">
+    <span className="ms-auto flex max-w-full flex-wrap items-center justify-end gap-1">
       {status}
       {below.length === 0 ? <IconButton icon="info" label={t("About {label}{value}", { label, value: name ? `, ${name}` : "" })} onClick={() => onOpen(item)} /> : null}
       <IconButton icon="search" label={t("Search for {label}{value}", { label, value: name ? `, ${name}` : "" })} onClick={() => onSearch(item)} />

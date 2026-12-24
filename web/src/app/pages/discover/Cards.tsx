@@ -6,6 +6,7 @@ import type { DiscoverEntry, DiscoverHit, DiscoverMediaStatus, DiscoverResults }
 import { IconButton, Spinner } from "@/ui/Button";
 import { cn } from "@/ui/cn";
 import { Icon } from "@/ui/Icon";
+import { scrollRow } from "@/ui/scrollRow";
 import { t } from "@/lib/i18n";
 
 const AVAILABILITY_DOT: Record<string, string> = {
@@ -16,16 +17,16 @@ const AVAILABILITY_DOT: Record<string, string> = {
   blocklisted: "bg-danger",
 };
 
-/** The mark in the corner of a poster: requested, processing, available. */
-export function StatusMark({ status }: { status: DiscoverMediaStatus }) {
+/** The mark on a poster: requested, processing, available. */
+function StatusMark({ status }: { status: DiscoverMediaStatus }) {
   const availability = status.availability !== "unknown" ? status.availability : status.availability4k;
   if (availability === "unknown") return null;
   const label = AVAILABILITY_LABEL[availability];
   return (
-    <span className="absolute top-2 end-2 inline-flex items-center gap-1 rounded-full bg-black/75 px-2 py-0.5 text-xs font-medium text-white backdrop-blur" title={label}>
-      <span className={cn("size-2 rounded-full", AVAILABILITY_DOT[availability])} />
-      {availability === "available" ? <Icon name="check" className="size-3" /> : null}
-      <span className={availability === "available" ? "sr-only" : undefined}>{label}</span>
+    <span className="ms-auto inline-flex max-w-full items-center gap-1 rounded-full bg-black/75 px-2 py-0.5 text-xs font-medium text-white backdrop-blur" title={label}>
+      <span className={cn("size-2 shrink-0 rounded-full", AVAILABILITY_DOT[availability])} />
+      {availability === "available" ? <Icon name="check" className="size-3 shrink-0" /> : null}
+      <span className={availability === "available" ? "sr-only" : "min-w-0 truncate"}>{label}</span>
     </span>
   );
 }
@@ -65,8 +66,11 @@ export function PosterCard({ entry, className }: { entry: DiscoverEntry; classNa
       <div className="relative aspect-[2/3] overflow-hidden rounded-xl bg-surface-raised shadow-md ring-1 ring-line transition group-hover:ring-2 group-hover:ring-accent">
         {poster ? <img src={poster} alt="" loading="lazy" className="peer size-full object-cover transition duration-300 group-hover:scale-105" /> : null}
         <div className={cn("absolute inset-0 items-center justify-center p-3 text-center text-sm text-ink-muted", poster ? "hidden peer-data-missing:flex" : "flex")}>{entry.title}</div>
-        <span className="absolute top-2 start-2 rounded-full bg-black/75 px-2 py-0.5 text-[0.7rem] font-medium tracking-wide text-white uppercase">{MEDIA_LABEL[entry.media] ?? entry.media}</span>
-        <StatusMark status={entry.status} />
+        {/* What it is in one corner and how it stands in the other; below each other where a poster is too narrow for both. */}
+        <div className="absolute inset-x-2 top-2 flex flex-wrap items-start gap-1">
+          <span className="max-w-full truncate rounded-full bg-black/75 px-2 py-0.5 text-[0.7rem] font-medium tracking-wide text-white uppercase">{MEDIA_LABEL[entry.media] ?? entry.media}</span>
+          <StatusMark status={entry.status} />
+        </div>
         <div className="absolute inset-x-0 bottom-0 bg-linear-to-t from-black/90 via-black/60 to-transparent p-2 pt-8 opacity-0 transition group-hover:opacity-100 group-focus-visible:opacity-100">
           {entry.overview ? <p className="line-clamp-4 text-xs text-white/90">{entry.overview}</p> : null}
         </div>
@@ -81,8 +85,7 @@ export function PosterCard({ entry, className }: { entry: DiscoverEntry; classNa
 export function Shelf({ title, link, children, busy = false }: { title: string; link?: ReactNode; children: ReactNode; busy?: boolean }) {
   const strip = useRef<HTMLDivElement>(null);
   const page = (direction: 1 | -1) => {
-    const element = strip.current;
-    if (element) element.scrollBy({ left: direction * element.clientWidth * 0.85, behavior: "smooth" });
+    if (strip.current) scrollRow(strip.current, direction);
   };
   return (
     <section className="flex flex-col gap-3" aria-label={title}>
@@ -94,8 +97,8 @@ export function Shelf({ title, link, children, busy = false }: { title: string; 
         <div className="flex items-center gap-1">
           {link}
           <span className="hidden sm:inline-flex">
-            <IconButton icon="back" label={t("Back in {title}", { title })} onClick={() => page(-1)} />
-            <IconButton icon="forward" label={t("On in {title}", { title })} onClick={() => page(1)} />
+            <IconButton icon="chevronLeft" label={t("Back in {title}", { title })} onClick={() => page(-1)} />
+            <IconButton icon="chevronRight" label={t("On in {title}", { title })} onClick={() => page(1)} />
           </span>
         </div>
       </div>

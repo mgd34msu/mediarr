@@ -54,7 +54,7 @@ function Row({ type, title, manages }: { type: MediaTypeDescriptor; title: Title
               {full.versions.length > 1 ? (
                 <select
                   aria-label={t("Version of {name}", { name: title.name })}
-                  className="min-h-11 rounded-lg border border-line bg-surface px-2 text-sm"
+                  className="min-h-11 max-w-full min-w-0 rounded-lg border border-line bg-surface px-2 text-sm sm:max-w-64"
                   value={version.id}
                   onChange={(event) => setVersionId(Number(event.target.value))}
                 >

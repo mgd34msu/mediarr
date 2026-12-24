@@ -137,41 +137,63 @@ img[data-missing] {
 }
 
 /*
- * The phone's navigation lies over the bottom of the page. What the keyboard moves to is
- * scrolled clear of it, not under it.
+ * The phone's navigation lies over the bottom of the page, and so does the bar with Save that
+ * some forms keep in sight. What the keyboard moves to is scrolled clear of them, not under
+ * them.
  */
+html:has([data-save-bar]) {
+  scroll-padding-bottom: 7rem;
+}
+
 @media (width < 48rem) {
   html {
     scroll-padding-bottom: calc(4.5rem + env(safe-area-inset-bottom));
   }
+
+  html:has([data-save-bar]) {
+    scroll-padding-bottom: calc(10.5rem + env(safe-area-inset-bottom));
+  }
 }
 
 /*
- * A language written right to left gets a page laid out that way, while much of its text is
- * still English, and paths and names are written left to right in any language. Each piece of
- * text takes its direction from its own words, so that a sentence keeps its full stop at its
- * end and a path its first slash at its start. Where the lines begin stays the page's to
- * say, so that they still line up with what is around them.
+ * Names, paths and sentences of either writing direction meet on a page: an Arabic title in an
+ * interface written left to right, English text and paths in one written right to left. Each
+ * piece of text takes its direction from its own words, so that a sentence keeps its full stop
+ * at its end, a path its first slash at its start, and a name cut short loses its end and not
+ * its beginning. Where the lines begin stays the page's to say, so that they still line up with
+ * what is around them. A mark such as "·" between two names stands outside of the element that
+ * holds the second one, or it would end up behind that name.
  */
+:root {
+  text-align: left;
+}
+
 :root[dir="rtl"] {
   text-align: right;
 }
 
-:root[dir="rtl"] * {
+:root * {
   unicode-bidi: plaintext;
 }
 
 /*
- * "Start" and "end" follow the words there as well: an English name would stand at one side
- * of its column and the translated heading at the other. These classes mean the page's sides.
+ * "Start" and "end" follow the words as well: an English name would stand at one side of its
+ * column and an Arabic one, or the translated heading, at the other. These classes mean the
+ * page's sides.
  */
 @utility text-start {
+  :root & {
+    text-align: left;
+  }
   :root[dir="rtl"] & {
     text-align: right;
   }
 }
 
 @utility text-end {
+  :root & {
+    text-align: right;
+  }
   :root[dir="rtl"] & {
     text-align: left;
   }
@@ -237,11 +259,14 @@ dialog::backdrop {
   animation: dims-late 150ms 300ms both;
 }
 
+/* Something that turns or pulses without end stands still: one round in no time is not seen. */
 @media (prefers-reduced-motion: reduce) {
   *,
   ::before,
   ::after {
     animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }

@@ -506,7 +506,7 @@ function SearchPanel({
       </h2>
       <div className="mb-4 flex flex-wrap items-end gap-3 rounded-xl border border-line bg-surface p-4">
         {title.versions.length > 1 ? (
-          <div className="min-w-48">
+          <div className="max-w-full min-w-[min(12rem,100%)]">
             <SelectField
               label={t("Version")}
               value={String(version?.id ?? "")}
@@ -521,7 +521,7 @@ function SearchPanel({
           </div>
         ) : null}
         {choices.length > 0 ? (
-          <div className="min-w-64 flex-1">
+          <div className="min-w-0 flex-1 basis-64">
             <SelectField
               label={t("Search for")}
               value={itemId}
@@ -544,7 +544,7 @@ function SearchPanel({
             </SelectField>
           </div>
         ) : null}
-        <div className="min-w-40">
+        <div className="max-w-full min-w-[min(10rem,100%)]">
           <SelectField
             label={t("Usenet or torrent")}
             value={protocol}

@@ -13,7 +13,7 @@ import { Button, IconButton } from "@/ui/Button";
 import { Badge } from "@/ui/feedback";
 import { Switch } from "@/ui/form";
 import { PageHeader } from "@/ui/PageHeader";
-import { Artwork } from "./MetadataSearch";
+import { Artwork } from "../components/Artwork";
 import { isOut, localDay, type Release, releaseOf } from "./releaseDay";
 import { locale, t } from "@/lib/i18n";
 

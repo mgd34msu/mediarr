@@ -359,7 +359,7 @@ function CopiesForm({
           />
         ))}
       </ul>
-      <div className="flex justify-end gap-2">
+      <div className="flex flex-wrap justify-end gap-2">
         {changed ? (
           <Button
             onClick={() => {

@@ -281,7 +281,7 @@ function AuthForm({ stored }: { stored: AuthSettings }) {
         <h3 className="mb-2 text-sm font-medium">{t("What new users may do")}</h3>
         <PermissionEditor value={draft.defaultPermissions} onChange={(defaultPermissions) => set({ defaultPermissions })} />
       </div>
-      <div className="flex justify-end gap-2">
+      <div className="flex flex-wrap justify-end gap-2">
         <Button onClick={discard}>{t("Discard")}</Button>
         <Button variant="primary" type="submit" busy={save.isPending}>
           {t("Save")}
@@ -882,7 +882,7 @@ function TautulliFields({ stored }: { stored: TautulliSettings }) {
       <TextField label={t("API key")} type="password" value={draft.apiKey} {...maskedBox} onChange={(event) => set({ apiKey: event.target.value.trim() })} autoComplete="new-password" />
       <TextField label={t("Address users open")} help={t("For links to Tautulli.")} value={draft.externalUrl} onChange={(event) => set({ externalUrl: event.target.value.trim() })} autoComplete="off" />
       <Switch label={t("Use SSL")} checked={draft.useSsl} onChange={(useSsl) => set({ useSsl })} />
-      <div className="flex justify-end gap-2 sm:col-span-2">
+      <div className="flex flex-wrap justify-end gap-2 sm:col-span-2">
         <Button busy={test.isPending} disabled={draft.hostname === ""} onClick={() => test.mutate(undefined)}>
           {t("Test")}
         </Button>

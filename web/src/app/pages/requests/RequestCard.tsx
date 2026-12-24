@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { TagPicker } from "@/app/TagPicker";
+import { Artwork } from "@/app/components/Artwork";
 import { apiDelete, apiPost, apiPut } from "@/lib/api";
 import { useCan, useMe } from "@/lib/auth";
 import { formatDateTime, formatRelative } from "@/lib/format";
@@ -11,7 +12,6 @@ import { Button } from "@/ui/Button";
 import { ConfirmDialog, Dialog } from "@/ui/Dialog";
 import { Badge } from "@/ui/feedback";
 import { SelectField, Switch, TextField } from "@/ui/form";
-import { Icon } from "@/ui/Icon";
 import { t } from "@/lib/i18n";
 import { FolderField } from "./FolderField";
 import { ProfileField } from "./ProfileField";
@@ -217,13 +217,7 @@ export function RequestCard({ request, showTitle = true }: { request: MediaReque
               aria-hidden="true"
               tabIndex={-1}
             >
-              {poster ? (
-                <img src={poster} alt="" loading="lazy" className="aspect-[2/3] w-16 rounded-md object-cover sm:w-20" />
-              ) : (
-                <div className="flex aspect-[2/3] w-16 items-center justify-center rounded-md bg-surface-raised sm:w-20">
-                  <Icon name="film" />
-                </div>
-              )}
+              <Artwork src={poster} alt="" icon="film" className="aspect-[2/3] w-16 sm:w-20" />
             </Link>
           ) : null}
           <div className="min-w-0 flex-1">

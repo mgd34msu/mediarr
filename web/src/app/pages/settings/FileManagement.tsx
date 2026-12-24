@@ -172,7 +172,7 @@ function Form({ stored }: { stored: MediaManagementSettings }) {
         <TextField label={t("chown group")} help={t("Group, by name or id, given to imported files and folders. Empty leaves it.")} disabled={!draft.setPermissionsLinux} value={draft.chownGroup} onChange={(event) => set("chownGroup", event.target.value)} autoComplete="off" />
       </Group>
 
-      <div className="flex justify-end gap-2">
+      <div className="flex flex-wrap justify-end gap-2">
         {edited !== null ? <Button onClick={() => setEdited(null)}>{t("Discard")}</Button> : null}
         <Button variant="primary" type="submit" busy={save.isPending} disabled={edited === null || !valid}>
           {t("Save")}

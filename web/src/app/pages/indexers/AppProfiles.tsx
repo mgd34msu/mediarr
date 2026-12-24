@@ -119,7 +119,7 @@ function Uses({ profile }: { profile: AppProfile }) {
   const on = uses.filter(([enabled]) => enabled);
   if (on.length === 0) return <Badge tone="warn">{t("Not used for anything")}</Badge>;
   return (
-    <span className="inline-flex flex-wrap gap-1 max-md:justify-end">
+    <span className="inline-flex max-w-full flex-wrap gap-1 max-md:justify-end">
       {on.map(([, label]) => (
         <Badge key={label} tone="ok">
           {label}

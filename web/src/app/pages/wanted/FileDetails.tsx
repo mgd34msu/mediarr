@@ -246,7 +246,7 @@ export function FileDetails({
                         />
                         <span>
                           {itemName(item, type as MediaTypeDescriptor)}
-                          {item.name && item.name !== itemName(item, type as MediaTypeDescriptor) ? <span className="text-ink-muted"> · {item.name}</span> : null}
+                          {item.name && item.name !== itemName(item, type as MediaTypeDescriptor) ? <span className="text-ink-muted"> · <bdi>{item.name}</bdi></span> : null}
                         </span>
                       </label>
                     ))}

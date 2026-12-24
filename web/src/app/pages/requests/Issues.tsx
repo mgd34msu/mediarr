@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { type FormEvent, useState } from "react";
 import { QueryView } from "@/app/QueryView";
+import { Artwork } from "@/app/components/Artwork";
 import { apiDelete, apiPost, apiPut } from "@/lib/api";
 import { useCan, useMe } from "@/lib/auth";
 import { formatDateTime, formatRelative } from "@/lib/format";
@@ -145,7 +146,7 @@ function IssueRow({ issue }: { issue: IssueView }) {
   const first = issue.comments[0];
   return (
     <Link to="/issues/$id" params={{ id: String(issue.id) }} className="flex gap-4 rounded-xl border border-line bg-surface p-4 hover:border-accent">
-      {poster ? <img src={poster} alt="" loading="lazy" className="aspect-[2/3] w-14 shrink-0 rounded-md object-cover" /> : null}
+      {poster ? <Artwork src={poster} alt="" icon="film" className="aspect-[2/3] w-14 shrink-0 self-start" /> : null}
       <div className="min-w-0 flex-1">
         <p className="font-semibold">{issue.title}</p>
         <div className="mt-1 flex flex-wrap items-center gap-2">
@@ -249,7 +250,7 @@ function Comment({ issue, comment, first }: { issue: IssueView; comment: IssueCo
               {t("Comment")}
             </label>
             <textarea id={`comment-${comment.id}`} className={textArea} value={text} onChange={(event) => setText(event.target.value)} />
-            <div className="flex justify-end gap-2">
+            <div className="flex flex-wrap justify-end gap-2">
               <Button onClick={() => setEditing(false)}>{t("Cancel")}</Button>
               <Button variant="primary" busy={save.isPending} disabled={text.trim() === ""} onClick={() => save.mutate(undefined)}>
                 {t("Save")}
@@ -260,7 +261,7 @@ function Comment({ issue, comment, first }: { issue: IssueView; comment: IssueCo
           <p className="mt-1 text-sm whitespace-pre-line">{comment.message}</p>
         )}
         {mine || can("MANAGE_ISSUES") ? (
-          <div className="mt-2 flex gap-1">
+          <div className="mt-2 flex flex-wrap gap-1">
             {mine && !editing ? (
               <Button variant="quiet" icon="edit" onClick={() => setEditing(true)}>
                 {t("Change")}

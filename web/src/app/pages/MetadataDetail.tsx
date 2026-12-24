@@ -14,7 +14,7 @@ import { Icon } from "@/ui/Icon";
 import { AddAlbumDialog } from "./AddAlbum";
 import { AddToLibraryDialog } from "./AddToLibrary";
 import { AreaUnknown, useArea } from "./Library";
-import { Artwork } from "./MetadataSearch";
+import { Artwork } from "../components/Artwork";
 import { NotFound } from "./NotFound";
 import { useInLibrary } from "./useInLibrary";
 import { t, tn } from "@/lib/i18n";
@@ -61,7 +61,7 @@ function Hero({
       <div className="relative flex flex-col gap-6 px-4 pt-24 pb-6 sm:flex-row sm:items-end sm:px-6 sm:pt-40">
         <Artwork src={poster ? imageSrc(poster, 500) : undefined} alt="" icon={icon} className={`w-36 shrink-0 shadow-xl sm:w-48 ${square ? "aspect-square" : "aspect-[2/3]"}`} />
         <div className="min-w-0 flex-1">
-          {logo ? <img src={imageSrc(logo, 70)} alt="" className="mb-3 h-12 w-auto max-w-full object-contain object-left sm:h-16" /> : null}
+          {logo ? <img src={imageSrc(logo, 70)} alt="" className="mb-3 h-12 w-auto max-w-full object-contain object-left data-missing:hidden sm:h-16" /> : null}
           <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">{title}</h1>
           {line ? <p className="mt-2 text-ink-muted">{line}</p> : null}
           {badges.length > 0 ? (

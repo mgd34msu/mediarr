@@ -183,7 +183,7 @@ function Entry({ item, onRemove }: { item: QueueItem; onRemove: () => void }) {
           {item.statusMessages.map((message) => (
             <li key={message.title}>
               <span className="font-medium">{message.title}</span>
-              {message.messages.length > 0 ? <span className="text-ink-muted">: {message.messages.join(" ")}</span> : null}
+              {message.messages.length > 0 ? <span className="text-ink-muted">: <bdi>{message.messages.join(" ")}</bdi></span> : null}
             </li>
           ))}
           {item.errorMessage && item.statusMessages.length === 0 ? <li>{item.errorMessage}</li> : null}

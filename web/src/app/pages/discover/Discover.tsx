@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { type FormEvent, useEffect, useState } from "react";
+import { Artwork } from "@/app/components/Artwork";
 import { hasAny, useMe } from "@/lib/auth";
 import {
   AVAILABILITY_LABEL,
@@ -206,11 +207,11 @@ function RecentRequestsRow({ title, all }: { title: string; all: boolean }) {
         >
           {request.backdrop ? <img src={localSrc(request.backdrop, 250)} alt="" loading="lazy" className="absolute inset-0 size-full object-cover opacity-30" /> : null}
           <div className="relative flex min-w-0 flex-1 gap-3 p-3">
-            {request.poster ? <img src={localSrc(request.poster, 250)} alt="" loading="lazy" className="aspect-[2/3] h-full rounded-md object-cover" /> : null}
+            {request.poster ? <Artwork src={localSrc(request.poster, 250)} alt="" icon="film" className="aspect-[2/3] h-full shrink-0" /> : null}
             <div className="flex min-w-0 flex-col justify-between">
               <div>
                 <p className="line-clamp-2 font-medium">{request.title}</p>
-                <p className="text-xs text-ink-muted">
+                <p className="line-clamp-2 text-xs text-ink-muted">
                   {[request.year, request.requestedBy.displayName].filter(Boolean).join(" · ")}
                 </p>
               </div>

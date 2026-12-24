@@ -161,7 +161,7 @@ function SourceForm({ saved }: { saved: UpdateSettings }) {
           {...field("bun")}
         />
       </div>
-      <div className="flex justify-end gap-2">
+      <div className="flex flex-wrap justify-end gap-2">
         {edited ? (
           <Button onClick={() => setEdited(null)}>{t("Discard")}</Button>
         ) : null}
@@ -265,7 +265,7 @@ function Prepare({
         >
           {t("Upload an archive")}
         </Button>
-        <div className="min-w-64 flex-1">
+        <div className="min-w-0 flex-1 basis-64">
           <TextField
             label={t("Or an archive on the server")}
             placeholder="/srv/mediarr-0.2.0.tar.gz"
@@ -605,7 +605,7 @@ function Updater() {
               failure={t("The update source could not be loaded.")}
             >
               {(saved) => (
-                <>
+                <div className="flex flex-col gap-4">
                   <Staged status={data} />
                   <Prepare
                     settings={saved}
@@ -618,7 +618,7 @@ function Updater() {
                     run={run}
                   />
                   <SourceForm saved={saved} />
-                </>
+                </div>
               )}
             </QueryView>
           )}

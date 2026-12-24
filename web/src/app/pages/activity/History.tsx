@@ -78,9 +78,11 @@ function EventBadge({ record }: { record: MediaHistoryRecord }) {
   const event = EVENTS[record.eventType] ?? EVENTS.unknown;
   if (!event) return null;
   return (
-    <span className="inline-flex items-center gap-1.5">
+    <span className="inline-flex max-w-full min-w-0 items-center gap-1.5" title={event.label}>
       <Icon name={event.icon} className="size-4 shrink-0" title={event.label} />
-      <Badge tone={event.tone}>{event.label}</Badge>
+      <span className="min-w-0">
+        <Badge tone={event.tone}>{event.label}</Badge>
+      </span>
     </span>
   );
 }
@@ -141,7 +143,7 @@ export function ActivityHistoryPage() {
         );
       },
     },
-    { id: "event", header: t("Event"), cell: (record) => <EventBadge record={record} /> },
+    { id: "event", header: t("Event"), width: "13rem", cell: (record) => <EventBadge record={record} /> },
     { id: "quality", header: t("Quality"), cell: (record) => (record.qualityName ? <Badge>{record.qualityName}</Badge> : "") },
     { id: "languages", header: t("Languages"), wideOnly: true, cell: (record) => record.languages.join(", ") },
     {
@@ -169,7 +171,7 @@ export function ActivityHistoryPage() {
           {t("History")}
         </h2>
         <div className="flex flex-wrap items-end gap-3">
-          <div className="min-w-48">
+          <div className="max-w-full min-w-[min(12rem,100%)]">
             <SelectField label={t("Event")} value={view.eventType} onChange={(event) => void navigate({ search: { eventType: event.target.value } })}>
               <option value="">{t("All events")}</option>
               {Object.entries(EVENTS).map(([value, event]) => (

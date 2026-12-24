@@ -24,8 +24,9 @@ const AREAS_IN_BAR = 3;
 
 const item =
   "flex items-center gap-3 rounded-lg px-3 text-ink-muted hover:bg-surface-raised hover:text-ink data-[status=active]:bg-surface-raised data-[status=active]:text-ink";
-// In the sidebar: icon over a short label on a tablet, icon beside the label on a desktop.
-const sideItem = cn(item, "min-h-11 py-2 md:flex-col md:gap-1 md:px-1 md:text-center md:text-xs lg:flex-row lg:gap-3 lg:px-3 lg:text-start lg:text-sm");
+// In the sidebar: icon over a short label on a tablet, icon beside the label on a desktop. A
+// window too low for all of them scrolls them; none gives up a part of its height.
+const sideItem = cn(item, "min-h-11 shrink-0 py-2 md:flex-col md:gap-1 md:px-0 md:text-center md:text-xs md:tracking-tight md:hyphens-auto lg:flex-row lg:gap-3 lg:px-3 lg:text-start lg:text-sm lg:tracking-normal lg:hyphens-manual");
 const barItem = "flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 px-1 text-xs text-ink-muted data-[status=active]:text-accent";
 const sheetItem = cn(item, "min-h-12 text-base");
 
@@ -84,7 +85,7 @@ function LiveBadge({ state }: { state: ConnectionState }) {
   const { showLiveBadge } = useUiSettings();
   if (!showLiveBadge || state !== "online") return null;
   return (
-    <span className="inline-flex items-center gap-1 rounded-full bg-accent/15 px-2 py-0.5 text-xs font-semibold text-accent" data-testid="live-badge" title={t("Changes show as they happen")}>
+    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-accent/15 px-2 py-0.5 text-xs font-semibold text-accent" data-testid="live-badge" title={t("Changes show as they happen")}>
       <span aria-hidden="true" className="size-1.5 rounded-full bg-accent" />
       {t("Live")}
     </span>
@@ -131,11 +132,11 @@ interface NavLink {
   count?: number;
 }
 
-/** The number beside a place in the navigation. */
+/** The number beside a place in the navigation: at the end of its line, or beside its icon where that stands over the label. */
 function NavCount({ count }: { count: number | undefined }) {
   if (!count) return null;
   return (
-    <span className="ms-auto inline-flex min-w-5 items-center justify-center rounded-full bg-accent px-1.5 text-xs font-semibold text-on-accent md:absolute md:-top-1 md:-end-2 lg:static">
+    <span className="ms-auto inline-flex min-w-5 items-center justify-center rounded-full bg-accent px-1.5 text-xs font-semibold text-on-accent md:absolute md:-top-1 md:start-full md:ms-0.5 md:w-max lg:static lg:ms-auto">
       {count > 99 ? "99+" : count}
     </span>
   );
@@ -224,7 +225,7 @@ function Sidebar({ areas, issues, version, loading }: { areas: Areas; issues: He
         <Icon name="library" className="size-6 shrink-0 text-accent" />
         <span className="text-lg font-semibold md:hidden lg:inline">{instanceName}</span>
       </div>
-      <div className="flex flex-1 flex-col gap-1 overflow-y-auto p-2">
+      <div className="flex flex-1 flex-col gap-1 overflow-y-auto p-2 md:px-1 lg:px-2">
         {nav.requesting.map((link) => (
           <Link key={link.label} to={link.to} activeOptions={{ exact: link.exact ?? false }} className={sideItem}>
             <Icon name={link.icon} />
@@ -280,7 +281,8 @@ function Sidebar({ areas, issues, version, loading }: { areas: Areas; issues: He
         ) : null}
       </div>
       {nav.admin ? (
-        <div className="border-t border-line p-2 empty:hidden">
+        // No room of its own while nothing runs, when it holds only what is said of commands that ended.
+        <div className="border-t border-line p-2 not-has-[>button]:border-t-0 not-has-[>button]:p-0">
           <CommandActivity className="w-full justify-center lg:justify-start" />
         </div>
       ) : null}
@@ -489,13 +491,14 @@ export function Shell() {
       </a>
       <Sidebar areas={areas} issues={issues} version={status.data?.version} loading={loading} />
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-14 shrink-0 items-center justify-between border-b border-line bg-surface pe-2 ps-4 md:hidden">
-          <span className="flex items-center gap-2 text-lg font-semibold">
-            <Icon name="library" className="size-6 text-accent" />
-            {instanceName}
-          </span>
-          <span className="flex items-center gap-2">
+        <header className="flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-x-2 border-b border-line bg-surface pe-2 ps-4 md:hidden">
+          <span className="flex max-w-full items-center gap-2 text-lg font-semibold">
+            <Icon name="library" className="size-6 shrink-0 text-accent" />
+            <span className="min-w-0 truncate">{instanceName}</span>
             <LiveBadge state={connection} />
+          </span>
+          {/* On a line of its own only where the words are too large for one. */}
+          <span className="flex flex-1 basis-28 items-center justify-end gap-2">
             {admin ? <CommandActivity className="px-2" /> : null}
             <ShellLoading what={loading} />
             <ThemeButton />
@@ -541,16 +544,16 @@ export interface SectionTab {
   icon: string;
 }
 
-/** The pages of one section, as tabs that wrap onto as many rows as they need: every one is in sight. */
+/** The pages of one section, as tabs that wrap onto as many rows as they need: every one is in sight, a long name on several lines. */
 export function SectionTabs({ label, tabs }: { label: string; tabs: SectionTab[] }) {
   return (
     <nav aria-label={label} className="mb-6 border-b border-line pb-4">
       <ul className="flex flex-wrap gap-2">
         {tabs.map((tab) => (
-          <li key={tab.to}>
+          <li key={tab.to} className="max-w-full">
             <Link
               to={tab.to}
-              className="flex min-h-10 items-center gap-2 rounded-lg border border-line bg-surface px-3 text-sm whitespace-nowrap text-ink-muted hover:border-ink-muted hover:text-ink data-[status=active]:border-accent data-[status=active]:bg-accent data-[status=active]:text-on-accent"
+              className="flex min-h-10 items-center gap-2 rounded-lg border border-line bg-surface px-3 py-1 text-sm text-ink-muted hover:border-ink-muted hover:text-ink data-[status=active]:border-accent data-[status=active]:bg-accent data-[status=active]:text-on-accent"
             >
               <Icon name={tab.icon} className="size-4 shrink-0" />
               {tab.label}
