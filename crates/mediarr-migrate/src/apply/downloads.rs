@@ -105,6 +105,55 @@ fn converted(app: SourceApp, kind: &str, field: &Field, value: &Value) -> Option
     fits(field, &out).then_some(out)
 }
 
+/// Gives settings that are called or written otherwise at the installs the name and form they
+/// have here.
+fn renamed(app: SourceApp, kind: &str, settings: &mut Map<String, Value>) {
+    let mut take = |name: &str| {
+        let key = settings.keys().find(|k| k.eq_ignore_ascii_case(name)).cloned()?;
+        settings.remove(&key)
+    };
+    match kind {
+        // That is how they spell it.
+        "utorrent" => {
+            if let Some(state) = take("intialState") {
+                settings.insert("initialState".into(), state);
+            }
+        }
+        // What a torrent is tagged with is a list of numbers there and a switch each here.
+        "flood" => {
+            let Some(Value::Array(tags)) = take("additionalTags") else { return };
+            let names: &[&str] = match app {
+                SourceApp::Lidarr => &["artist", "quality", "releaseGroup", "year", "indexer"],
+                SourceApp::Sonarr => {
+                    &["titleSlug", "quality", "languages", "releaseGroup", "year", "indexer", "network"]
+                }
+                _ => &["collection", "quality", "languages", "releaseGroup", "year", "indexer", "studio"],
+            };
+            let mut left = Vec::new();
+            for tag in tags {
+                let name = v::as_i64(&tag).and_then(|n| names.get(usize::try_from(n).ok()?));
+                match name {
+                    Some(&"quality") => settings.insert("tagQuality".into(), json!(true)),
+                    Some(&"languages") => settings.insert("tagLanguages".into(), json!(true)),
+                    Some(&"indexer") => settings.insert("tagIndexer".into(), json!(true)),
+                    Some(name) => {
+                        left.push(json!(name));
+                        None
+                    }
+                    None => {
+                        left.push(tag);
+                        None
+                    }
+                };
+            }
+            if !left.is_empty() {
+                settings.insert("additionalTags".into(), Value::Array(left));
+            }
+        }
+        _ => {}
+    }
+}
+
 /// The words upstream puts into a setting's name for a media type.
 fn scope_words(app: SourceApp) -> &'static [&'static str] {
     match app {
@@ -396,7 +445,8 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData, all: &[&SourceData]) -> Re
             );
             continue;
         };
-        let source = v::settings_of(record);
+        let mut source = v::settings_of(record);
+        renamed(app, &kind.id, &mut source);
         let mut settings = Map::new();
         let mut used: Vec<String> = Vec::new();
         let mut hidden: Vec<String> = Vec::new();
