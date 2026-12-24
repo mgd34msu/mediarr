@@ -62,6 +62,9 @@ const UNLISTED_SECONDS: i64 = 60;
 /// What is said of a download its client would not give up.
 const NOT_REMOVED: &str = "Could not be removed from the download client";
 
+/// Said of a failed download in safe mode, where it can neither be removed nor replaced.
+const AFTER_SAFE_MODE: &str = "Safe mode is on, so nothing is done about it now. It is blocklisted, removed and searched for again, as the settings say, once safe mode is lifted.";
+
 /// How long a person's request waits for a download that is being worked on.
 const CLAIM_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -978,10 +981,9 @@ impl Downloads {
             return;
         }
         let was = (tracked.state, tracked.status);
-        if tracked.state != TrackedState::FailedPending {
-            tracked.state = TrackedState::Downloading;
-        }
+        tracked.state = TrackedState::Downloading;
         let said = tracked.reset();
+        let failed = tracked.item.is_encrypted || tracked.item.status == ItemStatus::Failed;
         let grab = match tracked.grab.clone() {
             Some(grab) => grab,
             None => match self.identify(stored, client, tracked, handling).await {
@@ -998,13 +1000,16 @@ impl Downloads {
                 }
             },
         };
-        if tracked.item.is_encrypted
-            || tracked.item.status == ItemStatus::Failed
-            || tracked.state == TrackedState::FailedPending
-        {
+        if failed {
             tracked.state = TrackedState::FailedPending;
-            tracked.fail("Download failed", vec![failure_of(&tracked.item)]);
-            tracked.due = Some(Work::Fail);
+            let mut messages = vec![failure_of(&tracked.item)];
+            if self.safe_mode() {
+                // It could neither be removed nor replaced now, and is dealt with only once.
+                messages.push(AFTER_SAFE_MODE.into());
+            } else {
+                tracked.due = Some(Work::Fail);
+            }
+            tracked.fail("Download failed", messages);
             return;
         }
         if tracked.item.status == ItemStatus::Warning {
@@ -1267,6 +1272,8 @@ impl Downloads {
                 let said = tracked.reset();
                 self.import(&stored, &*client, &mut tracked, &grab, &said).await;
             }
+            // Safe mode came on since the check.
+            (Work::Fail, _) if self.safe_mode() => return Ok(()),
             (Work::Fail, Some(grab)) => {
                 let message = failure_of(&tracked.item);
                 self.process_failed(&stored, &*client, &mut tracked, &grab, &message, false, true).await;
@@ -1561,7 +1568,10 @@ impl Downloads {
                 }),
             _ => false,
         };
-        if fails {
+        if fails && self.safe_mode() {
+            tracked.state = TrackedState::ImportBlocked;
+            tracked.warn("Unsafe file", vec![message, AFTER_SAFE_MODE.into()]);
+        } else if fails {
             tracked.state = TrackedState::FailedPending;
             self.process_failed(stored, client, tracked, grab, &message, false, true).await;
         } else {
