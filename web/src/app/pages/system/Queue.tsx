@@ -15,9 +15,10 @@ const TRIGGER: Record<Command["trigger"], string> = { manual: t("By hand"), sche
 
 export function QueuePage() {
   const commands = useQuery(commandsQuery());
-  const cancel = useAction((command: Command) => apiDelete(`/command/${command.id}`), {
+  const cancel = useAction((command: Command) => apiDelete<Command>(`/command/${command.id}`), {
     refresh: ["command"],
-    done: (_, command) => t("{label} was cancelled", { label: command.label }),
+    // One that runs is only asked to stop: it ends at its next step, or goes on to its end.
+    done: (now) => (now.status === "started" ? t("{label} was asked to stop", { label: now.label }) : t("{label} was cancelled", { label: now.label })),
     failed: t("The command was not cancelled."),
   });
 

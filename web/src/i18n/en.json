@@ -3500,6 +3500,7 @@
   "{label} is in use": "{label} is in use",
   "{label} now runs {interval}": "{label} now runs {interval}",
   "{label} pass": "{label} pass",
+  "{label} was asked to stop": "{label} was asked to stop",
   "{label} was cancelled": "{label} was cancelled",
   "{label} was deleted": "{label} was deleted",
   "{label} was started": "{label} was started",
