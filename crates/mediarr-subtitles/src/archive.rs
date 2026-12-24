@@ -55,6 +55,17 @@ pub struct Member {
     pub data: Vec<u8>,
 }
 
+/// The one file a compressed download holds, read to its end; an error when that is more
+/// than a subtitle can be.
+pub(crate) fn unpack_whole(from: impl Read) -> std::io::Result<Vec<u8>> {
+    let mut data = Vec::new();
+    from.take(MEMBER_LIMIT + 1).read_to_end(&mut data)?;
+    if data.len() as u64 > MEMBER_LIMIT {
+        return Err(std::io::Error::other(format!("it unpacks to more than {} MB", MEMBER_LIMIT >> 20)));
+    }
+    Ok(data)
+}
+
 pub fn is_subtitle_name(name: &str) -> bool {
     let lower = name.to_lowercase();
     let ext = lower.rsplit('.').next().unwrap_or_default();
@@ -389,6 +400,11 @@ fn numbering(name: &str) -> (Option<i32>, Vec<i32>) {
     (season, episodes)
 }
 
+/// The episode numbers a member's name states.
+pub(crate) fn episode_numbers(name: &str) -> Vec<i32> {
+    numbering(name).1
+}
+
 /// The file without a stated season that has this number, for a provider that knows under
 /// which number an episode is filed.
 pub fn numbered(members: &[Member], episode: i32, forced: bool) -> Option<&Member> {
@@ -400,11 +416,6 @@ pub fn numbered(members: &[Member], episode: i32, forced: bool) -> Option<&Membe
     if forced && !says_forced(&first.name) {
         return fitting.find(|m| says_forced(&m.name)).or(Some(first));
     }
-/// The episode numbers a member's name states.
-pub(crate) fn episode_numbers(name: &str) -> Vec<i32> {
-    numbering(name).1
-}
-
     Some(first)
 }
 

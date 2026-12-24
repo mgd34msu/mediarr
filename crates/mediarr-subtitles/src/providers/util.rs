@@ -336,10 +336,8 @@ pub fn is_xz(bytes: &[u8]) -> bool {
 
 /// The bytes of an xz stream, unpacked.
 pub fn unxz(bytes: &[u8]) -> Result<Vec<u8>, String> {
-    let mut out = Vec::new();
-    std::io::Read::read_to_end(&mut lzma_rust2::XzReader::new(bytes, true), &mut out)
-        .map_err(|e| format!("the xz stream could not be unpacked: {e}"))?;
-    Ok(out)
+    crate::archive::unpack_whole(lzma_rust2::XzReader::new(bytes, true))
+        .map_err(|e| format!("the xz stream could not be unpacked: {e}"))
 }
 
 /// The share of `candidate`'s words that are also in `reference`.
