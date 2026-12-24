@@ -69,7 +69,9 @@ ProtectHostname=yes
 ProtectProc=invisible
 RestrictNamespaces=yes
 RestrictRealtime=yes
-RestrictSUIDSGID=yes
+# RestrictSUIDSGID is left out on purpose: it refuses the set-group-id bit, so a folder mode
+# such as 2775 (Settings, Media Management), which keeps a shared media group on new folders,
+# could not be set.
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
 RemoveIPC=yes
