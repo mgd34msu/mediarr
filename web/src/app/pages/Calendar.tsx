@@ -112,9 +112,13 @@ export function CalendarPage() {
   const { first, days } = weeksOf(month, ui.firstDayOfWeek);
   const [unmonitored, setUnmonitored] = useState(false);
   const [weekOnly, setWeekOnly] = useState(false);
-  // The week shown on its own: the one with today in it in this month, else the month's first.
+  // The first day of the week the arrows led to, which counts while its month is the one shown.
+  const [picked, setPicked] = useState("");
+  // The week shown on its own: the picked one, else the one with today in it in this month, else
+  // the month's first.
   const todayKey = localDay(new Date());
-  const weekIndex = Math.max(0, Math.floor(days.findIndex((day) => localDay(day) === todayKey) / 7));
+  const anchor = picked.startsWith(month) ? picked : todayKey;
+  const weekIndex = Math.max(0, Math.floor(days.findIndex((day) => localDay(day) === anchor) / 7));
   const shown = weekOnly ? days.slice(weekIndex * 7, weekIndex * 7 + 7) : days;
   const weekdays = days.slice(0, 7).map((day) => new Intl.DateTimeFormat(locale(), { weekday: "short" }).format(day));
   const types = useQuery(mediaTypesQuery());
@@ -123,6 +127,13 @@ export function CalendarPage() {
   const heading = new Intl.DateTimeFormat(locale(), { month: "long", year: "numeric" }).format(first);
   usePageTitle(heading, t("Calendar"));
   const today = todayKey;
+  /** One page on or back: a week in week view, else a month. */
+  const turn = (by: 1 | -1) => {
+    if (!weekOnly) return void navigate({ search: { month: shiftMonth(month, by) } });
+    const next = localDay(shiftDays(shown[0] ?? first, 7 * by));
+    setPicked(next);
+    void navigate({ search: { month: next.slice(0, 7) } });
+  };
 
   return (
     <>
@@ -145,11 +156,17 @@ export function CalendarPage() {
         }
       />
       <div className="mb-4 flex flex-wrap items-center gap-2">
-        <IconButton icon="chevronLeft" label={t("Month before")} onClick={() => void navigate({ search: { month: shiftMonth(month, -1) } })} />
-        <Button variant="quiet" onClick={() => void navigate({ search: { month: "" } })}>
+        <IconButton icon="chevronLeft" label={weekOnly ? t("Week before") : t("Month before")} onClick={() => turn(-1)} />
+        <Button
+          variant="quiet"
+          onClick={() => {
+            setPicked("");
+            void navigate({ search: { month: "" } });
+          }}
+        >
           {t("Today")}
         </Button>
-        <IconButton icon="chevronRight" label={t("Month after")} onClick={() => void navigate({ search: { month: shiftMonth(month, 1) } })} />
+        <IconButton icon="chevronRight" label={weekOnly ? t("Week after") : t("Month after")} onClick={() => turn(1)} />
         <div className="ms-auto flex flex-wrap gap-4">
           <div className="hidden sm:w-40 md:block">
             <Switch label={t("Week view")} checked={weekOnly} onChange={setWeekOnly} />
