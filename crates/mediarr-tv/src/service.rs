@@ -111,7 +111,8 @@ pub struct EditorChange {
     /// Moves every version to this root folder, keeping its folder name.
     #[schema(required = false)]
     pub root_folder_id: Option<i64>,
-    /// With a new root folder: move the files along.
+    /// With a new root folder: move the files along. The command `BulkMoveSeries` does that once the
+    /// rest is saved, and each version has its new folder when its files are there.
     pub move_files: bool,
     #[schema(required = false)]
     pub tags: Option<Vec<i64>>,
@@ -932,7 +933,19 @@ impl SeriesService {
         {
             return Err(Error::invalid(format!("{new_items:?} is not a choice for new seasons (all, none)")));
         }
-        let pipeline = self.pipeline();
+        let root = match change.root_folder_id {
+            Some(id) => {
+                let folder = self.core.root_folders().get(id).await?;
+                if folder.media_type != MEDIA_TYPE {
+                    return Err(Error::invalid("that root folder is not for series"));
+                }
+                Some(folder)
+            }
+            None => None,
+        };
+        // Moving the files may take hours, longer than anybody waits for an answer: a command
+        // does that once everything else is saved.
+        let mut to_move = Vec::new();
         let mut out = Vec::new();
         for title_id in &change.title_ids {
             let detail = self.detail(*title_id).await?;
@@ -950,23 +963,15 @@ impl SeriesService {
                     data: data.as_object().is_some_and(|o| !o.is_empty()).then_some(data),
                     ..Default::default()
                 };
-                if let Some(root) = change.root_folder_id
-                    && version.root_folder_id != Some(root)
+                if let Some(root) = &root
+                    && version.root_folder_id != Some(root.id)
                 {
-                    let folder = self.core.root_folders().get(root).await?;
-                    let name = Path::new(&version.path)
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    let target = Path::new(&folder.path).join(&name).display().to_string();
-                    match (&pipeline, change.move_files) {
-                        (Some(pipeline), true) => {
-                            pipeline.move_version(*title_id, version.id, &target, true).await?;
-                        }
-                        _ => {
-                            version_change.root_folder_id = Some(root);
-                            version_change.folder = Some(name);
-                        }
+                    if change.move_files {
+                        to_move.push(json!({ "seriesId": title_id, "versionId": version.id }));
+                    } else {
+                        version_change.root_folder_id = Some(root.id);
+                        version_change.folder =
+                            Path::new(&version.path).file_name().map(|n| n.to_string_lossy().into_owned());
                     }
                 }
                 self.core.library().update_version(version.id, version_change).await?;
@@ -991,6 +996,13 @@ impl SeriesService {
                 self.core.library().set_tags(*title_id, &current).await?;
             }
             out.push(self.core.library().get_title(*title_id).await?.title);
+        }
+        if let Some(root) = root.filter(|_| !to_move.is_empty()) {
+            let body = json!({ "destinationRootFolder": root.path, "moveFiles": true, "series": to_move });
+            self.core
+                .commands()
+                .push(commands::BULK_MOVE_SERIES, body, Priority::Normal, Trigger::Manual)
+                .await?;
         }
         Ok(out)
     }

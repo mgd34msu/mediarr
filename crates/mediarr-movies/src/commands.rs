@@ -1,10 +1,11 @@
 //! The movie commands, by upstream's names and bodies, so scripts and tools that queue them
 //! keep working.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
-use mediarr_core::Core;
 use mediarr_core::commands::{CommandContext, CommandHandler, Exclusivity};
+use mediarr_core::{Core, Error};
 use mediarr_import::Pipeline;
 use mediarr_import::transfer::ImportMode;
 use mediarr_releases::decision::DecisionSource;
@@ -212,7 +213,15 @@ impl CommandHandler for BulkMoveMovie {
         BULK_MOVE_MOVIE
     }
 
-    async fn run(&self, _ctx: &CommandContext, body: Value) -> Outcome {
+    fn exclusivity(&self) -> Exclusivity {
+        Exclusivity::Type
+    }
+
+    fn long_running(&self) -> bool {
+        true
+    }
+
+    async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
         let root = body
             .get("destinationRootFolder")
             .and_then(Value::as_str)
@@ -220,24 +229,53 @@ impl CommandHandler for BulkMoveMovie {
         let move_files = body.get("moveFiles").and_then(Value::as_bool).unwrap_or(true);
         let pipeline = pipeline(&self.0)?;
         let movies = body.get("movies").and_then(Value::as_array).cloned().unwrap_or_default();
-        let mut moved = 0;
-        for entry in movies {
+        let mut moved = HashSet::new();
+        let mut left = Vec::new();
+        for (index, entry) in movies.iter().enumerate() {
+            if ctx.is_cancelled() {
+                break;
+            }
             let Some(id) = entry.get("movieId").and_then(Value::as_i64) else { continue };
-            let detail = self.0.library().get_title(id).await.map_err(|e| e.to_string())?;
-            for version in &detail.title.versions {
+            // A `versionId` moves that version alone.
+            let only = entry.get("versionId").and_then(Value::as_i64);
+            let detail = match self.0.library().get_title(id).await {
+                Ok(detail) => detail,
+                // Removed from the library since the move was asked for.
+                Err(Error::NotFound(_)) => continue,
+                Err(error) => return Err(error.to_string()),
+            };
+            let title = &detail.title.name;
+            ctx.progress(format!("Moving {title} ({} of {})", index + 1, movies.len())).await;
+            for version in detail.title.versions.iter().filter(|v| only.is_none_or(|id| id == v.id)) {
                 let name = std::path::Path::new(&version.path)
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 let target = std::path::Path::new(root).join(name).display().to_string();
-                pipeline
-                    .move_version(id, version.id, &target, move_files)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                moved += 1;
+                match pipeline.move_version(id, version.id, &target, move_files).await {
+                    Ok(_) => {
+                        moved.insert(id);
+                    }
+                    // The trouble of this one alone, such as a folder another title uses.
+                    Err(error @ (Error::Invalid(_) | Error::Conflict(_) | Error::NotFound(_))) => {
+                        tracing::warn!(movie = %title, %error, "a movie could not be moved");
+                        left.push(format!("{title}: {error}"));
+                    }
+                    // A disk that is full or gone would stop each of the others half way too.
+                    Err(error) => {
+                        return Err(format!(
+                            "{title} could not be moved, and nothing after it was tried: {error}. Moved before it: {}",
+                            moved.len()
+                        ));
+                    }
+                }
             }
         }
-        Ok(Some(format!("Moved {moved} movies")))
+        if left.is_empty() {
+            Ok(Some(format!("Moved {} movies", moved.len())))
+        } else {
+            Err(format!("Moved {} movies. Not moved: {}", moved.len(), left.join("; ")))
+        }
     }
 }
 
