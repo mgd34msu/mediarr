@@ -30,8 +30,11 @@ function CollectionEditor({ collection, type, onClose }: { collection: MovieColl
   const profiles = useQuery(qualityProfilesQuery(type.id));
   const mine = (folders.data ?? []).filter((folder) => folder.mediaType === type.id);
   const [monitored, setMonitored] = useState(collection.monitored);
-  const [rootFolderId, setRootFolderId] = useState(collection.rootFolderId ?? mine[0]?.id ?? null);
-  const [profileId, setProfileId] = useState(collection.profileId ?? profiles.data?.[0]?.id ?? null);
+  const [chosenRoot, setChosenRoot] = useState(collection.rootFolderId);
+  const [chosenProfile, setChosenProfile] = useState(collection.profileId);
+  // The first ones stand in for what was never chosen, once the lists are here: the boxes show them.
+  const rootFolderId = chosenRoot ?? mine[0]?.id ?? null;
+  const profileId = chosenProfile ?? profiles.data?.[0]?.id ?? null;
   const [availability, setAvailability] = useState(collection.minimumAvailability);
   const [searchOnAdd, setSearchOnAdd] = useState(collection.searchOnAdd);
   const [tags, setTags] = useState(collection.tags);
@@ -64,14 +67,14 @@ function CollectionEditor({ collection, type, onClose }: { collection: MovieColl
     >
       <div className="flex flex-col gap-4">
         <Switch label={t("Monitored")} help={t("The films of a monitored collection that are not in the library are added by themselves.")} checked={monitored} onChange={setMonitored} />
-        <SelectField label={t("Root folder")} value={rootFolderId === null ? "" : String(rootFolderId)} onChange={(event) => setRootFolderId(Number(event.target.value))}>
+        <SelectField label={t("Root folder")} value={rootFolderId === null ? "" : String(rootFolderId)} onChange={(event) => setChosenRoot(Number(event.target.value))}>
           {mine.map((folder) => (
             <option key={folder.id} value={folder.id}>
               {folder.path}
             </option>
           ))}
         </SelectField>
-        <SelectField label={t("Quality profile")} value={profileId === null ? "" : String(profileId)} onChange={(event) => setProfileId(Number(event.target.value))}>
+        <SelectField label={t("Quality profile")} value={profileId === null ? "" : String(profileId)} onChange={(event) => setChosenProfile(Number(event.target.value))}>
           {(profiles.data ?? []).map((profile) => (
             <option key={profile.id} value={profile.id}>
               {profile.name}
