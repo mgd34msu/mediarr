@@ -101,13 +101,18 @@ function partOf(parts: DiscoverPartStatus[], season?: number, album?: string): D
   return parts.find((part) => (season !== undefined ? part.number === season : part.foreignId === album));
 }
 
+/** Whether the request settings let specials be asked for; undefined when the answer does not say. */
+function allowsSpecials(title: DiscoverTitle): boolean | undefined {
+  return (title as DiscoverTitle & { allowSpecials?: boolean }).allowSpecials;
+}
+
 /**
  * Whether anything of a title can still be asked for: the title itself, or a season or album
  * nobody asked for yet. The status of a whole series says nothing about its other seasons.
- * Specials do not count, since the request settings may refuse them.
  */
 function canAskFor(title: DiscoverTitle, fourK = false): boolean {
-  return requestable(title.status, fourK) || title.parts.some((part) => part.number !== 0 && (fourK ? part.availability4k : part.availability) === "unknown");
+  const specials = allowsSpecials(title) === true;
+  return requestable(title.status, fourK) || title.parts.some((part) => (part.number !== 0 || specials) && (fourK ? part.availability4k : part.availability) === "unknown");
 }
 
 function AvailabilityBadge({ availability, label }: { availability: MediaAvailability; label?: string }) {
@@ -151,7 +156,11 @@ function RequestDialog({ title, shown, fourK, onClose }: { title: DiscoverTitle;
   const manage = can("MANAGE_REQUESTS");
   const availabilityOf = (part: DiscoverPartStatus | undefined) => (part ? (fourK ? part.availability4k : part.availability) : "unknown");
   const open = (availability: MediaAvailability) => availability === "unknown";
-  const seasons = shown.seasons.filter((season) => open(availabilityOf(partOf(title.parts, season.number))));
+  // One season that may not be requested makes the server refuse the whole request. Specials are
+  // not offered when the settings refuse them, and only by hand when it is not known whether they do.
+  const specials = allowsSpecials(title);
+  const listed = shown.seasons.filter((season) => season.number !== 0 || specials !== false);
+  const seasons = listed.filter((season) => (season.number !== 0 || specials === true) && open(availabilityOf(partOf(title.parts, season.number))));
   const albums = shown.albums.filter((album) => {
     const id = album.ids.musicbrainz;
     return id !== undefined && open(availabilityOf(partOf(title.parts, undefined, id)));
@@ -165,6 +174,7 @@ function RequestDialog({ title, shown, fourK, onClose }: { title: DiscoverTitle;
   const users = useQuery({ ...usersQuery({ page: 1, search: "", sort: "name" }), enabled: manage });
   const isSeries = title.mediaType === "series" || title.series !== null;
   const isArtist = title.artist !== null;
+  const everySeason = seasons.every((season) => chosenSeasons.has(season.number));
   const nothing = (isSeries && chosenSeasons.size === 0) || (isArtist && chosenAlbums.size === 0);
 
   const send = useAction(
@@ -214,17 +224,17 @@ function RequestDialog({ title, shown, fourK, onClose }: { title: DiscoverTitle;
           <fieldset>
             <div className="mb-2 flex items-center justify-between gap-2">
               <legend className="text-sm font-medium">{t("Seasons")}</legend>
-              <Button
-                variant="quiet"
-                onClick={() =>
-                  setChosenSeasons(chosenSeasons.size === seasons.length ? new Set() : new Set(seasons.map((season) => season.number)))
-                }
-              >
-                {chosenSeasons.size === seasons.length ? t("None") : t("All")}
-              </Button>
+              {seasons.length > 0 ? (
+                <Button
+                  variant="quiet"
+                  onClick={() => setChosenSeasons(everySeason ? new Set() : new Set([...chosenSeasons, ...seasons.map((season) => season.number)]))}
+                >
+                  {everySeason ? t("None") : t("All")}
+                </Button>
+              ) : null}
             </div>
             <ul className="divide-y divide-line rounded-lg border border-line">
-              {shown.seasons.map((season) => {
+              {listed.map((season) => {
                 const part = partOf(title.parts, season.number);
                 const availability = availabilityOf(part);
                 const free = open(availability);
