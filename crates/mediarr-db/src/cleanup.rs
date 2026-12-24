@@ -1,8 +1,9 @@
-//! Cleanups of the housekeeping tasks that sweep across tables, and the reading of any one
-//! column, for the checks that look for names in stored settings. Their SQL is written as
-//! text, so it lives here.
+//! Cleanups of the housekeeping tasks and of one migration that sweep across tables, and the
+//! reading of any one column, for the checks that look for names in stored settings. Their SQL
+//! is written as text, so it lives here.
 
 use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement};
+use sea_orm_migration::{MigrationName, MigrationTrait, SchemaManager};
 
 use crate::{Db, Error, Txn};
 
@@ -104,6 +105,57 @@ pub async fn orphaned_pending_releases(txn: &Txn) -> Result<u64, DbErr> {
         ))
         .await?
         .rows_affected())
+}
+
+/// Where the failure of a request to another service is kept as text: table and column.
+const KEPT_FAILURES: [(&str, &str); 11] = [
+    ("command", "message"),
+    ("indexer_status", "last_failure_message"),
+    ("indexer_history", "message"),
+    ("download_client_status", "last_error"),
+    ("blocklist", "message"),
+    ("import_list_status", "last_error"),
+    ("subtitle_provider_status", "last_error"),
+    ("notification_status", "last_error"),
+    ("media_server", "last_error"),
+    ("metadata_provider", "last_error"),
+    ("migration_run", "message"),
+];
+
+/// The migration that takes whole addresses out of kept failures. Such a text could end in
+/// ` for url (http://...?apikey=...)`, and the key in it would stay in the database and in
+/// every backup of it for as long as the row does. The text is cut off before the address.
+///
+/// It belongs at the end of the core's list. The tables are those of all parts of the
+/// application: in a new database they do not exist yet at that point and hold nothing, in
+/// one that has been used they do.
+#[derive(Debug)]
+pub struct AddressesInFailures;
+
+impl MigrationName for AddressesInFailures {
+    fn name(&self) -> &str {
+        "core_addresses_in_failures"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for AddressesInFailures {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        let conn = m.get_connection();
+        let backend = conn.get_database_backend();
+        let position = if backend == DbBackend::Postgres { "strpos" } else { "instr" };
+        for (table, column) in KEPT_FAILURES {
+            if !m.has_column(table, column).await? {
+                continue;
+            }
+            let (table, column) = (quote(table), quote(column));
+            let start = format!("{position}({column}, ' for url (http')");
+            let sql =
+                format!("UPDATE {table} SET {column} = substr({column}, 1, {start} - 1) WHERE {start} > 0");
+            conn.execute_raw(Statement::from_string(backend, sql)).await?;
+        }
+        Ok(())
+    }
 }
 
 impl Db {
