@@ -54,6 +54,11 @@ fn add_method(options: &Value) -> &'static str {
     }
 }
 
+/// Whether two names of versions are one, as the library compares them.
+fn same_name(a: &str, b: &str) -> bool {
+    mediarr_core::text::id_key(a) == mediarr_core::text::id_key(b)
+}
+
 fn meta_error(error: mediarr_metadata::Error) -> Error {
     match error {
         mediarr_metadata::Error::NotFound(what) => Error::not_found(what),
@@ -96,6 +101,14 @@ pub struct EditorChange {
     /// `add`, `remove` or `replace` (the default).
     #[schema(required = false)]
     pub apply_tags: Option<String>,
+    /// The version, by its name, that the quality profile, the monitored state, the minimum availability and the
+    /// root folder are for. Without a name they are for the default version of each movie, except
+    /// that turning monitoring off reaches every version.
+    #[schema(required = false)]
+    pub version: Option<String>,
+    /// Makes those changes to every version.
+    #[schema(required = false)]
+    pub all_versions: bool,
 }
 
 /// A folder of a root folder that no movie of the library uses, with what TMDB thinks it is.
@@ -565,6 +578,15 @@ impl MovieService {
             }
             None => None,
         };
+        if change.version.is_some() && change.all_versions {
+            return Err(Error::invalid("name one version or choose all of them, not both"));
+        }
+        if let Some(name) = &change.version {
+            let titles = self.core.library().titles(&change.title_ids).await?;
+            if !titles.iter().flat_map(|t| &t.versions).any(|v| same_name(&v.name, name)) {
+                return Err(Error::invalid(format!("no movie of the selection has a version named {name}")));
+            }
+        }
         // Moving the files may take hours, longer than anybody waits for an answer: a command
         // does that once everything else is saved.
         let mut to_move = Vec::new();
@@ -574,7 +596,22 @@ impl MovieService {
             if detail.title.media_type != MEDIA_TYPE {
                 return Err(Error::invalid(format!("title {title_id} is not a movie")));
             }
+            let default = detail.title.versions.iter().min_by_key(|v| v.position).map(|v| v.id);
             for version in &detail.title.versions {
+                // Each version has settings of its own, which a change for another one of the
+                // versions must not overwrite.
+                let chosen = change.all_versions
+                    || match &change.version {
+                        Some(name) => same_name(&version.name, name),
+                        None => default == Some(version.id),
+                    };
+                if !chosen {
+                    if change.version.is_none() && change.monitored == Some(false) {
+                        let off = VersionChange { monitored: Some(false), ..Default::default() };
+                        self.core.library().update_version(version.id, off).await?;
+                    }
+                    continue;
+                }
                 let mut version_change = VersionChange {
                     monitored: change.monitored,
                     profile_id: change.profile_id,
