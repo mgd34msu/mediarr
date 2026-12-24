@@ -1194,8 +1194,17 @@ impl Subtitles {
         let minimum_percent =
             if movie { settings.minimum_score_movie } else { settings.minimum_score_episode };
         let minimum = score::minimum_points(&settings.scores, movie, minimum_percent);
+        let providers = self.provider_settings().providers;
         let priorities: HashMap<String, i32> =
-            self.provider_settings().providers.iter().map(|(k, c)| (k.clone(), c.priority)).collect();
+            providers.iter().map(|(k, c)| (k.clone(), c.priority)).collect();
+        // The provider whose finds go before all others, when the user wants tracks of the media
+        // file preferred.
+        let preferred = providers
+            .get("embeddedsubtitles")
+            .and_then(|c| c.values.get("prefer_embedded"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            .then_some("embeddedsubtitles");
         let tracks = match upgrade {
             Some(_) => {
                 file::Entity::find()
@@ -1238,8 +1247,14 @@ impl Subtitles {
                 }
                 candidates.push((score, without_hash, f.clone(), matched, not_matched));
             }
+            let floor = match upgrade {
+                Some((current, _)) => current.max(minimum) + 1,
+                None => minimum,
+            };
+            candidates.retain(|c| c.0 >= floor);
+            let first = |provider: &str| preferred == Some(provider);
             candidates.sort_by(|a, b| {
-                b.0.cmp(&a.0).then(b.1.cmp(&a.1)).then(
+                first(&b.2.provider).cmp(&first(&a.2.provider)).then(b.0.cmp(&a.0)).then(b.1.cmp(&a.1)).then(
                     priorities
                         .get(&a.2.provider)
                         .copied()
@@ -1247,15 +1262,8 @@ impl Subtitles {
                         .cmp(&priorities.get(&b.2.provider).copied().unwrap_or(0)),
                 )
             });
-            let floor = match upgrade {
-                Some((current, _)) => current.max(minimum) + 1,
-                None => minimum,
-            };
             let mut done = false;
             for (score, _, f, matched, not_matched) in candidates {
-                if score < floor {
-                    break;
-                }
                 // The subtitle that is there already, which would count as better only because
                 // the rules it is scored by have changed since.
                 if upgrade.is_some_and(|(_, old)| {
