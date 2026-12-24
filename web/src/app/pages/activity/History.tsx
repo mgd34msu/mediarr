@@ -238,7 +238,7 @@ export function ActivityHistoryPage() {
         onConfirm={() => failing && fail.mutate(failing)}
         onClose={() => setFailing(null)}
       >
-        {t("The download is removed from its client, the release is blocklisted and another one is searched for. This only works while the download is still in the queue.")}
+        {t("The release is blocklisted and another one is searched for, as the settings say. While it is still in the queue, the download is also removed from its client. Files that were imported from it stay.")}
       </ConfirmDialog>
     </section>
   );

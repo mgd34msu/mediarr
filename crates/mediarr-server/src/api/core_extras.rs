@@ -143,10 +143,10 @@ pub async fn get_history(State(core): State<Core>, Path(id): Path<i64>) -> ApiRe
     Ok(Json(core.history().get(id).await?))
 }
 
-/// Marks the download a grab started as failed: it is removed from its client, the release is
-/// blocklisted and another release is searched for, as for any failed download. This can only
-/// be done while Mediarr still follows the download (it is in the queue); once it was
-/// imported or removed there is nothing left to fail, and the answer says so.
+/// Marks the download a grab started as failed: the release is blocklisted and another one is
+/// searched for, as for any failed download. While it is in the queue, the download is removed
+/// from its client too. Once it was imported or has left the queue, its client and the files
+/// imported from it are left alone.
 #[utoipa::path(
     post,
     path = "/media-history/{id}/failed",
@@ -179,9 +179,10 @@ pub async fn mark_failed(State(core): State<Core>, Path(id): Path<i64>) -> ApiRe
             break item.id;
         }
         if page * 1000 >= found.total {
-            return Err(ApiError::invalid(
-                "Mediarr no longer follows this download: it was imported, removed from the queue or its client no longer lists it, so there is nothing left to mark as failed",
-            ));
+            if !downloads.fail_grabbed(&record).await? {
+                return Err(ApiError::invalid("it is not known what was grabbed here"));
+            }
+            return Ok(Json(core.history().get(id).await?));
         }
         page += 1;
     };
