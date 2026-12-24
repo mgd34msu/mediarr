@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use mediarr_core::announce::{Body, DeleteReason, FileInfo, TitleInfo};
 use mediarr_core::files::{MediaFile, MediaFiles, NewMediaFile, join_path, relative_to};
@@ -18,7 +18,7 @@ use mediarr_core::media_settings::MediaManagementSettings;
 use mediarr_core::{Core, Error, Result};
 use mediarr_db::sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 use mediarr_downloads::Downloads;
-use mediarr_downloads::import::{ImportJob, ImportOutcome, ImportedFile, Importer};
+use mediarr_downloads::import::{self, ImportJob, ImportOutcome, ImportedFile, Importer};
 use mediarr_fs::Program;
 use mediarr_mediaservers::model::MediaServerLibraryKind;
 use mediarr_releases::ReleaseKind;
@@ -30,6 +30,7 @@ use mediarr_releases::naming::text::file_stem;
 use mediarr_releases::naming::{NamingCustomFormat, NamingFile, NamingMediaInfo, build_file_name};
 use mediarr_releases::profiles::QualityProfile;
 use mediarr_releases::quality::{QualityModel, StoredQuality};
+use mediarr_releases::search::{NamedRelease, ReleaseSearch};
 use mediarr_releases::service::Releases;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -494,7 +495,11 @@ impl Pipeline {
     pub fn register(self: &Arc<Self>, media_type: &str, handler: Arc<dyn MediaImport>) {
         self.handlers.write().unwrap_or_else(|e| e.into_inner()).insert(media_type.to_string(), handler);
         if let Some(downloads) = self.core.service::<Downloads>() {
-            let importer = DownloadImporter { pipeline: self.clone(), told: Mutex::default() };
+            let importer = DownloadImporter {
+                pipeline: self.clone(),
+                told: Mutex::default(),
+                unknown: Mutex::default(),
+            };
             downloads.set_importer(media_type, Arc::new(importer));
         }
     }
@@ -2388,6 +2393,7 @@ struct DownloadImporter {
     /// at every check of the downloads, and that is told once (upstream's
     /// `HasNotifiedManualInteractionRequired`).
     told: Mutex<HashMap<i64, Vec<String>>>,
+    unknown: Mutex<Unknown>,
 }
 
 impl DownloadImporter {
@@ -2574,5 +2580,66 @@ impl Importer for DownloadImporter {
             }
         }
         ImportOutcome { files, already_imported: already }
+    }
+
+    /// Goes by the names only, the client's and then that of the file or folder: this is asked
+    /// at every check of the clients.
+    async fn identify(
+        &self,
+        media_type: &str,
+        name: &str,
+        output_path: &str,
+    ) -> Option<std::result::Result<import::Identified, String>> {
+        let search = self.pipeline.core().service::<ReleaseSearch>()?;
+        let key = (media_type.to_string(), name.to_string(), output_path.to_string());
+        {
+            let mut unknown = self.unknown.lock().unwrap_or_else(|e| e.into_inner());
+            unknown.retain(|_, (since, _)| since.elapsed() < ASK_AGAIN_AFTER);
+            if let Some((_, why)) = unknown.get(&key) {
+                return why.clone().map(Err);
+            }
+        }
+        let own = Path::new(output_path).file_name().map(|n| n.to_string_lossy().into_owned());
+        let mut found = None;
+        for name in std::iter::once(name).chain(own.as_deref().filter(|own| *own != name)) {
+            match search.read_name(media_type, name).await {
+                Ok(Some(release)) => {
+                    found = Some(release);
+                    break;
+                }
+                Ok(None) => {}
+                Err(error) => return Some(Err(format!("What this download is could not be read: {error}"))),
+            }
+        }
+        let identified = match found {
+            Some(release) => Some(self.placed(release).await),
+            None => None,
+        };
+        if !matches!(identified, Some(Ok(_))) {
+            let why = identified.as_ref().and_then(|found| found.as_ref().err().cloned());
+            self.unknown.lock().unwrap_or_else(|e| e.into_inner()).insert(key, (Instant::now(), why));
+        }
+        identified
+    }
+}
+
+/// The downloads nobody grabbed that were not known for what they are when they were last looked
+/// at, by media type, name and path: since when, and why.
+type Unknown = HashMap<(String, String, String), (Instant, Option<String>)>;
+
+/// How long what a download without a grab is stays unknown before its name is read again. It
+/// can be of a title that was added meanwhile; to compare it with a large library takes time.
+const ASK_AGAIN_AFTER: Duration = Duration::from_secs(10 * 60);
+
+impl DownloadImporter {
+    /// Where a release that was read by its name goes.
+    async fn placed(&self, release: NamedRelease) -> std::result::Result<import::Identified, String> {
+        let NamedRelease { title, quality, items } = release;
+        let item_ids = items?;
+        let version_id = match title.title.versions.as_slice() {
+            [only] => only.id,
+            _ => self.pipeline.version_for(&title, &[quality]).await.map_err(|unknown| unknown.message)?.id,
+        };
+        Ok(import::Identified { title_id: title.title.id, version_id, item_ids })
     }
 }
