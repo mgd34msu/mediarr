@@ -1293,6 +1293,39 @@ impl Maintenance {
         Ok(out)
     }
 
+    /// A rule that goes by who watched what must not take an old history for today's: what
+    /// was played since it was read would count as not played. A history is current for two
+    /// rounds of the full sync, and for two days at least.
+    async fn watch_history_is_current(&self, servers: &MediaServers, now: DateTime<Utc>) -> Result<()> {
+        let every = self
+            .core()
+            .scheduler()
+            .get(mediarr_mediaservers::tasks::FULL_SYNC)
+            .await
+            .map(|task| task.interval_secs)
+            .unwrap_or(0);
+        let oldest = now - Duration::seconds(every.saturating_mul(2)).max(Duration::days(2));
+        let stale =
+            servers.stale_histories(oldest).await.map_err(|error| Error::Internal(error.to_string()))?;
+        if stale.is_empty() {
+            return Ok(());
+        }
+        let named: Vec<String> = stale
+            .into_iter()
+            .map(|(name, read)| match read {
+                Some(read) => format!(
+                    "what was watched on {name} was last read on {}",
+                    read.format("%Y-%m-%d %H:%M UTC")
+                ),
+                None => format!("what was watched on {name} has not been read yet"),
+            })
+            .collect();
+        Err(Error::Conflict(format!(
+            "{}; see the media server for why, or stop syncing its watch status",
+            named.join("; ")
+        )))
+    }
+
     async fn cleanup_found(&self, input: &RuleInput, now: DateTime<Utc>) -> Result<Vec<Found>> {
         let media_types: Vec<String> = if input.filters.media_types.is_empty() {
             CLEANUP_TYPES
@@ -1306,6 +1339,9 @@ impl Maintenance {
         let conditions = &input.cleanup;
         let wants_watch = conditions.watched_by.is_some() || conditions.unwatched_days.is_some();
         let servers = if wants_watch { self.servers() } else { None };
+        if let Some(servers) = &servers {
+            self.watch_history_is_current(servers, now).await?;
+        }
         let tag_names = self.tag_names().await?;
         let mut out = Vec::new();
         for media_type in media_types {

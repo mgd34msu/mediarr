@@ -1046,6 +1046,24 @@ impl MediaServers {
             .collect())
     }
 
+    /// The enabled servers set to sync watch status whose history was not read since `before`,
+    /// or never, each with when it was last read. What people played there since is not known.
+    pub async fn stale_histories(
+        &self,
+        before: DateTime<Utc>,
+    ) -> Result<Vec<(String, Option<DateTime<Utc>>)>> {
+        Ok(server::Entity::find()
+            .filter(server::Column::Enabled.eq(true))
+            .filter(server::Column::SyncWatchStatus.eq(true))
+            .order_by_asc(server::Column::Id)
+            .all(self.inner.db.conn())
+            .await?
+            .into_iter()
+            .filter(|row| row.watch_synced_at.is_none_or(|read| read < before))
+            .map(|row| (row.name, row.watch_synced_at))
+            .collect())
+    }
+
     /// What every account of the servers that have the title watched of it. Only servers set
     /// to sync watch status count; the rest are left out.
     pub async fn watched(&self, ids: &TitleIds, kind: MediaServerLibraryKind) -> Result<TitleWatches> {
