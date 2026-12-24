@@ -50,6 +50,8 @@ pub enum StartError {
     Listen { address: SocketAddr, source: std::io::Error },
     #[error("the server stopped: {0}")]
     Serve(std::io::Error),
+    #[error("another Mediarr process has taken over the database")]
+    TakenOver,
 }
 
 /// How long open connections have to finish after stopping begins, before they are dropped so
@@ -457,7 +459,7 @@ pub fn set_tray_mode() {
 pub fn runtime_mode() -> &'static str {
     if TRAY.load(std::sync::atomic::Ordering::Relaxed) {
         "tray"
-    } else if std::path::Path::new("/.dockerenv").exists() {
+    } else if mediarr_core::host::in_container() {
         "docker"
     } else if std::env::var_os("INVOCATION_ID").is_some() || std::env::var_os("NOTIFY_SOCKET").is_some() {
         // systemd sets these for the services it starts.
@@ -566,10 +568,20 @@ async fn serve_opened(
     // application: the Shutdown and Restart commands.
     let (ending, ended) = tokio::sync::watch::channel(false);
     let lifecycle = core.lifecycle().clone();
+    // Set when another Mediarr process takes this database over: from then on this process's
+    // connections are closed and it can serve nothing, so it stops as for a signal and ends
+    // with an error code. `taken_over` never resolves for SQLite or when no lock is held.
+    let taken_over = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let db = core.db().clone();
+    let taken_flag = taken_over.clone();
     tokio::spawn(async move {
         tokio::select! {
             () = stop => {}
             _ = lifecycle.wait() => {}
+            () = db.taken_over() => {
+                taken_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                tracing::error!("another Mediarr process works on this database; stopping");
+            }
         }
         let _ = ending.send(true);
     });
@@ -650,6 +662,9 @@ async fn serve_opened(
         }
     };
     core.close().await;
+    if taken_over.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(StartError::TakenOver);
+    }
     served.map_err(StartError::Serve).map(|()| exit)
 }
 

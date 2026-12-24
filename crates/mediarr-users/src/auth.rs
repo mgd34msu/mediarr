@@ -979,6 +979,14 @@ impl Users {
         if let Some(email) = &email {
             check_email(email)?;
         }
+        // A name that comes from signing in or importing (a Plex friend, a media-server account)
+        // may carry an address another account already holds. Two accounts must never share an
+        // address, so it is left off the new account rather than kept and refused at every later
+        // use. A typed-in account keeps its address; its creator is told when it is taken.
+        let email = match &email {
+            Some(value) if !new.exact_name && self.email_in_use(&username_key(value), None).await? => None,
+            _ => email,
+        };
         let now = mediarr_db::now();
         let preferences = serde_json::to_value(crate::model::UserPreferences::default()).unwrap_or_default();
         let plex_token = self.core().tokens().seal_optional(new.plex.as_ref().map(|p| p.2.as_str())).await?;

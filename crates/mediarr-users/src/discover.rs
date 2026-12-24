@@ -22,7 +22,7 @@ use crate::media::default_source;
 use crate::model::{
     DiscoverCollection, DiscoverCredit, DiscoverEntry, DiscoverMediaStatus, DiscoverPartStatus,
     DiscoverPerson, DiscoverRecent, DiscoverResults, DiscoverSlider, DiscoverSliderInput, DiscoverSliderKind,
-    DiscoverSliderOrder, DiscoverTitle, MediaAvailability, MediaRequestStatus,
+    DiscoverSliderOrder, DiscoverTitle, LibraryVersion, MediaAvailability, MediaRequestStatus,
 };
 use crate::permissions as p;
 use crate::placement::{
@@ -769,6 +769,17 @@ impl Users {
             ]);
         let requests = self.request_views(rows).await?;
         let open_issues = self.open_issues(media_type, &ids).await?;
+        // The versions in the library, with whether each is the 4K one by the same rule the
+        // file-delete uses, so the page names exactly what a delete takes. The configured 4K
+        // name is used whether or not 4K requests are enabled, matching the delete.
+        let four_k_name = defaults.four_k_version_name.trim();
+        let library_versions: Vec<LibraryVersion> = library
+            .iter()
+            .map(|held| LibraryVersion {
+                name: held.version.clone(),
+                is_4k: !four_k_name.is_empty() && held.version.trim().eq_ignore_ascii_case(four_k_name),
+            })
+            .collect();
         let (movie, series, artist) = match summary.full {
             Title::Movie(movie) => (Some(movie), None, None),
             Title::Series(series) => (None, Some(series), None),
@@ -790,6 +801,7 @@ impl Users {
             parts,
             requests,
             presence,
+            library_versions,
             open_issues,
             blocklisted,
             version_name: defaults.version_name,
