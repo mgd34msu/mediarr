@@ -22,6 +22,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use cap_fs_ext::MetadataExt as _;
 use cap_std::fs::{Dir, Metadata};
 
+use crate::folders::identity;
 use crate::resolve::{Last, resolve_with};
 use crate::sandbox::{self, Outcome, Stop};
 use crate::temporary::new_beside;
@@ -224,20 +225,42 @@ fn open_source(from: &Path) -> io::Result<File> {
     Ok(source)
 }
 
-/// Refuses when `from` and `to` are one file under one name. A copy could do nothing there,
-/// and a caller who then deleted the original would delete the only one. Two names of one
-/// file (hard links) are fine: the target becomes a file of its own.
+/// Refuses when `from` and `to` are one entry of one folder. A copy could do nothing there,
+/// and a caller who then deleted the original would delete the only one. Two entries that
+/// lead to one file (hard links) are fine: the target becomes a file of its own.
 fn refuse_onto_itself(from: &Path, source: &File, to: &Path, target: &File) -> io::Result<()> {
     let (source, target) = (Metadata::from_file(source)?, Metadata::from_file(target)?);
     if source.dev() != target.dev() || source.ino() != target.ino() {
         return Ok(());
     }
-    // Where upper and lower case are the same to the disk, one name can be written two ways.
-    let written = |path: &Path| std::fs::canonicalize(path).map(|p| p.to_string_lossy().to_lowercase());
-    if source.nlink() > 1 && written(from)? != written(to)? {
+    // Asked only of a file that has several names. In safe mode such a target was refused
+    // before this.
+    if source.nlink() > 1 && two_entries(from, to)? {
         return Ok(());
     }
     Err(io::Error::new(io::ErrorKind::InvalidInput, "the original and the copy would be the same file"))
+}
+
+/// Whether two paths that lead to one file are two entries on disk. The paths alone do not
+/// say: a folder can be mounted in two places, and a disk that ignores upper and lower case,
+/// or the way an accent is written, finds one entry under several names.
+fn two_entries(a: &Path, b: &Path) -> io::Result<bool> {
+    let (a, b) = (std::fs::canonicalize(a)?, std::fs::canonicalize(b)?);
+    let (Some(folder), Some(other_folder)) = (a.parent(), b.parent()) else { return Ok(false) };
+    if identity(folder)? != identity(other_folder)? {
+        return Ok(true);
+    }
+    let (Some(name), Some(other_name)) = (a.file_name(), b.file_name()) else { return Ok(false) };
+    if name == other_name {
+        return Ok(false);
+    }
+    let (mut found, mut other_found) = (false, false);
+    for entry in std::fs::read_dir(folder)? {
+        let entry = entry?.file_name();
+        found |= entry == name;
+        other_found |= entry == other_name;
+    }
+    Ok(found && other_found)
 }
 
 /// The outcome of forcing a file or folder to the disk. A file system that does not offer that

@@ -18,16 +18,24 @@
 //! already. That holds for the task that took it: work handed to `tokio::spawn` is not inside,
 //! and waiting for such work from inside would wait for ever if it wants the same title.
 //!
-//! How long a caller waits:
-//! - as long as it takes, by default. Commands, scheduled tasks and scans do.
-//! - [`PERSON_WAITS`] inside [`answering_a_person`], for a request somebody is looking at. It
-//!   then fails with [`Error::Conflict`], which says what is being done to the title.
-//! - [`IMPORT_WAITS`] for an import, which is then refused for the time being (see
-//!   [`BUSY`]). Only one import waits for one piece of work; the next ones are refused at
-//!   once, so that a long move does not hold up the check of all other downloads.
+//! Nobody waits for as long as it takes: a command that waits keeps one of the few workers
+//! there are, and a move to another disk would hold up everything else for hours.
+//! - [`WAITS`] is the limit for commands, scheduled tasks and imports. Once one of them has
+//!   waited that long for a piece of work, the next ones that want the title are turned down
+//!   at once until that work is done.
+//! - [`PERSON_WAITS`] is the limit inside [`answering_a_person`], for a request somebody is
+//!   looking at.
+//!
+//! They then fail with [`Error::Conflict`], which says what is being done to the title; an
+//! import is refused for the time being (see [`BUSY`]). Whoever goes through many titles goes
+//! on with the others.
+//!
+//! An import script runs inside the turn of its title. When it asks Mediarr to change the same
+//! title and waits for the answer, it waits for itself, so requests are turned down at once
+//! while it runs.
 //!
 //! Titles are always taken in the order of their ids. Somebody who has one and wants another
-//! with a lower id could be waiting for one who waits for him, so that wait is limited too.
+//! with a lower id could be waiting for one who waits for him; the limits end that too.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -39,14 +47,10 @@ use mediarr_core::Error;
 
 use crate::pipeline::Pipeline;
 
-/// How long an import waits for the title's turn.
-pub const IMPORT_WAITS: Duration = Duration::from_secs(30);
+/// How long commands, tasks and imports wait for a title's turn.
+pub const WAITS: Duration = Duration::from_secs(30);
 /// How long a request a person waits for does.
 pub const PERSON_WAITS: Duration = Duration::from_secs(10);
-/// How long somebody who has a title waits for one with a lower id.
-const OUT_OF_ORDER_WAITS: Duration = Duration::from_secs(30);
-/// When waiting is written to the log.
-const NOTED_AFTER: Duration = Duration::from_secs(30);
 
 /// The reason of the temporary [`Rejection`](crate::local::Rejection) of a file whose title is
 /// being worked on.
@@ -61,8 +65,8 @@ tokio::task_local! {
 
 /// Runs work a person is waiting for, such as the handler of a request of the interface: when
 /// a title it needs is being worked on, it fails with [`Error::Conflict`] after
-/// [`PERSON_WAITS`] instead of waiting for as long as that takes. Work it hands to
-/// `tokio::spawn`, a command for one, waits as usual.
+/// [`PERSON_WAITS`], or at once while an import script runs for the title, which may be the
+/// one that asks. Work it hands to `tokio::spawn`, a command for one, waits as usual.
 pub async fn answering_a_person<F: Future>(work: F) -> F::Output {
     PERSON.scope((), work).await
 }
@@ -75,6 +79,8 @@ pub enum Work {
     Deleting,
     Scanning,
     Importing,
+    /// Being imported, by the import script at this moment.
+    ImportScript,
     /// Anything else that changes them, or needs them to stay as they are.
     Changing,
 }
@@ -88,6 +94,7 @@ impl Work {
             Work::Deleting => "being deleted",
             Work::Scanning => "being scanned",
             Work::Importing => "being imported",
+            Work::ImportScript => "being imported by the import script",
             Work::Changing => "being changed",
         }
     }
@@ -111,17 +118,36 @@ struct Slot {
 #[derive(Debug, Clone, Copy)]
 struct Now {
     work: Work,
-    /// An import has waited its full time for it.
-    import_gave_up: bool,
+    /// Somebody has waited [`WAITS`] for it.
+    waited_for: bool,
 }
 
-/// How long to wait for a turn.
+/// Who waits for a turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Patience {
-    AsLongAsItTakes,
-    For(Duration),
-    /// For this long, but not at all when another import has already waited in vain.
-    Import(Duration),
+enum Waiting {
+    Person,
+    Work,
+}
+
+impl Waiting {
+    fn now() -> Self {
+        if PERSON.try_with(|()| ()).is_ok() { Waiting::Person } else { Waiting::Work }
+    }
+
+    fn limit(self) -> Duration {
+        match self {
+            Waiting::Person => PERSON_WAITS,
+            Waiting::Work => WAITS,
+        }
+    }
+
+    /// Whether there is no point in waiting for what is being done.
+    fn in_vain(self, now: Now) -> bool {
+        match self {
+            Waiting::Person => now.work == Work::ImportScript,
+            Waiting::Work => now.waited_for,
+        }
+    }
 }
 
 /// A place in the line of a title. The slot is there for as long as anybody has one, also when
@@ -141,6 +167,13 @@ struct Turn {
     place: Place,
 }
 
+/// The import script runs for a title, until dropped.
+#[derive(Debug)]
+pub(crate) struct ScriptRuns {
+    turns: Arc<Turns>,
+    title_id: i64,
+}
+
 impl Turns {
     fn slots(&self) -> MutexGuard<'_, HashMap<i64, Slot>> {
         self.titles.lock().unwrap_or_else(|e| e.into_inner())
@@ -148,6 +181,23 @@ impl Turns {
 
     fn now(&self, title_id: i64) -> Option<Now> {
         self.slots().get(&title_id).and_then(|slot| slot.now)
+    }
+
+    fn change_now(&self, title_id: i64, change: impl FnOnce(&mut Option<Now>)) {
+        if let Some(slot) = self.slots().get_mut(&title_id) {
+            change(&mut slot.now);
+        }
+    }
+
+    /// Says that the import script runs for a title, for as long as the answer is kept. The
+    /// caller has the title's turn, to import.
+    pub(crate) fn script_runs(self: &Arc<Self>, title_id: i64) -> ScriptRuns {
+        self.change_now(title_id, |now| {
+            if let Some(now) = now {
+                now.work = Work::ImportScript;
+            }
+        });
+        ScriptRuns { turns: self.clone(), title_id }
     }
 
     fn line_up(self: &Arc<Self>, title_id: i64) -> Place {
@@ -158,55 +208,23 @@ impl Turns {
     }
 
     /// Waits for the turn of a title. The error is what is being done to it instead.
-    async fn take(self: &Arc<Self>, title_id: i64, work: Work, patience: Patience) -> Result<Turn, Work> {
+    async fn take(self: &Arc<Self>, title_id: i64, work: Work, waiting: Waiting) -> Result<Turn, Work> {
         let place = self.line_up(title_id);
-        if matches!(patience, Patience::Import(_)) && place.now().is_some_and(|now| now.import_gave_up) {
-            return Err(place.busy_with());
+        if let Some(now) = self.now(title_id).filter(|now| waiting.in_vain(*now)) {
+            return Err(now.work);
         }
-        let gate = place.gate.clone().lock_owned();
-        tokio::pin!(gate);
-        let permit = match patience {
-            Patience::AsLongAsItTakes => match tokio::time::timeout(NOTED_AFTER, &mut gate).await {
-                Ok(permit) => permit,
-                Err(_) => {
-                    tracing::info!(title_id, wanted = ?work, now = ?place.busy_with(), "waiting for other work on the files of a title");
-                    gate.await
+        let Ok(permit) = tokio::time::timeout(waiting.limit(), place.gate.clone().lock_owned()).await else {
+            let mut doing = Work::Changing;
+            self.change_now(title_id, |now| {
+                if let Some(now) = now {
+                    now.waited_for |= waiting == Waiting::Work;
+                    doing = now.work;
                 }
-            },
-            Patience::For(limit) | Patience::Import(limit) => {
-                match tokio::time::timeout(limit, &mut gate).await {
-                    Ok(permit) => permit,
-                    Err(_) => {
-                        if matches!(patience, Patience::Import(_)) {
-                            place.change_now(|now| {
-                                if let Some(now) = now {
-                                    now.import_gave_up = true;
-                                }
-                            });
-                        }
-                        return Err(place.busy_with());
-                    }
-                }
-            }
+            });
+            return Err(doing);
         };
-        place.change_now(|now| *now = Some(Now { work, import_gave_up: false }));
+        self.change_now(title_id, |now| *now = Some(Now { work, waited_for: false }));
         Ok(Turn { _permit: permit, place })
-    }
-}
-
-impl Place {
-    fn now(&self) -> Option<Now> {
-        self.turns.now(self.title_id)
-    }
-
-    fn busy_with(&self) -> Work {
-        self.now().map_or(Work::Changing, |now| now.work)
-    }
-
-    fn change_now(&self, change: impl FnOnce(&mut Option<Now>)) {
-        if let Some(slot) = self.turns.slots().get_mut(&self.title_id) {
-            change(&mut slot.now);
-        }
     }
 }
 
@@ -223,7 +241,17 @@ impl Drop for Place {
 
 impl Drop for Turn {
     fn drop(&mut self) {
-        self.place.change_now(|now| *now = None);
+        self.place.turns.change_now(self.place.title_id, |now| *now = None);
+    }
+}
+
+impl Drop for ScriptRuns {
+    fn drop(&mut self) {
+        self.turns.change_now(self.title_id, |now| {
+            if let Some(now) = now {
+                now.work = Work::Importing;
+            }
+        });
     }
 }
 
@@ -240,8 +268,8 @@ fn missing(wanted: &[i64]) -> (Vec<i64>, Vec<i64>) {
 impl Pipeline {
     /// Does something with the files of a title while nobody else changes them. `change` runs
     /// once it is this caller's turn, so read the title inside it, not before: until then its
-    /// folder can still change. See [`crate::turns`] for how long that takes and what happens
-    /// when it takes too long.
+    /// folder can still change. When the turn is not to be had in time (see [`crate::turns`]),
+    /// `change` does not run and the error is an [`Error::Conflict`] that says why.
     pub async fn for_title<T>(
         &self,
         title_id: i64,
@@ -260,11 +288,7 @@ impl Pipeline {
         work: Work,
         change: impl Future<Output = mediarr_core::Result<T>>,
     ) -> mediarr_core::Result<T> {
-        let patience = match PERSON.try_with(|()| ()) {
-            Ok(()) => Patience::For(PERSON_WAITS),
-            Err(_) => Patience::AsLongAsItTakes,
-        };
-        match self.in_turn(title_ids, work, patience, change).await {
+        match self.in_turn(title_ids, work, change).await {
             Ok(done) => done,
             Err((title_id, doing)) => Err(Error::conflict(self.busy_message(title_id, doing).await)),
         }
@@ -283,8 +307,7 @@ impl Pipeline {
         title_id: i64,
         import: impl Future<Output = T>,
     ) -> Result<T, String> {
-        let limit = PERSON.try_with(|()| PERSON_WAITS).unwrap_or(IMPORT_WAITS);
-        match self.in_turn(&[title_id], Work::Importing, Patience::Import(limit), import).await {
+        match self.in_turn(&[title_id], Work::Importing, import).await {
             Ok(done) => Ok(done),
             Err((title_id, doing)) => Err(self.busy_message(title_id, doing).await),
         }
@@ -296,7 +319,6 @@ impl Pipeline {
         &self,
         title_ids: &[i64],
         work: Work,
-        patience: Patience,
         change: F,
     ) -> Result<F::Output, (i64, Work)> {
         // On the heap: these futures are large, and one can be inside another.
@@ -305,16 +327,10 @@ impl Pipeline {
         if missing.is_empty() {
             return Ok(change.await);
         }
-        let highest = held.iter().copied().max();
+        let waiting = Waiting::now();
         let mut turns = Vec::with_capacity(missing.len());
         for title_id in missing {
-            let patience = match patience {
-                Patience::AsLongAsItTakes if highest.is_some_and(|held| title_id < held) => {
-                    Patience::For(OUT_OF_ORDER_WAITS)
-                }
-                patience => patience,
-            };
-            turns.push(self.turns().take(title_id, work, patience).await.map_err(|doing| (title_id, doing))?);
+            turns.push(self.turns().take(title_id, work, waiting).await.map_err(|doing| (title_id, doing))?);
             held.push(title_id);
         }
         let done = HELD.scope(held, change).await;
