@@ -100,6 +100,10 @@ pub struct SearchQuery {
     /// A search for an anime series: it goes to the indexers' anime categories.
     #[serde(default)]
     pub anime: bool,
+    /// A search for a daily series, whose episodes are named by their date: its season is the
+    /// year of the dates, which releases write as `2024` and not as `S2024`.
+    #[serde(default)]
+    pub daily: bool,
     /// Only indexers of this kind are asked: Usenet or torrent. Both when left out.
     #[serde(default)]
     pub protocol: Option<Protocol>,
@@ -154,14 +158,19 @@ impl SearchQuery {
         crate::parse_util::full_imdb_id(self.imdb_id.as_deref())
     }
 
-    /// Whether the season asked for is a year, without a day of it: that is how a show that
-    /// numbers its episodes by date is asked for.
+    /// Whether the season asked for is a year, without a day of it. A daily series is asked for
+    /// that way, and some other series number their seasons by the year.
     pub fn season_is_year(&self) -> bool {
         self.season.is_some_and(|s| s > 999) && !present(&self.episode)
     }
 
-    /// The season and episode as releases name them: `S01E02`, `S01`, or for a show that
-    /// numbers its episodes by date `2024.01.31`, and `2024` for a whole year.
+    /// Whether a whole year of a daily series is asked for.
+    fn is_daily_year(&self) -> bool {
+        self.daily && self.season_is_year()
+    }
+
+    /// The season and episode as releases name them: `S01E02`, `S01`, or for a daily series
+    /// `2024.01.31`, and `2024` for a whole year.
     pub fn episode_search_string(&self) -> String {
         let Some(season) = self.season.filter(|s| *s != 0) else { return String::new() };
         let episode = self.episode.as_deref().unwrap_or("").trim();
@@ -174,7 +183,7 @@ impl SearchQuery {
         {
             return format!("{season:04}.{m:02}.{d:02}");
         }
-        if self.season_is_year() {
+        if self.is_daily_year() {
             return season.to_string();
         }
         if episode.is_empty() {
@@ -297,6 +306,7 @@ impl SearchQuery {
             offset: self.offset,
             interactive: self.interactive,
             anime: self.anime,
+            daily: self.daily,
             protocol: self.protocol,
             ..SearchQuery::default()
         }
@@ -350,7 +360,7 @@ impl SearchQuery {
     }
 
     /// The searches by the title's name: a movie's with its year, a series' with the season and
-    /// episode. A season that is a year is looked for both as the season's number and as a word:
+    /// episode. A year of a daily series is looked for both as the season's number and as a word:
     /// indexers know the one or the other.
     fn by_name(&self, caps: &Capabilities) -> Vec<SearchQuery> {
         let takes_words = |list: &[SearchParam]| list.contains(&SearchParam::Q);
@@ -373,7 +383,7 @@ impl SearchQuery {
                 episode: self.episode.clone(),
                 ..out.clone()
             });
-            if !self.season_is_year() {
+            if !self.is_daily_year() {
                 return searches;
             }
         }

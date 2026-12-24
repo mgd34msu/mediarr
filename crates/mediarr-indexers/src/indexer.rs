@@ -537,6 +537,14 @@ async fn search_as_asked(
         return;
     }
     result.releases = ask(indexer, session, query, result).await;
+    // Newznab clients ask for a year of a daily series and for a season that has the year as its
+    // number in the same way. Only the season is named `S2024`, so that is looked for first.
+    if query.season_is_year() && !query.daily && result.releases.is_empty() && result.error.is_none() {
+        let daily = SearchQuery { daily: true, ..query.clone() };
+        if differ(indexer, query, &daily) {
+            result.releases = ask(indexer, session, &daily, result).await;
+        }
+    }
     result.skipped = not_asked(result);
 }
 

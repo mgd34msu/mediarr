@@ -315,6 +315,7 @@ pub fn query_from(params: &HashMap<String, String>) -> Result<Option<SearchQuery
         publisher: text(params, "publisher"),
         interactive: false,
         anime: false,
+        daily: false,
         protocol: None,
     }))
 }

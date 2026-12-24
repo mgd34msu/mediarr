@@ -481,6 +481,7 @@ impl SeriesPlanner {
                     let mut q = numbered();
                     q.season = air[..4].parse().ok();
                     q.episode = Some(format!("{}/{}", &air[5..7], &air[8..10]));
+                    q.daily = true;
                     out.push(q);
                     return out;
                 }
@@ -598,6 +599,7 @@ impl SeriesPlanner {
             }
             let mut q = base(detail, interactive);
             q.season = Some(year);
+            q.daily = true;
             out.push(q);
             for name in scene_names(&detail.title, None) {
                 out.push(SearchQuery {
@@ -605,6 +607,7 @@ impl SeriesPlanner {
                     term: Some(name),
                     season: Some(year),
                     interactive,
+                    daily: true,
                     ..Default::default()
                 });
             }
