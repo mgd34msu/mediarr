@@ -137,6 +137,7 @@ pub async fn safe_mode_marked(config: &DbConfig, fs: &Fs) -> Result<bool, Error>
                 config: config.clone(),
                 fs: fs.clone(),
                 takeover: None,
+                turns: Default::default(),
             };
             let (engine, version) = opened.server().await?;
             crate::record_connection(fs, engine, &version).await?;
