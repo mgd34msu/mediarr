@@ -2,9 +2,9 @@
 //! them from FLAC, MP3 (ID3), M4A/MP4, Ogg Vorbis, Opus, WavPack, APE and WMA files, the
 //! audio properties beside them, and writing the library's metadata into them.
 //!
-//! Files are read through the filesystem gate and tags are written by building the whole
-//! new file in memory and putting it in place through the gate, so that safe mode keeps
-//! every file as it is.
+//! Files are opened through the filesystem gate, and of a file only read for its tags no
+//! more is read than they take up. Tags are written by building the whole new file in memory
+//! and putting it in place through the gate, so that safe mode keeps every file as it is.
 
 use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
@@ -17,8 +17,12 @@ use lofty::probe::Probe;
 use lofty::tag::{Accessor, ItemKey, Tag, TagExt, TagType};
 use mediarr_core::media_info::MediaInfo;
 use mediarr_core::{Core, Error, Result};
+use mediarr_fs::ReadFile;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio::runtime::Handle;
+use tokio::sync::Semaphore;
 use utoipa::ToSchema;
 
 /// What the tags and the audio properties of a file say.
@@ -246,7 +250,10 @@ fn mp3_bitrate_varies<R: Read + Seek>(file: &mut R) -> std::io::Result<Option<bo
 
 /// Reads the tags of an audio file in memory.
 pub fn read_bytes(bytes: Vec<u8>) -> std::result::Result<FileTags, String> {
-    let mut file = Cursor::new(bytes);
+    read_from(Cursor::new(bytes))
+}
+
+fn read_from<R: Read + Seek>(mut file: R) -> std::result::Result<FileTags, String> {
     let probe = Probe::new(&mut file)
         .options(ParseOptions::new())
         .guess_file_type()
@@ -320,10 +327,69 @@ fn tags_of(tagged: &TaggedFile) -> FileTags {
     out
 }
 
+/// How much of a file is read at once. The tag library asks for a few bytes at a time.
+const READ_AHEAD: usize = 16 * 1024;
+
+/// A file opened through the filesystem gate, read the way the tag library reads: blocking,
+/// and from wherever it asks. Only for a thread that may block.
+struct GateFile {
+    file: ReadFile,
+    runtime: Handle,
+    /// Where the next byte asked for is.
+    at: u64,
+    /// The bytes last read, and where in the file they begin.
+    read: Vec<u8>,
+    start: u64,
+}
+
+impl Read for GateFile {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        let held = self.at.checked_sub(self.start).and_then(|n| usize::try_from(n).ok());
+        let held = match held.filter(|n| *n < self.read.len()) {
+            Some(offset) => offset,
+            None => {
+                self.read.resize(into.len().max(READ_AHEAD), 0);
+                let came = self.runtime.block_on(async {
+                    self.file.seek(SeekFrom::Start(self.at)).await?;
+                    self.file.read(&mut self.read).await
+                });
+                self.start = self.at;
+                self.read.truncate(*came.as_ref().unwrap_or(&0));
+                came?;
+                0
+            }
+        };
+        let count = into.len().min(self.read.len() - held);
+        into[..count].copy_from_slice(&self.read[held..held + count]);
+        self.at += count as u64;
+        Ok(count)
+    }
+}
+
+impl Seek for GateFile {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        let at = match to {
+            SeekFrom::Start(at) => Some(at),
+            SeekFrom::Current(by) => self.at.checked_add_signed(by),
+            SeekFrom::End(by) => {
+                self.runtime.block_on(self.file.metadata())?.len().checked_add_signed(by)
+            }
+        };
+        self.at = at.ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+        Ok(self.at)
+    }
+}
+
+/// Reads of tags under way at once. Each holds a blocking thread while it waits for another
+/// one to read the file, so there must never be as many as there are threads.
+static READS: Semaphore = Semaphore::const_new(8);
+
 /// Reads the tags of an audio file through the filesystem gate.
 pub async fn read(core: &Core, path: &Path) -> Result<FileTags> {
-    let bytes = core.fs().read(path).await?;
-    tokio::task::spawn_blocking(move || read_bytes(bytes))
+    let _turn = READS.acquire().await;
+    let file = core.fs().open(path).await?;
+    let file = GateFile { file, runtime: Handle::current(), at: 0, read: Vec::new(), start: 0 };
+    tokio::task::spawn_blocking(move || read_from(file))
         .await
         .map_err(|e| Error::Internal(format!("the tags could not be read: {e}")))?
         .map_err(Error::invalid)
