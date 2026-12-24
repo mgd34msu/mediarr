@@ -36,7 +36,7 @@ import { Badge, Banner, EmptyState } from "@/ui/feedback";
 import { SelectField, Switch, TextField } from "@/ui/form";
 import { Pagination } from "@/ui/Pagination";
 import { t, tn } from "@/lib/i18n";
-import { useUnsaved } from "./unsaved";
+import { useUnsaved, useUnsavedChoice } from "./unsaved";
 
 type Tab = "source" | "picks" | "preview" | "history";
 
@@ -518,7 +518,7 @@ function SelectionEditor({ catalog, saved: stored }: { catalog: TrashCatalog; sa
   );
 }
 
-function Picks() {
+function Picks({ choose }: { choose: (change: () => void) => void }) {
   const catalogs = useQuery(trashCatalogQuery());
   const selections = useQuery(trashSelectionsQuery());
   const [mediaType, setMediaType] = useState<string | null>(null);
@@ -539,7 +539,7 @@ function Picks() {
           <div className="flex flex-col gap-6">
             <div className="flex flex-wrap gap-2" role="group" aria-label={t("Media type")}>
               {list.map((catalog) => (
-                <Button key={catalog.mediaType} variant={catalog.mediaType === current.mediaType ? "primary" : "secondary"} aria-pressed={catalog.mediaType === current.mediaType} onClick={() => setMediaType(catalog.mediaType)}>
+                <Button key={catalog.mediaType} variant={catalog.mediaType === current.mediaType ? "primary" : "secondary"} aria-pressed={catalog.mediaType === current.mediaType} onClick={() => catalog.mediaType !== current.mediaType && choose(() => setMediaType(catalog.mediaType))}>
                   {catalog.label}
                 </Button>
               ))}
@@ -871,6 +871,8 @@ function History() {
 export function TrashGuidesPage() {
   const [tab, setTab] = useState<Tab>("source");
   const settings = useQuery(trashSettingsQuery());
+  // Another part of the page, or another media type, takes the form that is shown away.
+  const { choose, under, question } = useUnsavedChoice();
   return (
     <>
       <p className="mb-6 max-w-3xl text-ink-muted">
@@ -878,19 +880,22 @@ export function TrashGuidesPage() {
       </p>
       <div className="mb-6 flex flex-wrap gap-2" role="group" aria-label={t("Part of the guide sync")}>
         {TABS.map((item) => (
-          <Button key={item.id} variant={tab === item.id ? "primary" : "secondary"} aria-pressed={tab === item.id} onClick={() => setTab(item.id)}>
+          <Button key={item.id} variant={tab === item.id ? "primary" : "secondary"} aria-pressed={tab === item.id} onClick={() => item.id !== tab && choose(() => setTab(item.id))}>
             {item.label}
           </Button>
         ))}
       </div>
-      {tab === "source" ? (
-        <QueryView query={settings} loading={t("Loading the guide sync settings")} failure={t("The guide sync settings could not be loaded.")}>
-          {(view) => <SourceForm key={JSON.stringify(view.settings) + view.intervalMinutes} view={view} />}
-        </QueryView>
-      ) : null}
-      {tab === "picks" ? <Picks /> : null}
+      {tab === "source"
+        ? under(
+            <QueryView query={settings} loading={t("Loading the guide sync settings")} failure={t("The guide sync settings could not be loaded.")}>
+              {(view) => <SourceForm key={JSON.stringify(view.settings) + view.intervalMinutes} view={view} />}
+            </QueryView>,
+          )
+        : null}
+      {tab === "picks" ? under(<Picks choose={choose} />) : null}
       {tab === "preview" ? <Preview /> : null}
       {tab === "history" ? <History /> : null}
+      {question}
     </>
   );
 }
