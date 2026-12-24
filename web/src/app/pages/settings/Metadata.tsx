@@ -238,11 +238,15 @@ function ProviderCard({ provider }: { provider: ProviderStatus }) {
           icon="refresh"
           busy={test.isPending}
           onClick={() => test.mutate(undefined)}
-          disabled={!provider.configured}
+          disabled={!provider.configured || changed}
         >
           {t("Test")}
         </Button>
-        {tested ? (
+        {changed ? (
+          <p className="text-sm text-ink-muted">
+            {t("Save first: the test is made with the stored keys.")}
+          </p>
+        ) : tested ? (
           <p
             role="status"
             className={tested.ok ? "text-sm text-ok" : "text-sm text-danger"}
