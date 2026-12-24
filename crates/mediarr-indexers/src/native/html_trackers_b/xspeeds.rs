@@ -87,6 +87,8 @@ fn categories() -> CategoryMap {
         ("125", cat::OTHER, Some("Other Pictures")),
         ("54", cat::TV_OTHER, Some("Other Soaps")),
         ("83", cat::TV_OTHER, Some("Other Specials")),
+        ("166", cat::PC_MAC, Some("Apps MacOS")),
+        ("167", cat::MOVIES, Some("Weekend Deluxe 4K pack")),
         ("139", cat::TV, Some("TOTM (Freeleech)")),
         ("138", cat::TV, Some("TOTW (x2 upload)")),
         ("139", cat::MOVIES, Some("TOTM (Freeleech)")),
