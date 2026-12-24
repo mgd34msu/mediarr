@@ -14,7 +14,10 @@ services:
     environment:
       MEDIARR_ALLOWED_HOSTS: "mediarr.example.com"
       MEDIARR_TRUSTED_PROXIES: "172.30.0.0/24"
+    # The default network stays beside it: the database of the PostgreSQL file, and other
+    # services of this project such as download clients, are reached over it.
     networks:
+      - default
       - proxy
     labels:
       traefik.enable: "true"
