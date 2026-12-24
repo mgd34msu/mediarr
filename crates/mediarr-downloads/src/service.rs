@@ -120,7 +120,7 @@ pub(crate) struct Inner {
     pending: RwLock<Option<Arc<dyn PendingQueue>>>,
     indexer_fetch: RwLock<Option<Arc<dyn crate::grab::IndexerFetch>>>,
     pub(crate) started_at: DateTime<Utc>,
-    pub(crate) probe: tokio::sync::Mutex<Option<(std::time::Instant, Vec<crate::health::Probe>)>>,
+    pub(crate) probe: Mutex<crate::health::ProbeRound>,
 }
 
 /// The download service. Cheap to clone.
@@ -165,7 +165,7 @@ impl Downloads {
                 pending: RwLock::default(),
                 indexer_fetch: RwLock::default(),
                 started_at: mediarr_db::now(),
-                probe: tokio::sync::Mutex::default(),
+                probe: Mutex::default(),
             }),
         }
     }
@@ -273,8 +273,8 @@ impl Downloads {
             .await?;
         let id = self.inner.store.create(&input, &kind, checked).await?;
         let view = self.client(id).await?;
+        self.forget_probe();
         self.inner.events.publish("downloadClient", Action::Created, Some(id), &view);
-        self.forget_probe().await;
         Ok(view)
     }
 
@@ -290,8 +290,8 @@ impl Downloads {
             clients.remove(&id);
         }
         let view = self.client(id).await?;
+        self.forget_probe();
         self.inner.events.publish("downloadClient", Action::Updated, Some(id), &view);
-        self.forget_probe().await;
         Ok(view)
     }
 
@@ -302,9 +302,9 @@ impl Downloads {
             clients.remove(&id);
         }
         self.inner.tracker.lock().await.forget_client(id);
+        self.forget_probe();
         self.inner.events.deleted("downloadClient", id);
         self.inner.events.publish("queue", Action::Sync, None, &serde_json::Value::Null);
-        self.forget_probe().await;
         Ok(())
     }
 
@@ -339,13 +339,13 @@ impl Downloads {
                 clients.remove(id);
             }
         }
+        self.forget_probe();
         let mut views = Vec::new();
         for id in &change.ids {
             let view = self.client(*id).await?;
             self.inner.events.publish("downloadClient", Action::Updated, Some(*id), &view);
             views.push(view);
         }
-        self.forget_probe().await;
         Ok(views)
     }
 
@@ -356,6 +356,7 @@ impl Downloads {
             self.inner.store.get(*id).await?;
         }
         self.inner.store.delete_many(ids).await?;
+        self.forget_probe();
         for id in ids {
             if let Ok(mut clients) = self.inner.clients.lock() {
                 clients.remove(id);
@@ -364,7 +365,6 @@ impl Downloads {
             self.inner.events.deleted("downloadClient", *id);
         }
         self.inner.events.publish("queue", Action::Sync, None, &serde_json::Value::Null);
-        self.forget_probe().await;
         Ok(())
     }
 
@@ -647,24 +647,24 @@ impl Downloads {
     pub async fn add_mapping(&self, input: RemotePathMappingInput) -> Result<RemotePathMapping> {
         self.inner.events.allow_change()?;
         let mapping = self.inner.mappings.add(&input).await?;
+        self.forget_probe();
         self.inner.events.publish("remotePathMapping", Action::Created, Some(mapping.id), &mapping);
-        self.forget_probe().await;
         Ok(mapping)
     }
 
     pub async fn update_mapping(&self, id: i64, input: RemotePathMappingInput) -> Result<RemotePathMapping> {
         self.inner.events.allow_change()?;
         let mapping = self.inner.mappings.update(id, &input).await?;
+        self.forget_probe();
         self.inner.events.publish("remotePathMapping", Action::Updated, Some(id), &mapping);
-        self.forget_probe().await;
         Ok(mapping)
     }
 
     pub async fn delete_mapping(&self, id: i64) -> Result<()> {
         self.inner.events.allow_change()?;
         self.inner.mappings.delete(id).await?;
+        self.forget_probe();
         self.inner.events.deleted("remotePathMapping", id);
-        self.forget_probe().await;
         Ok(())
     }
 
@@ -689,9 +689,5 @@ impl Downloads {
         let gone = self.inner.blocklist.clear().await?;
         self.inner.events.publish("blocklist", Action::Sync, None, &serde_json::Value::Null);
         Ok(gone)
-    }
-
-    pub(crate) async fn forget_probe(&self) {
-        *self.inner.probe.lock().await = None;
     }
 }
