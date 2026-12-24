@@ -882,9 +882,14 @@ impl Pipeline {
             _ => name,
         };
         // Without renaming a film or an episode is named after its release, where that is known,
-        // else it keeps its name; the naming does that. The tracks of an album share the name of
-        // their release, so each keeps its own.
-        if !config.rename && handler.kind() == ReleaseKind::Music {
+        // else it keeps its name; the naming does that. It keeps its own name too where the
+        // release was grabbed for something else, which a person can say of a file, and for a
+        // track: all of an album share the name of their release.
+        let grabbed_for_another = local.grab.as_ref().is_some_and(|grab| {
+            grab.title_id.is_some_and(|title| title != detail.title.id)
+                || (!grab.item_ids.is_empty() && !items.iter().all(|item| grab.item_ids.contains(item)))
+        });
+        if !config.rename && (handler.kind() == ReleaseKind::Music || grabbed_for_another) {
             return Ok(within(original));
         }
         // What the quality settings call the quality.
