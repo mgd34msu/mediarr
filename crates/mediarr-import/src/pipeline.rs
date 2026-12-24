@@ -1380,7 +1380,7 @@ impl Pipeline {
                 }
                 let name = entry.file_name.to_string_lossy();
                 if entry.is_dir {
-                    if !name.starts_with('.') && !is_skipped_folder(&name) {
+                    if !name.starts_with('.') && can_hold_media(kind, &name) {
                         pending.push(entry.path);
                     }
                 } else if entry.is_file
@@ -1421,6 +1421,18 @@ pub fn is_skipped_folder(name: &str) -> bool {
             | "extrafanart"
             | "plex versions"
     ) || lower.starts_with("._")
+}
+
+/// Whether a folder with this name is looked into for files to import. An album can be called
+/// Other, Scenes or Samples, so for music only the folders no album has are passed over
+/// (upstream Lidarr's `DiskScanService`).
+fn can_hold_media(kind: ReleaseKind, name: &str) -> bool {
+    if kind != ReleaseKind::Music {
+        return !is_skipped_folder(name);
+    }
+    !["extras", "extrafanart", "@eadir", "plex versions", "$recycle.bin", "lost+found"]
+        .iter()
+        .any(|passed| name.eq_ignore_ascii_case(passed))
 }
 
 /// What the names of extras end with that lie beside a film or an episode, as Plex and Jellyfin
