@@ -15,7 +15,7 @@ use mediarr_core::{Core, Error, Result};
 use mediarr_import::Pipeline;
 use mediarr_metadata::Gateway;
 use mediarr_metadata::fetch::Mode;
-use mediarr_metadata::model::{Hit, Movie};
+use mediarr_metadata::model::{Hit, Movie, Outcome};
 use mediarr_metadata::provider::{Query, Scope};
 use mediarr_releases::naming::build_folder_name;
 use mediarr_releases::service::Releases;
@@ -404,7 +404,7 @@ impl MovieService {
                 None => return Err(Error::invalid("the movie has no TMDB or IMDb id to refresh it by")),
             },
         };
-        let movie = self.fetch(source, &id, Mode::Refresh).await?;
+        let movie = self.fetch_again(title_id, &detail.title.data, source, &id).await?;
         let mut new_data = data::title_data(&movie, &self.certification_country());
         data::keep_own_alternates(&mut new_data, &detail.title.data);
         // Keep what is the library's own and not the provider's.
@@ -446,6 +446,39 @@ impl MovieService {
             tracing::debug!(%error, "auto tags could not be applied to a refreshed movie");
         }
         Ok(title)
+    }
+
+    /// The film as TMDB has it now. One TMDB no longer has is marked as deleted, as upstream
+    /// marks it, and the error is passed on.
+    async fn fetch_again(&self, title_id: i64, data: &Value, source: &str, id: &str) -> Result<Movie> {
+        let found = self.gateway()?.title(MEDIA_TYPE, source, id, Mode::Refresh).await.map_err(meta_error);
+        let gone = match found {
+            Ok((found, freshness)) => {
+                // Another provider may still answer for a film TMDB has dropped.
+                let missing = freshness
+                    .sources
+                    .iter()
+                    .any(|r| r.provider == "tmdb" && r.outcome == Outcome::Missing);
+                match found {
+                    mediarr_metadata::gateway::Title::Movie(movie) if !missing => return Ok(*movie),
+                    mediarr_metadata::gateway::Title::Movie(_) => format!("{source}:{id} at TMDB"),
+                    _ => {
+                        return Err(Error::Internal(
+                            "the metadata service answered with something that is not a film".into(),
+                        ));
+                    }
+                }
+            }
+            Err(Error::NotFound(what)) => what,
+            Err(other) => return Err(other),
+        };
+        if data.get("status").and_then(Value::as_str) != Some("deleted") {
+            let mut kept = data.clone();
+            kept["status"] = json!("deleted");
+            let change = TitleChange { data: Some(kept), ..Default::default() };
+            self.core.library().update_title(title_id, change).await?;
+        }
+        Err(Error::NotFound(gone))
     }
 
     /// Refreshes the films that are due (upstream's `ShouldRefreshMovie`): recent and coming

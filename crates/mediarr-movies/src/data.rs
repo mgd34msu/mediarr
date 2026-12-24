@@ -47,9 +47,6 @@ fn rating_type(source: &str) -> &'static str {
 pub fn status_of(movie: &Movie) -> &'static str {
     let today = Utc::now().date_naive();
     let provider = movie.status.as_deref().unwrap_or("").to_ascii_lowercase();
-    if provider == "canceled" {
-        return "deleted";
-    }
     let out = [movie.digital_release, movie.physical_release].into_iter().flatten().any(|d| d <= today);
     if out
         || (provider == "released"
