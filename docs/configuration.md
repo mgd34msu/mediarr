@@ -700,9 +700,8 @@ is only restored in safe mode: start Mediarr with safe mode on, restore it, and 
 for the restart. Lift it only after that restart, when you want to leave it: before, on SQLite, the
 mark is not yet in the database, so there is nothing to lift.
 
-A backup is restored on the kind of database it was made on. One made with SQLite can be
-uploaded to an installation on PostgreSQL, and the other way round, but restoring it there is
-refused.
+A backup is restored on the kind of database it was made on. An installation on the other kind
+refuses it, already when it is uploaded.
 
 When Mediarr does not start, or an older version is to take over again, `mediarr restore` does the
 same [from the command line](install.md#going-back-to-an-older-version).
