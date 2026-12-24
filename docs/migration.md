@@ -105,10 +105,10 @@ These are not read at all, and the report does not list them. Set them up again 
 
 The report lists these:
 
-- **Import lists of Trakt, Spotify and Simkl** need an application of your own, registered at the
-  service (its client ID, and the secret where one is asked for). The other programs use one of
-  theirs, which Mediarr cannot use, so such lists are reported as not imported: add them again under
-  Settings › Import lists and sign in.
+- **Import lists of Trakt, Spotify, Simkl and MyAnimeList** need an application of your own,
+  registered at the service (its client ID, and the secret where one is asked for). The other
+  programs use one of theirs, which Mediarr cannot use, so such lists are reported as not imported:
+  add them again under Settings › Import lists, where each says at which page to register.
 
 ## Several installs of one application
 
