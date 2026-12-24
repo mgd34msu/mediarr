@@ -2,18 +2,20 @@
 //! `AudioTagService`: `GetRetagPreviewsByArtist`, `GetRetagPreviewsByAlbum`, `RetagFiles`,
 //! `RetagArtist`, and the tags written on import).
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use mediarr_core::announce::Body;
 use mediarr_core::files::MediaFile;
 use mediarr_core::media::library::{Item, TitleDetail};
 use mediarr_core::{Core, Error, Result};
+use mediarr_import::{Pipeline, Work};
 use serde::Serialize;
 use serde_json::Value;
 use utoipa::ToSchema;
 
 use crate::data;
-use crate::settings::MusicSettings;
+use crate::settings::{MusicSettings, WriteAudioTags};
 use crate::tags::{self, TagDifference, TagValues};
 
 /// What writing the tags would change in one file.
@@ -222,49 +224,125 @@ pub async fn write_file(core: &Core, detail: &TitleDetail, file: &MediaFile) -> 
     Ok(true)
 }
 
-/// Writes the tags of the files of an artist (all, or those given); how many changed.
+/// Writes the tags of the files of an artist (all, or those given); how many changed. With
+/// files given, the first that fails ends it.
 pub async fn retag(core: &Core, title_id: i64, file_ids: Option<&[i64]>) -> Result<usize> {
     core.events().allow_change()?;
-    let detail = core.library().get_title(title_id).await?;
-    if detail.title.media_type != crate::MEDIA_TYPE {
-        return Err(Error::invalid(format!("title {title_id} is not an artist")));
+    write_files(core, title_id, file_ids, file_ids.is_some()).await
+}
+
+/// What a file would get written into its tags: the values, and where its cover is from.
+pub(crate) type Wanted = HashMap<i64, (TagValues, Option<String>)>;
+
+fn wanted_in(core: &Core, detail: &TitleDetail, files: &[MediaFile]) -> Wanted {
+    let settings = core.settings().get::<MusicSettings>();
+    files
+        .iter()
+        .filter_map(|file| {
+            let values = values_for(detail, file)?;
+            Some((file.id, (values, cover_url(&settings, detail, file))))
+        })
+        .collect()
+}
+
+/// What the tags of an artist's files should say now, to be handed to [`sync`] once the
+/// metadata was read again. Nothing when the settings do not say to keep them in step.
+pub(crate) async fn wanted_now(core: &Core, title_id: i64) -> Result<Wanted> {
+    let settings = core.settings().get::<MusicSettings>();
+    if settings.write_audio_tags != WriteAudioTags::Sync || core.fs().safe_mode() {
+        return Ok(Wanted::new());
     }
-    let mut written = 0;
-    for file in core.files().of_title(title_id).await? {
-        if file_ids.is_some_and(|ids| !ids.contains(&file.id)) {
-            continue;
+    let detail = core.library().get_title(title_id).await?;
+    Ok(wanted_in(core, &detail, &core.files().of_title(title_id).await?))
+}
+
+/// Writes the tags of the files for which the metadata says something else than it did when
+/// `before` was taken (upstream's `AudioTagService.SyncTags`).
+pub(crate) async fn sync(core: &Core, title_id: i64, before: Wanted) {
+    if before.is_empty() {
+        return;
+    }
+    let written = async {
+        core.events().allow_change()?;
+        let detail = core.library().get_title(title_id).await?;
+        let now = wanted_in(core, &detail, &core.files().of_title(title_id).await?);
+        let changed: Vec<i64> = now
+            .into_iter()
+            .filter(|(id, wanted)| before.get(id).is_some_and(|old| old != wanted))
+            .map(|(id, _)| id)
+            .collect();
+        if changed.is_empty() {
+            return Ok(0);
         }
-        match write_file(core, &detail, &file).await {
-            Ok(true) => {
-                written += 1;
-                let recorded = core
-                    .history()
-                    .record(mediarr_core::history::NewHistory {
-                        media_type: detail.title.media_type.clone(),
-                        title_id: Some(title_id),
-                        version_id: Some(file.version_id),
-                        item_ids: file.item_ids.clone(),
-                        event_type: Some(mediarr_core::history::HistoryEventType::FileRetagged),
-                        source_title: file.relative_path.clone(),
-                        quality: Some(file.quality.clone()),
-                        quality_name: Some(file.quality_name.clone()),
-                        languages: file.languages.clone(),
-                        custom_formats: Vec::new(),
-                        custom_format_score: file.custom_format_score,
-                        download_id: None,
-                        data: [("path".to_string(), file.path.clone())].into_iter().collect(),
-                    })
-                    .await;
-                if let Err(error) = recorded {
-                    tracing::warn!(file = %file.path, %error, "the retagging of a file could not be put in the history");
+        write_files(core, title_id, Some(&changed), false).await
+    };
+    match written.await {
+        Ok(0) => {}
+        Ok(written) => tracing::info!(title_id, written, "brought tags in step with the metadata"),
+        Err(error) => {
+            tracing::warn!(title_id, %error, "the tags could not be brought in step with the metadata")
+        }
+    }
+}
+
+/// The work of [`retag`] and [`sync`], while nothing else moves, renames or replaces the
+/// artist's files.
+async fn write_files(
+    core: &Core,
+    title_id: i64,
+    file_ids: Option<&[i64]>,
+    stop_at_error: bool,
+) -> Result<usize> {
+    let work = async {
+        let detail = core.library().get_title(title_id).await?;
+        if detail.title.media_type != crate::MEDIA_TYPE {
+            return Err(Error::invalid(format!("title {title_id} is not an artist")));
+        }
+        let mut written = 0;
+        for file in core.files().of_title(title_id).await? {
+            if file_ids.is_some_and(|ids| !ids.contains(&file.id)) {
+                continue;
+            }
+            match write_file(core, &detail, &file).await {
+                Ok(true) => {
+                    written += 1;
+                    record_retag(core, &detail, &file).await;
+                }
+                Ok(false) => {}
+                Err(error) if stop_at_error => return Err(error),
+                Err(error) => {
+                    tracing::warn!(file = %file.path, %error, "the tags of a file could not be written")
                 }
             }
-            Ok(false) => {}
-            Err(error) if file_ids.is_some() => return Err(error),
-            Err(error) => {
-                tracing::warn!(file = %file.path, %error, "the tags of a file could not be written")
-            }
         }
+        Ok(written)
+    };
+    match core.service::<Pipeline>() {
+        Some(pipeline) => pipeline.for_title(title_id, Work::Changing, work).await,
+        None => work.await,
     }
-    Ok(written)
+}
+
+async fn record_retag(core: &Core, detail: &TitleDetail, file: &MediaFile) {
+    let recorded = core
+        .history()
+        .record(mediarr_core::history::NewHistory {
+            media_type: detail.title.media_type.clone(),
+            title_id: Some(detail.title.id),
+            version_id: Some(file.version_id),
+            item_ids: file.item_ids.clone(),
+            event_type: Some(mediarr_core::history::HistoryEventType::FileRetagged),
+            source_title: file.relative_path.clone(),
+            quality: Some(file.quality.clone()),
+            quality_name: Some(file.quality_name.clone()),
+            languages: file.languages.clone(),
+            custom_formats: Vec::new(),
+            custom_format_score: file.custom_format_score,
+            download_id: None,
+            data: [("path".to_string(), file.path.clone())].into_iter().collect(),
+        })
+        .await;
+    if let Err(error) = recorded {
+        tracing::warn!(file = %file.path, %error, "the retagging of a file could not be put in the history");
+    }
 }

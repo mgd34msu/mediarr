@@ -32,7 +32,7 @@ use serde_json::{Value, json};
 use utoipa::ToSchema;
 
 use crate::profiles::{MetadataProfile, MetadataProfiles};
-use crate::{MEDIA_TYPE, commands, data};
+use crate::{MEDIA_TYPE, commands, data, retag};
 
 /// Which albums of an artist to monitor (upstream's `MonitorTypes`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -777,6 +777,14 @@ impl ArtistService {
     /// that are due with their releases and tracks (upstream's `RefreshArtistService`). A
     /// newly added artist then gets the monitoring and search it was added with.
     pub async fn refresh(&self, title_id: i64, trigger: Trigger, force_albums: bool) -> Result<Title> {
+        let before = retag::wanted_now(&self.core, title_id).await?;
+        let refreshed = self.read_artist(title_id, trigger, force_albums).await;
+        // Also after a failure half way: what was read by then is in the library.
+        retag::sync(&self.core, title_id, before).await;
+        refreshed
+    }
+
+    async fn read_artist(&self, title_id: i64, trigger: Trigger, force_albums: bool) -> Result<Title> {
         let detail = self.detail(title_id).await?;
         let title = &detail.title;
         let mbid =
@@ -1056,7 +1064,7 @@ impl ArtistService {
                 }
                 continue;
             }
-            if let Err(error) = self.refresh_album(title_id, album.id, true).await {
+            if let Err(error) = self.read_album(title_id, album.id).await {
                 tracing::warn!(album = %album.name, %error, "an album could not be refreshed");
             }
         }
@@ -1185,6 +1193,13 @@ impl ArtistService {
     /// One release of the album stays the wanted one in each version: the one that was, else
     /// the one with most files, then most tracks.
     pub async fn refresh_album(&self, title_id: i64, album_id: i64, _force: bool) -> Result<()> {
+        let before = retag::wanted_now(&self.core, title_id).await?;
+        let refreshed = self.read_album(title_id, album_id).await;
+        retag::sync(&self.core, title_id, before).await;
+        refreshed
+    }
+
+    async fn read_album(&self, title_id: i64, album_id: i64) -> Result<()> {
         let library = self.core.library();
         let detail = self.detail(title_id).await?;
         let find = |detail: &TitleDetail, id: i64| {
