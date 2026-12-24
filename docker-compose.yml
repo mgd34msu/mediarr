@@ -34,10 +34,12 @@ services:
     volumes:
       # Mediarr's data directory: database, logs, caches, backups, config.toml.
       - ./config:/config
-      # Media and downloads. Mount them at the same paths your download client sees, so that
-      # finished downloads are found without remote path mappings.
-      - /srv/media:/media
-      - /srv/downloads:/downloads
+      # Media and downloads: one folder that holds both, for example /srv/data/media and
+      # /srv/data/downloads. Do not mount the two by themselves: no hard link can be made from
+      # one mount to another, and every download would be copied into the library. Mount it at
+      # the same path in your download client, so that finished downloads are found without
+      # remote path mappings.
+      - /srv/data:/data
     ports:
       # Open to your whole network. Behind a reverse proxy, publish it to this machine only
       # ("127.0.0.1:7979:7979"), or not at all when the proxy is a container on the same

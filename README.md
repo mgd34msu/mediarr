@@ -129,9 +129,13 @@ TMDB and TVmaze.
 ```sh
 docker run -d --name mediarr -p 7979:7979 \
   -e PUID=1000 -e PGID=1000 \
-  -v /srv/mediarr:/config -v /srv/media:/media -v /srv/downloads:/downloads \
+  -v /srv/mediarr:/config -v /srv/data:/data \
   ghcr.io/mgd34msu/mediarr:latest
 ```
+
+`/srv/data` stands for the folder that holds both your media and your downloads. Mount that one
+folder rather than the two: hard links from the downloads into the library work only within one
+mount.
 
 **Linux archives** for x86_64 and aarch64 are attached to each
 [release](https://github.com/mgd34msu/mediarr/releases). For the systemd setup, see

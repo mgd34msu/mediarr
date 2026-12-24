@@ -45,8 +45,7 @@ docker run -d --name mediarr \
   -e PUID=1000 -e PGID=1000 -e UMASK=002 -e TZ=Europe/Berlin \
   -e MEDIARR_ALLOWED_HOSTS=mediarr.example.com \
   -v /srv/mediarr:/config \
-  -v /srv/media:/media \
-  -v /srv/downloads:/downloads \
+  -v /srv/data:/data \
   --restart unless-stopped \
   ghcr.io/mgd34msu/mediarr:latest
 ```
@@ -83,11 +82,23 @@ user.
 
 ### Paths
 
-Mount media and downloads at the **same paths the download client sees**. If qBittorrent saves
-to `/downloads` in its container, mount the same host folder at `/downloads` in Mediarr's; then
-finished downloads are found without remote path mappings, and Mediarr can hard-link them into
-the library when both lie on one host file system (mount their common parent, such as
-`/srv/data:/data`, for hard links to work across them).
+Mount **one folder that holds both the media and the downloads**, such as `/srv/data` with:
+
+```
+/srv/data/downloads
+/srv/data/media/movies
+/srv/data/media/tv
+/srv/data/media/music
+```
+
+Mediarr then hard-links a finished torrent into the library: the download goes on seeding and
+takes its space only once. No hard link can be made from one mount to another, even when both
+are on one disk. With media and downloads mounted separately (`-v /srv/media:/media
+-v /srv/downloads:/downloads`), every such download is copied, and every move is a copy too.
+
+Mount it at the **same path in the download client**: with `/srv/data:/data` in qBittorrent's
+container as well, and `/data/downloads` as its save path, finished downloads are found without
+remote path mappings.
 
 ### Running commands in the container
 
@@ -138,7 +149,8 @@ The build arguments `RUST_VERSION`, `BUN_VERSION`, `DEBIAN_RELEASE` and `CARGO_P
 docker compose up -d --build
 ```
 
-Edit the volumes (data directory, media, downloads), `PUID`/`PGID` and
+Edit the volumes (data directory, and the one folder that holds [media and
+downloads](#paths)), `PUID`/`PGID` and
 `MEDIARR_ALLOWED_HOSTS` first.
 
 With **PostgreSQL**, add `packaging/docker/docker-compose.postgres.yml`, which starts a
@@ -183,9 +195,10 @@ libchromaprint-tools`, `dnf install ffmpeg chromaprint-tools`, `pacman -S ffmpeg
 ### Media folders
 
 The unit runs Mediarr as the user `mediarr` with a read-only view of the system: it may write
-only to its data directory, `/var/lib/mediarr`, and to the folders named in `ReadWritePaths`.
-Name every root folder of the library and every download folder it imports from, in a drop-in
-that survives upgrades of the unit file:
+only to its data directory, `/var/lib/mediarr`, and below the folders named in
+`ReadWritePaths`. The unit names `/srv` (ignored when missing), which covers a library in
+`/srv/media` and downloads in `/srv/downloads`. When yours are elsewhere, name the folder that
+holds them in a drop-in that survives upgrades of the unit file:
 
 ```sh
 sudo systemctl edit mediarr
@@ -193,11 +206,20 @@ sudo systemctl edit mediarr
 
 ```ini
 [Service]
-ReadWritePaths=/srv/media /mnt/nas/movies /srv/downloads
+ReadWritePaths=/mnt/data
 ```
 
-The unit already names `/srv/media` and `/srv/downloads` (ignored when missing). Folders under
-`/home` are read-only to the service unless named here too.
+Every root folder of the library and every download folder must lie below a folder named there;
+several are separated by spaces. Folders under `/home` are read-only to the service unless named
+too.
+
+Name the **one folder that holds both the library and the downloads**, not the two by
+themselves. systemd mounts each folder it is given on its own, and Linux makes no hard link from
+one mount to another, even on one disk. With `ReadWritePaths=/mnt/data/media
+/mnt/data/downloads`, every torrent that goes on seeding is copied into the library and takes its
+space twice, and every move is a copy too. A drop-in that names the two is repaired by adding the
+folder above them. A library on another disk than the downloads is always copied to; name it
+where it is.
 
 The `mediarr` user also needs permission on those folders. The usual way is a shared group
 with the download client:

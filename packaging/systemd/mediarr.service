@@ -10,11 +10,17 @@
 #   systemctl enable --now mediarr
 #
 # Mediarr may only write to its data directory and to the folders named in ReadWritePaths.
-# Add every root folder of your library and every download folder it imports from, either
-# here or, better, in a drop-in that survives upgrades (systemctl edit mediarr):
+# Every root folder of your library and every download folder it imports from must lie below
+# one of them. Name others either here or, better, in a drop-in that survives upgrades
+# (systemctl edit mediarr):
 #
 #   [Service]
-#   ReadWritePaths=/srv/media /srv/downloads
+#   ReadWritePaths=/mnt/data
+#
+# Name the folder that holds both the library and the downloads, not the two by themselves:
+# systemd mounts every folder named here on its own, and Linux makes no hard link and no
+# instant move from one mount to another, even on one disk. Mediarr would then copy every
+# download into the library.
 
 [Unit]
 Description=Mediarr: movies, series, music, indexers, subtitles and requests
@@ -43,10 +49,9 @@ TimeoutStopSec=45
 StateDirectory=mediarr
 StateDirectoryMode=0750
 
-# The media root folders and download folders Mediarr works in. Lines starting with "-" are
-# skipped when the folder does not exist. Edit these for your library.
-ReadWritePaths=-/srv/media
-ReadWritePaths=-/srv/downloads
+# The folder that holds the library and the downloads, such as /srv/media and /srv/downloads
+# (see above). With the "-" it is skipped when it does not exist.
+ReadWritePaths=-/srv
 
 # Hardening.
 NoNewPrivileges=yes
