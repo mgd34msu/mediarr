@@ -104,12 +104,10 @@ impl Extension for IndexersExtension {
         core.commands().register(Arc::new(TestIndexers { indexers: service.clone() }))?;
         core.commands()
             .register(Arc::new(UpdateDefinitions { indexers: service.clone(), core: core.clone() }))?;
-        core.commands().register(Arc::new(ClearIndexerCache { indexers: service.clone() }))?;
         core.scheduler()
             .register(TaskDefinition::every("CleanUpIndexerHistory", Duration::from_secs(24 * 3600)))?;
         core.scheduler()
             .register(TaskDefinition::every("IndexerDefinitionUpdate", Duration::from_secs(24 * 3600)))?;
-        core.scheduler().register(TaskDefinition::every("ClearIndexerCache", Duration::from_secs(5 * 60)))?;
         core.provide(service);
         Ok(())
     }
@@ -661,23 +659,5 @@ impl CommandHandler for UpdateDefinitions {
         }
         self.indexers.set_catalog(catalog);
         Ok(Some(format!("{usable} definitions read, {custom} of them custom")))
-    }
-}
-
-/// Forgets what built indexers learned while running, as upstream clears its expired caches.
-#[derive(Debug)]
-struct ClearIndexerCache {
-    indexers: Arc<Indexers>,
-}
-
-#[async_trait::async_trait]
-impl CommandHandler for ClearIndexerCache {
-    fn name(&self) -> &'static str {
-        "ClearIndexerCache"
-    }
-
-    async fn run(&self, _ctx: &CommandContext, _body: serde_json::Value) -> Result<Option<String>, String> {
-        let n = self.indexers.clear_cache();
-        Ok(Some(format!("{n} built indexers forgotten")))
     }
 }

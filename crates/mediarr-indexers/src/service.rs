@@ -1020,7 +1020,8 @@ pub struct Indexers {
     http: IndexerHttp,
     catalog: Arc<RwLock<Catalog>>,
     started: DateTime<Utc>,
-    /// Built indexers, kept for what they learn while running (capabilities, login pages).
+    /// Built indexers, kept while their record is unchanged for what they learn while running
+    /// (capabilities, access tokens, renewed sessions).
     live: Arc<Mutex<HashMap<i64, LiveIndexer>>>,
     secret: Arc<Mutex<Option<String>>>,
     /// The clients of the saved indexers, by indexer id.
@@ -1121,19 +1122,6 @@ impl Indexers {
     }
 
     /// Replaces the definitions, after the custom folder changed.
-    /// Forgets what built indexers learned while running (capabilities, login pages), so the
-    /// next search builds them again from their records.
-    pub fn clear_cache(&self) -> usize {
-        match self.live.lock() {
-            Ok(mut live) => {
-                let n = live.len();
-                live.clear();
-                n
-            }
-            Err(_) => 0,
-        }
-    }
-
     pub fn set_catalog(&self, catalog: Catalog) {
         if let Ok(mut c) = self.catalog.write() {
             *c = catalog;
@@ -1293,6 +1281,17 @@ impl Indexers {
             live.insert(row.id, (row.clone(), built.clone()));
         }
         Ok(built)
+    }
+
+    /// Drops a built indexer after a failure that what it learned while running may have
+    /// caused (a token or passkey the site no longer takes), so that the next request starts
+    /// from its record again.
+    fn forget_after(&self, id: i64, error: &IndexerError) {
+        if matches!(error, IndexerError::Auth(_) | IndexerError::Parse(_) | IndexerError::Download(_))
+            && let Ok(mut live) = self.live.lock()
+        {
+            live.remove(&id);
+        }
     }
 
     /// The proxies of an indexer with these tags: the first FlareSolverr and the first other
@@ -2518,6 +2517,9 @@ impl Indexers {
                 );
             }
         }
+        if let Some(error) = &fetched.error {
+            self.forget_after(row.id, error);
+        }
         match &fetched.error {
             None => self.record_success(row.id).await?,
             Some(IndexerError::TooManyRequests { retry_after }) => {
@@ -2801,6 +2803,7 @@ impl Indexers {
                         .unwrap_or_else(|_| chrono::Duration::hours(1)),
                     _ => chrono::Duration::zero(),
                 };
+                self.forget_after(row.id, &e);
                 if !matches!(e, IndexerError::ReleaseUnavailable) {
                     self.record_failure(row.id, &e.to_string(), minimum, true).await?;
                 }
