@@ -914,6 +914,16 @@ async fn title(
         return Ok(());
     }
     ctx.folders.insert((lib.app, trimmed(&path).to_string()), src.instance.clone());
+    if let Some(why) = v::i(record, "id").and_then(|id| src.incomplete.get(&id)) {
+        ctx.tally.failed(
+            &src.key,
+            "title",
+            name,
+            format!("it could not be read completely ({why}); nothing of it was changed here, import again"),
+        );
+        ctx.set_aside(src, "title", &source_id);
+        return Ok(());
+    }
     // A folder no root folder here contains, such as one on a disk of the install's machine,
     // still brings the title over: its version is kept at that path without a root folder.
     let placement = root_for(lib, &path);
@@ -1256,7 +1266,7 @@ async fn adopt_files(
             );
             continue;
         };
-        let item_ids: Vec<i64> = lib
+        let mut item_ids: Vec<i64> = lib
             .file_items
             .get(&numeric)
             .map(|sources| sources.iter().filter_map(|s| item_of.get(s).copied()).collect())
@@ -1265,6 +1275,12 @@ async fn adopt_files(
             .mapped(src, "mediaFile", &file_id)
             .and_then(|id| present.iter().find(|f| f.id == id))
             .or_else(|| present.iter().find(|f| f.relative_path == relative_path));
+        // What is known here of a file is not given up for nothing.
+        if item_ids.is_empty()
+            && let Some(known) = existing
+        {
+            item_ids = known.item_ids.clone();
+        }
         let (quality, quality_name) = file_quality(lib.kind, file);
         let new = NewMediaFile {
             title_id: detail.title.id,

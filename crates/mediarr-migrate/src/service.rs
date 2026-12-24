@@ -487,7 +487,7 @@ impl Migrator {
                 key: src.key.clone(),
                 app: src.app,
                 access: src.access(),
-                read: read.problems.is_empty(),
+                read: read.problems.is_empty() && read.incomplete.is_empty(),
                 version: read.version.clone(),
                 message: if unreachable {
                     read.problems
@@ -495,10 +495,12 @@ impl Migrator {
                         .find(|(k, _)| k == "connection")
                         .map(|(_, p)| p.clone())
                         .unwrap_or_default()
-                } else if read.problems.is_empty() {
-                    "read".into()
-                } else {
+                } else if !read.problems.is_empty() {
                     format!("read, but {} parts could not be", read.problems.len())
+                } else if !read.incomplete.is_empty() {
+                    format!("read, but {} of the titles could not be read completely", read.incomplete.len())
+                } else {
+                    "read".into()
                 },
             });
             if !unreachable {
