@@ -2,7 +2,7 @@
 //! `MediaFileTableCleanupService` and `UpdateMediaInfoService`).
 
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -106,16 +106,22 @@ fn was_found_here(version: &Version, roots: &[String], file: &MediaFile) -> bool
 
 /// The folder of one disc of an album, such as `CD1`, `Disc 2` or `Stone Garden (Disk 02)`:
 /// what comes before the number, without the word for the disc (upstream Lidarr's
-/// `MultiDiscMarkers`).
+/// `MultiDiscMarkers`), and what follows it.
 static DISC_FOLDER: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r"(?i)^(?:(.*[\W_]))?(?:dis[ck]|cd)[\W_]*\d{1,3}(?:\D.*)?$").ok());
+    LazyLock::new(|| Regex::new(r"(?i)^(?:(.*[\W_]))?(?:dis[ck]|cd)[\W_]*\d{1,3}(\D.*)?$").ok());
 
-/// For a folder that holds one disc of an album, the name of the album in it; empty when it is
-/// named for the disc alone. `None` for any other folder.
-pub(crate) fn album_of_disc_folder(name: &str) -> Option<String> {
+/// What is in brackets in the name of a folder, such as a year or a format.
+static IN_BRACKETS: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"\([^()]*\)|\[[^\[\]]*\]").ok());
+
+/// For a folder that holds one disc of an album, the name of the album in front of the disc's
+/// number, which can be empty, and whether another name follows the number: that of the disc,
+/// or of an album in a box of several.
+fn disc_folder(name: &str) -> Option<(String, bool)> {
     let found = DISC_FOLDER.as_ref()?.captures(name)?;
-    let album = found.get(1).map(|m| m.as_str()).unwrap_or_default();
-    Some(album.trim_end_matches(|c: char| !c.is_alphanumeric() && c != ')' && c != ']').to_string())
+    let part = |number| found.get(number).map(|m| m.as_str()).unwrap_or_default();
+    let album = part(1).trim_end_matches(|c: char| !c.is_alphanumeric() && c != ')' && c != ']');
+    let rest = IN_BRACKETS.as_ref()?.replace_all(part(2), "");
+    Some((album.to_string(), rest.chars().any(char::is_alphanumeric)))
 }
 
 /// The folder whose name says what a file is of: the one it lies in, or the one above it when
@@ -125,21 +131,42 @@ fn naming_folder(version: &Version, file: &Path) -> Option<String> {
     let name = |folder: &Path| folder.file_name().map(|n| n.to_string_lossy().into_owned());
     let folder = file.parent().filter(|folder| *folder != top)?;
     let own = name(folder)?;
-    if album_of_disc_folder(&own).is_none_or(|album| !album.is_empty()) {
+    if disc_folder(&own).is_none_or(|(album, has_name)| has_name || !album.is_empty()) {
         return Some(own);
     }
     folder.parent().filter(|folder| *folder != top).and_then(name)
 }
 
 /// Where a file would lie if the discs of an album did not have folders of their own, so that
-/// the files of all its discs are told apart together.
+/// the folders that can hold the discs of one album are looked at together.
 fn beside_other_discs(file: &Path) -> PathBuf {
     let together = || {
         let folder = file.parent()?;
-        let album = album_of_disc_folder(&folder.file_name()?.to_string_lossy())?;
+        let (album, _) = disc_folder(&folder.file_name()?.to_string_lossy())?;
         Some(folder.parent()?.join(album).join(file.file_name()?))
     };
     together().unwrap_or_else(|| file.to_path_buf())
+}
+
+/// What the files of a folder are of, such as an album, when they are near to one thing only: the
+/// item at the top above those they hold.
+fn whole_of(items: &HashMap<i64, &Item>, found: &[Identified]) -> Option<i64> {
+    let mut whole = None;
+    for id in found.iter().filter(|f| f.rejections.is_empty()).flat_map(|f| f.items.iter().flatten()) {
+        let mut top = items.get(id)?;
+        // A row that is its own parent would lead round and round.
+        for _ in 0..8 {
+            match top.parent_id.and_then(|id| items.get(&id)) {
+                Some(above) => top = above,
+                None => break,
+            }
+        }
+        if whole.is_some_and(|other| other != top.id) {
+            return None;
+        }
+        whole = Some(top.id);
+    }
+    whole
 }
 
 /// How well the folders a file lies in are named for the item it is said to hold, by the names
@@ -563,6 +590,11 @@ impl Pipeline {
     /// What the files of a version's folder that are not recorded hold, for a media type that
     /// tells its files apart in groups: the files of each folder, together, and those of all
     /// discs of an album. With each file goes what was read of it, unless it cannot be read.
+    ///
+    /// Folders named for discs can also hold an album each, as in a box of several. Matched
+    /// together, a track of one would stand in for a missing track of another, and be deleted
+    /// when that one is imported. So each is matched by itself first, and only those that turn
+    /// out to be of the same album are then matched as one.
     async fn identify_existing(
         &self,
         detail: &TitleDetail,
@@ -576,24 +608,39 @@ impl Pipeline {
             .iter()
             .map(|path| (detail.title.id, Some(version.id), beside_other_discs(path), path.clone()))
             .collect();
+        let items: HashMap<i64, &Item> = detail.items.iter().map(|item| (item.id, item)).collect();
+        let context = GroupContext { new_download: false, manual: false };
         for (_, members) in groups(entries) {
-            let mut locals = Vec::new();
+            let mut folders: BTreeMap<PathBuf, Vec<LocalFile>> = BTreeMap::new();
             for path in members {
                 let folder_name = naming_folder(version, &path);
                 match self.local_file(handler.kind(), &path, folder_name, None, true).await {
-                    Ok(local) => locals.push(local),
+                    Ok(local) => {
+                        let folder = path.parent().unwrap_or(&path).to_path_buf();
+                        folders.entry(folder).or_default().push(local);
+                    }
                     Err(error) => {
                         out.insert(path, (None, Identified::unknown(error.to_string())));
                     }
                 }
             }
-            if locals.is_empty() {
-                continue;
+            let mut albums: BTreeMap<i64, Vec<Vec<LocalFile>>> = BTreeMap::new();
+            let are_several = folders.len() > 1;
+            for locals in folders.into_values() {
+                let found = group.identify(detail, version, &locals, &[], context).await;
+                if are_several && let Some(album) = whole_of(&items, &found) {
+                    albums.entry(album).or_default().push(locals.clone());
+                }
+                for (local, identified) in locals.into_iter().zip(found) {
+                    out.insert(local.path.clone(), (Some(local), identified));
+                }
             }
-            let context = GroupContext { new_download: false, manual: false };
-            let found = group.identify(detail, version, &locals, &[], context).await;
-            for (local, identified) in locals.into_iter().zip(found) {
-                out.insert(local.path.clone(), (Some(local), identified));
+            for discs in albums.into_values().filter(|discs| discs.len() > 1) {
+                let locals = discs.concat();
+                let found = group.identify(detail, version, &locals, &[], context).await;
+                for (local, identified) in locals.into_iter().zip(found) {
+                    out.insert(local.path.clone(), (Some(local), identified));
+                }
             }
         }
         out
