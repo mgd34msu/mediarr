@@ -85,7 +85,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -179,7 +179,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -292,7 +292,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -561,7 +561,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -693,7 +693,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -886,7 +886,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1055,7 +1055,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1148,7 +1148,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1266,7 +1266,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1608,7 +1608,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1794,7 +1794,7 @@
         "tags": [
           "Auth"
         ],
-        "summary": "Pictures for the sign-in page: backdrops of what is popular this week.",
+        "summary": "Pictures for the sign-in page: backdrops of what is popular this week. The addresses point\nback here so that a signed-out browser loads them without reaching a metadata provider and\nwithout the sign-in the picture proxy needs.",
         "operationId": "listBackdrops",
         "responses": {
           "200": {
@@ -1812,6 +1812,65 @@
           },
           "500": {
             "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/backdrops/{index}": {
+      "get": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "One backdrop, served from this installation: the sign-in page loads it before anyone signs\nin, so it may not go through the picture proxy, which needs a sign-in.",
+        "operationId": "getBackdrop",
+        "parameters": [
+          {
+            "name": "index",
+            "in": "path",
+            "description": "Which backdrop, as numbered by GET /auth/backdrops",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The picture",
+            "content": {
+              "image/*": {}
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`unavailable`: a service this needs (plex.tv, a media server, a metadata provider) could\nnot be reached or answered with an error.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1863,6 +1922,16 @@
           },
           "403": {
             "description": "`forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they\nhave used up what they may request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1934,6 +2003,16 @@
           },
           "403": {
             "description": "`forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they\nhave used up what they may request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
             "content": {
               "application/json": {
                 "schema": {
@@ -2087,6 +2166,16 @@
               }
             }
           },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "`internal`: something went wrong on the server; its log has the details.",
             "content": {
@@ -2160,6 +2249,16 @@
           },
           "403": {
             "description": "`forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they\nhave used up what they may request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
             "content": {
               "application/json": {
                 "schema": {
@@ -2903,7 +3002,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2994,7 +3093,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3192,7 +3291,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -4028,7 +4127,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -4473,7 +4572,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -4637,7 +4736,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -4921,7 +5020,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -5214,7 +5313,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -5378,7 +5477,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -5597,7 +5696,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -5701,7 +5800,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -5793,7 +5892,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -5909,7 +6008,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -6138,7 +6237,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -6400,7 +6499,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -6564,7 +6663,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -7611,7 +7710,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -7725,7 +7824,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -7902,7 +8001,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -8387,7 +8486,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -8530,7 +8629,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -8655,7 +8754,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -8769,7 +8868,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -8966,7 +9065,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -9184,7 +9283,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -9351,7 +9450,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -9607,7 +9706,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -9704,7 +9803,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -9793,7 +9892,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -9967,7 +10066,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -10125,7 +10224,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -10217,7 +10316,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -10381,7 +10480,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -11034,7 +11133,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -11146,7 +11245,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -11250,7 +11349,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -11342,7 +11441,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -11589,7 +11688,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -11680,7 +11779,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -11898,7 +11997,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -12065,7 +12164,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -12220,7 +12319,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -12320,7 +12419,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -12424,7 +12523,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -12659,7 +12758,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -12877,7 +12976,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -13303,7 +13402,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -13393,7 +13492,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -13498,7 +13597,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -13714,7 +13813,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -14160,6 +14259,16 @@
               }
             }
           },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "`internal`: something went wrong on the server; its log has the details.",
             "content": {
@@ -14255,6 +14364,16 @@
           },
           "404": {
             "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
             "content": {
               "application/json": {
                 "schema": {
@@ -14605,6 +14724,16 @@
               }
             }
           },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "`internal`: something went wrong on the server; its log has the details.",
             "content": {
@@ -14680,6 +14809,16 @@
           },
           "404": {
             "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
             "content": {
               "application/json": {
                 "schema": {
@@ -15328,7 +15467,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -15502,7 +15641,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -15679,7 +15818,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -16086,7 +16225,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -16230,6 +16369,16 @@
           },
           "409": {
             "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
             "content": {
               "application/json": {
                 "schema": {
@@ -16385,6 +16534,16 @@
               }
             }
           },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "`internal`: something went wrong on the server; its log has the details.",
             "content": {
@@ -16449,6 +16608,16 @@
           },
           "401": {
             "description": "`unauthorized`: nobody is signed in, or the credentials are not accepted. With\n`setup_required` instead, no owner exists yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they\nhave used up what they may request.",
             "content": {
               "application/json": {
                 "schema": {
@@ -16620,6 +16789,16 @@
               }
             }
           },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "`internal`: something went wrong on the server; its log has the details.",
             "content": {
@@ -16774,6 +16953,16 @@
               }
             }
           },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "`internal`: something went wrong on the server; its log has the details.",
             "content": {
@@ -16837,6 +17026,16 @@
           },
           "409": {
             "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
             "content": {
               "application/json": {
                 "schema": {
@@ -17100,7 +17299,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -17260,6 +17459,16 @@
         "responses": {
           "204": {
             "description": "Ended"
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "401": {
             "description": "`unauthorized`: nobody is signed in, or the credentials are not accepted. With\n`setup_required` instead, no owner exists yet.",
@@ -17467,6 +17676,16 @@
           },
           "403": {
             "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
             "content": {
               "application/json": {
                 "schema": {
@@ -18150,7 +18369,7 @@
         "tags": [
           "Requests"
         ],
-        "summary": "Deletes the files of a title from the library and stops tracking it, then marks it\ndeleted. Refused in safe mode.",
+        "summary": "Deletes the files of one version of a title and stops tracking that version, then marks it\ndeleted: the 4K version when `is4k` is set, otherwise the standard one. Answers `404` when\nthe title has no such version, and `409` when the title has further versions, which are\nremoved only by deleting the whole title. Refused in safe mode.",
         "operationId": "deleteRequestedTitleFiles",
         "parameters": [
           {
@@ -18223,6 +18442,16 @@
           },
           "404": {
             "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
             "content": {
               "application/json": {
                 "schema": {
@@ -18360,6 +18589,16 @@
           },
           "403": {
             "description": "`forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they\nhave used up what they may request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
             "content": {
               "application/json": {
                 "schema": {
@@ -18513,7 +18752,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -18759,7 +18998,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -18972,7 +19211,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -19338,7 +19577,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -19735,7 +19974,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -19836,7 +20075,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -19982,7 +20221,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -20224,7 +20463,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -20337,7 +20576,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -20832,7 +21071,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -21016,7 +21255,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -21850,7 +22089,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -22055,7 +22294,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -22264,7 +22503,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -22557,7 +22796,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -22852,7 +23091,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -22945,7 +23184,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -23063,7 +23302,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -23326,7 +23565,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -23561,7 +23800,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -23663,7 +23902,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -23851,7 +24090,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -23951,7 +24190,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -24100,7 +24339,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -24338,7 +24577,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -24504,7 +24743,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -24784,7 +25023,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -25013,7 +25252,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -25178,7 +25417,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -25404,7 +25643,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -26314,7 +26553,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -26530,7 +26769,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -26634,7 +26873,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -26735,7 +26974,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -26890,7 +27129,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -27054,7 +27293,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -27241,7 +27480,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -27415,7 +27654,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -27542,7 +27781,7 @@
           {
             "name": "filter",
             "in": "query",
-            "description": "`all`, `pending`, `approved`, `processing` (approved, nothing available yet),\n`available`, `unavailable` (not fully available), `declined`, `failed`.",
+            "description": "`all`, `pending`, `approved`, `processing` (approved, nothing available yet),\n`available`, `unavailable` (not fully available), `declined`, `failed`, `deleted`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -27841,6 +28080,16 @@
           },
           "409": {
             "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
             "content": {
               "application/json": {
                 "schema": {
@@ -28209,6 +28458,16 @@
               }
             }
           },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "`internal`: something went wrong on the server; its log has the details.",
             "content": {
@@ -28342,6 +28601,16 @@
               }
             }
           },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "`internal`: something went wrong on the server; its log has the details.",
             "content": {
@@ -28435,6 +28704,16 @@
               }
             }
           },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "`internal`: something went wrong on the server; its log has the details.",
             "content": {
@@ -28491,6 +28770,60 @@
           },
           "404": {
             "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/request/user": {
+      "get": {
+        "tags": [
+          "Requests"
+        ],
+        "summary": "Everyone a request can be made for: id and display name, ordered by name. For those who\nmanage requests, so the dialogs can offer another person to request for without the wider\nright to manage users.",
+        "operationId": "listRequestUsers",
+        "responses": {
+          "200": {
+            "description": "The people",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/RequestUser"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthorized`: nobody is signed in, or the credentials are not accepted. With\n`setup_required` instead, no owner exists yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they\nhave used up what they may request.",
             "content": {
               "application/json": {
                 "schema": {
@@ -28663,6 +28996,16 @@
               }
             }
           },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "`internal`: something went wrong on the server; its log has the details.",
             "content": {
@@ -28820,6 +29163,16 @@
               }
             }
           },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "`internal`: something went wrong on the server; its log has the details.",
             "content": {
@@ -28915,6 +29268,16 @@
           },
           "409": {
             "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
             "content": {
               "application/json": {
                 "schema": {
@@ -29162,7 +29525,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -29326,7 +29689,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -29490,7 +29853,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -29751,7 +30114,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -29862,7 +30225,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -29956,7 +30319,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -30060,7 +30423,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -30165,7 +30528,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -30258,7 +30621,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -30376,7 +30739,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -30718,7 +31081,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -30924,7 +31287,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -31037,7 +31400,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -31345,7 +31708,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -31518,6 +31881,16 @@
               }
             }
           },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "`internal`: something went wrong on the server; its log has the details.",
             "content": {
@@ -31601,6 +31974,16 @@
           },
           "404": {
             "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
             "content": {
               "application/json": {
                 "schema": {
@@ -31773,7 +32156,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -32112,7 +32495,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -32235,7 +32618,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -32358,7 +32741,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -32575,7 +32958,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -32737,7 +33120,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -33126,7 +33509,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -33298,7 +33681,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -33480,7 +33863,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -33636,7 +34019,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -33748,7 +34131,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -33878,7 +34261,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -34006,7 +34389,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -34097,7 +34480,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -34188,7 +34571,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -34279,7 +34662,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -34455,7 +34838,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -34817,7 +35200,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -34940,7 +35323,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -35073,7 +35456,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -35288,7 +35671,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -35384,7 +35767,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -35573,7 +35956,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -35844,7 +36227,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -36066,7 +36449,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -36210,7 +36593,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -36398,7 +36781,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -36606,7 +36989,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -36877,7 +37260,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -37061,7 +37444,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -37172,7 +37555,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -37516,7 +37899,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -37684,7 +38067,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -37863,7 +38246,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -37987,7 +38370,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -38151,7 +38534,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -38468,7 +38851,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -38771,7 +39154,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -38901,7 +39284,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -39205,6 +39588,16 @@
               }
             }
           },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "`internal`: something went wrong on the server; its log has the details.",
             "content": {
@@ -39272,6 +39665,16 @@
           },
           "404": {
             "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
             "content": {
               "application/json": {
                 "schema": {
@@ -39866,6 +40269,16 @@
               }
             }
           },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "`internal`: something went wrong on the server; its log has the details.",
             "content": {
@@ -40390,7 +40803,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -40572,7 +40985,7 @@
             }
           },
           "413": {
-            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -41961,7 +42374,7 @@
           },
           "moveFiles": {
             "type": "boolean",
-            "description": "With a new root folder: move the files along.",
+            "description": "With a new root folder: move the files along. The command `BulkMoveArtist` does that once\nthe rest is saved, and each version has its new folder when its files are there.",
             "default": false
           },
           "tags": {
@@ -41982,6 +42395,19 @@
             ],
             "description": "`add`, `remove` or `replace` (the default).",
             "default": null
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The version, by its name, that the quality profile, the monitored state, the choice for\nnew albums and the root folder are for. Without a name they are for the default version of\neach artist, except that turning monitoring off reaches every version.",
+            "default": null
+          },
+          "allVersions": {
+            "type": "boolean",
+            "description": "Makes those changes to every version.",
+            "default": false
           }
         },
         "additionalProperties": false
@@ -42935,7 +43361,7 @@
           },
           "required": {
             "type": "boolean",
-            "description": "The condition must be met; of those that need not be, one must."
+            "description": "The condition must be met. Without this, one met condition of the same kind is enough."
           },
           "value": {
             "description": "What it compares with, as `implementation`'s kind of value says."
@@ -46208,6 +46634,8 @@
           "blocklisted",
           "versionName",
           "fourKVersionName",
+          "partialRequests",
+          "allowSpecials",
           "stale"
         ],
         "properties": {
@@ -46290,6 +46718,14 @@
               "string",
               "null"
             ]
+          },
+          "partialRequests": {
+            "type": "boolean",
+            "description": "Whether seasons can be asked for one by one; otherwise a request is for every season."
+          },
+          "allowSpecials": {
+            "type": "boolean",
+            "description": "Whether the specials can be asked for."
           },
           "stale": {
             "type": "boolean"
@@ -47476,6 +47912,10 @@
             "type": "integer",
             "format": "int32",
             "description": "Kilobits a second."
+          },
+          "variableBitrate": {
+            "type": "boolean",
+            "description": "An MP3 file whose bitrate varies, `bitrate` being the average."
           },
           "sampleRate": {
             "type": "integer",
@@ -50991,7 +51431,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "Nobody played it for this many days (and it has been in the library that long).",
+            "description": "Nobody played it for this many days, and its newest file has been there that long. A\ntitle without files does not match.",
             "default": null
           },
           "sizeAboveGib": {
@@ -51009,7 +51449,7 @@
               "null"
             ],
             "format": "double",
-            "description": "Its files take less than this many GiB.",
+            "description": "Its files take less than this many GiB. A title without files does not match.",
             "default": null
           },
           "qualities": {
@@ -51087,7 +51527,7 @@
           },
           "activeRequests": {
             "type": "boolean",
-            "description": "Titles a user has a request open for: pending, approved or partly available.",
+            "description": "Titles a user has a request open for: pending, approved or partly available. For\ncleanup rules; a rule for stalled downloads has this off.",
             "default": true
           },
           "requestedWithinDays": {
@@ -51210,7 +51650,7 @@
         "properties": {
           "source": {
             "type": "string",
-            "description": "The source of the rating as the metadata names it: `imdb`, `tmdb`, `trakt`...",
+            "description": "The source of the rating as the metadata names it: `tmdb`, `tvmaze` (series) or\n`musicbrainz`.",
             "default": ""
           },
           "below": {
@@ -52000,7 +52440,7 @@
               "string",
               "null"
             ],
-            "description": "Where the file was before it was imported."
+            "description": "Where the file was before it was imported, or before Mediarr renamed it for the first\ntime."
           },
           "indexerFlags": {
             "type": "array",
@@ -52256,7 +52696,7 @@
               "string",
               "null"
             ],
-            "description": "As names show it: `x264`, `x265`, `AV1`.",
+            "description": "As names show it: `h264`, `x265`, `AV1`; see [`video_codec_name`].",
             "default": null
           },
           "videoCodecId": {
@@ -52690,6 +53130,7 @@
               "null"
             ],
             "format": "int64",
+            "description": "Left out, the request keeps its own; null asks for the default.",
             "default": null
           },
           "rootFolderId": {
@@ -52698,6 +53139,7 @@
               "null"
             ],
             "format": "int64",
+            "description": "Left out, the request keeps its own; null asks for the default.",
             "default": null
           },
           "tags": {
@@ -52866,6 +53308,7 @@
               "null"
             ],
             "format": "int64",
+            "description": "Null asks for the default: what the request would get with nothing chosen.",
             "default": null
           },
           "rootFolderId": {
@@ -52874,6 +53317,7 @@
               "null"
             ],
             "format": "int64",
+            "description": "Null asks for the default, as for the profile.",
             "default": null
           },
           "tags": {
@@ -53013,7 +53457,7 @@
           },
           "fourKEnabled": {
             "type": "boolean",
-            "description": "Whether a 4K version can be requested.",
+            "description": "Whether a 4K version can be requested. While it cannot, a copy in 4K on a media server\nalso fulfils a normal request.",
             "default": false
           },
           "fourKVersionName": {
@@ -53308,7 +53752,8 @@
           "profileId",
           "rootFolderId",
           "tags",
-          "autoApprove"
+          "autoApprove",
+          "seriesType"
         ],
         "properties": {
           "id": {
@@ -53381,6 +53826,17 @@
           "autoApprove": {
             "type": "boolean",
             "description": "Whether matching requests are approved at once."
+          },
+          "seriesType": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MediaRequestSeriesType",
+                "description": "How the episodes of a matching series are numbered when it is added for the request;\nnull to tell anime by the title and take every other series as standard."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -53451,9 +53907,28 @@
           },
           "autoApprove": {
             "type": "boolean"
+          },
+          "seriesType": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MediaRequestSeriesType"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false
+      },
+      "MediaRequestSeriesType": {
+        "type": "string",
+        "description": "How the episodes of a series are numbered and named.",
+        "enum": [
+          "standard",
+          "daily",
+          "anime"
+        ]
       },
       "MediaRequestSettings": {
         "type": "object",
@@ -53482,7 +53957,7 @@
               },
               "movie": {
                 "enabled": true,
-                "fourKEnabled": true,
+                "fourKEnabled": false,
                 "fourKProfileId": null,
                 "fourKRootFolderId": null,
                 "fourKTags": [],
@@ -53499,7 +53974,7 @@
               },
               "series": {
                 "enabled": true,
-                "fourKEnabled": true,
+                "fourKEnabled": false,
                 "fourKProfileId": null,
                 "fourKRootFolderId": null,
                 "fourKTags": [],
@@ -53534,7 +54009,7 @@
           },
           "hideAvailable": {
             "type": "boolean",
-            "description": "Whether what is already available is hidden from Discover.",
+            "description": "Whether what is already available is hidden from Discover's lists. Search results and\ncollections show every title, whatever is hidden.",
             "default": false
           },
           "hideBlocklisted": {
@@ -53616,7 +54091,8 @@
           "declined",
           "failed",
           "partiallyAvailable",
-          "available"
+          "available",
+          "deleted"
         ]
       },
       "MediaRequestView": {
@@ -53914,7 +54390,7 @@
           },
           "scanOnImport": {
             "type": "boolean",
-            "description": "Ask the server to look at the folder of what was just imported."
+            "description": "Ask the server to look at the folder of what was just imported; where it has no library\nwith that path, at its libraries as a whole."
           }
         },
         "additionalProperties": false
@@ -54003,6 +54479,7 @@
           "movie",
           "show",
           "artist",
+          "mixed",
           "other"
         ]
       },
@@ -54015,6 +54492,7 @@
           "kind",
           "externalId",
           "is4k",
+          "hasStandard",
           "seasons",
           "albums",
           "playCount",
@@ -54038,7 +54516,12 @@
             "type": "string"
           },
           "is4k": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "There is a copy in 4K; for a series, of at least one episode."
+          },
+          "hasStandard": {
+            "type": "boolean",
+            "description": "There is a copy that is not in 4K; for a series, of at least one episode. A title can\nhave both."
           },
           "seasons": {
             "type": "array",
@@ -56198,7 +56681,7 @@
           },
           "moveFiles": {
             "type": "boolean",
-            "description": "With a new root folder: move the files along.",
+            "description": "With a new root folder: move the files along. The command `BulkMoveMovie` does that once the\nrest is saved, and each version has its new folder when its files are there.",
             "default": false
           },
           "tags": {
@@ -56219,6 +56702,19 @@
             ],
             "description": "`add`, `remove` or `replace` (the default).",
             "default": null
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The version, by its name, that the quality profile, the monitored state, the minimum availability and the\nroot folder are for. Without a name they are for the default version of each movie, except\nthat turning monitoring off reaches every version.",
+            "default": null
+          },
+          "allVersions": {
+            "type": "boolean",
+            "description": "Makes those changes to every version.",
+            "default": false
           }
         },
         "additionalProperties": false
@@ -60734,6 +61230,23 @@
           }
         }
       },
+      "RequestUser": {
+        "type": "object",
+        "description": "A person a request can be made for: id and display name, nothing a request manager who may\nnot manage users should be kept from seeing.",
+        "required": [
+          "id",
+          "displayName"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "displayName": {
+            "type": "string"
+          }
+        }
+      },
       "RescanAfterRefresh": {
         "type": "string",
         "description": "When the folders of titles are scanned again after their metadata was refreshed.",
@@ -61653,6 +62166,8 @@
         "required": [
           "season",
           "episodes",
+          "standardEpisodes",
+          "fourKEpisodes",
           "watched"
         ],
         "properties": {
@@ -61662,7 +62177,18 @@
           },
           "episodes": {
             "type": "integer",
-            "format": "int32"
+            "format": "int32",
+            "description": "Episodes there are, in any form."
+          },
+          "standardEpisodes": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Those that are there in a form other than 4K."
+          },
+          "fourKEpisodes": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Those that are there in 4K. An episode with a copy of each counts in both."
           },
           "watched": {
             "type": "integer",
@@ -62021,7 +62547,7 @@
           },
           "moveFiles": {
             "type": "boolean",
-            "description": "With a new root folder: move the files along.",
+            "description": "With a new root folder: move the files along. The command `BulkMoveSeries` does that once the\nrest is saved, and each version has its new folder when its files are there.",
             "default": false
           },
           "tags": {
@@ -62042,6 +62568,19 @@
             ],
             "description": "`add`, `remove` or `replace` (the default).",
             "default": null
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The version, by its name, that the quality profile, the monitored state, the choices for\nseasons and the root folder are for. Without a name they are for the default version of\neach series, except that turning monitoring off reaches every version.",
+            "default": null
+          },
+          "allVersions": {
+            "type": "boolean",
+            "description": "Makes those changes to every version.",
+            "default": false
           }
         },
         "additionalProperties": false
@@ -64032,7 +64571,7 @@
           },
           "retired": {
             "type": "boolean",
-            "description": "Bazarr no longer lets it be used: its site closed or blocks automated use."
+            "description": "Its site has closed: it is still listed, and never asked."
           },
           "integration": {
             "type": [
@@ -65452,7 +65991,7 @@
       },
       "TagDetail": {
         "type": "object",
-        "description": "A tag with the resources it is attached to, grouped by kind.",
+        "description": "A tag with the things that carry or name it, grouped by kind.",
         "required": [
           "id",
           "label",
@@ -67887,7 +68426,7 @@
               "string",
               "null"
             ],
-            "description": "The Pushover application the user's own messages are sent through; the installation's\nwhen left empty.",
+            "description": "The Pushover application the user's own messages are sent through; the installation's\nwhen left empty. A saved one is shown as `********`, and sending that back keeps it.",
             "default": null
           },
           "pushoverSound": {
@@ -67903,7 +68442,7 @@
               "string",
               "null"
             ],
-            "description": "The Pushbullet access token messages to the user are sent with.",
+            "description": "The Pushbullet access token messages to the user are sent with. A saved one is shown\nas `********`, and sending that back keeps it.",
             "default": null
           },
           "pgpKey": {
@@ -68337,6 +68876,7 @@
         "description": "A title on a user's watchlist.",
         "required": [
           "id",
+          "userId",
           "mediaType",
           "source",
           "foreignId",
@@ -68347,6 +68887,11 @@
           "id": {
             "type": "integer",
             "format": "int64"
+          },
+          "userId": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Whose watchlist it is on."
           },
           "mediaType": {
             "type": "string"

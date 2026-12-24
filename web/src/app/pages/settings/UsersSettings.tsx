@@ -487,6 +487,7 @@ const EMPTY_RULE: RuleForm = {
   profileId: null,
   rootFolderId: null,
   tags: [],
+  seriesType: null,
   autoApprove: false,
 };
 
@@ -503,6 +504,7 @@ function formOf(rule: MediaRequestRule): RuleForm {
     profileId: rule.profileId,
     rootFolderId: rule.rootFolderId,
     tags: rule.tags,
+    seriesType: rule.seriesType,
     autoApprove: rule.autoApprove,
   };
 }

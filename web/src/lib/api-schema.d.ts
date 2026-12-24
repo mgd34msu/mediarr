@@ -324,8 +324,32 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Pictures for the sign-in page: backdrops of what is popular this week. */
+        /**
+         * Pictures for the sign-in page: backdrops of what is popular this week. The addresses point
+         *     back here so that a signed-out browser loads them without reaching a metadata provider and
+         *     without the sign-in the picture proxy needs.
+         */
         get: operations["listBackdrops"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/backdrops/{index}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One backdrop, served from this installation: the sign-in page loads it before anyone signs
+         *     in, so it may not go through the picture proxy, which needs a sign-in.
+         */
+        get: operations["getBackdrop"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3403,8 +3427,10 @@ export interface paths {
         put?: never;
         post?: never;
         /**
-         * Deletes the files of a title from the library and stops tracking it, then marks it
-         *     deleted. Refused in safe mode.
+         * Deletes the files of one version of a title and stops tracking that version, then marks it
+         *     deleted: the 4K version when `is4k` is set, otherwise the standard one. Answers `404` when
+         *     the title has no such version, and `409` when the title has further versions, which are
+         *     removed only by deleting the whole title. Refused in safe mode.
          */
         delete: operations["deleteRequestedTitleFiles"];
         options?: never;
@@ -5368,6 +5394,27 @@ export interface paths {
         post?: never;
         /** Removes a request rule. */
         delete: operations["deleteMediaRequestRule"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/request/user": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Everyone a request can be made for: id and display name, ordered by name. For those who
+         *     manage requests, so the dialogs can offer another person to request for without the wider
+         *     right to manage users.
+         */
+        get: operations["listRequestUsers"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -8112,7 +8159,8 @@ export interface components {
              */
             rootFolderId: number | null;
             /**
-             * @description With a new root folder: move the files along.
+             * @description With a new root folder: move the files along. The command `BulkMoveArtist` does that once
+             *     the rest is saved, and each version has its new folder when its files are there.
              * @default false
              */
             moveFiles: boolean;
@@ -8123,6 +8171,18 @@ export interface components {
              * @default null
              */
             applyTags: string | null;
+            /**
+             * @description The version, by its name, that the quality profile, the monitored state, the choice for
+             *     new albums and the root folder are for. Without a name they are for the default version of
+             *     each artist, except that turning monitoring off reaches every version.
+             * @default null
+             */
+            version: string | null;
+            /**
+             * @description Makes those changes to every version.
+             * @default false
+             */
+            allVersions: boolean;
         };
         ArtistEditorDelete: {
             titleIds: number[];
@@ -8528,7 +8588,7 @@ export interface components {
             implementation: components["schemas"]["AutoTagCondition"];
             /** @description The condition is met when what it describes is not the case. */
             negate?: boolean;
-            /** @description The condition must be met; of those that need not be, one must. */
+            /** @description The condition must be met. Without this, one met condition of the same kind is enough. */
             required?: boolean;
             /** @description What it compares with, as `implementation`'s kind of value says. */
             value?: unknown;
@@ -9700,6 +9760,10 @@ export interface components {
             /** @description The version names a request can go to: the standard one and, when allowed, 4K. */
             versionName: string;
             fourKVersionName: string | null;
+            /** @description Whether seasons can be asked for one by one; otherwise a request is for every season. */
+            partialRequests: boolean;
+            /** @description Whether the specials can be asked for. */
+            allowSpecials: boolean;
             stale: boolean;
         };
         /** @description Free space of one filesystem in use by the application. */
@@ -10114,6 +10178,8 @@ export interface components {
              * @description Kilobits a second.
              */
             bitrate: number;
+            /** @description An MP3 file whose bitrate varies, `bitrate` being the average. */
+            variableBitrate?: boolean;
             /** Format: int32 */
             sampleRate: number;
             /** Format: int32 */
@@ -11314,7 +11380,8 @@ export interface components {
             watchedBy: components["schemas"]["MaintenanceWatchedBy"] | null;
             /**
              * Format: int64
-             * @description Nobody played it for this many days (and it has been in the library that long).
+             * @description Nobody played it for this many days, and its newest file has been there that long. A
+             *     title without files does not match.
              * @default null
              */
             unwatchedDays: number | null;
@@ -11326,7 +11393,7 @@ export interface components {
             sizeAboveGib: number | null;
             /**
              * Format: double
-             * @description Its files take less than this many GiB.
+             * @description Its files take less than this many GiB. A title without files does not match.
              * @default null
              */
             sizeBelowGib: number | null;
@@ -11366,7 +11433,8 @@ export interface components {
              */
             tagIds: number[];
             /**
-             * @description Titles a user has a request open for: pending, approved or partly available.
+             * @description Titles a user has a request open for: pending, approved or partly available. For
+             *     cleanup rules; a rule for stalled downloads has this off.
              * @default true
              */
             activeRequests: boolean;
@@ -11427,7 +11495,8 @@ export interface components {
         /** @description A rating the title must be under or over. */
         MaintenanceRating: {
             /**
-             * @description The source of the rating as the metadata names it: `imdb`, `tmdb`, `trakt`...
+             * @description The source of the rating as the metadata names it: `tmdb`, `tvmaze` (series) or
+             *     `musicbrainz`.
              * @default
              */
             source: string;
@@ -11713,7 +11782,10 @@ export interface components {
             edition: string | null;
             /** @description The name of the release the file came from. */
             sceneName: string | null;
-            /** @description Where the file was before it was imported. */
+            /**
+             * @description Where the file was before it was imported, or before Mediarr renamed it for the first
+             *     time.
+             */
             originalPath: string | null;
             indexerFlags: string[];
             /** Format: date-time */
@@ -11802,7 +11874,7 @@ export interface components {
              */
             videoFormat: string | null;
             /**
-             * @description As names show it: `x264`, `x265`, `AV1`.
+             * @description As names show it: `h264`, `x265`, `AV1`; see [`video_codec_name`].
              * @default null
              */
             videoCodec: string | null;
@@ -12062,11 +12134,13 @@ export interface components {
         MediaRequestApproval: {
             /**
              * Format: int64
+             * @description Left out, the request keeps its own; null asks for the default.
              * @default null
              */
             profileId: number | null;
             /**
              * Format: int64
+             * @description Left out, the request keeps its own; null asks for the default.
              * @default null
              */
             rootFolderId: number | null;
@@ -12121,11 +12195,13 @@ export interface components {
             userId: number | null;
             /**
              * Format: int64
+             * @description Null asks for the default: what the request would get with nothing chosen.
              * @default null
              */
             profileId: number | null;
             /**
              * Format: int64
+             * @description Null asks for the default, as for the profile.
              * @default null
              */
             rootFolderId: number | null;
@@ -12186,7 +12262,8 @@ export interface components {
             /** @default [] */
             tags: number[];
             /**
-             * @description Whether a 4K version can be requested.
+             * @description Whether a 4K version can be requested. While it cannot, a copy in 4K on a media server
+             *     also fulfils a normal request.
              * @default false
              */
             fourKEnabled: boolean;
@@ -12327,6 +12404,7 @@ export interface components {
             tags: number[];
             /** @description Whether matching requests are approved at once. */
             autoApprove: boolean;
+            seriesType: components["schemas"]["MediaRequestSeriesType"] | null;
         };
         MediaRequestRuleInput: {
             name: string;
@@ -12342,7 +12420,13 @@ export interface components {
             rootFolderId?: number | null;
             tags?: number[];
             autoApprove?: boolean;
+            seriesType?: components["schemas"]["MediaRequestSeriesType"] | null;
         };
+        /**
+         * @description How the episodes of a series are numbered and named.
+         * @enum {string}
+         */
+        MediaRequestSeriesType: "standard" | "daily" | "anime";
         /** @description Requests: what each media type gets, and how the flow behaves. */
         MediaRequestSettings: {
             /**
@@ -12367,7 +12451,7 @@ export interface components {
              *       },
              *       "movie": {
              *         "enabled": true,
-             *         "fourKEnabled": true,
+             *         "fourKEnabled": false,
              *         "fourKProfileId": null,
              *         "fourKRootFolderId": null,
              *         "fourKTags": [],
@@ -12384,7 +12468,7 @@ export interface components {
              *       },
              *       "series": {
              *         "enabled": true,
-             *         "fourKEnabled": true,
+             *         "fourKEnabled": false,
              *         "fourKProfileId": null,
              *         "fourKRootFolderId": null,
              *         "fourKTags": [],
@@ -12415,7 +12499,8 @@ export interface components {
              */
             allowSpecials: boolean;
             /**
-             * @description Whether what is already available is hidden from Discover.
+             * @description Whether what is already available is hidden from Discover's lists. Search results and
+             *     collections show every title, whatever is hidden.
              * @default false
              */
             hideAvailable: boolean;
@@ -12491,7 +12576,7 @@ export interface components {
          * @description Where a request stands.
          * @enum {string}
          */
-        MediaRequestStatus: "pending" | "approved" | "declined" | "failed" | "partiallyAvailable" | "available";
+        MediaRequestStatus: "pending" | "approved" | "declined" | "failed" | "partiallyAvailable" | "available" | "deleted";
         /** @description A request. */
         MediaRequestView: {
             /** Format: int64 */
@@ -12578,7 +12663,10 @@ export interface components {
             enabled?: boolean;
             /** @description Read what was watched, and how often. */
             syncWatchStatus?: boolean;
-            /** @description Ask the server to look at the folder of what was just imported. */
+            /**
+             * @description Ask the server to look at the folder of what was just imported; where it has no library
+             *     with that path, at its libraries as a whole.
+             */
             scanOnImport?: boolean;
         };
         /**
@@ -12611,7 +12699,7 @@ export interface components {
          * @description What a library holds.
          * @enum {string}
          */
-        MediaServerLibraryKind: "movie" | "show" | "artist" | "other";
+        MediaServerLibraryKind: "movie" | "show" | "artist" | "mixed" | "other";
         /**
          * @description A media server's view of one title for the request platform: whether it is there, in
          *     which quality, which seasons, and whether it was watched.
@@ -12622,7 +12710,13 @@ export interface components {
             serverName: string;
             kind: components["schemas"]["MediaServerKind"];
             externalId: string;
+            /** @description There is a copy in 4K; for a series, of at least one episode. */
             is4k: boolean;
+            /**
+             * @description There is a copy that is not in 4K; for a series, of at least one episode. A title can
+             *     have both.
+             */
+            hasStandard: boolean;
             /** @description For a series: the seasons there are, with how many episodes each has on the server. */
             seasons: components["schemas"]["SeasonPresence"][];
             /** @description For an artist: the albums there are, by MusicBrainz release group. */
@@ -13340,7 +13434,8 @@ export interface components {
              */
             rootFolderId: number | null;
             /**
-             * @description With a new root folder: move the files along.
+             * @description With a new root folder: move the files along. The command `BulkMoveMovie` does that once the
+             *     rest is saved, and each version has its new folder when its files are there.
              * @default false
              */
             moveFiles: boolean;
@@ -13351,6 +13446,18 @@ export interface components {
              * @default null
              */
             applyTags: string | null;
+            /**
+             * @description The version, by its name, that the quality profile, the monitored state, the minimum availability and the
+             *     root folder are for. Without a name they are for the default version of each movie, except
+             *     that turning monitoring off reaches every version.
+             * @default null
+             */
+            version: string | null;
+            /**
+             * @description Makes those changes to every version.
+             * @default false
+             */
+            allVersions: boolean;
         };
         MovieEditorDelete: {
             titleIds: number[];
@@ -14859,6 +14966,15 @@ export interface components {
             newPath: string;
         };
         /**
+         * @description A person a request can be made for: id and display name, nothing a request manager who may
+         *     not manage users should be kept from seeing.
+         */
+        RequestUser: {
+            /** Format: int64 */
+            id: number;
+            displayName: string;
+        };
+        /**
          * @description When the folders of titles are scanned again after their metadata was refreshed.
          * @enum {string}
          */
@@ -15140,8 +15256,21 @@ export interface components {
         SeasonPresence: {
             /** Format: int32 */
             season: number;
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description Episodes there are, in any form.
+             */
             episodes: number;
+            /**
+             * Format: int32
+             * @description Those that are there in a form other than 4K.
+             */
+            standardEpisodes: number;
+            /**
+             * Format: int32
+             * @description Those that are there in 4K. An episode with a copy of each counts in both.
+             */
+            fourKEpisodes: number;
             /** Format: int32 */
             watched: number;
         };
@@ -15247,7 +15376,8 @@ export interface components {
              */
             rootFolderId: number | null;
             /**
-             * @description With a new root folder: move the files along.
+             * @description With a new root folder: move the files along. The command `BulkMoveSeries` does that once the
+             *     rest is saved, and each version has its new folder when its files are there.
              * @default false
              */
             moveFiles: boolean;
@@ -15258,6 +15388,18 @@ export interface components {
              * @default null
              */
             applyTags: string | null;
+            /**
+             * @description The version, by its name, that the quality profile, the monitored state, the choices for
+             *     seasons and the root folder are for. Without a name they are for the default version of
+             *     each series, except that turning monitoring off reaches every version.
+             * @default null
+             */
+            version: string | null;
+            /**
+             * @description Makes those changes to every version.
+             * @default false
+             */
+            allVersions: boolean;
         };
         SeriesEditorDelete: {
             titleIds: number[];
@@ -15955,7 +16097,7 @@ export interface components {
             movies: boolean;
             episodes: boolean;
             hashes: string[];
-            /** @description Bazarr no longer lets it be used: its site closed or blocks automated use. */
+            /** @description Its site has closed: it is still listed, and never asked. */
             retired: boolean;
             integration: string | null;
         };
@@ -16773,7 +16915,7 @@ export interface components {
          * @enum {string}
          */
         TagChange: "add" | "remove" | "replace";
-        /** @description A tag with the resources it is attached to, grouped by kind. */
+        /** @description A tag with the things that carry or name it, grouped by kind. */
         TagDetail: {
             /** Format: int64 */
             id: number;
@@ -17678,7 +17820,7 @@ export interface components {
             telegramThreadId: string | null;
             /**
              * @description The Pushover application the user's own messages are sent through; the installation's
-             *     when left empty.
+             *     when left empty. A saved one is shown as `********`, and sending that back keeps it.
              * @default null
              */
             pushoverApplicationToken: string | null;
@@ -17688,7 +17830,8 @@ export interface components {
              */
             pushoverSound: string | null;
             /**
-             * @description The Pushbullet access token messages to the user are sent with.
+             * @description The Pushbullet access token messages to the user are sent with. A saved one is shown
+             *     as `********`, and sending that back keeps it.
              * @default null
              */
             pushbulletAccessToken: string | null;
@@ -17882,6 +18025,11 @@ export interface components {
         UserWatchlistEntry: {
             /** Format: int64 */
             id: number;
+            /**
+             * Format: int64
+             * @description Whose watchlist it is on.
+             */
+            userId: number;
             mediaType: string;
             source: string;
             foreignId: string;
@@ -18071,7 +18219,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -18163,7 +18314,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -18260,7 +18414,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -18496,7 +18653,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -18622,7 +18782,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -18792,7 +18955,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -18946,7 +19112,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -19038,7 +19207,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -19144,7 +19316,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -19420,7 +19595,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -19606,6 +19784,59 @@ export interface operations {
             };
         };
     };
+    getBackdrop: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Which backdrop, as numbered by GET /auth/backdrops */
+                index: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The picture */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/*": unknown;
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: a service this needs (plex.tv, a media server, a metadata provider) could
+             *     not be reached or answered with an error.
+             */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     loginEmby: {
         parameters: {
             query?: never;
@@ -19645,6 +19876,19 @@ export interface operations {
              *     have used up what they may request.
              */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -19714,6 +19958,19 @@ export interface operations {
              *     have used up what they may request.
              */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -19864,6 +20121,19 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `internal`: something went wrong on the server; its log has the details. */
             500: {
                 headers: {
@@ -19938,6 +20208,19 @@ export interface operations {
              *     have used up what they may request.
              */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -20631,7 +20914,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -20716,7 +21002,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -20886,7 +21175,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -21605,7 +21897,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -21931,7 +22226,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -22069,7 +22367,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -22323,7 +22624,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -22575,7 +22879,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -22713,7 +23020,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -22905,7 +23215,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -22999,7 +23312,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -23091,7 +23407,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -23192,7 +23511,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -23386,7 +23708,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -23607,7 +23932,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -23745,7 +24073,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -24641,7 +24972,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -24750,7 +25084,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -24915,7 +25252,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -25351,7 +25691,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -25489,7 +25832,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -25589,7 +25935,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -25695,7 +26044,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -25880,7 +26232,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -26068,7 +26423,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -26213,7 +26571,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -26418,7 +26779,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -26503,7 +26867,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -26588,7 +26955,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -26738,7 +27108,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -26880,7 +27253,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -26972,7 +27348,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -27110,7 +27489,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -27608,7 +27990,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -27705,7 +28090,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -27799,7 +28187,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -27891,7 +28282,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -28097,7 +28491,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -28182,7 +28579,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -28370,7 +28770,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -28515,7 +28918,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -28656,7 +29062,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -28744,7 +29153,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -28838,7 +29250,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -29051,7 +29466,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -29239,7 +29657,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -29580,7 +30001,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -29656,7 +30080,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -29749,7 +30176,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -29937,7 +30367,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -30287,6 +30720,19 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `internal`: something went wrong on the server; its log has the details. */
             500: {
                 headers: {
@@ -30373,6 +30819,19 @@ export interface operations {
             };
             /** @description `not_found`: what the address names does not exist. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -30692,6 +31151,19 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `internal`: something went wrong on the server; its log has the details. */
             500: {
                 headers: {
@@ -30754,6 +31226,19 @@ export interface operations {
             };
             /** @description `not_found`: what the address names does not exist. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -31241,7 +31726,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -31391,7 +31879,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -31548,7 +32039,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -31853,7 +32347,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -32003,6 +32500,19 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `internal`: something went wrong on the server; its log has the details. */
             500: {
                 headers: {
@@ -32144,6 +32654,19 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `internal`: something went wrong on the server; its log has the details. */
             500: {
                 headers: {
@@ -32205,6 +32728,18 @@ export interface operations {
              *     `setup_required` instead, no owner exists yet.
              */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they
+             *     have used up what they may request.
+             */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -32370,6 +32905,19 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `internal`: something went wrong on the server; its log has the details. */
             500: {
                 headers: {
@@ -32523,6 +33071,19 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `internal`: something went wrong on the server; its log has the details. */
             500: {
                 headers: {
@@ -32582,6 +33143,19 @@ export interface operations {
              *     because the name is taken.
              */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -32833,7 +33407,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -32982,6 +33559,18 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
             };
             /**
              * @description `unauthorized`: nobody is signed in, or the credentials are not accepted. With
@@ -33187,6 +33776,19 @@ export interface operations {
             };
             /** @description `refused`: the request was made by a page of another site. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -33733,6 +34335,18 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `internal`: something went wrong on the server; its log has the details. */
             500: {
                 headers: {
@@ -33858,6 +34472,19 @@ export interface operations {
              *     have used up what they may request.
              */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -34002,7 +34629,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -34236,7 +34866,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -34428,7 +35061,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -34759,7 +35395,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -35112,7 +35751,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -35209,7 +35851,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -35335,7 +35980,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -35540,7 +36188,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -35637,7 +36288,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -36070,7 +36724,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -36234,7 +36891,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -36879,7 +37539,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -37058,7 +37721,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -37256,7 +37922,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -37509,7 +38178,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -37755,7 +38427,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -37847,7 +38522,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -37953,7 +38631,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -38168,7 +38849,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -38374,7 +39058,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -38462,7 +39149,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -38632,7 +39322,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -38720,7 +39413,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -38854,7 +39550,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -39062,7 +39761,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -39207,7 +39909,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -39440,7 +40145,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -39631,7 +40339,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -39775,7 +40486,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -39969,7 +40683,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -40764,7 +41481,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -40950,7 +41670,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -41044,7 +41767,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -41138,7 +41864,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -41270,7 +41999,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -41408,7 +42140,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -41582,7 +42317,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -41732,7 +42470,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -41829,7 +42570,7 @@ export interface operations {
                 pageSize?: number;
                 /**
                  * @description `all`, `pending`, `approved`, `processing` (approved, nothing available yet),
-                 *     `available`, `unavailable` (not fully available), `declined`, `failed`.
+                 *     `available`, `unavailable` (not fully available), `declined`, `failed`, `deleted`.
                  */
                 filter?: string;
                 /** @description `added` (newest first) or `modified`. */
@@ -42119,6 +42860,19 @@ export interface operations {
              *     because the name is taken.
              */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -42474,6 +43228,19 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `internal`: something went wrong on the server; its log has the details. */
             500: {
                 headers: {
@@ -42608,6 +43375,19 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `internal`: something went wrong on the server; its log has the details. */
             500: {
                 headers: {
@@ -42689,6 +43469,19 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `internal`: something went wrong on the server; its log has the details. */
             500: {
                 headers: {
@@ -42745,6 +43538,59 @@ export interface operations {
             };
             /** @description `not_found`: what the address names does not exist. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listRequestUsers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The people */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RequestUser"][];
+                };
+            };
+            /**
+             * @description `unauthorized`: nobody is signed in, or the credentials are not accepted. With
+             *     `setup_required` instead, no owner exists yet.
+             */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they
+             *     have used up what they may request.
+             */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -42898,6 +43744,19 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `internal`: something went wrong on the server; its log has the details. */
             500: {
                 headers: {
@@ -43042,6 +43901,19 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `internal`: something went wrong on the server; its log has the details. */
             500: {
                 headers: {
@@ -43128,6 +44000,19 @@ export interface operations {
              *     because the name is taken.
              */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -43342,7 +44227,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -43489,7 +44377,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -43627,7 +44518,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -43825,7 +44719,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -43931,7 +44828,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -44016,7 +44916,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -44110,7 +45013,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -44204,7 +45110,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -44296,7 +45205,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -44402,7 +45314,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -44675,7 +45590,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -44848,7 +45766,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -44945,7 +45866,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -45198,7 +46122,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -45371,6 +46298,19 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `internal`: something went wrong on the server; its log has the details. */
             500: {
                 headers: {
@@ -45454,6 +46394,19 @@ export interface operations {
             };
             /** @description `not_found`: what the address names does not exist. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -45601,7 +46554,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -45894,7 +46850,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -46003,7 +46962,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -46112,7 +47074,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -46268,7 +47233,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -46388,7 +47356,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -46766,7 +47737,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -46916,7 +47890,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -47088,7 +48065,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -47226,7 +48206,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -47323,7 +48306,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -47449,7 +48435,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -47575,7 +48564,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -47660,7 +48652,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -47745,7 +48740,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -47830,7 +48828,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -47980,7 +48981,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -48302,7 +49306,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -48411,7 +49418,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -48532,7 +49542,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -48707,7 +49720,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -48797,7 +49813,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -48973,7 +49992,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -49226,7 +50248,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -49415,7 +50440,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -49544,7 +50572,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -49729,7 +50760,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -49908,7 +50942,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -50147,7 +51184,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -50318,7 +51358,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -50424,7 +51467,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -50704,7 +51750,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -50842,7 +51891,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -50989,7 +52041,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -51098,7 +52153,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -51248,7 +52306,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -51514,7 +52575,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -51782,7 +52846,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -51908,7 +52975,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -52183,6 +53253,19 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `internal`: something went wrong on the server; its log has the details. */
             500: {
                 headers: {
@@ -52242,6 +53325,19 @@ export interface operations {
             };
             /** @description `not_found`: what the address names does not exist. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -52784,6 +53880,19 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `internal`: something went wrong on the server; its log has the details. */
             500: {
                 headers: {
@@ -53225,7 +54334,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -53392,7 +54504,10 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
             413: {
                 headers: {
                     [name: string]: unknown;
