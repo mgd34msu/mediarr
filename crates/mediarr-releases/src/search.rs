@@ -8,7 +8,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Duration, NaiveDate, Utc};
-use mediarr_core::media::library::{Item, TitleDetail, Version};
+use mediarr_core::media::library::{Item, Title, TitleDetail, Version};
 use mediarr_core::{Core, Error, Result};
 use mediarr_downloads::Downloads;
 use mediarr_downloads::grab::{GrabRequest, GrabResult};
@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
 
+use crate::custom_formats::{FileFormats, original_language_of};
 use crate::decision::lookups::ReleaseParsing;
 use crate::decision::{
     Candidate, CandidateIndexer, Decision, DecisionContext, DecisionSettings, DecisionSource, DecisionTarget,
@@ -221,28 +222,50 @@ pub struct RssSyncResult {
     pub failed: Vec<String>,
 }
 
-/// The files of a version as the engine reads them.
+/// The files of a version as the engine reads them, with the custom formats they match as the
+/// formats are now.
 pub async fn existing_files(
     core: &Core,
     kind: ReleaseKind,
     version_id: i64,
 ) -> Result<Vec<crate::decision::ExistingFile>> {
+    let (title, _) = core.library().version(version_id).await?;
+    let formats = FileFormats::load(core, &title.media_type).await?;
+    files_with_formats(core, kind, &title, version_id, formats).await
+}
+
+async fn files_with_formats(
+    core: &Core,
+    kind: ReleaseKind,
+    title: &Title,
+    version_id: i64,
+    formats: FileFormats,
+) -> Result<Vec<crate::decision::ExistingFile>> {
     let files = core.files().of_version(version_id).await?;
-    Ok(files
-        .into_iter()
-        .map(|f| crate::decision::ExistingFile {
-            id: f.id,
-            item_ids: f.item_ids,
-            quality: serde_json::from_value::<crate::quality::StoredQuality>(f.quality)
-                .map(|q| q.resolve(kind))
-                .unwrap_or_else(|_| crate::quality::QualityModel::unknown(kind)),
-            formats: f.custom_formats,
-            languages: f.languages.iter().filter_map(|l| Language::by_name(l)).collect(),
-            release_group: f.release_group,
-            date_added: f.added_at,
-            path: Some(f.path),
-        })
-        .collect())
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let title = title.clone();
+    // A series can have thousands of files, and the patterns of every format run on each.
+    tokio::task::spawn_blocking(move || {
+        files
+            .into_iter()
+            .map(|f| crate::decision::ExistingFile {
+                formats: formats.ids(&f, &title),
+                id: f.id,
+                item_ids: f.item_ids,
+                quality: serde_json::from_value::<crate::quality::StoredQuality>(f.quality)
+                    .map(|q| q.resolve(kind))
+                    .unwrap_or_else(|_| crate::quality::QualityModel::unknown(kind)),
+                languages: f.languages.iter().filter_map(|l| Language::by_name(l)).collect(),
+                release_group: f.release_group,
+                date_added: f.added_at,
+                path: Some(f.path),
+            })
+            .collect()
+    })
+    .await
+    .map_err(|e| Error::Internal(format!("the custom formats of the files could not be worked out: {e}")))
 }
 
 /// The titles of a media type by their ids at the sources and their cleaned names, to tell
@@ -255,11 +278,7 @@ struct TitleIndex {
 }
 
 impl TitleIndex {
-    fn new(
-        kind: ReleaseKind,
-        titles: &[mediarr_core::media::library::Title],
-        planner: Option<&dyn SearchPlanner>,
-    ) -> Self {
+    fn new(kind: ReleaseKind, titles: &[Title], planner: Option<&dyn SearchPlanner>) -> Self {
         let mut index = Self {
             by_name: HashMap::new(),
             by_tmdb: HashMap::new(),
@@ -1017,18 +1036,20 @@ impl ReleaseSearch {
             .collect();
         let handling =
             self.downloads().map(|d| d.handling().enable_completed_download_handling).unwrap_or(true);
+        let custom_formats = self.releases.custom_formats(media_type).await?;
+        let file_formats = FileFormats::new(kind, custom_formats.iter().cloned());
         Ok(DecisionContext {
             kind,
             media_type: media_type.to_string(),
             profile,
             definitions: self.releases.definitions(media_type).await?,
-            custom_formats: self.releases.custom_formats(media_type).await?,
+            custom_formats,
             release_profiles,
             delay_profiles: self.releases.delay_profiles(media_type).await?,
             settings: self.core.settings().get::<DecisionSettings>(),
             completed_download_handling: handling,
             target: target_of(kind, detail, version, tags),
-            files: existing_files(&self.core, kind, version.id).await?,
+            files: files_with_formats(&self.core, kind, &detail.title, version.id, file_formats).await?,
             pending: self
                 .pending
                 .for_title(detail.title.id)
@@ -1276,7 +1297,7 @@ fn target_of(kind: ReleaseKind, detail: &TitleDetail, version: &Version, tags: V
         tags,
         monitored: version.monitored,
         year: title.year,
-        original_language: text(data, "originalLanguage").and_then(|l| Language::by_name(&l)),
+        original_language: original_language_of(title),
         runtime: number(data, "runtime").unwrap_or(0) as i32,
         series_type: match text(data, "seriesType").as_deref() {
             Some("daily") => SeriesType::Daily,

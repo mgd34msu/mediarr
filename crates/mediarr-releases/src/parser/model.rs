@@ -92,7 +92,7 @@ pub struct SeriesTitleInfo {
 }
 
 /// What an episode release covers (Sonarr's `ReleaseType`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, ToSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum EpisodeReleaseType {
     #[default]
