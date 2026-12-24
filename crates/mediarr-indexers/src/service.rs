@@ -689,6 +689,9 @@ pub const MULTI_LANGUAGES: &[&str] = &[
     "Mongolian",
     "Georgian",
     "Irish",
+    "Azerbaijani",
+    "Uzbek",
+    "Malay",
     "Original",
 ];
 
