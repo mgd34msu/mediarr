@@ -97,7 +97,9 @@ impl MetadataFiles {
     /// makes, and the record of it as such: what the import pipeline records for a metadata
     /// file it finds beside the media files it imports (upstream's `ExistingMetadataImporter`).
     /// Subtitles and files of no writer give `None`, and so does one of a single media file when
-    /// that one is not there: without it, it would be taken for left behind and be deleted.
+    /// that one is not there: without it, its record would be taken for left behind. There is no
+    /// hash in the record, which says that the file was found and is not to be deleted as one
+    /// that a writer wrote.
     pub async fn recognise(
         core: &mediarr_core::Core,
         title_id: i64,
