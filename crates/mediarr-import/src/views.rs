@@ -7,16 +7,13 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, Duration, NaiveDate, NaiveTime, Utc};
 use mediarr_core::commands::CommandContext;
 use mediarr_core::entity::media_file;
-use mediarr_core::files::{MediaFile, join_path};
+use mediarr_core::files::MediaFile;
 use mediarr_core::media::library::{Item, Title};
 use mediarr_core::paging::{Page, Paging};
 use mediarr_core::{Error, Result};
 use mediarr_db::Db;
 use mediarr_releases::ReleaseKind;
-use mediarr_releases::custom_formats::{FileFormats, KnownFile};
 use mediarr_releases::decision::{DecisionSettings, MinimumAvailability, MovieAvailability, Upgradable};
-use mediarr_releases::language::Language;
-use mediarr_releases::parser::model::EpisodeReleaseType;
 use mediarr_releases::profiles::QualityProfile;
 use mediarr_releases::quality::{ProperDownloadType, QualityModel, StoredQuality};
 use mediarr_releases::search::{ReleaseSearch, SearchRequest};
@@ -25,7 +22,7 @@ use serde_json::Value;
 use utoipa::ToSchema;
 
 use crate::pipeline::Pipeline;
-use crate::rows::{self, Below, Dates, Described, Holding, Origin, Part, Tracked};
+use crate::rows::{self, Below, Dates, Holding, Part, Tracked};
 
 /// Something the library wants: a whole title's version, or an item of it.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
@@ -316,35 +313,11 @@ fn quality_of(kind: ReleaseKind, stored: &Value) -> QualityModel {
         .map_or_else(|_| QualityModel::unknown(kind), |quality| quality.resolve(kind))
 }
 
-/// The ids of the custom formats a recorded file matches.
-fn formats_of(kind: ReleaseKind, formats: &FileFormats, file: &Described, title: &Origin) -> Vec<i64> {
-    let texts = |list: &Value| -> Vec<String> {
-        list.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect()
-    };
-    let languages: Vec<Language> =
-        texts(&file.languages).iter().filter_map(|name| Language::by_name(name)).collect();
-    let known = KnownFile {
-        scene_name: file.scene_name.as_deref(),
-        original_path: file.original_path.as_deref(),
-        path: &join_path(&file.path, &file.relative_path),
-        quality: quality_of(kind, &file.quality).quality,
-        languages: &languages,
-        release_group: file.release_group.as_deref(),
-        edition: file.edition.as_deref(),
-        size: file.size,
-        indexer_flags: &texts(&file.indexer_flags),
-        release_type: file.release_type.as_deref().and_then(EpisodeReleaseType::by_name),
-    };
-    let original = title.language.as_deref().and_then(|name| Language::by_name(name.trim()));
-    formats.matching(&known, original, title.year).into_iter().map(|format| format.id).collect()
-}
-
 /// What decides whether a file falls short of the cutoff of its version's profile.
 struct Cutoffs {
     kind: ReleaseKind,
     propers: ProperDownloadType,
     profiles: Vec<QualityProfile>,
-    formats: FileFormats,
 }
 
 impl Cutoffs {
@@ -355,56 +328,20 @@ impl Cutoffs {
             .filter(|profile| profile.upgrade_allowed)
     }
 
-    /// The files of some versions that fall short, by version, by their quality or by the score
-    /// of their custom formats. Versions without such a file are left out.
+    /// The files of some versions whose quality falls short, by version. Versions without such a
+    /// file are left out. The score of custom formats is not asked: many profiles want one that
+    /// hardly any release reaches, and with them nearly every file would fall short.
     async fn short(&self, db: &Db, versions: &[Tracked]) -> Result<HashMap<i64, HashSet<i64>>> {
-        let mut profiles = HashMap::new();
-        for version in versions {
-            let Some(profile) = self.profile_of(version) else { continue };
-            // The scores a file can have at all.
-            let scores = || profile.format_items.iter().map(|format| format.score);
-            let lowest = scores().map(|score| score.min(0)).fold(0, i32::saturating_add);
-            let highest = scores().map(|score| score.max(0)).fold(0, i32::saturating_add);
-            profiles.insert(version.version_id, (profile, lowest, highest));
-        }
+        let profiles: HashMap<i64, &QualityProfile> = versions
+            .iter()
+            .filter_map(|version| Some((version.version_id, self.profile_of(version)?)))
+            .collect();
         let version_ids: Vec<i64> = profiles.keys().copied().collect();
         let mut out: HashMap<i64, HashSet<i64>> = HashMap::new();
-        let mut depends = Vec::new();
         for (file, version, quality) in rows::qualities(db, &version_ids).await? {
-            let Some((profile, lowest, highest)) = profiles.get(&version) else { continue };
+            let Some(profile) = profiles.get(&version) else { continue };
             let upgradable = Upgradable::new(self.kind, profile, self.propers);
-            // Which formats a file matches takes longest to tell, so it is asked last, and only
-            // when it makes a difference.
-            if upgradable.quality_cutoff_not_met(&quality_of(self.kind, &quality), None)
-                || upgradable.custom_format_cutoff_not_met(*highest)
-            {
-                out.entry(version).or_default().insert(file);
-            } else if upgradable.custom_format_cutoff_not_met(*lowest) {
-                depends.push(file);
-            }
-        }
-        if depends.is_empty() {
-            return Ok(out);
-        }
-        let files = rows::described(db, &depends).await?;
-        let title_ids: HashSet<i64> = files.iter().map(|file| file.title_id).collect();
-        let mut titles = rows::origins(db, &title_ids.into_iter().collect::<Vec<_>>()).await?;
-        let (kind, formats) = (self.kind, self.formats.clone());
-        // Takes a moment for many files.
-        let matched = tokio::task::spawn_blocking(move || {
-            let mut matched = Vec::new();
-            for file in &files {
-                let title = titles.entry(file.title_id).or_default();
-                matched.push((file.id, file.version_id, formats_of(kind, &formats, file, title)));
-            }
-            matched
-        })
-        .await
-        .map_err(|error| Error::Internal(error.to_string()))?;
-        for (file, version, formats) in matched {
-            let Some((profile, ..)) = profiles.get(&version) else { continue };
-            let upgradable = Upgradable::new(self.kind, profile, self.propers);
-            if upgradable.custom_format_cutoff_not_met(profile.format_score(&formats)) {
+            if upgradable.quality_cutoff_not_met(&quality_of(self.kind, &quality), None) {
                 out.entry(version).or_default().insert(file);
             }
         }
@@ -437,7 +374,6 @@ impl Pipeline {
                 kind,
                 propers: decision.download_propers_and_repacks,
                 profiles: self.releases().quality_profiles(media_type).await?,
-                formats: FileFormats::load(self.core(), media_type).await?,
             };
             versions.retain(|version| decides.profile_of(version).is_some());
             cutoffs = Some(decides);
@@ -595,7 +531,7 @@ impl Pipeline {
         self.wanted(query, false).await
     }
 
-    /// Titles or items whose files fall short of their profile's cutoff.
+    /// Titles or items with files whose quality falls short of their profile's cutoff.
     pub async fn cutoff_unmet(&self, query: &WantedQuery) -> Result<Page<WantedEntry>> {
         self.wanted(query, true).await
     }

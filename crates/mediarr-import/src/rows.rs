@@ -8,11 +8,9 @@ use chrono::{DateTime, NaiveDate, Utc};
 use mediarr_core::Result;
 use mediarr_core::entity::{item, media_file, title, title_version, version_item};
 use mediarr_core::media::library::Item;
-use mediarr_db::sea_orm;
 use mediarr_db::sea_orm::sea_query::{Expr, ExprTrait, IntoCondition, NullOrdering, Query};
 use mediarr_db::sea_orm::{
-    ColumnTrait, Condition, EntityTrait, FromQueryResult, JoinType, Order, QueryFilter, QueryOrder,
-    QuerySelect, RelationDef,
+    ColumnTrait, Condition, EntityTrait, JoinType, Order, QueryFilter, QueryOrder, QuerySelect, RelationDef,
 };
 use mediarr_db::{Db, json_text};
 use serde_json::{Value, json};
@@ -56,34 +54,6 @@ pub(crate) struct Holding {
     pub id: i64,
     pub version_id: i64,
     pub item_ids: Vec<i64>,
-}
-
-/// Of a recorded file, what says which custom formats it matches.
-#[derive(Debug, FromQueryResult)]
-pub(crate) struct Described {
-    pub id: i64,
-    pub title_id: i64,
-    pub version_id: i64,
-    /// The folder of its version.
-    pub path: String,
-    pub relative_path: String,
-    pub size: i64,
-    pub quality: Value,
-    pub languages: Value,
-    pub release_group: Option<String>,
-    pub edition: Option<String>,
-    pub scene_name: Option<String>,
-    pub original_path: Option<String>,
-    pub release_type: Option<String>,
-    pub indexer_flags: Value,
-}
-
-/// Of a title, what else custom formats look at.
-#[derive(Debug, Default)]
-pub(crate) struct Origin {
-    pub year: Option<i32>,
-    /// The name of its original language.
-    pub language: Option<String>,
 }
 
 fn title_of_version() -> RelationDef {
@@ -368,60 +338,6 @@ pub(crate) async fn qualities(db: &Db, version_ids: &[i64]) -> Result<Vec<(i64, 
             .all(db.conn())
             .await?;
         out.extend(rows);
-    }
-    Ok(out)
-}
-
-/// What says which custom formats some files match.
-pub(crate) async fn described(db: &Db, file_ids: &[i64]) -> Result<Vec<Described>> {
-    let version: RelationDef = media_file::Entity::belongs_to(title_version::Entity)
-        .from(media_file::Column::VersionId)
-        .to(title_version::Column::Id)
-        .into();
-    let mut out = Vec::new();
-    for chunk in file_ids.chunks(AT_A_TIME) {
-        let rows = media_file::Entity::find()
-            .select_only()
-            .columns([
-                media_file::Column::Id,
-                media_file::Column::TitleId,
-                media_file::Column::VersionId,
-                media_file::Column::RelativePath,
-                media_file::Column::Size,
-                media_file::Column::Quality,
-                media_file::Column::Languages,
-                media_file::Column::ReleaseGroup,
-                media_file::Column::Edition,
-                media_file::Column::SceneName,
-                media_file::Column::OriginalPath,
-                media_file::Column::ReleaseType,
-                media_file::Column::IndexerFlags,
-            ])
-            .column(title_version::Column::Path)
-            .join(JoinType::InnerJoin, version.clone())
-            .filter(media_file::Column::Id.is_in(chunk.iter().copied()))
-            .into_model::<Described>()
-            .all(db.conn())
-            .await?;
-        out.extend(rows);
-    }
-    Ok(out)
-}
-
-/// The year and the original language of some titles.
-pub(crate) async fn origins(db: &Db, title_ids: &[i64]) -> Result<HashMap<i64, Origin>> {
-    let mut out = HashMap::new();
-    for chunk in title_ids.chunks(AT_A_TIME) {
-        let rows: Vec<(i64, Option<i32>, Option<String>)> = title::Entity::find()
-            .select_only()
-            .column(title::Column::Id)
-            .column(title::Column::Year)
-            .expr_as(text_of(db, Expr::col(title::Column::Data), "originalLanguage"), "original_language")
-            .filter(title::Column::Id.is_in(chunk.iter().copied()))
-            .into_tuple()
-            .all(db.conn())
-            .await?;
-        out.extend(rows.into_iter().map(|(id, year, language)| (id, Origin { year, language })));
     }
     Ok(out)
 }
