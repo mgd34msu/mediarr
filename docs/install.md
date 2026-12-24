@@ -61,6 +61,7 @@ docker run -d --name mediarr \
 
 The image:
 
+- holds the licence and the licence texts of the third-party code in `/usr/share/doc/mediarr`;
 - keeps all data in **`/config`**, a volume. Mount a host folder there to keep the data
   outside the container;
 - listens on **port 7979** on every address of the container (`MEDIARR_BIND=0.0.0.0` is set);
@@ -197,8 +198,9 @@ Release archives (`mediarr-<version>-x86_64-unknown-linux-gnu.tar.gz` and
 `…-aarch64-unknown-linux-gnu.tar.gz`) are attached to each
 [release on GitHub](https://github.com/mgd34msu/mediarr/releases), each with a `.sha256` file;
 [Building from source](#linux-release-archives) makes the same archives. They hold the binary,
-this documentation, the service files in `systemd/` and the reverse-proxy examples in
-`packaging/reverse-proxy/`. The released binaries need glibc
+this documentation, the service files in `systemd/`, the reverse-proxy examples in
+`packaging/reverse-proxy/` and the licence texts of the third-party code
+(`THIRD-PARTY-LICENSES.txt`). The released binaries need glibc
 2.28 or newer (any distribution from 2018 on); the `-musl` builds need nothing.
 
 ```sh
@@ -591,6 +593,11 @@ sudo systemctl daemon-reload && sudo systemctl restart mediarr
 The Rust toolchain and Bun must then be installed for the `mediarr` user (its home is its data
 directory, `/var/lib/mediarr`), or anywhere on the machine, with their paths set under
 Updates › Source.
+
+A **source folder** is built where it is (`git pull` writes into it, and so does the build of the
+web interface), so the service has to be able to write it: give it to the user `mediarr` and,
+unless it lies below `/var/lib/mediarr` or `/srv`, name it in `ReadWritePaths` of a drop-in. A
+repository address needs neither: Mediarr clones it into its data directory.
 
 ### Going back to an older version
 
