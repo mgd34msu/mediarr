@@ -7,7 +7,7 @@
 //! The kernel tells of changes (inotify), so nothing is read from disk while the library is
 //! quiet. Where there is no inotify (systems other than Linux) the setting has no effect.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -99,7 +99,8 @@ async fn run(pipeline: Arc<Pipeline>) {
             Err(_) => {
                 if !pending.is_empty() && last_change.elapsed() >= QUIET {
                     let paths = std::mem::take(&mut pending);
-                    scan_changed(&pipeline, paths).await;
+                    pending = scan_changed(&pipeline, paths).await;
+                    last_change = tokio::time::Instant::now();
                 }
             }
         }
@@ -113,8 +114,10 @@ fn ignored(path: &Path) -> bool {
     name.ends_with(".partial~") || name.ends_with(".backup~")
 }
 
-/// Scans again each title whose folder holds a changed folder or media file.
-async fn scan_changed(pipeline: &Pipeline, paths: BTreeSet<PathBuf>) {
+/// Scans again each title whose folder holds a changed folder or media file. Gives back the
+/// paths of titles that are being worked on: moving one to another disk changes its folder for
+/// hours, and waiting for it would keep the changes of all others waiting too.
+async fn scan_changed(pipeline: &Pipeline, paths: BTreeSet<PathBuf>) -> BTreeSet<PathBuf> {
     let core = pipeline.core();
     // The folder of every version, longest first, so a folder inside another goes to its own.
     let mut folders: Vec<(PathBuf, i64, String)> = Vec::new();
@@ -133,13 +136,18 @@ async fn scan_changed(pipeline: &Pipeline, paths: BTreeSet<PathBuf>) {
         }
     }
     folders.sort_by_key(|(path, _, _)| std::cmp::Reverse(path.as_os_str().len()));
-    let mut titles: BTreeMap<i64, ()> = BTreeMap::new();
+    let mut titles: BTreeSet<i64> = BTreeSet::new();
+    let mut later = BTreeSet::new();
     for path in &paths {
         let Some((_, title_id, media_type)) = folders.iter().find(|(folder, _, _)| path.starts_with(folder))
         else {
             continue;
         };
-        if titles.contains_key(title_id) {
+        if titles.contains(title_id) {
+            continue;
+        }
+        if pipeline.work_on(*title_id).is_some() {
+            later.insert(path.clone());
             continue;
         }
         let counts = match pipeline.handler(media_type) {
@@ -153,15 +161,16 @@ async fn scan_changed(pipeline: &Pipeline, paths: BTreeSet<PathBuf>) {
             Err(_) => false,
         };
         if counts {
-            titles.insert(*title_id, ());
+            titles.insert(*title_id);
         }
     }
-    for title_id in titles.keys() {
+    for title_id in &titles {
         tracing::debug!(title = title_id, "the folder of a title changed, so it is scanned again");
         if let Err(error) = pipeline.rescan_title(*title_id).await {
             tracing::warn!(title = title_id, %error, "a title whose folder changed could not be scanned");
         }
     }
+    later
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
