@@ -441,6 +441,32 @@ fn iso_code(name: &str) -> String {
     code.to_string()
 }
 
+/// Records the extra files in a folder that are named for a video or track there and have no
+/// record yet, such as a subtitle that came after the last scan, so that they go along when it
+/// is renamed.
+pub(crate) async fn record_beside(pipeline: &Pipeline, version: &Version, folder: &Path) {
+    let Ok(files) = pipeline.core().files().of_version(version.id).await else { return };
+    let Ok(entries) = pipeline.core().fs().read_dir_through_links(folder).await else { return };
+    let stems: Vec<String> = files
+        .iter()
+        .map(|file| Path::new(&file.path))
+        .filter(|path| path.parent() == Some(folder))
+        .map(stem_of)
+        .collect();
+    let found: Vec<PathBuf> = entries
+        .into_iter()
+        .filter(|entry| entry.is_file)
+        .filter(|entry| {
+            let name = entry.file_name.to_string_lossy();
+            is_media(ReleaseKind::Movie, &entry.path)
+                || is_media(ReleaseKind::Music, &entry.path)
+                || stems.iter().any(|stem| suffix_after(stem, &name).is_some())
+        })
+        .map(|entry| entry.path)
+        .collect();
+    discover_extras(pipeline, version, &files, &found, &HashSet::new()).await;
+}
+
 /// Moves the extra files of a media file along when it is renamed.
 pub async fn rename_extras(pipeline: &Pipeline, old: &MediaFile, new_path: &Path, version_path: &str) {
     let fs = pipeline.core().fs();

@@ -2,6 +2,7 @@
 //! `RenameMovieFileService`, `MoveMovieService`, `MediaFileDeletionService` and
 //! `DeleteMediaFileReason`).
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use mediarr_core::announce::{Body, DeleteReason, RenamedFile};
@@ -154,6 +155,7 @@ impl Pipeline {
         let fs = self.core().fs();
         let mut renamed = Vec::new();
         let mut versions_touched = Vec::new();
+        let mut looked_at = HashSet::new();
         for preview in previews.iter().filter(|p| file_ids.is_empty() || file_ids.contains(&p.file_id)) {
             let Some(version) = detail.title.versions.iter().find(|v| v.id == preview.version_id) else {
                 continue;
@@ -172,6 +174,11 @@ impl Pipeline {
             {
                 tracing::warn!(%error, "the folder of a renamed file could not be created");
                 continue;
+            }
+            if let Some(folder) = from.parent()
+                && looked_at.insert(folder.to_path_buf())
+            {
+                crate::extras::record_beside(self, version, folder).await;
             }
             if let Err(error) = moving::rename_file(fs, from, &target).await {
                 tracing::warn!(file = %file.path, %error, "a file could not be renamed");
