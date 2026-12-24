@@ -1373,24 +1373,27 @@ impl Pipeline {
         Ok(deleted)
     }
 
-    /// Whether a person has taken what a download holds into the library: something was imported
-    /// from it since it was grabbed, and nothing is left in it that did not come in from where it
-    /// lies, samples aside (upstream marks a download imported after a manual import).
+    /// Whether a person has taken what a download holds into the library: since it was grabbed,
+    /// at least as many items were imported from it as it was grabbed for, and nothing is left in
+    /// it that did not come in from where it lies, samples aside (upstream marks a download
+    /// imported after a manual import).
     async fn was_taken_in(&self, job: &ImportJob, left: &[PathBuf]) -> bool {
         // Unread history leaves the download waiting, which the next check looks at again.
         let Ok(history) = self.core.history().of_download(&job.download_id).await else { return false };
         let grabbed =
             history.iter().filter(|h| h.event_type == HistoryEventType::Grabbed).map(|h| h.date).max();
-        let imported: HashSet<&str> = history
+        let since = history
             .iter()
             .filter(|h| h.event_type == HistoryEventType::DownloadFolderImported)
-            .filter(|h| grabbed.is_none_or(|date| h.date >= date))
-            .filter_map(|h| h.data.get("droppedPath").map(String::as_str))
-            .collect();
+            .filter(|h| grabbed.is_none_or(|date| h.date >= date));
+        let imported: HashSet<&str> =
+            since.clone().filter_map(|h| h.data.get("droppedPath").map(String::as_str)).collect();
+        let items: HashSet<i64> = since.flat_map(|h| h.item_ids.iter().copied()).collect();
         let sample = |path: &Path| {
             path.file_name().is_some_and(|n| n.to_string_lossy().to_ascii_lowercase().contains("sample"))
         };
         !imported.is_empty()
+            && items.len() >= job.item_ids.len()
             && left.iter().all(|path| sample(path) || imported.contains(&*path.display().to_string()))
     }
 
