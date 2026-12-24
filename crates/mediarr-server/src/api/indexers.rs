@@ -558,11 +558,19 @@ pub async fn newznab(
     extensions: Extensions,
 ) -> Result<Response, ApiError> {
     let indexers = service(&core)?;
-    let indexer = indexers.get(id).await?;
+    let mut indexer = indexers.get(id).await?;
     let query = match feed::query_from(&params) {
         Ok(q) => q,
         Err(message) => return Ok(xml(StatusCode::BAD_REQUEST, feed::error(201, &message))),
     };
+    if query.is_none() {
+        // The asking program keeps the answer for days, so it is not told that the indexer can do
+        // nothing only because nobody has asked it yet.
+        indexer = match indexers.learn_caps(indexer).await? {
+            Ok(known) => known,
+            Err(why) => return Ok(xml(StatusCode::OK, feed::error(900, &why))),
+        };
+    }
     let caps = mediarr_indexers::model::Capabilities {
         limits_max: indexer.capabilities.limits_max,
         limits_default: indexer.capabilities.limits_default,

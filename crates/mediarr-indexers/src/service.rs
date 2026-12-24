@@ -2168,6 +2168,35 @@ impl Indexers {
         Ok(test_result(outcome.map_err(|e| e.to_string())))
     }
 
+    /// Asks a Newznab or Torznab indexer what it can do when it has not said so yet, as after it
+    /// was added. The inner error is why that is not known.
+    pub async fn learn_caps(
+        &self,
+        indexer: IndexerResource,
+    ) -> Result<std::result::Result<IndexerResource, String>> {
+        if !indexer.enable || !capabilities_unknown(&indexer) {
+            return Ok(Ok(indexer));
+        }
+        let paused = indexer.status.as_ref().and_then(|s| s.disabled_till).is_some_and(|t| t > Utc::now());
+        if paused {
+            return Ok(Err(PAUSED.into()));
+        }
+        let row = self.row(indexer.id).await?;
+        let built = self.live(&row)?;
+        let Some(newznab) = built.as_any().downcast_ref::<Newznab>() else { return Ok(Ok(indexer)) };
+        let session = match self.session(&row).await {
+            Ok(session) => session,
+            Err(e) => return Ok(Err(e.to_string())),
+        };
+        if let Err(e) = newznab.fetch_caps(&session).await {
+            return Ok(Err(indexer_error(&e)));
+        }
+        if let Some(caps) = known_caps(built.as_ref()) {
+            self.store_caps(&row, &caps).await?;
+        }
+        Ok(Ok(self.get(indexer.id).await?))
+    }
+
     /// Tests every enabled indexer.
     pub async fn test_all(&self) -> Result<Vec<(i64, TestResult)>> {
         let rows = indexer_row::Entity::find()
@@ -2450,7 +2479,7 @@ impl Indexers {
                 }
             }
             if statuses.get(&row.id).is_some_and(|s| s.disabled_till.is_some_and(|d| d > now)) {
-                skipped.push(skip("disabled for a while after failing"));
+                skipped.push(skip(PAUSED));
                 continue;
             }
             if self.limit_reached(&row, false).await? {
@@ -3984,6 +4013,9 @@ fn known_caps(indexer: &dyn Indexer) -> Option<(String, DateTime<Utc>)> {
     let any: &dyn std::any::Any = indexer.as_any();
     any.downcast_ref::<Newznab>().and_then(Newznab::caps_document)
 }
+
+/// Why an indexer is not asked that failed a short time ago.
+const PAUSED: &str = "disabled for a while after failing";
 
 /// The outcome of an indexer that could not be asked at all.
 fn not_searched(row: &indexer_row::Model, why: String) -> IndexerOutcome {
