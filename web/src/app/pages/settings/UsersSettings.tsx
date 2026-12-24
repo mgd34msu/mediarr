@@ -752,15 +752,18 @@ function Sliders() {
     refresh: ["discoverSlider"],
     failed: t("The rows were not changed."),
   });
-  const remove = useAction((id: number) => apiDelete(`/discover/slider/${id}`), { refresh: ["discoverSlider"], done: () => t("The row was removed"), failed: t("The row was not removed.") });
-  const reset = useAction(() => apiPost("/discover/slider/reset"), { refresh: ["discoverSlider"], done: () => t("The rows are as they were at first"), failed: t("The rows were not reset.") });
+  // Both take rows away that cannot be had back, so each asks first.
+  const [removing, setRemoving] = useState<DiscoverSlider | null>(null);
+  const [resetting, setResetting] = useState(false);
+  const remove = useAction((id: number) => apiDelete(`/discover/slider/${id}`), { refresh: ["discoverSlider"], done: () => t("The row was removed"), failed: t("The row was not removed."), onDone: () => setRemoving(null) });
+  const reset = useAction(() => apiPost("/discover/slider/reset"), { refresh: ["discoverSlider"], done: () => t("The rows are as they were at first"), failed: t("The rows were not reset."), onDone: () => setResetting(false) });
   return (
     <Section title={t("Discover rows")} about={t("The rows of Discover, in their order. Turned off rows are not shown.")}>
       <div className="flex gap-2">
         <Button icon="plus" onClick={() => setEditing("new")}>
           {t("Add a row")}
         </Button>
-        <Button icon="refresh" busy={reset.isPending} onClick={() => reset.mutate(undefined)}>
+        <Button icon="refresh" busy={reset.isPending} onClick={() => setResetting(true)}>
           {t("Reset")}
         </Button>
       </div>
@@ -800,7 +803,7 @@ function Sliders() {
                     {!slider.builtin ? (
                       <>
                         <IconButton icon="edit" label={t("Change")} onClick={() => setEditing(slider)} />
-                        <IconButton icon="trash" label={t("Remove")} onClick={() => remove.mutate(slider.id)} />
+                        <IconButton icon="trash" label={t("Remove")} onClick={() => setRemoving(slider)} />
                       </>
                     ) : null}
                   </li>
@@ -811,6 +814,28 @@ function Sliders() {
         }
       </QueryView>
       {editing ? <SliderDialog slider={editing === "new" ? null : editing} onClose={() => setEditing(null)} /> : null}
+      <ConfirmDialog
+        open={removing !== null}
+        title={t("Remove {value}?", { value: removing?.title ?? "" })}
+        confirmLabel={t("Remove")}
+        destructive
+        busy={remove.isPending}
+        onConfirm={() => removing && remove.mutate(removing.id)}
+        onClose={() => setRemoving(null)}
+      >
+        {t("The row is deleted. To have it again it has to be added anew.")}
+      </ConfirmDialog>
+      <ConfirmDialog
+        open={resetting}
+        title={t("Reset the Discover rows?")}
+        confirmLabel={t("Reset")}
+        destructive
+        busy={reset.isPending}
+        onConfirm={() => reset.mutate(undefined)}
+        onClose={() => setResetting(false)}
+      >
+        {t("The rows go back to how they were at first. Rows that were added are deleted, and the order and which rows are turned off are lost.")}
+      </ConfirmDialog>
     </Section>
   );
 }
