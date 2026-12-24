@@ -262,7 +262,8 @@ pub(crate) async fn folder_in(
     media_type: &str,
     name: &str,
 ) -> Result<UnmappedFolder, ApiError> {
-    let root = core.root_folders().get(root_folder_id).await?;
+    // Asked once for every folder of the root folder: what else is in it must not be read each time.
+    let root = core.root_folders().get_without_unmapped(root_folder_id).await?;
     if root.media_type != media_type {
         return Err(ApiError::invalid(format!("that root folder is not for the media type {media_type}")));
     }
