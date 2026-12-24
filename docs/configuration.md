@@ -620,7 +620,8 @@ for their [local copies](#local-copies).
   - *Reach this machine and private networks directly* is on unless you turn it off. It covers
     private addresses, `localhost`, names without a dot, and names ending in `.localhost`, `.local`,
     `.lan`, `.home.arpa` or `.internal`. Any other name goes to the proxy, also when it leads to a
-    machine of yours; put it on the list.
+    machine of yours; put it on the list. A package registry of yours at a name without a dot
+    belongs there too, for `bun` and `cargo` in an in-place update.
   - Host names are left to the proxy to look up. In safe mode, or with a
     [read-only services](#read-only-services) file, they are looked up on this machine as well.
 - **What the proxy does not carry.** These connect directly, so they show your own address, and
