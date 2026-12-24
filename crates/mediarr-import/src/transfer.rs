@@ -10,9 +10,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, Utc};
-use mediarr_core::media_info::locate_program;
-use mediarr_core::media_settings::{FileDate, MediaManagementSettings};
-use mediarr_fs::{Fs, Mutation, Program, temporary_beside};
+use mediarr_core::media_settings::{FileDate, MediaManagementSettings, group_id};
+use mediarr_fs::{Fs, Mutation, temporary_beside};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -64,45 +63,39 @@ pub async fn apply_permissions(fs: &Fs, settings: &MediaManagementSettings, path
     if !settings.set_permissions_linux || is_link(fs, path).await {
         return;
     }
-    if let Some((folder_mode, file_mode)) = settings.modes() {
-        let mode = if is_folder { folder_mode } else { file_mode };
-        if let Err(error) = fs.set_mode(path, mode).await {
-            tracing::warn!(path = %path.display(), %error, "the permissions of a file could not be set");
-        }
+    if let Some(mode) = settings.mode_for(mode_of(fs, path).await, is_folder)
+        && let Err(error) = fs.set_mode(path, mode).await
+    {
+        tracing::warn!(path = %path.display(), %error, "the permissions of a file could not be set");
     }
     let group = settings.chown_group.trim();
     if !group.is_empty() {
         match group_id(fs, group).await {
-            Some(gid) => {
+            Ok(Some(gid)) => {
                 if let Err(error) = fs.chown(path, None, Some(gid)).await {
                     tracing::warn!(path = %path.display(), %error, "the group of a file could not be set");
                 }
             }
-            None => tracing::warn!(group, "there is no group of the name to give files; it is skipped"),
+            Ok(None) => tracing::warn!(group, "there is no group of the name to give files; it is skipped"),
+            Err(error) => {
+                tracing::warn!(group, %error, "the group to give files could not be looked up; it is skipped")
+            }
         }
     }
 }
 
-/// The id of the group a setting names, by its id or its name (upstream's
-/// `DiskProvider.GetGroupId`).
-async fn group_id(fs: &Fs, group: &str) -> Option<u32> {
-    if let Ok(gid) = group.parse() {
-        return Some(gid);
+/// The mode a file or folder has; 0 when it cannot be read, or where there are no modes.
+async fn mode_of(fs: &Fs, path: &Path) -> u32 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs.metadata(path).await.map_or(0, |meta| meta.permissions().mode())
     }
-    // `getent` also knows the groups of a directory server; without it there is the local list.
-    let list = match locate_program("getent", "") {
-        // A name that starts so would be read as an option.
-        Some(getent) if !group.starts_with('-') => {
-            let asked = Program::new().args(["group", group]).timeout(Duration::from_secs(10));
-            fs.run_reader(&getent, asked).await.ok()?.stdout_text()
-        }
-        _ => fs.read_to_string(Path::new("/etc/group")).await.ok()?,
-    };
-    // `name:password:id:members`
-    list.lines().find_map(|line| {
-        let mut fields = line.split(':');
-        (fields.next() == Some(group)).then(|| fields.nth(1)?.parse().ok()).flatten()
-    })
+    #[cfg(not(unix))]
+    {
+        let _ = (fs, path);
+        0
+    }
 }
 
 /// A new file that is on the library's disk while the files it replaces are still there. It is
