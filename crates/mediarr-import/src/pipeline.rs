@@ -1737,10 +1737,22 @@ impl Pipeline {
                     let made = transfer::ensure_folder(fs, &settings, &root, parent).await;
                     made.map_err(Error::invalid)?;
                 }
-                let staged =
-                    transfer::stage_within(fs, &settings, &source, &destination, mode, must_stay, within)
-                        .await
-                        .map_err(Error::invalid)?;
+                let mut replaces = false;
+                for old in &replaced {
+                    replaces |= fs.symlink_metadata(Path::new(&old.path)).await.is_ok();
+                }
+                let staged = transfer::stage_within(
+                    fs,
+                    &settings,
+                    &source,
+                    &destination,
+                    mode,
+                    must_stay,
+                    within,
+                    replaces,
+                )
+                .await
+                .map_err(Error::invalid)?;
                 let place = [staged.place()];
                 match self.delete_replaced(detail, &version, &title, &replaced, &formats, &place).await {
                     Ok(gone) => deleted = gone,

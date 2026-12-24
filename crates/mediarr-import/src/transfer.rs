@@ -106,7 +106,7 @@ async fn mode_of(fs: &Fs, path: &Path) -> u32 {
 pub struct Staged {
     from: PathBuf,
     to: PathBuf,
-    /// Where it is now: `to`, or a temporary name beside it while an old file has that name.
+    /// Where it is now: `to`, or a temporary name beside it while files it replaces are there.
     at: PathBuf,
     how: Transferred,
     /// It is to be moved, and so far it was only linked or copied.
@@ -134,12 +134,18 @@ pub async fn stage(
     source_must_stay: bool,
 ) -> Result<Staged, String> {
     let beside = from.parent().unwrap_or(from);
-    stage_within(fs, settings, from, to, mode, source_must_stay, beside).await
+    stage_within(fs, settings, from, to, mode, source_must_stay, beside, false).await
 }
 
 /// As [`stage`], for a file of a download or folder `within`. A link that leads to a file in
 /// there stands for that file, which is what gets imported: the place it is in may be cleared
 /// away afterwards.
+///
+/// `replaces` says that files are deleted for it, whatever their names are. To put them into a
+/// recycle bin on another disk takes minutes, and Mediarr can be stopped meanwhile. A new file
+/// that had its name by then would be one the library does not know, in the way of every later
+/// import. Under a temporary name, and with the original where it was, the import can be done again.
+#[allow(clippy::too_many_arguments)]
 pub async fn stage_within(
     fs: &Fs,
     settings: &MediaManagementSettings,
@@ -148,12 +154,13 @@ pub async fn stage_within(
     mode: ImportMode,
     source_must_stay: bool,
     within: &Path,
+    replaces: bool,
 ) -> Result<Staged, String> {
     // So that a refusal of safe mode names the file and not a temporary name.
     fs.check_entry(Mutation::Rename, to).map_err(|e| e.to_string())?;
     // Also a link that leads nowhere at the moment has its name taken.
-    let taken = fs.symlink_metadata(to).await.is_ok();
-    let at = if taken { temporary_beside(to) } else { to.to_path_buf() };
+    let waits = replaces || fs.symlink_metadata(to).await.is_ok();
+    let at = if waits { temporary_beside(to) } else { to.to_path_buf() };
     let stays = match mode {
         ImportMode::Copy => true,
         ImportMode::Move => false,
@@ -187,7 +194,7 @@ pub async fn stage_within(
         if stays { Transferred::Copied } else { Transferred::Moved }
     } else if stays {
         link_or_copy(fs, from, &at, settings.copy_using_hardlinks).await?
-    } else if taken {
+    } else if waits {
         // Not renamed: what a program that is stopped leaves under a temporary name is deleted
         // later, so it must never be the only one.
         link_or_copy(fs, from, &at, true).await?;
@@ -205,7 +212,7 @@ pub async fn stage_within(
         }
         Transferred::Moved
     };
-    let date = if taken { modified(fs, from).await } else { None };
+    let date = if waits { modified(fs, from).await } else { None };
     let staged =
         Staged { from: from.to_path_buf(), to: to.to_path_buf(), at, how, original_left, link, date };
     if staged.replaces_its_original(fs).await {
