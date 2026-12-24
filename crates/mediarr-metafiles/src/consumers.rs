@@ -79,6 +79,20 @@ pub fn role_of(relative: &str) -> FileRole {
     role_of_extension(&extension)
 }
 
+/// Where a file that was written for one media file belongs when that one is at
+/// `media_relative`: beside it, under its name. `None` for the names that stand for the folder.
+pub fn named_after(relative: &str, media_relative: &str) -> Option<String> {
+    let name = Path::new(relative.rsplit('/').next().unwrap_or(relative));
+    let extension = name.extension()?.to_string_lossy().into_owned();
+    let stem = name.file_stem()?.to_string_lossy().into_owned();
+    if stem.eq_ignore_ascii_case("movie") && matches!(extension.as_str(), "nfo" | "xml") {
+        return None;
+    }
+    let thumb = if is_image(&extension) && stem.ends_with("-thumb") { "-thumb" } else { "" };
+    let media = Path::new(media_relative).with_extension("");
+    Some(format!("{}{thumb}.{extension}", media.to_string_lossy()))
+}
+
 /// Whether a file with this extension is a picture rather than a file of text.
 pub fn is_image(extension: &str) -> bool {
     matches!(extension.to_ascii_lowercase().as_str(), "jpg" | "jpeg" | "png" | "webp" | "metathumb")
@@ -476,6 +490,15 @@ impl Consumer {
         }
     }
 
+    /// The language other than English that a film's information is asked in, when it is
+    /// written at all: a code, or `original`.
+    pub fn translation_language(self, settings: &Value) -> Option<String> {
+        let settings: XbmcSettings = serde_json::from_value(settings.clone()).unwrap_or_default();
+        let asked = settings.movie_metadata_language;
+        let is_other = !asked.is_empty() && asked != "en";
+        (self == Consumer::Xbmc && settings.movie_metadata && is_other).then_some(asked)
+    }
+
     /// Whether what is written keeps something that was set in the file by the player.
     pub fn reads_watched(self) -> bool {
         self == Consumer::Xbmc
@@ -678,7 +701,9 @@ impl Consumer {
         match self {
             Consumer::Xbmc => {
                 if flag(settings, "artistImages", true) {
-                    for picture in &facts.pictures {
+                    // A cover among them is that of an album, shown for an artist that has no
+                    // picture of its own.
+                    for picture in facts.pictures.iter().filter(|p| p.kind != "cover") {
                         let name = if picture.kind == "poster" { "folder" } else { picture.kind.as_str() };
                         let path = format!("{name}.{}", extension_of(&picture.url));
                         if !out.iter().any(|p: &ImagePlan| p.relative_path == path) {
@@ -703,7 +728,8 @@ impl Consumer {
             Consumer::Roksbox => {
                 if flag(settings, "artistImages", true)
                     && !folder_name.is_empty()
-                    && let Some(picture) = facts.picture("poster").or_else(|| facts.pictures.first())
+                    && let Some(picture) =
+                        facts.picture("poster").or_else(|| facts.pictures.iter().find(|p| p.kind != "cover"))
                 {
                     out.push(plan(format!("{folder_name}.{}", extension_of(&picture.url)), &picture.url));
                 }

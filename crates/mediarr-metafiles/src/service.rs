@@ -5,6 +5,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use mediarr_core::events::{Action, Received, Subscription};
 use mediarr_core::files::{ExtraFile, ExtraKind, MediaFile, MediaFiles, NewExtraFile, join_path};
@@ -15,6 +16,7 @@ use mediarr_db::Db;
 use mediarr_db::sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 use mediarr_fs::Fs;
 use mediarr_metadata::Gateway;
+use mediarr_metadata::fetch::Mode;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -22,9 +24,9 @@ use tokio::sync::Mutex;
 use utoipa::ToSchema;
 
 use crate::MetadataKind;
-use crate::consumers::{Consumer, FileRole, ImagePlan, Rendered, is_image, role_of};
+use crate::consumers::{Consumer, FileRole, ImagePlan, Rendered, is_image, named_after, role_of};
 use crate::entity::consumer as row;
-use crate::facts::{Contents, Facts, ItemFacts};
+use crate::facts::{Contents, Facts, ItemFacts, Translation};
 use crate::fields::{self, Field};
 
 /// Event resource of the writers.
@@ -89,6 +91,10 @@ struct Inner {
     kinds: HashMap<String, MetadataKind>,
     /// Only one pass over the files at a time.
     working: Mutex<()>,
+    /// Held by the pass over the whole library that runs after a writer was saved.
+    going_through: Mutex<()>,
+    /// Whether another such pass is waiting for it already.
+    another_pass: AtomicBool,
 }
 
 /// The metadata writers.
@@ -145,6 +151,18 @@ struct Active {
     settings: Value,
 }
 
+/// Whether a writer made this file.
+fn is_written(extra: &ExtraFile) -> bool {
+    extra.kind == ExtraKind::Metadata
+        && extra.consumer.as_deref().is_some_and(|c| Consumer::from_implementation(c).is_some())
+}
+
+/// Whether a file a writer made belongs to one media file, and is of no use without it. By its
+/// name, or for a picture by its hash, which only the pictures of a media file have.
+fn is_of_a_media_file(relative_path: &str, extension: &str, hash: Option<&str>) -> bool {
+    role_of(relative_path) == FileRole::PerMediaFile || is_image(extension) && hash.is_some()
+}
+
 fn hash_of(contents: &str) -> String {
     hex::encode(Sha256::digest(contents.as_bytes()))
 }
@@ -188,6 +206,8 @@ impl MetadataFiles {
                 gateway,
                 kinds,
                 working: Mutex::new(()),
+                going_through: Mutex::new(()),
+                another_pass: AtomicBool::new(false),
             }),
         }
     }
@@ -405,10 +425,23 @@ impl MetadataFiles {
         let view = view_of(saved, consumer, &kinds);
         self.inner.events.publish(CONSUMER_RESOURCE, Action::Updated, Some(id), &view);
         if view.enabled {
-            let service = self.clone();
-            tokio::spawn(async move { service.sync_all().await });
+            self.sync_all_later();
         }
         Ok(view)
+    }
+
+    /// Goes over the whole library in the background. A pass reads each writer's settings as it
+    /// goes, so of several saves in a row one that waits for the running pass is enough.
+    fn sync_all_later(&self) {
+        if self.inner.another_pass.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let service = self.clone();
+        tokio::spawn(async move {
+            let _one = service.inner.going_through.lock().await;
+            service.inner.another_pass.store(false, Ordering::SeqCst);
+            service.sync_all().await;
+        });
     }
 
     /// The writers that are on, for a kind of media.
@@ -465,8 +498,12 @@ impl MetadataFiles {
         }
         let _working = inner.working.lock().await;
         let active = self.active(kind).await?;
+        // With no writer on, there is work only where one has written for a media file before.
         if active.is_empty() {
-            return Ok(());
+            let extras = inner.files.extras_of_version(version.id).await?;
+            if !extras.iter().any(|extra| is_written(extra) && extra.media_file_id.is_some()) {
+                return Ok(());
+            }
         }
         let media = inner.files.of_version(version.id).await?;
         if media.is_empty() {
@@ -477,10 +514,30 @@ impl MetadataFiles {
             tracing::info!(title = title.id, folder = %version.path, "the folder of the version is not there, so no metadata files are written");
             return Ok(());
         }
-        let facts = Facts::of(title, self.tag_labels(title).await);
+        if !active.is_empty() {
+            self.write_files(title, version, kind, &active, &media).await?;
+        }
+        self.follow_media_files(version, &media).await
+    }
+
+    /// Writes what the writers that are on want for a version. The caller holds `working`.
+    async fn write_files(
+        &self,
+        title: &Title,
+        version: &Version,
+        kind: MetadataKind,
+        active: &[Active],
+        media: &[MediaFile],
+    ) -> Result<()> {
+        let inner = &self.inner;
+        let folder = Path::new(&version.path);
+        let mut facts = Facts::of(title, self.tag_labels(title).await);
+        if kind == MetadataKind::Movie {
+            self.read_overviews(&title.media_type, active, &mut facts).await;
+        }
         // What each media file holds, for a title made of items that files hold.
         let contents = if matches!(kind, MetadataKind::Series | MetadataKind::Music) {
-            Contents::of(&inner.library.get_title(title.id).await?.items, &media)
+            Contents::of(&inner.library.get_title(title.id).await?.items, media)
         } else {
             Contents::default()
         };
@@ -488,9 +545,7 @@ impl MetadataFiles {
         // Records of files that are no longer there are forgotten, so they are written again.
         let mut kept = Vec::with_capacity(extras.len());
         for extra in extras {
-            let ours = extra.kind == ExtraKind::Metadata
-                && extra.consumer.as_deref().is_some_and(|c| Consumer::from_implementation(c).is_some());
-            if ours && !inner.fs.exists(Path::new(&extra.path)).await {
+            if is_written(&extra) && !inner.fs.exists(Path::new(&extra.path)).await {
                 inner.files.remove_extra(extra.id).await?;
             } else {
                 kept.push(extra);
@@ -500,8 +555,8 @@ impl MetadataFiles {
 
         let folder_name = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let mut claimed: HashSet<(Consumer, String)> = HashSet::new();
-        for one in &active {
-            for file in &media {
+        for one in active {
+            for file in media {
                 let items = contents.of_file(file.id);
                 if let Err(error) = self
                     .write_metadata(title, version, one, kind, &facts, file, items, &extras, &mut claimed)
@@ -520,8 +575,7 @@ impl MetadataFiles {
                     }
                 }
             }
-            if let Some(rendered) =
-                one.consumer.title_metadata(&one.settings, kind, &facts, &media, &contents)
+            if let Some(rendered) = one.consumer.title_metadata(&one.settings, kind, &facts, media, &contents)
                 && claimed.insert((one.consumer, rendered.relative_path.clone()))
                 && let Err(error) =
                     self.write_title_metadata(title, version, one.consumer, rendered, &extras).await
@@ -550,6 +604,78 @@ impl MetadataFiles {
             }
         }
         Ok(())
+    }
+
+    /// Renames what a writer made for a media file that has another name by now, and that no
+    /// writer that is on has moved: its writer, or the option for this file, is off. Players know
+    /// these files by the name of the media file.
+    async fn follow_media_files(&self, version: &Version, media: &[MediaFile]) -> Result<()> {
+        let inner = &self.inner;
+        let extras = inner.files.extras_of_version(version.id).await?;
+        for extra in extras.iter().filter(|extra| is_written(extra)) {
+            let Some(file) = extra.media_file_id.and_then(|id| media.iter().find(|m| m.id == id)) else {
+                continue;
+            };
+            let Some(wanted) = named_after(&extra.relative_path, &file.relative_path) else { continue };
+            if wanted == extra.relative_path {
+                continue;
+            }
+            let from = Path::new(&extra.path);
+            let target = join_path(&version.path, &wanted);
+            let target = Path::new(&target);
+            let is_taken =
+                inner.fs.symlink_metadata(target).await.is_ok() && !inner.fs.is_one_place(from, target).await;
+            if is_taken || !inner.fs.exists(from).await {
+                continue;
+            }
+            if let Some(parent) = target.parent() {
+                inner.fs.create_dir_all(parent).await?;
+            }
+            if let Err(error) = inner.fs.rename(from, target).await {
+                tracing::warn!(%error, file = %extra.path, "a metadata file could not be renamed");
+                continue;
+            }
+            if let Some(clash) = extras.iter().find(|e| e.relative_path == wanted && e.id != extra.id) {
+                inner.files.remove_extra(clash.id).await?;
+            }
+            inner.files.move_extra(extra.id, &wanted).await?;
+        }
+        Ok(())
+    }
+
+    /// What is stored of a film has the titles of its translations only, so the overview in the
+    /// language a writer asks for is read from the metadata service. Without an answer the
+    /// overview stays the one shown in the library.
+    async fn read_overviews(&self, media_type: &str, active: &[Active], facts: &mut Facts) {
+        let Some(gateway) = &self.inner.gateway else { return };
+        let Some(id) = facts.tmdb_id.clone() else { return };
+        let asked = active.iter().find_map(|one| one.consumer.translation_language(&one.settings));
+        let language = match asked {
+            Some(asked) if asked == "original" => facts.original_language.clone().filter(|l| l != "en"),
+            asked => asked,
+        };
+        let Some(language) = language else { return };
+        if facts.translation(&language).is_some_and(|t| t.overview.is_some()) {
+            return;
+        }
+        let movie = match gateway.title(media_type, "tmdb", &id, Mode::Normal).await {
+            Ok((mediarr_metadata::gateway::Title::Movie(movie), _)) => movie,
+            Ok(_) => return,
+            Err(error) => {
+                tracing::debug!(%error, "the translations of a film could not be read for its metadata file");
+                return;
+            }
+        };
+        for found in movie.translations.into_iter().filter(|t| t.overview.is_some()) {
+            match facts.translations.iter_mut().find(|t| t.language.eq_ignore_ascii_case(&found.language)) {
+                Some(translation) => translation.overview = found.overview,
+                None => facts.translations.push(Translation {
+                    language: found.language,
+                    title: found.title,
+                    overview: found.overview,
+                }),
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -600,6 +726,8 @@ impl MetadataFiles {
         };
         let target = join_path(&version.path, &rendered.relative_path);
         let hash = hash_of(&rendered.contents);
+        // Whether the file at the target is the one this writer wrote under another name.
+        let mut moved_here = false;
 
         if let Some(existing) = existing
             && existing.relative_path != rendered.relative_path
@@ -610,10 +738,16 @@ impl MetadataFiles {
                 if let Some(parent) = Path::new(&target).parent() {
                     inner.fs.create_dir_all(parent).await?;
                 }
+                // On a disk that ignores upper and lower case both names can be one file.
+                if !inner.fs.is_one_place(from, Path::new(&target)).await {
+                    self.keep_what_is_there(version.id, &target, &rendered).await?;
+                }
                 inner.fs.rename(from, Path::new(&target)).await?;
+                moved_here = true;
             }
+            let now = inner.files.extras_of_version(version.id).await?;
             if let Some(clash) =
-                extras.iter().find(|e| e.relative_path == rendered.relative_path && e.id != existing.id)
+                now.iter().find(|e| e.relative_path == rendered.relative_path && e.id != existing.id)
             {
                 inner.files.remove_extra(clash.id).await?;
             }
@@ -626,6 +760,9 @@ impl MetadataFiles {
         }
         if let Some(parent) = Path::new(&target).parent() {
             inner.fs.create_dir_all(parent).await?;
+        }
+        if !moved_here {
+            self.keep_what_is_there(version.id, &target, &rendered).await?;
         }
         tracing::debug!(path = %target, "writing a metadata file");
         inner.fs.write_atomic(Path::new(&target), rendered.contents.as_bytes()).await?;
@@ -666,6 +803,7 @@ impl MetadataFiles {
         if unchanged {
             return Ok(());
         }
+        self.keep_what_is_there(version.id, &target, &rendered).await?;
         tracing::debug!(path = %target, "writing a metadata file");
         inner.fs.write_atomic(Path::new(&target), rendered.contents.as_bytes()).await?;
         inner
@@ -682,6 +820,40 @@ impl MetadataFiles {
                 hash: Some(hash),
             })
             .await?;
+        Ok(())
+    }
+
+    /// A file at `target` that no writer wrote, one kept by hand or by another program, is
+    /// renamed to `<name>-orig` before it is written over (upstream's `RenameOtherExtraFile`).
+    async fn keep_what_is_there(&self, version_id: i64, target: &str, rendered: &Rendered) -> Result<()> {
+        let inner = &self.inner;
+        // Asked anew: another writer with a file of the same name may have just written it.
+        let extras = inner.files.extras_of_version(version_id).await?;
+        let recorded = || extras.iter().filter(|e| e.relative_path == rendered.relative_path);
+        let written_here = recorded().any(|e| {
+            e.kind == ExtraKind::Metadata
+                && e.consumer.as_deref().is_some_and(|c| Consumer::from_implementation(c).is_some())
+        });
+        let path = Path::new(target);
+        if written_here || inner.fs.symlink_metadata(path).await.is_err() {
+            return Ok(());
+        }
+        // Nothing is lost by writing what is there already.
+        if inner.fs.read_to_string(path).await.is_ok_and(|text| text == rendered.contents) {
+            return Ok(());
+        }
+        let mut suffix = "-orig".to_string();
+        let mut number = 1;
+        while inner.fs.symlink_metadata(Path::new(&format!("{target}{suffix}"))).await.is_ok() {
+            number += 1;
+            suffix = format!("-orig-{number}");
+        }
+        let kept = format!("{target}{suffix}");
+        inner.fs.rename(path, Path::new(&kept)).await?;
+        tracing::info!(file = %target, kept = %kept, "kept a metadata file that was there before");
+        for extra in recorded() {
+            inner.files.move_extra(extra.id, &format!("{}{suffix}", extra.relative_path)).await?;
+        }
         Ok(())
     }
 
@@ -720,11 +892,10 @@ impl MetadataFiles {
                 inner.files.remove_extra(clash.id).await?;
             }
             inner.files.move_extra(existing.id, &plan.relative_path).await?;
-            if inner.fs.exists(Path::new(&target)).await {
-                return Ok(());
-            }
         }
-        if existing.is_some_and(|e| e.relative_path == plan.relative_path)
+        // The hash also says that the picture is one media file's own: its name does not.
+        let hash = hash_of(&plan.url);
+        if existing.is_some_and(|e| e.hash.as_deref() == Some(hash.as_str()))
             && inner.fs.exists(Path::new(&target)).await
         {
             return Ok(());
@@ -748,7 +919,7 @@ impl MetadataFiles {
                 relative_path: plan.relative_path.clone(),
                 language: None,
                 language_tags: Vec::new(),
-                hash: None,
+                hash: Some(hash),
             })
             .await?;
         Ok(())
@@ -810,7 +981,7 @@ impl MetadataFiles {
             .into_iter()
             .filter(|r| {
                 r.consumer.as_deref().is_some_and(|c| Consumer::from_implementation(c).is_some())
-                    && role_of(&r.relative_path) == FileRole::PerMediaFile
+                    && is_of_a_media_file(&r.relative_path, &r.extension, r.hash.as_deref())
             })
             .collect();
         if orphans.is_empty() {
@@ -822,10 +993,9 @@ impl MetadataFiles {
                 continue;
             }
             for extra in inner.files.extras_of_version(orphan.version_id).await? {
-                let ours = extra.kind == ExtraKind::Metadata
+                let ours = is_written(&extra)
                     && extra.media_file_id.is_none()
-                    && extra.consumer.as_deref().is_some_and(|c| Consumer::from_implementation(c).is_some())
-                    && role_of(&extra.relative_path) == FileRole::PerMediaFile;
+                    && is_of_a_media_file(&extra.relative_path, &extra.extension, extra.hash.as_deref());
                 if !ours {
                     continue;
                 }

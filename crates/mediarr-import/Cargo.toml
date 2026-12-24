@@ -14,6 +14,7 @@ mediarr-core.workspace = true
 mediarr-db.workspace = true
 mediarr-downloads.workspace = true
 mediarr-fs.workspace = true
+mediarr-http.workspace = true
 mediarr-mediaservers.workspace = true
 mediarr-releases.workspace = true
 regex.workspace = true
