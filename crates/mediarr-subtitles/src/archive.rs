@@ -373,32 +373,64 @@ fn words(text: &str) -> impl DoubleEndedIterator<Item = &str> {
     text.split([' ', '.', '_', '-', '[', ']', '(', ')']).filter(|w| !w.is_empty())
 }
 
-/// The season a file or folder name states by itself (`S2`, `Season 2`), when it states one.
-fn stated_season(name: &str) -> Option<i32> {
-    let lower = name.to_lowercase();
-    let mut stated = Vec::new();
-    let mut after_word = false;
-    for word in words(&lower) {
-        let number = match word.strip_prefix("season").or_else(|| word.strip_prefix('s')) {
-            Some("") => None,
-            Some(rest) => Some(rest),
-            None => after_word.then_some(word),
-        };
-        if let Some(n) = number.filter(|n| n.len() <= 2).and_then(|n| n.parse().ok()) {
-            stated.push(n);
-        }
-        after_word = word == "season" || word == "s";
+/// The season a word before `season` counts it as: `2nd`, `second`.
+fn ordinal(word: &str) -> Option<i32> {
+    const WORDS: [&str; 10] =
+        ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"];
+    if let Some(at) = WORDS.iter().position(|w| *w == word) {
+        return i32::try_from(at + 1).ok();
     }
+    let digits = ["st", "nd", "rd", "th"].iter().find_map(|end| word.strip_suffix(end))?;
+    digits.parse().ok().filter(|_| digits.len() <= 2)
+}
+
+/// The season a file or folder name states by itself (`S2`, `Season 2`, `2nd Season`), when it
+/// states one.
+fn stated_season(name: &str) -> Option<i32> {
+    let plain = name.to_lowercase().replace(['.', '_'], " ");
+    let mut stated: Vec<i32> = Vec::new();
+    // A number after a dash is the episode's, also when `season` stands before the dash.
+    for part in plain.split(" - ") {
+        let mut before = "";
+        let mut after_word = false;
+        for word in words(part) {
+            let number = match word.strip_prefix("season").or_else(|| word.strip_prefix('s')) {
+                Some("") => None,
+                Some(rest) => Some(rest),
+                None => after_word.then_some(word),
+            };
+            if let Some(n) = number.filter(|n| n.len() <= 2).and_then(|n| n.parse().ok()) {
+                stated.push(n);
+            }
+            let counted = if word == "season" { ordinal(before) } else { None };
+            stated.extend(counted);
+            // What follows `2nd Season` or `The Final Season` is the episode.
+            after_word =
+                (word == "season" && counted.is_none() && !matches!(before, "final" | "last")) || word == "s";
+            before = word;
+        }
+    }
+    stated.dedup();
     match stated[..] {
         [season] => Some(season),
         _ => None,
     }
 }
 
-/// A file named by its number alone (`05`, `E05`, `Ep 05`) or ending in ` - 05`.
+/// The episode's number after a season that is counted or the last one (`2nd Season - 05`,
+/// `The Final Season 62`).
+static AFTER_NAMED_SEASON: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)(?:[0-9](?:st|nd|rd|th)|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth",
+        r"|final|last)[ ._-]season[)\]]?[ ._-]+([0-9]{1,3})(?:v[0-9])?(?:$|[ ._()\[\]-])",
+    ))
+    .unwrap_or_else(|e| panic!("{e}"))
+});
+/// A file named by its number alone (`05`, `E05`, `Ep 05`), or ending in ` - 05` or in a number
+/// after the season's (`S2 05`).
 static BARE_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)(?:^| - )(?:e|ep|episode)?[ ._-]?([0-9]{1,4})(?:v[0-9])?(?:[ ._-](?:[a-z]{2,3}|sdh|forced))*$",
+        r"(?i)(?:^| - |(?:^|[ ._-])s(?:eason)?[ ._-]?[0-9]{1,2}[ ._-]+)(?:e|ep|episode)?[ ._-]?([0-9]{1,4})(?:v[0-9])?(?:[ ._-](?:[a-z]{2,3}|sdh|forced))*$",
     )
     .unwrap_or_else(|e| panic!("{e}"))
 });
@@ -413,15 +445,22 @@ fn numbering(name: &str) -> (Option<i32>, Vec<i32>) {
     let base = folders.next().unwrap_or(name);
     let stem = base.rsplit_once('.').map(|(s, _)| s).unwrap_or(base);
     let guess = Guess::parse(ReleaseKind::Episode, base);
-    let mut episodes = guess.episodes;
-    if episodes.is_empty()
-        && let Some(n) = BARE_NUMBER.captures(stem).and_then(|c| c[1].parse().ok())
-    {
-        episodes.push(n);
-    }
     let own = stated_season(stem);
     // The release parser counts `E05` as the first season's.
-    let parsed = guess.season.filter(|_| own.is_some() || !EPISODE_ONLY.is_match(stem));
+    let mut parsed = guess.season.filter(|_| !EPISODE_ONLY.is_match(stem));
+    let mut episodes = guess.episodes;
+    let number_in = |form: &Regex| form.captures(stem).and_then(|c| c[1].parse().ok());
+    if (episodes.is_empty() || guess.season.is_none())
+        && let Some(n) = number_in(&AFTER_NAMED_SEASON)
+    {
+        // The release parser may take this number for the season's.
+        parsed = None;
+        if !episodes.contains(&n) {
+            episodes = vec![n];
+        }
+    } else if episodes.is_empty() {
+        episodes.extend(number_in(&BARE_NUMBER));
+    }
     let season = parsed.or(own).or_else(|| folders.find_map(stated_season));
     (season, episodes)
 }
@@ -476,14 +515,15 @@ pub fn pick<'a>(members: &'a [Member], video: &Video, forced: bool) -> Option<&'
         let mut priority = 0;
         let number = if season.is_none() { unstated_number } else { video.episode };
         if (season.is_none() || *season == video.season) && number.is_some_and(|n| episodes.contains(&n)) {
-            priority = 2;
+            // Of `Show - 01` and `Show S2 - 01`, the second is the one for season 2.
+            priority = if season.is_some() { 3 } else { 2 };
         }
         if let Some(title) = video.episode_title.as_deref().filter(|t| !t.is_empty()) {
             let stem = base.rsplit_once('.').map(|(s, _)| s).unwrap_or(base);
             for part in stem.split(['-', '.', '_', '+']).map(str::trim).filter(|p| !p.is_empty()) {
                 let ratio = similarity(&part.to_lowercase(), &title.to_lowercase());
                 if ratio > 0.85 {
-                    priority = priority.max(if title.len() > 4 && ratio >= 0.98 { 3 } else { 1 });
+                    priority = priority.max(if title.len() > 4 && ratio >= 0.98 { 4 } else { 1 });
                 }
             }
         }
