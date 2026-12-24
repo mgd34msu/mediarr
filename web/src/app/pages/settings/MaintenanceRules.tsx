@@ -184,6 +184,13 @@ function RuleForm({ rule, kind, status, onClose }: { rule: MaintenanceRule | nul
   const profileOptions: Option[] = profileQueries.flatMap((query) => (query.data ?? []).map((profile) => ({ value: profile.id, label: `${profile.name} (${profile.mediaType})` })));
   const clientOptions: Option[] = (clients.data ?? []).map((client) => ({ value: client.id, label: client.name }));
   const userOptions: Option[] = (users.data?.records ?? []).map((user) => ({ value: user.id, label: user.displayName || user.username }));
+  // Nothing takes a removed tag, folder or the like out of the rules that name it, and a rule
+  // that filters by one matches nothing: each is listed as removed once all there are is known.
+  const goneTag = tags.data ? (id: number | string) => t("Tag {id}, which was removed", { id: String(id) }) : undefined;
+  const goneRoot = roots.data ? (id: number | string) => t("Root folder {id}, which was removed", { id: String(id) }) : undefined;
+  const goneProfile = profileQueries.length > 0 && profileQueries.every((query) => query.data) ? (id: number | string) => t("Profile {id}, which does not exist", { id: String(id) }) : undefined;
+  const goneClient = clients.data ? (id: number | string) => t("Download client {id}, which was removed", { id: String(id) }) : undefined;
+  const goneUser = users.data && users.data.records.length >= users.data.total ? (id: number | string) => t("User {id}, who was removed", { id: String(id) }) : undefined;
   const deletes = draft.actions.some((action) => DELETING.has(action));
   const stored = cleanup.rating?.source;
   const unrated = stored && !RATING_SOURCES.some((source) => source.value === stored) ? stored : null;
@@ -313,10 +320,10 @@ function RuleForm({ rule, kind, status, onClose }: { rule: MaintenanceRule | nul
                 </div>
               ) : null}
               <div className="sm:col-span-2">
-                <ChoiceList legend={t("Requested by")} options={userOptions} selected={cleanup.requestedBy} onChange={(selected) => setCleanup({ requestedBy: numbers(selected) })} />
+                <ChoiceList legend={t("Requested by")} options={userOptions} removed={goneUser} selected={cleanup.requestedBy} onChange={(selected) => setCleanup({ requestedBy: numbers(selected) })} />
               </div>
               <div className="sm:col-span-2">
-                <ChoiceList legend={t("Carries one of these tags")} options={tagOptions} selected={cleanup.tags} onChange={(selected) => setCleanup({ tags: numbers(selected) })} />
+                <ChoiceList legend={t("Carries one of these tags")} options={tagOptions} removed={goneTag} selected={cleanup.tags} onChange={(selected) => setCleanup({ tags: numbers(selected) })} />
               </div>
             </div>
           )}
@@ -325,10 +332,10 @@ function RuleForm({ rule, kind, status, onClose }: { rule: MaintenanceRule | nul
         <section className="flex flex-col gap-4" aria-label={t("Filters")}>
           <h3 className="font-semibold">{t("Filters")}</h3>
           <ChoiceList legend={t("Media types")} help={t("None picked: every one.")} options={mediaTypeOptions} selected={draft.filters.mediaTypes} onChange={(selected) => setFilters({ mediaTypes: strings(selected) })} />
-          <ChoiceList legend={t("Only with one of these tags")} help={t("None picked: any.")} options={tagOptions} selected={draft.filters.includeTags} onChange={(selected) => setFilters({ includeTags: numbers(selected) })} />
-          <ChoiceList legend={t("Never with these tags")} options={tagOptions} selected={draft.filters.excludeTags} onChange={(selected) => setFilters({ excludeTags: numbers(selected) })} />
-          <ChoiceList legend={t("Only in these root folders")} options={rootOptions} selected={draft.filters.rootFolders} onChange={(selected) => setFilters({ rootFolders: numbers(selected) })} />
-          <ChoiceList legend={t("Only with these quality profiles")} options={profileOptions} selected={draft.filters.profiles} onChange={(selected) => setFilters({ profiles: numbers(selected) })} />
+          <ChoiceList legend={t("Only with one of these tags")} help={t("None picked: any.")} options={tagOptions} removed={goneTag} selected={draft.filters.includeTags} onChange={(selected) => setFilters({ includeTags: numbers(selected) })} />
+          <ChoiceList legend={t("Never with these tags")} options={tagOptions} removed={goneTag} selected={draft.filters.excludeTags} onChange={(selected) => setFilters({ excludeTags: numbers(selected) })} />
+          <ChoiceList legend={t("Only in these root folders")} options={rootOptions} removed={goneRoot} selected={draft.filters.rootFolders} onChange={(selected) => setFilters({ rootFolders: numbers(selected) })} />
+          <ChoiceList legend={t("Only with these quality profiles")} options={profileOptions} removed={goneProfile} selected={draft.filters.profiles} onChange={(selected) => setFilters({ profiles: numbers(selected) })} />
           <SelectField
             label={t("Monitored")}
             value={draft.filters.monitored === null || draft.filters.monitored === undefined ? "" : String(draft.filters.monitored)}
@@ -339,7 +346,7 @@ function RuleForm({ rule, kind, status, onClose }: { rule: MaintenanceRule | nul
             <option value="false">{t("Only unmonitored titles")}</option>
           </SelectField>
           {draft.kind === "stalled" ? (
-            <ChoiceList legend={t("Only these download clients")} options={clientOptions} selected={draft.filters.downloadClients} onChange={(selected) => setFilters({ downloadClients: numbers(selected) })} />
+            <ChoiceList legend={t("Only these download clients")} options={clientOptions} removed={goneClient} selected={draft.filters.downloadClients} onChange={(selected) => setFilters({ downloadClients: numbers(selected) })} />
           ) : null}
         </section>
 
@@ -352,7 +359,7 @@ function RuleForm({ rule, kind, status, onClose }: { rule: MaintenanceRule | nul
             onChange={(value) => setExclusions({ activeRequests: value })}
           />
           <OptionalNumber label={t("Keep titles requested in the last (days)")} value={draft.exclusions.requestedWithinDays} onChange={(value) => setExclusions({ requestedWithinDays: value })} />
-          <ChoiceList legend={t("Keep titles with these tags")} options={tagOptions} selected={draft.exclusions.tagIds} onChange={(selected) => setExclusions({ tagIds: numbers(selected) })} />
+          <ChoiceList legend={t("Keep titles with these tags")} options={tagOptions} removed={goneTag} selected={draft.exclusions.tagIds} onChange={(selected) => setExclusions({ tagIds: numbers(selected) })} />
           {mediaTypeOptions.length > 0 ? <TitleExclusions mediaTypes={mediaTypeOptions} ids={draft.exclusions.titleIds} onChange={(ids) => setExclusions({ titleIds: ids })} /> : null}
         </section>
 
