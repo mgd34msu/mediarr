@@ -57,7 +57,15 @@ function titleLink(type: MediaTypeDescriptor, title: Title) {
   return { to: "/$area/$titleId" as const, params: { area: type.area, titleId: String(title.id) } };
 }
 
-function columns(type: MediaTypeDescriptor, stats: Map<number, TitleStats>): Column<Title>[] {
+/** The statistics by title; only titles that have files are among them. Undefined until they are here. */
+type Stats = Map<number, TitleStats> | undefined;
+
+/** Whether a title has no file at all. Not said before the statistics are here. */
+function isMissing(stats: Stats, titleId: number): boolean {
+  return stats !== undefined && (stats.get(titleId)?.fileCount ?? 0) === 0;
+}
+
+function columns(type: MediaTypeDescriptor, stats: Stats): Column<Title>[] {
   return [
     {
       id: "name",
@@ -104,12 +112,9 @@ function columns(type: MediaTypeDescriptor, stats: Map<number, TitleStats>): Col
       wideOnly: true,
       width: "10rem",
       cell: (title) => {
-        const stat = stats.get(title.id);
-        return stat && stat.fileCount > 0 ? (
-          t("{count} files · {size}", { count: stat.fileCount, size: formatBytes(stat.sizeOnDisk) })
-        ) : (
-          <Badge tone="warn">{t("Missing")}</Badge>
-        );
+        const stat = stats?.get(title.id);
+        if (stat && stat.fileCount > 0) return t("{count} files · {size}", { count: stat.fileCount, size: formatBytes(stat.sizeOnDisk) });
+        return isMissing(stats, title.id) ? <Badge tone="warn">{t("Missing")}</Badge> : "";
       },
     },
     { id: "added", header: t("Added"), wideOnly: true, width: "8rem", cell: (title) => formatRelative(title.addedAt) },
@@ -150,11 +155,10 @@ function useLook(area: string, firstSortKey: string): [LibraryLook, (change: Par
 }
 
 /** A title's poster with its name under it; dimmed when nothing of it is monitored. */
-function PosterCard({ type, title, stat }: { type: MediaTypeDescriptor; title: Title; stat: TitleStats | undefined }) {
+function PosterCard({ type, title, missing }: { type: MediaTypeDescriptor; title: Title; missing: boolean }) {
   const poster = pickDataImage(dataImages(title), "poster", "cover", "thumb");
   const monitored = title.versions.some((version) => version.monitored);
   const square = moduleOf(type).artwork === "square";
-  const missing = stat !== undefined && stat.fileCount === 0;
   return (
     <Link {...titleLink(type, title)} className="group block rounded-lg focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-accent">
       <div className="relative">
@@ -175,11 +179,13 @@ function PosterCard({ type, title, stat }: { type: MediaTypeDescriptor; title: T
 }
 
 /** One title with its poster and what it is about, for reading through a library. */
-function OverviewCard({ type, title, stat }: { type: MediaTypeDescriptor; title: Title; stat: TitleStats | undefined }) {
+function OverviewCard({ type, title, stats }: { type: MediaTypeDescriptor; title: Title; stats: Stats }) {
   const poster = pickDataImage(dataImages(title), "poster", "cover", "thumb");
   const monitored = title.versions.some((version) => version.monitored);
   const square = moduleOf(type).artwork === "square";
   const status = dataText(title, "status");
+  const stat = stats?.get(title.id);
+  const onDisk = stat && stat.fileCount > 0 ? formatBytes(stat.sizeOnDisk) : isMissing(stats, title.id) ? t("Missing") : undefined;
   return (
     <div className="flex gap-4 rounded-xl border border-line bg-surface p-3">
       <Link {...titleLink(type, title)} className="shrink-0" tabIndex={-1} aria-hidden="true">
@@ -190,7 +196,7 @@ function OverviewCard({ type, title, stat }: { type: MediaTypeDescriptor; title:
           {title.name}
         </Link>
         <p className="text-sm text-ink-muted">
-          {[title.year, status, stat && stat.fileCount > 0 ? formatBytes(stat.sizeOnDisk) : undefined].filter((part) => part !== undefined && part !== null && part !== "").join(" · ")}
+          {[title.year, status, onDisk].filter((part) => part !== undefined && part !== null && part !== "").join(" · ")}
         </p>
         {title.overview ? <p className="mt-2 line-clamp-3 text-sm leading-relaxed">{title.overview}</p> : null}
         {!monitored ? <Badge tone="neutral">{t("Not monitored")}</Badge> : null}
@@ -203,7 +209,7 @@ interface ListProps {
   type: MediaTypeDescriptor;
   count: number;
   rowAt: (index: number) => Title | undefined;
-  stats: Map<number, TitleStats>;
+  stats: Stats;
   onRange: (range: [number, number]) => void;
   resetKey: string;
 }
@@ -235,7 +241,7 @@ function PosterGrid({ type, count, rowAt, stats, onRange, resetKey }: ListProps)
                 return (
                   <div key={title?.id ?? `p${at}`} role="listitem" aria-setsize={count} aria-posinset={at + 1}>
                     {title ? (
-                      <PosterCard type={type} title={title} stat={stats.get(title.id)} />
+                      <PosterCard type={type} title={title} missing={isMissing(stats, title.id)} />
                     ) : (
                       <div className={`${square ? "aspect-square" : "aspect-[2/3]"} animate-pulse rounded-lg bg-surface-raised motion-reduce:animate-none`}>
                         <span className="sr-only">{t("Loading")}</span>
@@ -265,7 +271,7 @@ function OverviewList({ type, count, rowAt, stats, onRange, resetKey }: ListProp
         return (
           <li key={title?.id ?? `p${index}`} data-index={index} ref={measure} aria-setsize={count} aria-posinset={index + 1} className="pb-3">
             {title ? (
-              <OverviewCard type={type} title={title} stat={stats.get(title.id)} />
+              <OverviewCard type={type} title={title} stats={stats} />
             ) : (
               <div className="h-36 animate-pulse rounded-xl bg-surface-raised motion-reduce:animate-none">
                 <span className="sr-only">{t("Loading")}</span>
@@ -368,7 +374,7 @@ function RecentlyAdded({ type, recent }: { type: MediaTypeDescriptor; recent: Ti
     <ArtworkRow title={t("Recently added")}>
       {recent.map((title) => (
         <li key={title.id} className={square ? "w-36 shrink-0 sm:w-44" : "w-32 shrink-0 sm:w-40"}>
-          <PosterCard type={type} title={title} stat={undefined} />
+          <PosterCard type={type} title={title} missing={false} />
         </li>
       ))}
     </ArtworkRow>
@@ -458,7 +464,7 @@ function AreaLibrary({ area }: { area: string }) {
   const recent = useQuery({ ...libraryQuery(mediaType, { page: 1, search: "", sortBy: addedKey ?? "", descending: true, pageSize: 20 }), enabled: type !== undefined && addedKey !== undefined });
   const featured = (recent.data?.records ?? []).find((title) => pickDataImage(dataImages(title), "fanart", "banner") !== undefined);
   const stats = useQuery({ ...statsQuery(mediaType), enabled: type !== undefined });
-  const byTitle = new Map((stats.data ?? []).map((stat) => [stat.titleId, stat]));
+  const byTitle: Stats = stats.data && new Map(stats.data.map((stat) => [stat.titleId, stat]));
   const [selected, setSelected] = useState<Set<string | number>>(() => new Set());
   const [editing, setEditing] = useState(false);
   const layoutArrows = useArrowKeys("horizontal");
