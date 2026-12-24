@@ -193,7 +193,8 @@ pub struct Ids {
 
 /// Deletes several indexers.
 #[utoipa::path(delete, path = "/indexer/bulk", operation_id = "bulkDeleteIndexers", tag = "Indexers", request_body = Ids,
-    responses((status = 204, description = "Deleted"), answers::OtherSite, answers::NotFound, answers::BodyNotJson, answers::BodyOfWrongShape, answers::Internal))]
+    responses((status = 204, description = "Deleted"), answers::Invalid, answers::OtherSite, answers::NotFound, answers::BodyTooLarge,
+        answers::BodyNotJson, answers::BodyOfWrongShape, answers::Internal))]
 pub async fn bulk_delete(State(core): State<Core>, Body(ids): Body<Ids>) -> Result<StatusCode, ApiError> {
     service(&core)?.bulk_delete(&ids.ids).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -547,7 +548,7 @@ fn own_address(core: &Core, headers: &HeaderMap, uri: &Uri, extensions: &Extensi
         ("q" = Option<String>, Query, description = "Search terms"), ("cat" = Option<String>, Query, description = "Category ids, separated by commas")),
     responses((status = 200, description = "Capabilities or results, in XML", content_type = "application/rss+xml", body = String),
         (status = 400, description = "The request is not understood, said as a Newznab error document", content_type = "application/xml", body = String),
-        answers::NotFound))]
+        answers::NotFound, answers::Internal))]
 pub async fn newznab(
     State(core): State<Core>,
     Path(id): Path<i64>,
@@ -756,8 +757,8 @@ pub async fn action(
 /// upstream's is.
 #[utoipa::path(post, path = "/indexerproxy/action/{name}", operation_id = "indexerProxyAction", tag = "Indexers", request_body = ProxyInput,
     params(("name", description = "The action")),
-    responses((status = 200, description = "Nothing", body = serde_json::Value), answers::OtherSite, answers::BodyTooLarge,
-        answers::BodyNotJson, answers::BodyOfWrongShape, answers::Internal))]
+    responses((status = 200, description = "Nothing", body = serde_json::Value), answers::Invalid, answers::OtherSite,
+        answers::BodyTooLarge, answers::BodyNotJson, answers::BodyOfWrongShape, answers::Internal))]
 pub async fn proxy_action(
     State(core): State<Core>,
     Path(_name): Path<String>,
