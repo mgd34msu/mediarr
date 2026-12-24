@@ -1637,17 +1637,20 @@ impl Pipeline {
     /// Whether a person has taken what a download holds into the library: since it was grabbed,
     /// at least as many items were imported from it as it was grabbed for, and nothing is left in
     /// it that did not come in from where it lies, samples aside (upstream marks a download
-    /// imported after a manual import).
-    async fn was_taken_in(&self, job: &ImportJob, left: &[PathBuf]) -> bool {
+    /// imported after a manual import). Of music only the latter counts: it is grabbed by the
+    /// album and imported by the track, and a song can have `sample` in its name.
+    async fn was_taken_in(&self, kind: ReleaseKind, job: &ImportJob, left: &[PathBuf]) -> bool {
         let since = self.imported_since_grab(job).await;
         let imported: HashSet<&str> =
             since.iter().filter_map(|h| h.data.get("droppedPath").map(String::as_str)).collect();
         let items: HashSet<i64> = since.iter().flat_map(|h| h.item_ids.iter().copied()).collect();
+        let music = kind == ReleaseKind::Music;
         let sample = |path: &Path| {
-            path.file_name().is_some_and(|n| n.to_string_lossy().to_ascii_lowercase().contains("sample"))
+            let name = path.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase());
+            !music && name.is_some_and(|name| name.contains("sample"))
         };
         !imported.is_empty()
-            && items.len() >= job.item_ids.len()
+            && (music || items.len() >= job.item_ids.len())
             && left.iter().all(|path| sample(path) || imported.contains(&*path.display().to_string()))
     }
 
@@ -2200,7 +2203,7 @@ impl Importer for DownloadImporter {
             Err(error) => return fail(format!("The download could not be read: {error}")),
         };
         // A person can have imported it by hand, which leaves nothing here to import.
-        if pipeline.was_taken_in(job, &files).await {
+        if pipeline.was_taken_in(kind, job, &files).await {
             self.is_news(job.grab_id, &[]);
             return ImportOutcome { files: Vec::new(), already_imported: true };
         }
