@@ -635,7 +635,11 @@ impl Users {
                     external_id: account.external_id,
                     name: account.name,
                     email: account.email,
-                    avatar: account.avatar,
+                    // The media server's own picture address is not sent to the browser, which
+                    // may not reach the server and whose content rules block the outside address.
+                    // An account that is already a user shows that user's proxied picture; one
+                    // that is not yet a user shows an icon through the page's fallback.
+                    avatar: existing.and_then(Self::picture_of),
                     is_admin: account.is_admin,
                 }
             })
