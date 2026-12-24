@@ -190,7 +190,13 @@ impl std::fmt::Debug for CoreDisk {
 #[async_trait]
 impl DiskLookup for CoreDisk {
     async fn free_space(&self, path: &str) -> Option<u64> {
-        self.0.fs().disk_space(Path::new(path)).await.ok().map(|space| space.free)
+        // A title's folder is made by its first import: until then the disk is that of the
+        // nearest folder above it that is there.
+        let mut folder = Path::new(path);
+        while !self.0.fs().exists(folder).await {
+            folder = folder.parent()?;
+        }
+        self.0.fs().disk_space(folder).await.ok().map(|space| space.free)
     }
 
     async fn file_exists(&self, path: &str) -> bool {
