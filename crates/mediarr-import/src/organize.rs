@@ -191,13 +191,20 @@ impl Pipeline {
     }
 
     /// Renames the folders of titles' versions as the naming settings say (upstream's
-    /// `RenameMovieFolder`). Says how many moved.
+    /// `RenameMovieFolder`). Says how many moved. A title whose files are being worked on for
+    /// longer than one waits for that does not keep the others from being done; the error comes
+    /// after them.
     pub async fn rename_folders(&self, title_ids: &[i64]) -> Result<usize> {
         let mut moved = 0;
+        let mut busy = None;
         for title_id in title_ids {
-            moved += self.for_title(*title_id, Work::Moving, self.follow_naming(*title_id, true)).await?;
+            match self.for_title(*title_id, Work::Moving, self.follow_naming(*title_id, true)).await {
+                Ok(count) => moved += count,
+                Err(error @ Error::Conflict(_)) => busy = busy.or(Some(error)),
+                Err(error) => return Err(error),
+            }
         }
-        Ok(moved)
+        busy.map_or(Ok(moved), Err)
     }
 
     /// After a title was refreshed: renames its folders when the media management settings
