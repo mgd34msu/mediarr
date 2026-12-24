@@ -155,13 +155,15 @@ The data directory belongs to Mediarr. It holds:
 | `config.toml` | The configuration file, when you write one here. |
 | `logs/` | Log files. Their level, size and how many are kept are set in Settings › General, Logging. |
 | `backups/` | Backups, in a folder per kind (`manual/`, `scheduled/`, `update/`). The folder can be moved in Settings › General. |
-| `cache/`, `metadata/` | Scratch files of the subtitle work, and downloaded artwork. They can be deleted while Mediarr is stopped; it fills them again. |
+| `cache/` | Scratch files of the subtitle work. Can be deleted while Mediarr is stopped; it fills it again. |
+| `metadata/images/` | Pictures. One that is only shown small, such as the posters of the library, is kept as copies up to 500 pixels high; the original is kept only when it is shown or written to a folder at its own size. The room for them is *Most megabytes of pictures* in Settings › Metadata, 2048 by default; System › Health says when the library needs more. Can be deleted while Mediarr is stopped; it fills it again. |
 | `copies/` | The [local copies](#local-copies) of metadata sources, one `SOURCE.sqlite` file each, unless another folder is set in Settings › Metadata. They can be deleted while Mediarr is stopped; it fills them again, which for TMDB takes a day or more. |
-| `Definitions/Custom/` | Indexer definitions of your own (Cardigann `.yml` files). You put them there, and nothing can bring them back. Not part of a [backup](#backups). |
+| `Definitions/Custom/` | [Indexer definitions of your own](#indexer-definitions-of-your-own). You put them there, and nothing can bring them back. Not part of a [backup](#backups). |
 | `restore/` | A restored backup on SQLite that waits for the next start. |
+| `mediarr.db.before-restore` | The SQLite database that the last restore replaced. Can be deleted. |
 | `updates/` | The cloned repository (`updates/source`) and the build output (`updates/target`) of [in-place updates](install.md#updating-in-place). |
 | `token.key` | The key that the tokens of the media servers, and of the people who sign in with Plex, are encrypted with in the database. Made when the first token is stored. Not part of a [backup](#backups). |
-| `mediarr.lock` | Held while Mediarr runs, so that a second process on the same data stops at once. |
+| `mediarr.lock`, `mediarr.db.lock` | Held while Mediarr runs, so that a second process on the same data stops at once. |
 | `safe-mode` | Present when the data holds an import from real installs. See [Safe mode](#safe-mode). |
 
 Defaults per installation method:
@@ -173,6 +175,22 @@ Defaults per installation method:
 | macOS launchd agent | `~/Library/Application Support/Mediarr` |
 | Windows service | `C:\ProgramData\Mediarr` |
 | Running `mediarr` by hand | `./data`, below the working directory |
+
+The database holds your passwords and keys as they are. On Linux and macOS, Mediarr therefore keeps
+the database files and the backups readable by its own account only. It makes a new data directory
+for that account alone, and takes the rights of everybody outside the owner and the group away
+from one that is there already, at every start. When you move the backups to a network share,
+which may know no such rights, protect that folder yourself.
+
+### Indexer definitions of your own
+
+A Cardigann definition (a `.yml` file) in `Definitions/Custom/` adds an indexer, or takes the place
+of the bundled definition of the same name. Mediarr reads the folder when it starts and with the
+task *Indexer Definition Update* (System › Tasks), once a day or when you run it.
+
+Eight definitions of Prowlarr are not bundled, because no licence is stated for them: `alingpt`,
+`alingpt-api`, `astratorrent`, `brasiltracker`, `deep-water-api`, `rudub`, `torrentproject2` and
+`tr4ker`. To use one, put the file of that name, such as `tr4ker.yml`, into the folder.
 
 ## Databases
 
