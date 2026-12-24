@@ -21,5 +21,8 @@ function selectMask(event: SyntheticEvent<HTMLInputElement>): void {
   if (box.selectionStart !== 0 || box.selectionEnd !== box.value.length) box.select();
 }
 
-/** For the box of a saved secret: `onSelect` tells of the keyboard and of the box being entered. */
-export const maskedBox = { onSelect: selectMask, onMouseUp: selectMask };
+/**
+ * For the box of a saved secret. Entering the box is told of by `onFocus` too: `onSelect` says
+ * nothing when the cursor later comes back to where it was on entering.
+ */
+export const maskedBox = { onFocus: selectMask, onSelect: selectMask, onMouseUp: selectMask };
