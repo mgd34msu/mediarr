@@ -25,7 +25,7 @@ pub struct MediaInfo {
     pub container: Option<String>,
     /// The codec as ffprobe names it: `h264`, `hevc`, `av1`.
     pub video_format: Option<String>,
-    /// As names show it: `x264`, `x265`, `AV1`.
+    /// As names show it: `h264`, `x265`, `AV1`; see [`video_codec_name`].
     pub video_codec: Option<String>,
     pub video_codec_id: Option<String>,
     pub video_profile: Option<String>,
@@ -151,7 +151,11 @@ impl MediaAnalyzer {
                 add_frame_data(&mut probe, picture, &frames);
             }
         }
-        Some(from_probe(&probe))
+        let mut info = from_probe(&probe);
+        // A download still has the name of its release.
+        let name = file.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+        info.video_codec = video_codec_name(&info, &name);
+        Some(info)
     }
 
     /// What ffprobe says of a file when asked to `show` something of it.
@@ -229,11 +233,37 @@ fn language(stream: &Value) -> Option<String> {
     text(tags, "language").or_else(|| text(tags, "LANGUAGE")).filter(|l| l != "und")
 }
 
+/// The video codec as names show it, going by the release the file came from: its scene name,
+/// or the name the file was downloaded with. An H.264 or H.265 stream does not say whether it
+/// is an x264 or x265 encode, so the name is the one the release uses, and `h264` or `h265`
+/// when it says neither.
+pub fn video_codec_name(info: &MediaInfo, release_name: &str) -> Option<String> {
+    match &info.video_format {
+        Some(format) => Some(video_codec(
+            format,
+            info.video_profile.as_deref(),
+            info.video_codec_id.as_deref(),
+            release_name,
+        )),
+        None => info.video_codec.clone(),
+    }
+}
+
+/// The first of the spellings the release name has, else the last of them.
+fn spelled(release_name: &str, spellings: [&str; 3]) -> String {
+    let name = release_name.to_lowercase();
+    let found = spellings.iter().find(|spelling| name.contains(&spelling.to_lowercase()));
+    found.unwrap_or(&spellings[2]).to_string()
+}
+
 /// Upstream's `MediaInfoFormatter.FormatVideoCodec`.
-fn video_codec(format: &str, profile: Option<&str>, codec_tag: Option<&str>) -> String {
+fn video_codec(format: &str, profile: Option<&str>, codec_tag: Option<&str>, release_name: &str) -> String {
+    let tag = codec_tag.unwrap_or_default().to_ascii_lowercase();
     match format.to_ascii_lowercase().as_str() {
-        "h264" | "avc" => "x264".into(),
-        "hevc" | "h265" => "x265".into(),
+        "h264" | "avc" if tag == "x264" => "x264".into(),
+        "h264" | "avc" => spelled(release_name, ["AVC", "x264", "h264"]),
+        "hevc" | "h265" if tag == "x265" => "x265".into(),
+        "hevc" | "h265" => spelled(release_name, ["HEVC", "x265", "h265"]),
         "av1" => "AV1".into(),
         "vp9" => "VP9".into(),
         "vp8" => "VP8".into(),
@@ -241,9 +271,9 @@ fn video_codec(format: &str, profile: Option<&str>, codec_tag: Option<&str>) -> 
         "mpeg1video" => "MPEG".into(),
         "vc1" => "VC1".into(),
         "wmv3" | "wmv2" | "wmv1" => "WMV".into(),
-        "mpeg4" => match codec_tag.map(str::to_ascii_lowercase).as_deref() {
-            Some("xvid") => "XviD".into(),
-            Some("divx" | "dx50" | "div3") => "DivX".into(),
+        "mpeg4" => match tag.as_str() {
+            "xvid" => "XviD".into(),
+            "divx" | "dx50" | "div3" => "DivX".into(),
             _ => match profile {
                 Some(p) if p.to_ascii_lowercase().contains("advanced simple") => "XviD".into(),
                 _ => "MPEG4".into(),
@@ -370,8 +400,12 @@ pub fn from_probe(probe: &Value) -> MediaInfo {
         let codec = text(video, "codec_name").unwrap_or_default();
         info.video_profile = text(video, "profile");
         info.video_codec_id = text(video, "codec_tag_string");
-        info.video_codec =
-            Some(video_codec(&codec, info.video_profile.as_deref(), info.video_codec_id.as_deref()));
+        info.video_codec = Some(video_codec(
+            &codec,
+            info.video_profile.as_deref(),
+            info.video_codec_id.as_deref(),
+            "",
+        ));
         info.video_format = Some(codec);
         info.width = number(video, "width").map(|w| w as i32);
         info.height = number(video, "height").map(|h| h as i32);
