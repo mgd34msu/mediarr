@@ -305,19 +305,15 @@ pub fn extensions() -> Vec<Arc<dyn mediarr_core::extension::Extension>> {
 /// Lets the extensions use one another where one needs what another offers: the download
 /// clients fetch releases' files through the indexers they were found on.
 fn connect_services(core: &Core) {
-    // The JSON columns outside the core that may name tags; a tag named in one is in use.
+    // The JSON columns outside the core that may name tags; a tag named in one is in use. The
+    // settings of import lists, notifications, indexers and download clients are not among them:
+    // a tag there is one of the other program, whose number says nothing about the tags here.
     for (table, column) in [
         ("movie_collection", "tags"),
         ("notification", "tags"),
-        ("notification", "settings"),
         ("media_request", "tags"),
         ("request_rule", "tags"),
         ("app_user", "settings"),
-        ("download_client", "settings"),
-        ("import_list", "settings"),
-        ("indexer", "settings"),
-        ("indexer_proxy", "settings"),
-        ("metadata_consumer", "settings"),
         ("custom_format", "specifications"),
         ("maintenance_rule", "definition"),
     ] {
