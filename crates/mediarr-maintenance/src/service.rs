@@ -71,8 +71,10 @@ struct Done {
 #[derive(Debug)]
 struct Inner {
     core: Core,
-    /// Held while a rule runs or downloads are sampled: one at a time.
+    /// Held while a rule runs: one at a time.
     running: Mutex<()>,
+    /// Held while the queue is sampled: the schedule and a run on request can both ask.
+    sampling: Mutex<()>,
 }
 
 #[derive(Debug, Clone)]
@@ -201,7 +203,7 @@ fn failed(action: Action, message: impl std::fmt::Display) -> ActionResult {
 
 impl Maintenance {
     pub fn new(core: Core) -> Self {
-        Self { inner: Arc::new(Inner { core, running: Mutex::new(()) }) }
+        Self { inner: Arc::new(Inner { core, running: Mutex::new(()), sampling: Mutex::new(()) }) }
     }
 
     fn core(&self) -> &Core {
@@ -813,14 +815,20 @@ impl Maintenance {
             let got = found.records.len();
             out.extend(found.records);
             if got == 0 || out.len() as u64 >= found.total {
-                return Ok(out);
+                break;
             }
             page += 1;
         }
+        // The queue also lists releases that wait to be grabbed. They have negative ids and no
+        // download yet, so there is nothing to look at.
+        let mut seen = HashSet::new();
+        out.retain(|item| item.id >= 0 && !item.download_id.is_empty() && seen.insert(stalled::key_of(item)));
+        Ok(out)
     }
 
     /// Takes one more look at each download in the queue and keeps what it saw.
     async fn sample(&self) -> Result<()> {
+        let _one_at_a_time = self.inner.sampling.lock().await;
         let items = self.queue().await?;
         let now = mediarr_db::now();
         let items = &items;
