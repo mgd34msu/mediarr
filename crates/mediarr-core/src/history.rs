@@ -254,6 +254,7 @@ impl History {
         let paging = Paging::new(query.page, query.page_size)?;
         let mut find = history::Entity::find();
         if let Some(media_type) = &query.media_type {
+            crate::text::without_nul("a media type", media_type)?;
             find = find.filter(history::Column::MediaType.eq(media_type.clone()));
         }
         if let Some(title_id) = query.title_id {
@@ -266,6 +267,7 @@ impl History {
             find = find.filter(history::Column::EventType.eq(event_type.as_str()));
         }
         if let Some(download_id) = &query.download_id {
+            crate::text::without_nul("a download id", download_id)?;
             find = find.filter(history::Column::DownloadId.eq(download_id.clone()));
         }
         let total = find.clone().count(self.db.conn()).await?;

@@ -237,6 +237,16 @@ pub fn check_json(what: &str, value: &serde_json::Value) -> Result<()> {
     Ok(())
 }
 
+/// Refuses a value to look something up by that holds the NUL character. PostgreSQL cannot be
+/// asked about one, so the same question would be answered on one database and fail on the
+/// other.
+pub fn without_nul(what: &str, value: &str) -> Result<()> {
+    if value.contains('\0') {
+        return Err(Error::invalid(format!("{what} cannot contain the NUL character")));
+    }
+    Ok(())
+}
+
 /// Text from inside the application, made fit to store: NUL characters are replaced and
 /// anything beyond `max_chars` characters is cut off.
 pub fn fitted(text: &str, max_chars: usize) -> String {
