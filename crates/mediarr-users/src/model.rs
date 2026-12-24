@@ -52,6 +52,7 @@ impl UserType {
 pub struct UserBrief {
     pub id: i64,
     pub display_name: String,
+    /// Where their picture is served, relative to the API.
     #[schema(required = true)]
     pub avatar: Option<String>,
 }
@@ -188,6 +189,7 @@ pub struct UserView {
     pub display_name: String,
     #[schema(required = true)]
     pub email: Option<String>,
+    /// Where their picture is served, relative to the API.
     #[schema(required = true)]
     pub avatar: Option<String>,
     pub user_type: UserType,

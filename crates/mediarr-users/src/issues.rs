@@ -26,6 +26,7 @@ fn check_message(message: &str) -> Result<String> {
     if message.is_empty() || message.chars().count() > 10_000 {
         return Err(Error::invalid("a message is 1 to 10000 characters"));
     }
+    mediarr_core::text::without_nul("a message", message)?;
     Ok(message.to_string())
 }
 

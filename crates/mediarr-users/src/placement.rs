@@ -13,7 +13,7 @@ use mediarr_db::sea_orm::{
     ActiveModelTrait, ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, QuerySelect,
 };
 use mediarr_mediaservers::entity::item as server_item;
-use mediarr_mediaservers::model::{MediaServerLibraryKind, MediaServerPresence};
+use mediarr_mediaservers::model::{MediaServerLibraryKind, MediaServerPresence, SeasonPresence};
 use mediarr_mediaservers::service::TitleIds;
 use mediarr_metadata::Kind;
 
@@ -23,6 +23,7 @@ use crate::marks::{deleted_at, over};
 use crate::media::{Part, Summary, is_anime, new_title, preferred_schemes};
 use crate::model::{MediaAvailability, MediaRequestSeriesType, MediaRequestStatus, NotificationType};
 use crate::service::Users;
+use crate::settings::MediaRequestSettings;
 
 /// The command that searches for the wanted items of a title, when the installation has one.
 pub const SEARCH_COMMAND: &str = "TitleSearch";
@@ -80,10 +81,21 @@ impl Form {
     fn kept_by(self) -> Self {
         Self { four_k_counts: true, ..self }
     }
-    /// Whether a server has the title in this form. Of a series a server tells no more than
-    /// that something of it is in 4K, so what it has counts for the normal form all the same.
-    pub(crate) fn on(self, kind: Kind, server: &MediaServerPresence) -> bool {
-        if self.four_k { server.is_4k } else { self.four_k_counts || kind != Kind::Movie || !server.is_4k }
+
+    /// Whether a server has the title in this form, of a series at least one episode.
+    pub(crate) fn on(self, server: &MediaServerPresence) -> bool {
+        if self.four_k { server.is_4k } else { self.four_k_counts || server.has_standard }
+    }
+
+    /// How many episodes of a season a server has in this form.
+    fn episodes(self, season: &SeasonPresence) -> i32 {
+        if self.four_k {
+            season.four_k_episodes
+        } else if self.four_k_counts {
+            season.episodes
+        } else {
+            season.standard_episodes
+        }
     }
 }
 
@@ -97,13 +109,13 @@ pub(crate) fn part_status(
     expected: i32,
     presence: &[MediaServerPresence],
 ) -> MediaRequestStatus {
-    let mut presence = presence.iter().filter(|server| form.on(kind, server));
+    let mut presence = presence.iter().filter(|server| form.on(server));
     match kind {
         Kind::Series => {
             let have = presence
                 .flat_map(|p| p.seasons.iter())
                 .filter(|s| Some(s.season) == number)
-                .map(|s| s.episodes)
+                .map(|s| form.episodes(s))
                 .max()
                 .unwrap_or(0);
             if have > 0 && have >= expected.max(1) {
@@ -154,7 +166,7 @@ impl Holding {
         self.on_silent_server
             || self.in_library()
             || self.others.iter().any(|version| version.newest_file.is_some())
-            || self.presence.iter().any(|server| self.form.kept_by().on(self.kind, server))
+            || self.presence.iter().any(|server| self.form.kept_by().on(server))
     }
 
     /// The same for a season or album that is asked for.
@@ -179,7 +191,7 @@ impl Holding {
     /// Whether the film is there.
     pub(crate) fn film(&self) -> bool {
         if self.by_servers {
-            self.presence.iter().any(|server| self.form.on(self.kind, server))
+            self.presence.iter().any(|server| self.form.on(server))
         } else {
             self.in_library()
         }
@@ -466,6 +478,74 @@ impl Users {
             .or_else(|| is_anime(summary).then_some(MediaRequestSeriesType::Anime)))
     }
 
+    /// The root folder with an id, which has to be one for titles of the media type.
+    async fn root_folder_for(&self, media_type: &str, id: i64) -> Result<i64> {
+        let folder = self.core().root_folders().get_without_unmapped(id).await?;
+        if folder.media_type != media_type {
+            return Err(Error::invalid(format!("root folder {} is not for {media_type}", folder.path)));
+        }
+        Ok(id)
+    }
+
+    /// Refuses quality profiles, root folders and tags that a title of the media type cannot
+    /// have, for whoever keeps their ids to give them to requests: every request that got one
+    /// would fail.
+    pub(crate) async fn check_given(
+        &self,
+        media_type: &str,
+        profiles: &[i64],
+        root_folders: &[i64],
+        tags: &[i64],
+    ) -> Result<()> {
+        let core = self.core();
+        for id in profiles {
+            core.library().check_profile(media_type, *id).await?;
+        }
+        for id in root_folders {
+            match self.root_folder_for(media_type, *id).await {
+                Err(Error::Core(mediarr_core::Error::NotFound(_))) => {
+                    return Err(Error::invalid(format!("root folder {id} does not exist")));
+                }
+                other => other?,
+            };
+        }
+        if !tags.is_empty() {
+            let known = core.tags().list().await?;
+            if let Some(id) = tags.iter().find(|id| !known.iter().any(|tag| tag.id == **id)) {
+                return Err(Error::invalid(format!("tag {id} does not exist")));
+            }
+        }
+        Ok(())
+    }
+
+    /// Refuses request settings that give requests what their media type cannot have. Only
+    /// what is new is looked at: the settings are saved as a whole, and a root folder that was
+    /// removed since must not keep the others from being changed.
+    pub async fn check_request_settings(&self, new: &MediaRequestSettings) -> Result<()> {
+        let saved = self.request_settings();
+        for (media_type, given) in &new.media {
+            let had = saved.of(media_type);
+            let fresh = |pairs: [(Option<i64>, Option<i64>); 2]| -> Vec<i64> {
+                pairs.into_iter().filter(|(new, old)| new != old).filter_map(|(new, _)| new).collect()
+            };
+            let profiles =
+                fresh([(given.profile_id, had.profile_id), (given.four_k_profile_id, had.four_k_profile_id)]);
+            let root_folders = fresh([
+                (given.root_folder_id, had.root_folder_id),
+                (given.four_k_root_folder_id, had.four_k_root_folder_id),
+            ]);
+            let tags: Vec<i64> = given
+                .tags
+                .iter()
+                .filter(|id| !had.tags.contains(id))
+                .chain(given.four_k_tags.iter().filter(|id| !had.four_k_tags.contains(id)))
+                .copied()
+                .collect();
+            self.check_given(media_type, &profiles, &root_folders, &tags).await?;
+        }
+        Ok(())
+    }
+
     /// Puts an approved request into the library: the title, made when it is not there, the
     /// request's version, made when the title lacks it, and what was asked for monitored in
     /// it. Then the title is searched for, when the installation can.
@@ -473,16 +553,7 @@ impl Users {
         let core = self.core();
         let library = core.library();
         let root_folder_id = match row.root_folder_id {
-            Some(id) => {
-                let folder = core.root_folders().get(id).await?;
-                if folder.media_type != row.media_type {
-                    return Err(Error::invalid(format!(
-                        "root folder {} is not for {}",
-                        folder.path, row.media_type
-                    )));
-                }
-                id
-            }
+            Some(id) => self.root_folder_for(&row.media_type, id).await?,
             None => core
                 .root_folders()
                 .list(Some(&row.media_type))

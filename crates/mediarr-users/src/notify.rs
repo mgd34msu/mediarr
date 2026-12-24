@@ -62,7 +62,6 @@ fn filled(value: &Option<String>) -> Option<String> {
 
 fn notice_user(row: &user::Model) -> NoticeUser {
     NoticeUser {
-        id: row.id,
         username: row.username.clone(),
         display_name: row
             .display_name
@@ -71,16 +70,18 @@ fn notice_user(row: &user::Model) -> NoticeUser {
             .unwrap_or_else(|| row.username.clone()),
         email: row.email.clone(),
         avatar: row.avatar.clone(),
+        ..brief_user(&Users::brief_of(row))
     }
 }
 
+/// A user of whom no more is known than their name. The picture of a brief is left out: it is
+/// served to those who are signed in here, and a notice is read elsewhere.
 fn brief_user(brief: &UserBrief) -> NoticeUser {
     NoticeUser {
         id: brief.id,
         username: brief.display_name.clone(),
         display_name: brief.display_name.clone(),
-        email: None,
-        avatar: brief.avatar.clone(),
+        ..NoticeUser::default()
     }
 }
 

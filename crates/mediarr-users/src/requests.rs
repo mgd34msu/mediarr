@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use chrono::{DateTime, Duration, Utc};
 use mediarr_core::Action;
 use mediarr_core::paging::Paging;
+use mediarr_core::text;
 use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::{
     ActiveModelTrait, ColumnTrait, Condition, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
@@ -132,9 +133,6 @@ fn same_choice<T: Ord>(a: &[T], b: &[T]) -> bool {
 }
 
 fn check_rule(input: &MediaRequestRuleInput) -> Result<()> {
-    if input.name.trim().is_empty() || input.name.chars().count() > 200 {
-        return Err(Error::invalid("a rule needs a name of at most 200 characters"));
-    }
     if input.users.len() + input.genres.len() + input.languages.len() + input.keywords.len() > 500 {
         return Err(Error::invalid("a rule has at most 500 conditions"));
     }
@@ -1012,8 +1010,7 @@ impl Users {
         if MediaRequestStatus::parse(&row.status) != MediaRequestStatus::Pending {
             return Err(Error::conflict("only a pending request can be declined"));
         }
-        let reason =
-            decline.reason.map(|r| r.trim().chars().take(2000).collect::<String>()).filter(|r| !r.is_empty());
+        let reason = decline.reason.map(|r| text::fitted(r.trim(), 2000)).filter(|r| !r.is_empty());
         let mut active: request::ActiveModel = row.into();
         active.status = Set(MediaRequestStatus::Declined.as_str().into());
         active.decline_reason = Set(reason);
@@ -1282,31 +1279,65 @@ impl Users {
     pub async fn save_rule(&self, id: Option<i64>, input: MediaRequestRuleInput) -> Result<MediaRequestRule> {
         self.core().events().allow_change()?;
         check_rule(&input)?;
-        if input.series_type.is_some() && self.kind_of(&input.media_type)? != Kind::Series {
+        let name = text::required("the name of a rule", &input.name, 200)?;
+        let version_name = text::optional("the version of a rule", input.version_name.as_deref(), 100)?;
+        if self.kind_of(&input.media_type)? != Kind::Series && input.series_type.is_some() {
             return Err(Error::invalid("only series have a series type"));
         }
         let now = mediarr_db::now();
-        let mut active = match id {
-            Some(id) => {
-                let row = rule::Entity::find_by_id(id)
+        let stored = match id {
+            Some(id) => Some(
+                rule::Entity::find_by_id(id)
                     .one(self.conn())
                     .await?
-                    .ok_or_else(|| Error::not_found(format!("rule {id}")))?;
-                row.into()
-            }
+                    .ok_or_else(|| Error::not_found(format!("rule {id}")))?,
+            ),
+            None => None,
+        };
+        // A rule keeps naming what was removed since, a root folder as well as a user, or it
+        // could not be changed any more: only what is new to it is looked at. Profiles and root
+        // folders are of one media type, so for another one they are new.
+        let had = stored.as_ref().filter(|row| row.media_type == input.media_type);
+        let had_profile = had.and_then(|row| row.profile_id);
+        let had_root_folder = had.and_then(|row| row.root_folder_id);
+        let had_tags: Vec<i64> = stored.as_ref().map(|row| json_list(&row.tags)).unwrap_or_default();
+        let had_users: Vec<i64> = stored.as_ref().map(|row| json_list(&row.users)).unwrap_or_default();
+        let new_tags: Vec<i64> = input.tags.iter().copied().filter(|id| !had_tags.contains(id)).collect();
+        self.check_given(
+            &input.media_type,
+            input.profile_id.filter(|id| had_profile != Some(*id)).as_slice(),
+            input.root_folder_id.filter(|id| had_root_folder != Some(*id)).as_slice(),
+            &new_tags,
+        )
+        .await?;
+        let named: Vec<i64> = input.users.iter().copied().filter(|id| !had_users.contains(id)).collect();
+        let known: Vec<i64> = user::Entity::find()
+            .select_only()
+            .column(user::Column::Id)
+            .filter(user::Column::Id.is_in(named.iter().copied()))
+            .into_tuple()
+            .all(self.conn())
+            .await?;
+        if let Some(id) = named.iter().find(|id| !known.contains(id)) {
+            return Err(Error::invalid(format!("user {id} does not exist")));
+        }
+        let list = |v: &[String]| -> Result<serde_json::Value> {
+            let kept: Vec<&str> = v.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+            let kept = serde_json::json!(kept);
+            text::check_json("a rule", &kept)?;
+            Ok(kept)
+        };
+        let mut active = match stored {
+            Some(row) => row.into(),
             None => rule::ActiveModel { created_at: Set(now), ..Default::default() },
         };
-        let list = |v: &[String]| {
-            serde_json::to_value(v.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect::<Vec<_>>())
-                .unwrap_or_default()
-        };
-        active.name = Set(input.name.trim().to_string());
+        active.name = Set(name);
         active.media_type = Set(input.media_type.clone());
-        active.version_name = Set(input.version_name.map(|v| v.trim().to_string()).filter(|v| !v.is_empty()));
+        active.version_name = Set(version_name);
         active.users = Set(serde_json::to_value(&input.users).unwrap_or_default());
-        active.genres = Set(list(&input.genres));
-        active.languages = Set(list(&input.languages));
-        active.keywords = Set(list(&input.keywords));
+        active.genres = Set(list(&input.genres)?);
+        active.languages = Set(list(&input.languages)?);
+        active.keywords = Set(list(&input.keywords)?);
         active.profile_id = Set(input.profile_id);
         active.root_folder_id = Set(input.root_folder_id);
         active.tags = Set(serde_json::to_value(&input.tags).unwrap_or_default());
@@ -1375,12 +1406,9 @@ impl Users {
             media_type: Set(input.media_type),
             source: Set(source),
             foreign_id: Set(foreign_id),
-            title: Set(mediarr_core::text::fitted(input.title.trim(), 500)),
+            title: Set(text::fitted(input.title.trim(), 500)),
             user_id: Set(Some(who.id())),
-            reason: Set(input
-                .reason
-                .map(|r| r.trim().chars().take(2000).collect::<String>())
-                .filter(|r| !r.is_empty())),
+            reason: Set(input.reason.map(|r| text::fitted(r.trim(), 2000)).filter(|r| !r.is_empty())),
             created_at: Set(mediarr_db::now()),
             ..Default::default()
         }
