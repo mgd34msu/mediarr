@@ -144,6 +144,11 @@ fn named_albums<'a>(options: &Value, albums: impl Iterator<Item = (String, &'a s
     out
 }
 
+/// Whether two names of versions are one, as the library compares them.
+fn same_name(a: &str, b: &str) -> bool {
+    mediarr_core::text::id_key(a) == mediarr_core::text::id_key(b)
+}
+
 fn meta_error(error: mediarr_metadata::Error) -> Error {
     match error {
         mediarr_metadata::Error::NotFound(what) => Error::not_found(what),
@@ -194,6 +199,14 @@ pub struct EditorChange {
     /// `add`, `remove` or `replace` (the default).
     #[schema(required = false)]
     pub apply_tags: Option<String>,
+    /// The version, by its name, that the quality profile, the monitored state, the choice for
+    /// new albums and the root folder are for. Without a name they are for the default version of
+    /// each artist, except that turning monitoring off reaches every version.
+    #[schema(required = false)]
+    pub version: Option<String>,
+    /// Makes those changes to every version.
+    #[schema(required = false)]
+    pub all_versions: bool,
 }
 
 /// Many albums monitored or not at once (upstream's `PUT album/monitor`).
@@ -1778,6 +1791,14 @@ impl ArtistService {
                 Some(_) => {}
             }
         }
+        if change.version.is_some() && change.all_versions {
+            return Err(Error::invalid("name one version or choose all of them, not both"));
+        }
+        if let Some(name) = &change.version
+            && !titles.iter().flat_map(|t| &t.versions).any(|v| same_name(&v.name, name))
+        {
+            return Err(Error::invalid(format!("no artist of the selection has a version named {name}")));
+        }
         // Moving the files may take hours, longer than anybody waits for an answer: a command
         // does that once everything else is saved.
         let mut to_move = Vec::new();
@@ -1826,7 +1847,22 @@ impl ArtistService {
             .await?
             .pop()
             .ok_or_else(|| Error::not_found(format!("title {title_id}")))?;
+        let default = title.versions.iter().min_by_key(|v| v.position).map(|v| v.id);
         for version in &title.versions {
+            // Each version has settings of its own, which a change for another one of the
+            // versions must not overwrite.
+            let chosen = change.all_versions
+                || match &change.version {
+                    Some(name) => same_name(&version.name, name),
+                    None => default == Some(version.id),
+                };
+            if !chosen {
+                if change.version.is_none() && change.monitored == Some(false) {
+                    let off = VersionChange { monitored: Some(false), ..Default::default() };
+                    library.update_version(version.id, off).await?;
+                }
+                continue;
+            }
             let data = change.monitor_new_items.map(|m| json!({ "monitorNewItems": m }));
             let mut version_change = VersionChange {
                 monitored: change.monitored,
