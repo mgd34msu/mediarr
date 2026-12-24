@@ -143,6 +143,78 @@ pub struct Saved {
     pub message: String,
 }
 
+/// The rows of [`file`] with when each file was last changed as Mediarr knows it.
+pub(crate) mod written {
+    use mediarr_db::sea_orm;
+    use mediarr_db::sea_orm::entity::prelude::*;
+    use mediarr_db::sea_orm_migration::prelude::*;
+    use mediarr_db::sea_orm_migration::schema::big_integer_null;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "subtitle_file")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i64,
+        pub media_file_id: i64,
+        #[sea_orm(column_type = "Text", nullable)]
+        pub path: Option<String>,
+        pub size: i64,
+        pub provider: Option<String>,
+        pub score: Option<i32>,
+        /// Milliseconds since the epoch; none when nobody has looked yet.
+        pub modified: Option<i64>,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+
+    #[derive(Debug)]
+    pub struct Modified;
+
+    impl MigrationName for Modified {
+        fn name(&self) -> &str {
+            "subtitles_0002_file_modified"
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl MigrationTrait for Modified {
+        async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+            m.alter_table(
+                Table::alter().table("subtitle_file").add_column(big_integer_null("modified")).to_owned(),
+            )
+            .await
+        }
+    }
+}
+
+/// How far the time of a file may be from the one noted. Some disks keep it in steps of two
+/// seconds, which shows only once the file is read from the disk again.
+const SAME_TIME_MS: i64 = 2000;
+
+/// What tells whether a subtitle file is still as Mediarr left it: its size, and when it was
+/// changed, in milliseconds since the epoch. The size alone does not: a subtitle whose times
+/// were moved has the same.
+#[derive(Debug, Clone, Copy, Default)]
+struct Stamp {
+    size: i64,
+    modified: i64,
+}
+
+impl Stamp {
+    fn of(meta: &std::fs::Metadata) -> Self {
+        let modified = meta.modified().ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok());
+        Self { size: meta.len() as i64, modified: modified.map(|d| d.as_millis() as i64).unwrap_or(0) }
+    }
+
+    /// Whether the file is the one a row was written for.
+    fn is_of(&self, row: &written::Model) -> bool {
+        self.size == row.size && row.modified.is_none_or(|m| (m - self.modified).abs() <= SAME_TIME_MS)
+    }
+}
+
 /// The stopwords the language of a subtitle without a language in its name is told by.
 const STOPWORDS: &[(&str, &[&str])] = &[
     ("en", &["the", "and", "you", "that", "is", "what", "this", "to", "it", "of", "have", "don't", "i'm"]),
@@ -223,7 +295,7 @@ struct Changes<M> {
 
 impl<M: Clone + PartialEq> Changes<M> {
     /// `merge` gives the new form of a stored row when a found one is about the same subtitle.
-    fn between(mut stored: Vec<M>, found: &[M], merge: fn(&M, &M) -> Option<M>) -> Self {
+    fn between(mut stored: Vec<M>, found: &[M], merge: impl Fn(&M, &M) -> Option<M>) -> Self {
         let (mut added, mut changed) = (Vec::new(), Vec::new());
         for new in found {
             match stored.iter().enumerate().find_map(|(at, old)| Some((at, merge(old, new)?))) {
@@ -243,12 +315,13 @@ impl<M: Clone + PartialEq> Changes<M> {
     }
 }
 
-fn merged_track(old: &file::Model, new: &file::Model) -> Option<file::Model> {
+/// `foreign` are the rows whose file was changed outside Mediarr: it is not the provider's any
+/// more.
+fn merged_track(old: &file::Model, new: &file::Model, foreign: &HashSet<i64>) -> Option<file::Model> {
     if old.path != new.path || old.embedded_track != new.embedded_track {
         return None;
     }
-    // A file of another size was changed outside Mediarr: it is not the provider's any more.
-    let same = new.path.is_some() && old.size == new.size;
+    let same = new.path.is_some() && !foreign.contains(&old.id);
     Some(file::Model {
         id: old.id,
         added_at: old.added_at,
@@ -279,6 +352,38 @@ async fn stored_rows<C: ConnectionTrait>(
     let tracks = file::Entity::find().filter(file::Column::MediaFileId.eq(media_file_id)).all(conn).await?;
     let open = wanted::Entity::find().filter(wanted::Column::MediaFileId.eq(media_file_id)).all(conn).await?;
     Ok((tracks, open))
+}
+
+/// Of the stored rows that name a provider or a score, those whose file is not as it was
+/// written. The time of a file that has none noted yet is noted.
+async fn foreign_rows<C: ConnectionTrait>(
+    conn: &C,
+    tracks: &[file::Model],
+    on_disk: &HashMap<String, Stamp>,
+) -> Result<HashSet<i64>> {
+    let marked: Vec<i64> =
+        tracks.iter().filter(|t| t.provider.is_some() || t.score.is_some()).map(|t| t.id).collect();
+    let mut foreign = HashSet::new();
+    if marked.is_empty() {
+        return Ok(foreign);
+    }
+    for row in written::Entity::find().filter(written::Column::Id.is_in(marked)).all(conn).await? {
+        match row.path.as_ref().and_then(|path| on_disk.get(path)) {
+            Some(stamp) if stamp.is_of(&row) => {
+                if row.modified.is_none() {
+                    written::Entity::update_many()
+                        .col_expr(written::Column::Modified, Expr::value(stamp.modified))
+                        .filter(written::Column::Id.eq(row.id))
+                        .exec(conn)
+                        .await?;
+                }
+            }
+            _ => {
+                foreign.insert(row.id);
+            }
+        }
+    }
+    Ok(foreign)
 }
 
 /// How often each letter of a script occurs in a text, to tell apart the languages that write
@@ -464,7 +569,7 @@ impl Subtitles {
         &self,
         media: &SubtitleMedia,
         settings: &SubtitleSettings,
-    ) -> Option<Vec<(PathBuf, SubLang, u64)>> {
+    ) -> Option<Vec<(PathBuf, SubLang, Stamp)>> {
         let fs = self.core().fs();
         let stem = media.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         if !fs.exists(&media.path).await {
@@ -493,10 +598,10 @@ impl Subtitles {
             {
                 continue;
             }
-            let size = fs.metadata(&entry.path).await.map(|m| m.len()).unwrap_or(0);
+            let stamp = self.stamp(&entry.path).await.unwrap_or_default();
             let mut text = None;
             if by_text {
-                text = self.text_of(&entry.path, size).await;
+                text = self.text_of(&entry.path, stamp.size).await;
                 if text.as_deref().and_then(SubFormat::detect).is_none() {
                     continue;
                 }
@@ -508,7 +613,7 @@ impl Subtitles {
                 // for Simplified Chinese too, which its text shows.
                 Some(lang) if lang.code() == "zh" && marks.first() == Some(&"sc") => {
                     if !by_text {
-                        text = self.text_of(&entry.path, size).await;
+                        text = self.text_of(&entry.path, stamp.size).await;
                     }
                     let chinese = text.as_deref().and_then(detect_language).is_some_and(|l| l.code2 == "zh");
                     let sardinian = !settings.single_language
@@ -524,7 +629,7 @@ impl Subtitles {
                     let forced = marks.iter().any(|m| crate::language::FORCED_MARKS.contains(m));
                     let hi = marks.iter().any(|m| crate::language::HI_MARKS.contains(m));
                     if !by_text {
-                        text = self.text_of(&entry.path, size).await;
+                        text = self.text_of(&entry.path, stamp.size).await;
                     }
                     let told = text.as_deref().and_then(detect_language);
                     // `Movie.hi.srt` is how Mediarr names a Hindi subtitle, unless its names leave
@@ -542,14 +647,14 @@ impl Subtitles {
                 }
             };
             if let Some(lang) = lang {
-                out.push((entry.path.clone(), lang, size));
+                out.push((entry.path.clone(), lang, stamp));
             }
         }
         Some(out)
     }
 
     /// The text of a subtitle file, unless it is too large to be one.
-    async fn text_of(&self, path: &Path, size: u64) -> Option<String> {
+    async fn text_of(&self, path: &Path, size: i64) -> Option<String> {
         if size >= 5 * 1024 * 1024 {
             return None;
         }
@@ -633,10 +738,10 @@ impl Subtitles {
             added_at: now,
         };
         let mut rows: Vec<file::Model> = Vec::new();
-        for (path, lang, size) in &external {
+        for (path, lang, stamp) in &external {
             rows.push(file::Model {
                 path: Some(path.display().to_string()),
-                size: *size as i64,
+                size: stamp.size,
                 codec: path.extension().map(|e| e.to_string_lossy().to_lowercase()),
                 ..track(lang)
             });
@@ -701,8 +806,11 @@ impl Subtitles {
             .collect();
         // Nothing is written or announced when the rows are right: an index of a whole library
         // would make hundreds of thousands of writes, and every open page read its lists again.
+        let on_disk: HashMap<String, Stamp> =
+            external.iter().map(|(path, _, stamp)| (path.display().to_string(), *stamp)).collect();
         let (tracks, open) = stored_rows(self.db().conn(), media.file_id).await?;
-        if Changes::between(tracks, &rows, merged_track).is_empty()
+        let foreign = foreign_rows(self.db().conn(), &tracks, &on_disk).await?;
+        if Changes::between(tracks, &rows, |old, new| merged_track(old, new, &foreign)).is_empty()
             && Changes::between(open, &wanted_rows, merged_wanted).is_empty()
         {
             return Ok(missing);
@@ -713,10 +821,12 @@ impl Subtitles {
             .write(|txn| {
                 let rows = rows.clone();
                 let wanted_rows = wanted_rows.clone();
+                let on_disk = on_disk.clone();
                 async move {
                     // Read again: another run may have written since.
                     let (tracks, open) = stored_rows(&*txn, media_file_id).await?;
-                    let tracks = Changes::between(tracks, &rows, merged_track);
+                    let foreign = foreign_rows(&*txn, &tracks, &on_disk).await?;
+                    let tracks = Changes::between(tracks, &rows, |old, new| merged_track(old, new, &foreign));
                     for row in tracks.removed {
                         file::Entity::delete_by_id(row.id).exec(&*txn).await?;
                     }
@@ -1879,6 +1989,7 @@ impl Subtitles {
         {
             fs.set_mode(&path, mode).await?;
         }
+        let mut written = self.stamp(&path).await;
         let movie = media.kind == MediaKind::Movie;
         let out_of = settings.scores.max_score(movie);
         let percent = origin.score.map(|s| f64::from(s) * 100.0 / f64::from(out_of.max(1)));
@@ -1919,7 +2030,10 @@ impl Subtitles {
             }
         {
             match self.sync_path(media, &path, Some(&lang.language), &doc, None, None).await {
-                Ok(outcome) => message.push_str(&format!(" {}", capitalize(&outcome))),
+                Ok(outcome) => {
+                    message.push_str(&format!(" {}", capitalize(&outcome)));
+                    written = self.stamp(&path).await;
+                }
                 Err(error) => tracing::warn!(path = %path.display(), %error, "subtitle not synced"),
             }
         }
@@ -1949,7 +2063,9 @@ impl Subtitles {
         };
         self.record(media, origin.action, record).await?;
         self.index_media(media).await?;
-        self.mark_provider_score(media, &path, provider.clone(), origin.score).await;
+        if let Some(written) = written {
+            self.mark_provider_score(media, &path, provider.clone(), origin.score, written).await;
+        }
         // Post-processing.
         let pp = &settings.post_processing;
         if pp.enabled
@@ -1973,7 +2089,7 @@ impl Subtitles {
                 title_id: media.title_id,
                 media_file_id: media.file_id,
             };
-            let size = self.size_on_disk(&path).await;
+            let before = self.stamp(&path).await;
             match output::post_process(fs, &settings, &vars).await {
                 Ok(out) if !out.is_empty() => {
                     tracing::info!(path = %path.display(), "post-processing: {out}")
@@ -1981,50 +2097,61 @@ impl Subtitles {
                 Ok(_) => {}
                 Err(error) => tracing::warn!(path = %path.display(), %error, "post-processing failed"),
             }
-            self.resized(&path, size).await;
+            self.rewritten(&path, before).await;
         }
         self.after_change(media, Some(&path), &lang.key(), origin.action, &message).await;
         Ok(Saved { path, message })
     }
 
-    /// Records the provider and score of a written subtitle on its row; none for one the user
-    /// brought, which may lie where a provider's was.
+    /// Records the provider and score of a written subtitle on its row, with the file as it was
+    /// written; none for one the user brought, which may lie where a provider's was.
     async fn mark_provider_score(
         &self,
         media: &SubtitleMedia,
         path: &Path,
         provider: Option<String>,
         score: Option<i32>,
+        written: Stamp,
     ) {
-        if let Ok(Some(row)) = file::Entity::find()
-            .filter(file::Column::MediaFileId.eq(media.file_id))
-            .filter(file::Column::Path.eq(path.display().to_string()))
-            .one(self.db().conn())
-            .await
-        {
-            let mut active: file::ActiveModel = row.into();
-            active.provider = Set(provider);
-            active.score = Set(score);
-            let _ = active.update(self.db().conn()).await;
+        let marked = written::Entity::update_many()
+            .col_expr(written::Column::Provider, Expr::value(provider))
+            .col_expr(written::Column::Score, Expr::value(score))
+            .col_expr(written::Column::Modified, Expr::value(written.modified))
+            .filter(written::Column::MediaFileId.eq(media.file_id))
+            .filter(written::Column::Path.eq(path.display().to_string()))
+            // Else it was changed since.
+            .filter(written::Column::Size.eq(written.size))
+            .exec(self.db().conn())
+            .await;
+        if let Err(error) = marked {
+            tracing::warn!(path = %path.display(), %error, "the provider of a subtitle was not noted");
         }
     }
 
-    async fn size_on_disk(&self, path: &Path) -> Option<i64> {
-        self.core().fs().metadata(path).await.ok().map(|m| m.len() as i64)
+    async fn stamp(&self, path: &Path) -> Option<Stamp> {
+        self.core().fs().metadata(path).await.ok().map(|m| Stamp::of(&m))
     }
 
-    /// Notes the size a subtitle file has after Mediarr changed it, so that it still counts as
-    /// the provider's. A file that had another size than its row says was not: its row stays.
-    async fn resized(&self, path: &Path, before: Option<i64>) {
-        let (Some(before), Some(now)) = (before, self.size_on_disk(path).await) else { return };
-        let noted = file::Entity::update_many()
-            .col_expr(file::Column::Size, Expr::value(now))
-            .filter(file::Column::Path.eq(path.display().to_string()))
-            .filter(file::Column::Size.eq(before))
-            .exec(self.db().conn())
-            .await;
-        if let Err(error) = noted {
-            tracing::warn!(path = %path.display(), %error, "the new size of a subtitle was not noted");
+    /// Notes how a subtitle file is after Mediarr changed it, so that it still counts as the
+    /// provider's. A file that was not as its row says was not: its row stays.
+    async fn rewritten(&self, path: &Path, before: Option<Stamp>) {
+        let (Some(before), Some(now)) = (before, self.stamp(path).await) else { return };
+        let noted = async {
+            let rows = written::Entity::find()
+                .filter(written::Column::Path.eq(path.display().to_string()))
+                .all(self.db().conn())
+                .await?;
+            let ids: Vec<i64> = rows.iter().filter(|row| before.is_of(row)).map(|row| row.id).collect();
+            written::Entity::update_many()
+                .col_expr(written::Column::Size, Expr::value(now.size))
+                .col_expr(written::Column::Modified, Expr::value(now.modified))
+                .filter(written::Column::Id.is_in(ids))
+                .exec(self.db().conn())
+                .await?;
+            Ok::<_, Error>(())
+        };
+        if let Err(error) = noted.await {
+            tracing::warn!(path = %path.display(), %error, "a change of a subtitle was not noted");
         }
     }
 
@@ -2062,12 +2189,14 @@ impl Subtitles {
                     let Ok(media) = self.media(id).await else { continue };
                     self.index_media(&media).await?;
                 }
-                file::Entity::update_many()
-                    .col_expr(file::Column::Provider, Expr::value(row.provider.clone()))
-                    .col_expr(file::Column::Score, Expr::value(row.score))
-                    .filter(file::Column::MediaFileId.eq(id))
-                    .filter(file::Column::Path.eq(path))
-                    .filter(file::Column::Provider.is_null())
+                let modified = self.stamp(Path::new(path)).await.map(|stamp| stamp.modified);
+                written::Entity::update_many()
+                    .col_expr(written::Column::Provider, Expr::value(row.provider.clone()))
+                    .col_expr(written::Column::Score, Expr::value(row.score))
+                    .col_expr(written::Column::Modified, Expr::value(modified))
+                    .filter(written::Column::MediaFileId.eq(id))
+                    .filter(written::Column::Path.eq(path))
+                    .filter(written::Column::Provider.is_null())
                     .exec(self.db().conn())
                     .await?;
             }
@@ -2091,14 +2220,16 @@ impl Subtitles {
         if !same {
             return Ok(false);
         }
-        let row = file::Entity::find()
-            .filter(file::Column::MediaFileId.eq(media_file_id))
-            .filter(file::Column::Path.eq(path))
+        let row = written::Entity::find()
+            .filter(written::Column::MediaFileId.eq(media_file_id))
+            .filter(written::Column::Path.eq(path))
             .one(self.db().conn())
             .await?;
-        let size = self.size_on_disk(Path::new(path)).await;
+        let stamp = self.stamp(Path::new(path)).await;
         Ok(row.is_some_and(|r| {
-            r.provider == newest.provider && r.score == newest.score && Some(r.size) == size
+            r.provider == newest.provider
+                && r.score == newest.score
+                && stamp.is_some_and(|stamp| stamp.is_of(&r))
         }))
     }
 
@@ -2351,9 +2482,9 @@ impl Subtitles {
         .unwrap_or(doc.format);
         let text = doc.to_string_as(format);
         let bytes = if settings.utf8_encode { text.into_bytes() } else { encoding::encode(&text, label) };
-        let size = self.size_on_disk(path).await;
+        let before = self.stamp(path).await;
         self.core().fs().write_atomic(path, &bytes).await?;
-        self.resized(path, size).await;
+        self.rewritten(path, before).await;
         Ok(())
     }
 
