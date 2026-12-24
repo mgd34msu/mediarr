@@ -804,7 +804,7 @@ function KeyPassword() {
         value={password}
         onChange={(event) => setPassword(event.target.value)}
       />
-      <div className="flex justify-end gap-2">
+      <div className="flex flex-wrap justify-end gap-2">
         {state.data?.set ? (
           <Button onClick={() => setRemoving(true)}>
             {t("Remove password")}

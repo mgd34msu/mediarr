@@ -3,6 +3,7 @@ import { useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { TagPicker } from "@/app/TagPicker";
 import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
+import { useCan } from "@/lib/auth";
 import { formatRelative } from "@/lib/format";
 import { mediaTypesQuery, rootFoldersQuery, settingsQuery, withQuery } from "@/lib/queries";
 import { requestBlocklistQuery, requestRulesQuery, SLIDER_LABEL, slidersQuery } from "@/lib/requests";
@@ -300,7 +301,7 @@ function OidcSecret() {
         value={secret}
         onChange={(event) => setSecret(event.target.value)}
       />
-      <div className="flex justify-end gap-2">
+      <div className="flex flex-wrap justify-end gap-2">
         {state.data?.set ? (
           <Button onClick={() => setRemoving(true)}>{t("Remove secret")}</Button>
         ) : null}
@@ -665,6 +666,7 @@ function Rules() {
 }
 
 function Blocklist() {
+  const can = useCan();
   const blocked = useQuery(requestBlocklistQuery());
   const unblock = useAction((id: number) => apiDelete(`/request/blocklist/${id}`), { refresh: ["mediaRequestBlock"], done: () => t("It can be requested again"), failed: t("It was not taken off the blocklist.") });
   return (
@@ -683,9 +685,11 @@ function Blocklist() {
                       {[entry.mediaType, entry.user ? t("by {name}", { name: entry.user.displayName }) : null, formatRelative(entry.createdAt), entry.reason].filter(Boolean).join(" · ")}
                     </p>
                   </div>
-                  <Button variant="quiet" onClick={() => unblock.mutate(entry.id)}>
-                    {t("Allow again")}
-                  </Button>
+                  {can("MANAGE_BLOCKLIST") ? (
+                    <Button variant="quiet" onClick={() => unblock.mutate(entry.id)}>
+                      {t("Allow again")}
+                    </Button>
+                  ) : null}
                 </li>
               ))}
             </ul>
@@ -761,7 +765,7 @@ function Sliders() {
   const reset = useAction(() => apiPost("/discover/slider/reset"), { refresh: ["discoverSlider"], done: () => t("The rows are as they were at first"), failed: t("The rows were not reset."), onDone: () => setResetting(false) });
   return (
     <Section title={t("Discover rows")} about={t("The rows of Discover, in their order. Turned off rows are not shown.")}>
-      <div className="flex gap-2">
+      <div className="flex flex-wrap gap-2">
         <Button icon="plus" onClick={() => setEditing("new")}>
           {t("Add a row")}
         </Button>
@@ -902,6 +906,7 @@ export function UsersSettingsPage() {
   usePageTitle(t("Users"), t("Settings"));
   const auth = useQuery(settingsQuery<AuthSettings>("auth"));
   const requests = useQuery(settingsQuery<MediaRequestSettings>("requests"));
+  const can = useCan();
   return (
     <div className="flex flex-col gap-10">
       <Section title={t("Signing in")}>
@@ -920,7 +925,7 @@ export function UsersSettingsPage() {
         </QueryView>
       </Section>
       <Rules />
-      <Blocklist />
+      {can("MANAGE_BLOCKLIST", "VIEW_BLOCKLIST") ? <Blocklist /> : null}
       <Sliders />
       <Section title={t("Tautulli")} about={t("Tautulli's watch history of Plex users is shown in their profiles.")}>
         <TautulliForm />

@@ -25,6 +25,7 @@ import type {
   MaintenanceRule,
   MaintenanceRuleKind,
   MaintenanceRunDetail,
+  MaintenanceRunItem,
   MaintenanceRunSummary,
   MaintenanceStatus,
   Page,
@@ -37,6 +38,7 @@ import { ConfirmDialog, Dialog } from "@/ui/Dialog";
 import { Badge, Banner, EmptyState, type Tone } from "@/ui/feedback";
 import { SelectField, Switch, TextField } from "@/ui/form";
 import { Pagination } from "@/ui/Pagination";
+import { VirtualList } from "@/ui/VirtualList";
 import { t } from "@/lib/i18n";
 import { ChoiceList, type Option } from "./ChoiceList";
 import { NumberField } from "./NumberField";
@@ -352,12 +354,15 @@ function RuleForm({ rule, kind, status, onClose }: { rule: MaintenanceRule | nul
 
         <section className="flex flex-col gap-4" aria-label={t("Exclusions")}>
           <h3 className="font-semibold">{t("Exclusions")}</h3>
-          <Switch
-            label={t("Keep titles with an open request")}
-            help={t("Pending, approved or partly available requests.")}
-            checked={draft.exclusions.activeRequests}
-            onChange={(value) => setExclusions({ activeRequests: value })}
-          />
+          {/* A download of a requested title is there because of the request: rules for downloads deal with it like any other. */}
+          {draft.kind === "cleanup" ? (
+            <Switch
+              label={t("Keep titles with an open request")}
+              help={t("Pending, approved or partly available requests.")}
+              checked={draft.exclusions.activeRequests}
+              onChange={(value) => setExclusions({ activeRequests: value })}
+            />
+          ) : null}
           <OptionalNumber label={t("Keep titles requested in the last (days)")} value={draft.exclusions.requestedWithinDays} onChange={(value) => setExclusions({ requestedWithinDays: value })} />
           <ChoiceList legend={t("Keep titles with these tags")} options={tagOptions} removed={goneTag} selected={draft.exclusions.tagIds} onChange={(selected) => setExclusions({ tagIds: numbers(selected) })} />
           {mediaTypeOptions.length > 0 ? <TitleExclusions mediaTypes={mediaTypeOptions} ids={draft.exclusions.titleIds} onChange={(ids) => setExclusions({ titleIds: ids })} /> : null}
@@ -390,6 +395,31 @@ function RuleForm({ rule, kind, status, onClose }: { rule: MaintenanceRule | nul
   );
 }
 
+function RunItem({ item }: { item: MaintenanceRunItem }) {
+  return (
+    <div className="rounded-lg border border-line p-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <Badge tone={OUTCOME_TONE[item.outcome]}>{OUTCOME_LABEL[item.outcome]}</Badge>
+        <span className="font-medium wrap-anywhere">{item.name}</span>
+      </div>
+      {item.reasons.length > 0 ? <p className="mt-1 text-ink-muted">{item.reasons.join("; ")}</p> : null}
+      {item.note ? <p className="mt-1 text-ink-muted">{item.note}</p> : null}
+      {item.actions.length > 0 ? (
+        <ul className="mt-1 flex flex-wrap gap-2">
+          {item.actions.map((action) => (
+            <li key={action.action}>
+              <Badge tone={action.ok ? "neutral" : "danger"}>
+                {ACTION_LABEL[action.action]}
+                {action.message ? `: ${action.message}` : ""}
+              </Badge>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
 function RunDetail({ id }: { id: number }) {
   const detail = useQuery(maintenanceRunQuery(id));
   return (
@@ -398,30 +428,18 @@ function RunDetail({ id }: { id: number }) {
         data.items.length === 0 ? (
           <p className="text-sm text-ink-muted">{t("Nothing matched.")}</p>
         ) : (
-          <ul className="flex flex-col gap-2 text-sm">
-            {data.items.map((item) => (
-              <li key={item.id} className="rounded-lg border border-line p-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Badge tone={OUTCOME_TONE[item.outcome]}>{OUTCOME_LABEL[item.outcome]}</Badge>
-                  <span className="font-medium wrap-anywhere">{item.name}</span>
-                </div>
-                {item.reasons.length > 0 ? <p className="mt-1 text-ink-muted">{item.reasons.join("; ")}</p> : null}
-                {item.note ? <p className="mt-1 text-ink-muted">{item.note}</p> : null}
-                {item.actions.length > 0 ? (
-                  <ul className="mt-1 flex flex-wrap gap-2">
-                    {item.actions.map((action) => (
-                      <li key={action.action}>
-                        <Badge tone={action.ok ? "neutral" : "danger"}>
-                          {ACTION_LABEL[action.action]}
-                          {action.message ? `: ${action.message}` : ""}
-                        </Badge>
-                      </li>
-                    ))}
-                  </ul>
-                ) : null}
-              </li>
-            ))}
-          </ul>
+          // A run can have found every title of the library.
+          <VirtualList
+            label={t("What the run found")}
+            count={data.items.length}
+            rowAt={(index) => data.items[index]}
+            rowKey={(item) => item.id}
+            render={(item) => <RunItem item={item} />}
+            estimate={70}
+            resetKey={`run ${id}`}
+            className="text-sm"
+            itemClassName="pb-2"
+          />
         )
       }
     </QueryView>
@@ -626,7 +644,7 @@ export function MaintenanceRulesPage() {
                       <h2 id="maintenance-rules-heading" className="text-lg font-semibold">
                         {t("Rules")}
                       </h2>
-                      <div className="flex gap-2">
+                      <div className="flex flex-wrap gap-2">
                         <Button icon="plus" onClick={() => setEditing({ rule: null, kind: "stalled" })}>
                           {t("Stalled-download rule")}
                         </Button>

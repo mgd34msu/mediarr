@@ -114,7 +114,7 @@ export function RemotePathMappingsPage() {
       <QueryView query={mappings} loading={t("Loading remote path mappings")} failure={t("The remote path mappings could not be loaded.")}>
         {(list) => (
           <section aria-labelledby="mappings-heading" className="flex flex-col gap-3">
-            <div className="flex items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <h2 id="mappings-heading" className="text-lg font-semibold">
                 {t("Remote path mappings")}
               </h2>

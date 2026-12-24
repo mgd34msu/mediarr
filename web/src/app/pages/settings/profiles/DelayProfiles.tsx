@@ -105,10 +105,10 @@ function DelayProfileForm({ media, profile, onClose }: { media: ReleaseMediaType
         </SelectField>
         <div className="grid gap-4 sm:grid-cols-2">
           {choice !== "onlyTorrent" ? (
-            <IntegerField label={t("Usenet delay")} help={t("Minutes to wait after a usenet release appears.")} min={0} suffix="minutes" value={usenetDelay} onChange={setUsenetDelay} />
+            <IntegerField label={t("Usenet delay")} help={t("Minutes to wait after a usenet release appears.")} min={0} suffix={t("minutes")} value={usenetDelay} onChange={setUsenetDelay} />
           ) : null}
           {choice !== "onlyUsenet" ? (
-            <IntegerField label={t("Torrent delay")} help={t("Minutes to wait after a torrent release appears.")} min={0} suffix="minutes" value={torrentDelay} onChange={setTorrentDelay} />
+            <IntegerField label={t("Torrent delay")} help={t("Minutes to wait after a torrent release appears.")} min={0} suffix={t("minutes")} value={torrentDelay} onChange={setTorrentDelay} />
           ) : null}
         </div>
         <Switch

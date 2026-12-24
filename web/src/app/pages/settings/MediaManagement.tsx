@@ -110,6 +110,38 @@ const tokensQuery = (mediaType: string) =>
     staleTime: Number.POSITIVE_INFINITY,
   });
 
+/** What the groups of naming tokens are called; the server gives their code names. */
+const GROUP_NAMES: Record<string, string> = {
+  fileName: t("File names"),
+  fileNameDaily: t("File names (daily)"),
+  fileNameAnime: t("File names (anime)"),
+  movie: t("Movie"),
+  movieId: t("Movie ids"),
+  series: t("Series"),
+  seriesId: t("Series ids"),
+  season: t("Season"),
+  episode: t("Episode"),
+  episodeTitle: t("Episode title"),
+  absolute: t("Absolute episode number"),
+  airDate: t("Air date"),
+  artist: t("Artist"),
+  album: t("Album"),
+  medium: t("Medium"),
+  mediumFormat: t("Medium format"),
+  track: t("Track"),
+  trackArtist: t("Track artist"),
+  trackTitle: t("Track title"),
+  releaseDate: t("Release date"),
+  quality: t("Quality"),
+  mediaInfo: t("Media info"),
+  releaseGroup: t("Release group"),
+  edition: t("Edition"),
+  customFormats: t("Custom formats"),
+  original: t("Original name"),
+  other: t("Other"),
+  otherAnime: t("Other (anime)"),
+};
+
 /** A value that follows another after it has stopped changing for `delay` milliseconds. */
 function useSettled<T>(value: T, delay: number): T {
   const [settled, setSettled] = useState(value);
@@ -126,7 +158,7 @@ function TokenPicker({ tokens, open, onPick, onClose, format }: { tokens: Naming
     const wanted = filter.trim().toLowerCase();
     const map = new Map<string, NamingToken[]>();
     for (const token of tokens) {
-      if (wanted && !token.token.toLowerCase().includes(wanted) && !token.group.toLowerCase().includes(wanted)) continue;
+      if (wanted && ![token.token, token.group, GROUP_NAMES[token.group] ?? ""].some((text) => text.toLowerCase().includes(wanted))) continue;
       const list = map.get(token.group) ?? [];
       list.push(token);
       map.set(token.group, list);
@@ -139,8 +171,8 @@ function TokenPicker({ tokens, open, onPick, onClose, format }: { tokens: Naming
         <TextField label={t("Find a token")} value={filter} onChange={(event) => setFilter(event.target.value)} onKeyDown={keepEnter} autoComplete="off" />
         {groups.length === 0 ? <p className="text-sm text-ink-muted">{t("No token matches.")}</p> : null}
         {groups.map(([group, list]) => (
-          <section key={group} aria-label={group}>
-            <h3 className="mb-2 text-sm font-semibold">{group}</h3>
+          <section key={group} aria-label={GROUP_NAMES[group] ?? group}>
+            <h3 className="mb-2 text-sm font-semibold">{GROUP_NAMES[group] ?? group}</h3>
             <ul className="grid gap-1 sm:grid-cols-2">
               {list.map((token) => (
                 <li key={token.token}>
@@ -444,7 +476,7 @@ function fromDraft(draft: Draft): { document: Required<DecisionSettings>; errors
     const text = draft[spec.key].trim();
     const value = Number(text);
     if (text === "" || !Number.isInteger(value)) errors[spec.key] = t("A whole number.");
-    else if (value < spec.min || (spec.max !== undefined && value > spec.max)) errors[spec.key] = spec.max === undefined ? t("At least {min}.", { min: spec.min }) : `${spec.min} to ${spec.max}.`;
+    else if (value < spec.min || (spec.max !== undefined && value > spec.max)) errors[spec.key] = spec.max === undefined ? t("At least {min}.", { min: spec.min }) : t("From {min} to {max}.", { min: spec.min, max: spec.max });
     numbers[spec.key] = value;
   }
   return { document: { ...draft, ...numbers }, errors };

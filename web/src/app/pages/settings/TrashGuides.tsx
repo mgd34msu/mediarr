@@ -173,7 +173,7 @@ function SourceForm({ view }: { view: TrashSettingsView }) {
         {leaving}
       </form>
       <section aria-labelledby="trash-guide-heading" className="flex flex-col gap-4">
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 id="trash-guide-heading" className="text-lg font-semibold">
             {t("Guide")}
           </h2>
@@ -516,7 +516,7 @@ function SelectionEditor({ catalog, saved: stored }: { catalog: TrashCatalog; sa
           </SelectField>
         ))}
       </section>
-      <div className="flex gap-2">
+      <div className="flex flex-wrap gap-2">
         <Button variant="primary" busy={save.isPending} disabled={!dirty} onClick={() => save.mutate(undefined)}>
           {t("Save picks")}
         </Button>

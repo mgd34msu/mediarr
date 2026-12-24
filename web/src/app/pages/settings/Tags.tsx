@@ -16,9 +16,29 @@ import { locale, t, tn } from "@/lib/i18n";
 const REFRESH = ["tag"];
 
 // What uses a tag is counted by the kind of thing that carries it.
-const USERS: Record<string, (count: number) => string> = { title: (count) => tn("One title", "{count} titles", count) };
+const USERS: Record<string, (count: number) => string> = {
+  title: (count) => tn("One title", "{count} titles", count),
+  version: (count) => tn("One version", "{count} versions", count),
+  movieCollection: (count) => tn("One collection", "{count} collections", count),
+  indexer: (count) => tn("One indexer", "{count} indexers", count),
+  indexerProxy: (count) => tn("One indexer proxy", "{count} indexer proxies", count),
+  downloadClient: (count) => tn("One download client", "{count} download clients", count),
+  delayProfile: (count) => tn("One delay profile", "{count} delay profiles", count),
+  releaseProfile: (count) => tn("One release profile", "{count} release profiles", count),
+  customFormat: (count) => tn("One custom format", "{count} custom formats", count),
+  autoTag: (count) => tn("One auto tagging rule", "{count} auto tagging rules", count),
+  importList: (count) => tn("One import list", "{count} import lists", count),
+  notification: (count) => tn("One connection", "{count} connections", count),
+  metadataConsumer: (count) => tn("One metadata writer", "{count} metadata writers", count),
+  maintenanceRule: (count) => tn("One maintenance rule", "{count} maintenance rules", count),
+  mediaRequest: (count) => tn("One request", "{count} requests", count),
+  requestRule: (count) => tn("One request rule", "{count} request rules", count),
+  appUser: (count) => tn("One user", "{count} users", count),
+  // All sections together are one thing to the server.
+  settings: () => t("Settings"),
+};
 
-/** "3 titles, 1 indexer"; things not known by name here are still counted, under the name the server gives. */
+/** Such as "3 titles, One indexer"; things not known by name here are still counted, under the name the server gives. */
 export function usedBy(tag: TagDetail): string {
   const parts = Object.entries(tag.usage)
     .filter(([, ids]) => ids.length > 0)
