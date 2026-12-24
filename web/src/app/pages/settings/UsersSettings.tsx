@@ -854,10 +854,13 @@ function TautulliFields({ stored }: { stored: TautulliSettings }) {
   const [draft, setDraft] = useState<TautulliSettings>(stored);
   const set = (change: Partial<TautulliSettings>) => setDraft({ ...draft, ...change });
   const leaving = useUnsaved(JSON.stringify(draft) !== JSON.stringify(stored));
-  const save = useAction(() => apiPut<TautulliSettings>("/settings/tautulli", draft), {
+  const save = useAction((sent: TautulliSettings) => apiPut<TautulliSettings>("/settings/tautulli", sent), {
     refresh: ["settings/tautulli"],
     done: () => t("The Tautulli settings were saved"),
     failed: t("The Tautulli settings were not saved."),
+    // A new key comes back as the mask the old one had, so nothing else tells the form that it
+    // is saved. What was typed since it was sent stays.
+    onDone: (saved, sent) => setDraft((current) => (current === sent ? saved : current)),
   });
   const test = useAction(() => apiPost<TautulliTest>("/settings/tautulli/test", draft), {
     refresh: [],
@@ -869,7 +872,7 @@ function TautulliFields({ stored }: { stored: TautulliSettings }) {
       className={`${card} grid gap-4 sm:grid-cols-2`}
       onSubmit={(event) => {
         event.preventDefault();
-        save.mutate(undefined);
+        save.mutate(draft);
       }}
       noValidate
     >
