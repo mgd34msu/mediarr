@@ -459,30 +459,25 @@ fn trakt_episodes(title: &TitleInfo, items: &[ItemInfo], details: &Map<String, V
     Some(show)
 }
 
+/// The resolution of the file's quality, as upstream sends it. The picture says it only for a
+/// quality without one: a cropped film is lower than its class, and as wide or nearly.
 fn trakt_resolution(file: &FileInfo) -> &'static str {
-    let height = file.media_info.as_ref().and_then(|m| m.height).unwrap_or(0);
     let quality = file.quality.clone().unwrap_or_default().to_lowercase();
-    let from_name = if quality.contains("2160") {
-        2160
-    } else if quality.contains("1080") {
-        1080
-    } else if quality.contains("720") {
-        720
-    } else if quality.contains("576") {
-        576
-    } else if quality.contains("480") {
-        480
-    } else {
-        0
-    };
-    let lines = match height {
-        0 => from_name,
-        h if h >= 2000 => 2160,
-        h if h >= 1000 => 1080,
-        h if h >= 700 => 720,
-        h if h >= 560 => 576,
-        _ => 480,
-    };
+    let lines = [2160, 1080, 720, 576, 480]
+        .into_iter()
+        .find(|lines| quality.contains(&lines.to_string()))
+        .unwrap_or_else(|| {
+            let media = file.media_info.as_ref();
+            let width = media.and_then(|m| m.width).unwrap_or(0);
+            match media.and_then(|m| m.height).unwrap_or(0) {
+                h if h >= 2000 || width >= 3200 => 2160,
+                h if h >= 1000 || width >= 1800 => 1080,
+                h if h >= 700 || width >= 1200 => 720,
+                h if h >= 560 => 576,
+                h if h > 0 => 480,
+                _ => 0,
+            }
+        });
     match lines {
         2160 => "uhd_4k",
         1080 => "hd_1080p",
