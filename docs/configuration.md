@@ -629,6 +629,10 @@ for their [local copies](#local-copies).
     belongs there too, for `bun` and `cargo` in an in-place update.
   - Host names are left to the proxy to look up. In safe mode, or with a
     [read-only services](#read-only-services) file, they are looked up on this machine as well.
+  - `bun` fetches the web interface's packages over an HTTP proxy only, not a SOCKS one. With a
+    SOCKS proxy set, an in-place update that has to build (a repository, a source folder or a
+    source archive) stops before `bun install` with a message that says so; set an HTTP proxy for
+    the update, or update from a release archive, which is built already and needs no `bun`.
 - **What the proxy does not carry.** These connect directly, so they show your own address, and
   fail on a network that only lets the proxy out:
   - mail: the connection to your mail server;
