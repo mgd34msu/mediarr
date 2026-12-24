@@ -952,6 +952,16 @@ impl ArtistService {
             }
             Err(other) => return Err(other),
         };
+        if let Some(now) = data::foreign_of(&artist.ids)
+            && let Some((first, other)) = data::known_as(&self.core, &now).await?.first()
+            && *first != title_id
+        {
+            self.note_merged(title_id, &now).await?;
+            return Err(Error::conflict(format!(
+                "MusicBrainz merged {} into {other}, which is in the library too; it stays as it is until one of the two is deleted",
+                title.name
+            )));
+        }
         let mut new_data = data::title_data(&artist);
         if let Some(images) = pictures {
             new_data["images"] = json!(images);
@@ -960,7 +970,7 @@ impl ArtistService {
         new_data["lastInfoSync"] = json!(now_text());
         if let (Some(object), Some(old)) = (new_data.as_object_mut(), title.data.as_object()) {
             for (key, value) in old {
-                if !object.contains_key(key)
+                if (!object.contains_key(key) && key != data::MERGED_INTO)
                     || matches!(key.as_str(), "metadataProfileId" | "addOptions" | "addMethod")
                 {
                     object.insert(key.clone(), value.clone());
@@ -1021,6 +1031,62 @@ impl ArtistService {
             self.finish_add(title_id, &options).await?;
         }
         Ok(self.core.library().get_title(title_id).await?.title)
+    }
+
+    /// Marks an artist that MusicBrainz merged into another one of the library, whose id is
+    /// `mbid`. All else stays as it is: with the name and the albums of the other one, every album
+    /// would be wanted and downloaded twice, and no release would count as either artist's. Which
+    /// of the two goes is for a person to say, and `MergedArtistCheck` asks for it.
+    async fn note_merged(&self, title_id: i64, mbid: &str) -> Result<()> {
+        let title = self.detail(title_id).await?.title;
+        if data::text(&title.data, data::MERGED_INTO).as_deref() == Some(mbid) {
+            return Ok(());
+        }
+        let mut marked = title.data;
+        marked[data::MERGED_INTO] = json!(mbid);
+        let change = TitleChange { data: Some(marked), ..Default::default() };
+        self.core.library().update_title(title_id, change).await?;
+        Ok(())
+    }
+
+    /// Which of the albums new to an artist another artist of the library has, one that
+    /// MusicBrainz merged into this one. Added here as well, they would be wanted a second time;
+    /// they come with a later refresh, once the other artist is deleted.
+    async fn held_by_merged(
+        &self,
+        title_id: i64,
+        artist: &Artist,
+        albums: &[NewItem],
+    ) -> Result<HashSet<String>> {
+        let mut held = HashSet::new();
+        let Some(mbid) = data::foreign_of(&artist.ids) else { return Ok(held) };
+        let albums: Vec<String> = albums.iter().filter_map(|a| a.foreign_id.clone()).collect();
+        for (holder, albums) in data::holders(&self.core, title_id, &albums).await? {
+            // Deleted since it was found.
+            let Ok(other) = self.detail(holder).await else { continue };
+            let merged = match data::text(&other.title.data, data::MERGED_INTO) {
+                Some(into) => into == mbid,
+                // Its own refresh may be days away. Mostly the two made the album together.
+                None => match data::artist_mbid(&other.title) {
+                    Some(id) if id != mbid => match self.fetch_artist(&id, Mode::Refresh).await {
+                        Ok(now) => data::foreign_of(&now.ids).as_ref() == Some(&mbid),
+                        Err(_) => false,
+                    },
+                    same => same.is_some(),
+                },
+            };
+            if merged {
+                tracing::warn!(
+                    artist = %artist.name,
+                    merged = %other.title.name,
+                    albums = albums.len(),
+                    "albums were not added: an artist that MusicBrainz merged into this one has them; delete one of the two artists"
+                );
+                self.note_merged(holder, &mbid).await?;
+                held.extend(albums);
+            }
+        }
+        Ok(held)
     }
 
     /// The pictures the providers have of an artist or album; nothing when they could not be
@@ -1193,6 +1259,8 @@ impl ArtistService {
         }
         outcome.updated = changes.len();
         library.update_items(title_id, &changes).await?;
+        let held = self.held_by_merged(title_id, artist, &added).await?;
+        added.retain(|album| !album.foreign_id.as_ref().is_some_and(|id| held.contains(id)));
         let with_files: HashSet<i64> = {
             let mut tracks = HashSet::new();
             for version in &detail.title.versions {

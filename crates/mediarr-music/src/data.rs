@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, NaiveDate, Utc};
 use mediarr_core::Core;
-use mediarr_core::entity::title;
+use mediarr_core::entity::{item, title, title_link};
 use mediarr_core::media::library::{Item, NewItem, Title, TitleDetail};
 use mediarr_metadata::model::{Album, Artist, ArtistCredit, Image, ImageKind, Release, Track};
 use mediarr_releases::naming::{NamingAlbum, NamingMedium, NamingTitle, NamingTrack};
@@ -20,28 +20,125 @@ use serde_json::{Value, json};
 /// MusicBrainz's "Various Artists" (upstream `DistanceCalculator.VariousArtistIds`).
 pub const VARIOUS_ARTISTS: &str = "89ad4ac3-39f7-470e-963a-56509c546377";
 
+/// A field of the data of the titles, as text; null where a title has none.
+fn data_field(core: &Core, field: &'static str) -> mediarr_db::sea_orm::sea_query::Expr {
+    use mediarr_db::sea_orm::DbBackend;
+    use mediarr_db::sea_orm::sea_query::Expr;
+    use mediarr_db::sea_orm::sea_query::extension::{postgres, sqlite};
+
+    let data = Expr::col(title::Column::Data);
+    match core.db().db_backend() {
+        DbBackend::Postgres => postgres::PgExpr::cast_json_field(data, field),
+        _ => sqlite::SqliteExpr::cast_json_field(data, field),
+    }
+}
+
 /// The artists whose status is this one, in the order of their names, without their data.
 pub(crate) async fn with_status(core: &Core, status: &str) -> mediarr_core::Result<Vec<(i64, String)>> {
     // Here, because `ExprTrait` gives numbers a second `max`.
-    use mediarr_db::sea_orm::sea_query::extension::{postgres, sqlite};
-    use mediarr_db::sea_orm::sea_query::{Expr, ExprTrait};
-    use mediarr_db::sea_orm::{ColumnTrait, DbBackend, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
+    use mediarr_db::sea_orm::sea_query::ExprTrait;
+    use mediarr_db::sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 
-    let data = Expr::col(title::Column::Data);
-    let field = match core.db().db_backend() {
-        DbBackend::Postgres => postgres::PgExpr::cast_json_field(data, "status"),
-        _ => sqlite::SqliteExpr::cast_json_field(data, "status"),
-    };
     Ok(title::Entity::find()
         .select_only()
         .column(title::Column::Id)
         .column(title::Column::Name)
         .filter(title::Column::MediaType.eq(crate::MEDIA_TYPE))
-        .filter(field.eq(status))
+        .filter(data_field(core, "status").eq(status))
         .order_by_asc(title::Column::SortKey)
         .into_tuple()
         .all(core.db().conn())
         .await?)
+}
+
+/// Kept in the data of an artist that MusicBrainz merged into another one of the library: the id
+/// it answers with for it, which is the other one's.
+pub(crate) const MERGED_INTO: &str = "mergedInto";
+
+/// The artists with [`MERGED_INTO`] in their data, in the order of their names: id, name,
+/// MusicBrainz id they were added under, and the one they were merged into.
+pub(crate) async fn merged(core: &Core) -> mediarr_core::Result<Vec<(i64, String, String, String)>> {
+    use mediarr_db::sea_orm::sea_query::ExprTrait;
+    use mediarr_db::sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
+
+    let found: Vec<(i64, String, String, String)> = title::Entity::find()
+        .select_only()
+        .column(title::Column::Id)
+        .column(title::Column::Name)
+        .column(title::Column::ForeignId)
+        .column_as(data_field(core, MERGED_INTO), "into")
+        .filter(title::Column::MediaType.eq(crate::MEDIA_TYPE))
+        .filter(data_field(core, MERGED_INTO).is_not_null())
+        .order_by_asc(title::Column::SortKey)
+        .into_tuple()
+        .all(core.db().conn())
+        .await?;
+    Ok(found
+        .into_iter()
+        .map(|(id, name, foreign, into)| {
+            (id, name, foreign.strip_prefix("musicbrainz:").unwrap_or(&foreign).to_string(), into)
+        })
+        .collect())
+}
+
+/// The artists of the library with this MusicBrainz id: first the one that was added under it,
+/// then those that took it on since, the oldest first.
+pub(crate) async fn known_as(core: &Core, mbid: &str) -> mediarr_core::Result<Vec<(i64, String)>> {
+    use mediarr_db::sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QuerySelect};
+
+    let linked: Vec<i64> = title_link::Entity::find()
+        .select_only()
+        .column(title_link::Column::TitleId)
+        .filter(title_link::Column::MediaType.eq(crate::MEDIA_TYPE))
+        .filter(title_link::Column::Source.eq("musicbrainz"))
+        .filter(title_link::Column::Value.eq(mbid))
+        .into_tuple()
+        .all(core.db().conn())
+        .await?;
+    let own = format!("musicbrainz:{mbid}");
+    let mut found: Vec<(i64, String, String)> = title::Entity::find()
+        .select_only()
+        .column(title::Column::Id)
+        .column(title::Column::Name)
+        .column(title::Column::ForeignId)
+        .filter(title::Column::MediaType.eq(crate::MEDIA_TYPE))
+        .filter(
+            Condition::any()
+                .add(title::Column::ForeignId.eq(own.as_str()))
+                .add(title::Column::Id.is_in(linked)),
+        )
+        .into_tuple()
+        .all(core.db().conn())
+        .await?;
+    found.sort_by_key(|(id, _, foreign)| (*foreign != own, *id));
+    Ok(found.into_iter().map(|(id, name, _)| (id, name)).collect())
+}
+
+/// The other artists of the library that have some of these albums, each with those it has.
+pub(crate) async fn holders(
+    core: &Core,
+    title_id: i64,
+    albums: &[String],
+) -> mediarr_core::Result<BTreeMap<i64, Vec<String>>> {
+    use mediarr_db::sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QuerySelect};
+
+    let mut out: BTreeMap<i64, Vec<String>> = BTreeMap::new();
+    for some in albums.chunks(500) {
+        let found: Vec<(i64, String)> = item::Entity::find()
+            .select_only()
+            .column(item::Column::TitleId)
+            .column(item::Column::ForeignId)
+            .filter(item::Column::Kind.eq("album"))
+            .filter(item::Column::TitleId.ne(title_id))
+            .filter(item::Column::ForeignId.is_in(some.iter().map(String::as_str)))
+            .into_tuple()
+            .all(core.db().conn())
+            .await?;
+        for (holder, album) in found {
+            out.entry(holder).or_default().push(album);
+        }
+    }
+    Ok(out)
 }
 
 pub fn image_kind(kind: ImageKind) -> &'static str {
