@@ -576,8 +576,21 @@ impl Cx {
     }
 
     pub fn transport_error(&self, error: mediarr_http::Error) -> ProviderError {
-        let text = error.to_string();
-        if error.is_refused() {
+        let refused = error.is_refused();
+        // The request library puts the whole address into its message, with the key some
+        // sites take in it, and the message is stored and shown.
+        let text = match error {
+            mediarr_http::Error::Transport(failure) => {
+                let address = failure.url().map(mediarr_http::audit::redact);
+                let what = failure.without_url().to_string();
+                match address {
+                    Some(address) => format!("{what} for url ({address})"),
+                    None => what,
+                }
+            }
+            other => other.to_string(),
+        };
+        if refused {
             return self.err(ProviderErrorKind::Configuration, text);
         }
         let lower = text.to_lowercase();
