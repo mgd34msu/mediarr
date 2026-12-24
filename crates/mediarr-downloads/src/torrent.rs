@@ -151,6 +151,10 @@ pub fn check_nzb(file_name: &str, data: &[u8]) -> crate::Result<()> {
     let text = String::from_utf8_lossy(data);
     let refuse =
         |why: &str| crate::Error::ReleaseUnavailable(format!("{file_name} is not a usable NZB file: {why}"));
+    // Entities of its own can make a small file expand to gigabytes. An NZB declares none.
+    if text.contains("<!DOCTYPE") && text.contains("<!ENTITY") {
+        return Err(refuse("it declares XML entities of its own, which are not read"));
+    }
     // NZB files carry a DOCTYPE, which the XML reader refuses unless it is allowed.
     let options = roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };
     let doc = roxmltree::Document::parse_with_options(&text, options).map_err(|e| refuse(&e.to_string()))?;
