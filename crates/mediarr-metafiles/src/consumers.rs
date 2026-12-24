@@ -490,6 +490,15 @@ impl Consumer {
         }
     }
 
+    /// The language other than English that a film's information is asked in, when it is
+    /// written at all: a code, or `original`.
+    pub fn translation_language(self, settings: &Value) -> Option<String> {
+        let settings: XbmcSettings = serde_json::from_value(settings.clone()).unwrap_or_default();
+        let asked = settings.movie_metadata_language;
+        let is_other = !asked.is_empty() && asked != "en";
+        (self == Consumer::Xbmc && settings.movie_metadata && is_other).then_some(asked)
+    }
+
     /// Whether what is written keeps something that was set in the file by the player.
     pub fn reads_watched(self) -> bool {
         self == Consumer::Xbmc

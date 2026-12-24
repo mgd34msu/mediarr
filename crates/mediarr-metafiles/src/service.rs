@@ -15,6 +15,7 @@ use mediarr_db::Db;
 use mediarr_db::sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 use mediarr_fs::Fs;
 use mediarr_metadata::Gateway;
+use mediarr_metadata::fetch::Mode;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -24,7 +25,7 @@ use utoipa::ToSchema;
 use crate::MetadataKind;
 use crate::consumers::{Consumer, FileRole, ImagePlan, Rendered, is_image, named_after, role_of};
 use crate::entity::consumer as row;
-use crate::facts::{Contents, Facts, ItemFacts};
+use crate::facts::{Contents, Facts, ItemFacts, Translation};
 use crate::fields::{self, Field};
 
 /// Event resource of the writers.
@@ -510,7 +511,10 @@ impl MetadataFiles {
     ) -> Result<()> {
         let inner = &self.inner;
         let folder = Path::new(&version.path);
-        let facts = Facts::of(title, self.tag_labels(title).await);
+        let mut facts = Facts::of(title, self.tag_labels(title).await);
+        if kind == MetadataKind::Movie {
+            self.read_overviews(&title.media_type, active, &mut facts).await;
+        }
         // What each media file holds, for a title made of items that files hold.
         let contents = if matches!(kind, MetadataKind::Series | MetadataKind::Music) {
             Contents::of(&inner.library.get_title(title.id).await?.items, media)
@@ -617,6 +621,41 @@ impl MetadataFiles {
             inner.files.move_extra(extra.id, &wanted).await?;
         }
         Ok(())
+    }
+
+    /// What is stored of a film has the titles of its translations only, so the overview in the
+    /// language a writer asks for is read from the metadata service. Without an answer the
+    /// overview stays the one shown in the library.
+    async fn read_overviews(&self, media_type: &str, active: &[Active], facts: &mut Facts) {
+        let Some(gateway) = &self.inner.gateway else { return };
+        let Some(id) = facts.tmdb_id.clone() else { return };
+        let asked = active.iter().find_map(|one| one.consumer.translation_language(&one.settings));
+        let language = match asked {
+            Some(asked) if asked == "original" => facts.original_language.clone().filter(|l| l != "en"),
+            asked => asked,
+        };
+        let Some(language) = language else { return };
+        if facts.translation(&language).is_some_and(|t| t.overview.is_some()) {
+            return;
+        }
+        let movie = match gateway.title(media_type, "tmdb", &id, Mode::Normal).await {
+            Ok((mediarr_metadata::gateway::Title::Movie(movie), _)) => movie,
+            Ok(_) => return,
+            Err(error) => {
+                tracing::debug!(%error, "the translations of a film could not be read for its metadata file");
+                return;
+            }
+        };
+        for found in movie.translations.into_iter().filter(|t| t.overview.is_some()) {
+            match facts.translations.iter_mut().find(|t| t.language.eq_ignore_ascii_case(&found.language)) {
+                Some(translation) => translation.overview = found.overview,
+                None => facts.translations.push(Translation {
+                    language: found.language,
+                    title: found.title,
+                    overview: found.overview,
+                }),
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
