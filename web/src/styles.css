@@ -156,13 +156,20 @@ html:has([data-save-bar]) {
 }
 
 /*
- * Names, paths and sentences of either writing direction meet on a page: an Arabic title in an
- * interface written left to right, English text and paths in one written right to left. Each
- * piece of text takes its direction from its own words, so that a sentence keeps its full stop
- * at its end, a path its first slash at its start, and a name cut short loses its end and not
- * its beginning. Where the lines begin stays the page's to say, so that they still line up with
- * what is around them. A mark such as "·" between two names stands outside of the element that
- * holds the second one, or it would end up behind that name.
+ * Names, paths and sentences of either writing direction meet on a page. In an interface
+ * written right to left much of the text is still English, and paths are written left to right
+ * in any language: there each piece of text takes its direction from its own words, so that a
+ * sentence keeps its full stop at its end and a path its first slash at its start. A mark such
+ * as "·" between two names stands outside of the element that holds the second one, or it would
+ * end up behind that name.
+ *
+ * In one written left to right only what may be cut short does so, which is a name or a text
+ * by itself: an Arabic title loses its end then and not its beginning. All else keeps to the
+ * page's direction, as its sentences often begin with a name ("... was saved"), and an Arabic
+ * one would turn the words of the whole sentence round.
+ *
+ * Where the lines begin stays the page's to say, so that they still line up with what is
+ * around them.
  */
 :root {
   text-align: left;
@@ -172,14 +179,18 @@ html:has([data-save-bar]) {
   text-align: right;
 }
 
-:root * {
+:root[dir="rtl"] *,
+.truncate,
+[class*="line-clamp-"],
+input,
+option {
   unicode-bidi: plaintext;
 }
 
 /*
- * "Start" and "end" follow the words as well: an English name would stand at one side of its
- * column and an Arabic one, or the translated heading, at the other. These classes mean the
- * page's sides.
+ * "Start" and "end" follow the words of such a text as well: an English name would stand at one
+ * side of its column and an Arabic one, or the translated heading, at the other. These classes
+ * mean the page's sides.
  */
 @utility text-start {
   :root & {
