@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{Duration as ChronoDuration, Utc};
 use futures_util::FutureExt;
+use mediarr_core::commands::CommandContext;
 use mediarr_core::events::Action;
 use mediarr_db::sea_orm::sea_query::Expr;
 use mediarr_db::sea_orm::{
@@ -760,15 +761,22 @@ impl Subtitles {
         Ok(())
     }
 
-    /// Looks at every media file of the library again. Returns how many there were.
-    pub async fn index_all(&self) -> Result<usize> {
+    /// Looks at every media file of the library again, until `ctx` asks it to stop. Returns how
+    /// many it looked at.
+    pub async fn index_all(&self, ctx: &CommandContext) -> Result<usize> {
         let all = self.inner.files.all().await?;
-        let known: HashSet<i64> = all.iter().map(|m| m.file_id).collect();
-        for media in &all {
+        for (done, media) in all.iter().enumerate() {
+            if ctx.is_cancelled() {
+                return Ok(done);
+            }
+            if done % 50 == 0 {
+                ctx.progress(format!("Indexing subtitles: {done} of {} media file(s)", all.len())).await;
+            }
             if let Err(error) = self.index_media(media).await {
                 tracing::warn!(path = %media.path.display(), %error, "subtitles of a media file not indexed");
             }
         }
+        let known: HashSet<i64> = all.iter().map(|m| m.file_id).collect();
         self.forget_gone(&known).await?;
         Ok(all.len())
     }
@@ -1384,10 +1392,13 @@ impl Subtitles {
         Ok(Some(result.message))
     }
 
-    /// Searches every media file of a title for what it is missing.
-    pub async fn search_title(&self, title_id: i64) -> Result<Vec<String>> {
+    /// Searches every media file of a title for what it is missing, until `ctx` asks it to stop.
+    pub async fn search_title(&self, ctx: &CommandContext, title_id: i64) -> Result<Vec<String>> {
         let mut out = Vec::new();
         for media in self.inner.files.of_title(title_id).await? {
+            if ctx.is_cancelled() {
+                break;
+            }
             out.extend(self.search_media(&media, false).await?);
         }
         Ok(out)
@@ -1409,6 +1420,7 @@ impl Subtitles {
     /// downloaded, and why files were left out, when the providers were the reason.
     pub async fn search_wanted(
         &self,
+        ctx: &CommandContext,
         kind: Option<MediaKind>,
     ) -> Result<(usize, usize, Option<&'static str>)> {
         let settings = self.settings();
@@ -1438,7 +1450,14 @@ impl Subtitles {
         let mut downloaded = 0;
         let mut paused: Vec<MediaKind> = Vec::new();
         let mut unasked = false;
-        for id in files {
+        let total = files.len();
+        for (done, id) in files.into_iter().enumerate() {
+            if ctx.is_cancelled() {
+                break;
+            }
+            if done % 5 == 0 {
+                ctx.progress(format!("Searching for missing subtitles: {done} of {total} media file(s)")).await;
+            }
             let Ok(media) = self.media(id).await else { continue };
             if (settings.only_monitored && !media.monitored)
                 || Self::excluded(&settings, &media)
@@ -1479,7 +1498,7 @@ impl Subtitles {
     }
 
     /// Looks for better subtitles than those downloaded lately (Bazarr's upgrade task).
-    pub async fn upgrade(&self) -> Result<(usize, usize)> {
+    pub async fn upgrade(&self, ctx: &CommandContext) -> Result<(usize, usize)> {
         let settings = self.settings();
         if !settings.upgrade_subs {
             return Ok((0, 0));
@@ -1513,7 +1532,14 @@ impl Subtitles {
         }
         let mut tried = 0;
         let mut upgraded = 0;
-        for row in latest {
+        let total = latest.len();
+        for (done, row) in latest.into_iter().enumerate() {
+            if ctx.is_cancelled() {
+                break;
+            }
+            if done % 5 == 0 {
+                ctx.progress(format!("Looking for better subtitles: {done} of {total} looked at")).await;
+            }
             let (Some(score), Some(out_of)) = (row.score, row.score_out_of) else { continue };
             if score >= out_of - 3 {
                 continue;

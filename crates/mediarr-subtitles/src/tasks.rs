@@ -66,7 +66,7 @@ impl CommandHandler for SearchWanted {
     async fn run(&self, ctx: &CommandContext, body: Value) -> Result<Option<String>, String> {
         ctx.progress("Searching for missing subtitles").await;
         let (searched, downloaded, why) =
-            self.0.search_wanted(kind_of(&body)).await.map_err(|e| e.to_string())?;
+            self.0.search_wanted(ctx, kind_of(&body)).await.map_err(|e| e.to_string())?;
         let mut done = format!("{searched} media file(s) searched, {downloaded} subtitle(s) downloaded");
         if let Some(why) = why {
             done.push_str(". ");
@@ -101,7 +101,7 @@ impl CommandHandler for Upgrade {
 
     async fn run(&self, ctx: &CommandContext, _body: Value) -> Result<Option<String>, String> {
         ctx.progress("Looking for better subtitles").await;
-        let (tried, upgraded) = self.0.upgrade().await.map_err(|e| e.to_string())?;
+        let (tried, upgraded) = self.0.upgrade(ctx).await.map_err(|e| e.to_string())?;
         Ok(Some(format!("{tried} subtitle(s) looked at, {upgraded} upgraded")))
     }
 }
@@ -133,7 +133,7 @@ impl CommandHandler for Index {
 
     async fn run(&self, ctx: &CommandContext, _body: Value) -> Result<Option<String>, String> {
         ctx.progress("Indexing subtitles").await;
-        let count = self.0.index_all().await.map_err(|e| e.to_string())?;
+        let count = self.0.index_all(ctx).await.map_err(|e| e.to_string())?;
         Ok(Some(format!("Subtitles of {count} media file(s) indexed")))
     }
 }
@@ -188,9 +188,9 @@ impl CommandHandler for SearchTitle {
         id_of(body, "titleId").map(drop)
     }
 
-    async fn run(&self, _ctx: &CommandContext, body: Value) -> Result<Option<String>, String> {
+    async fn run(&self, ctx: &CommandContext, body: Value) -> Result<Option<String>, String> {
         let id = id_of(&body, "titleId")?;
-        let found = self.0.search_title(id).await.map_err(|e| e.to_string())?;
+        let found = self.0.search_title(ctx, id).await.map_err(|e| e.to_string())?;
         Ok(message(&found))
     }
 }
