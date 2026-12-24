@@ -197,7 +197,7 @@ impl Users {
 
     fn tautulli_client(&self, settings: &TautulliSettings) -> Result<Client> {
         if !settings.configured() {
-            return Err(Error::not_found("Tautulli settings: Tautulli is not set up"));
+            return Err(Error::invalid("Tautulli is not set up: give its address and API key"));
         }
         let base = settings.base_url();
         let http = self

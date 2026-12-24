@@ -295,7 +295,9 @@ impl Users {
         }
         let gateway = self.gateway()?;
         if !gateway.has_omdb_key() {
-            return Err(Error::not_found("ratings: give an OMDb key in the metadata settings"));
+            return Err(Error::Unavailable(
+                "ratings need an OMDb key, and none is set: give one in the metadata settings".into(),
+            ));
         }
         let source = source.filter(|s| !s.is_empty()).unwrap_or(default_source(kind));
         let imdb = if source == "imdb" {

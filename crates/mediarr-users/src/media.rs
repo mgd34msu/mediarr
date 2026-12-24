@@ -166,6 +166,15 @@ pub fn preferred_schemes(kind: Kind) -> &'static [&'static str] {
     }
 }
 
+/// The providers an id can be of when a title is asked for.
+fn sources(kind: Kind) -> &'static [&'static str] {
+    match kind {
+        Kind::Movie => &["tmdb", "imdb", "tvdb"],
+        Kind::Series => &["tvdb", "tmdb", "imdb", "tvmaze", "tvrage"],
+        Kind::Music => &["musicbrainz"],
+    }
+}
+
 /// The provider ids are of when a request names none.
 pub fn default_source(kind: Kind) -> &'static str {
     match kind {
@@ -197,6 +206,15 @@ impl Users {
 
     /// A title read from the metadata gateway.
     pub(crate) async fn summary(&self, media_type: &str, source: &str, id: &str) -> Result<(Summary, bool)> {
+        // Asked with an id of an unknown kind, the gateway would answer with whatever the
+        // last provider it tried lacks, such as a key.
+        let known = sources(self.kind_of(media_type)?);
+        if !known.contains(&source) {
+            return Err(Error::invalid(format!(
+                "{source} is not a source of ids for {media_type}: name one of {}",
+                known.join(", ")
+            )));
+        }
         let (title, freshness) = self.gateway()?.title(media_type, source, id, Mode::Normal).await?;
         let summary = match &title {
             Title::Movie(movie) => summary_movie(movie, title.clone()),
