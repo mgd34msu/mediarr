@@ -340,7 +340,7 @@ function OrderList({
     onChange(next);
   };
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex min-w-0 flex-col gap-2">
       <h4 className="text-sm font-medium">{title}</h4>
       <p className="text-sm text-ink-muted">{help}</p>
       {names.length === 0 ? (
@@ -351,12 +351,20 @@ function OrderList({
           const provider = providers.get(name);
           const state = provider ? providerState(provider) : undefined;
           return (
-            <li key={name} className="flex min-h-11 items-center gap-2 px-3">
-              <span className="w-5 text-sm text-ink-muted">{index + 1}</span>
-              <span className="min-w-0 flex-1 truncate">{nameOf(name)}</span>
-              {state && state.tone !== "ok" ? (
-                <Badge tone={state.tone}>{state.label}</Badge>
-              ) : null}
+            <li
+              key={name}
+              className="flex min-h-11 items-center gap-1 px-2 sm:gap-2 sm:px-3"
+            >
+              <span className="w-5 shrink-0 text-sm text-ink-muted">
+                {index + 1}
+              </span>
+              {/* The state goes under the name: beside it, a narrow screen has no room. */}
+              <span className="min-w-0 flex-1 py-1">
+                <span className="block wrap-anywhere">{nameOf(name)}</span>
+                {state && state.tone !== "ok" ? (
+                  <Badge tone={state.tone}>{state.label}</Badge>
+                ) : null}
+              </span>
               <IconButton
                 icon="chevronLeft"
                 className="rotate-90"
@@ -468,7 +476,8 @@ function SourceOrders({
                 </Button>
               )}
             </div>
-            <div className="grid gap-4 md:grid-cols-3">
+            {/* As many lists side by side as have room for a row's name and buttons. */}
+            <div className="grid grid-cols-[repeat(auto-fit,minmax(min(18rem,100%),1fr))] gap-4">
               {LISTS.filter(({ name }) => media.choices[name].length > 0).map(
                 ({ name, title, help }) => (
                   <OrderList
