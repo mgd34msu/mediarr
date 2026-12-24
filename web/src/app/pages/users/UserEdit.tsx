@@ -170,7 +170,7 @@ function Editor({ user }: { user: UserDetail }) {
         onConfirm={() => remove.mutate(undefined)}
         onClose={() => setDeleting(false)}
       >
-        {t("Their requests, issues and sessions go with them.")}
+        {t("Their sessions, API keys and watchlist go with them. Their requests and issues are kept.")}
       </ConfirmDialog>
     </>
   );

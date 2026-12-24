@@ -3053,7 +3053,7 @@
   "The {plural} were not changed.": "The {plural} were not changed.",
   "The {plural} were not removed.": "The {plural} were not removed.",
   "The {titleLabel} could not be loaded.": "The {titleLabel} could not be loaded.",
-  "Their requests, issues and sessions go with them.": "Their requests, issues and sessions go with them.",
+  "Their sessions, API keys and watchlist go with them. Their requests and issues are kept.": "Their sessions, API keys and watchlist go with them. Their requests and issues are kept.",
   "Theme": "Theme",
   "Then": "Then",
   "There are no custom formats for {label} yet. Their scores are set here once there are.": "There are no custom formats for {label} yet. Their scores are set here once there are.",
