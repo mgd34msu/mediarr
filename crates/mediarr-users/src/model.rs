@@ -86,18 +86,57 @@ pub struct UserNotificationSettings {
     #[schema(required = true)]
     pub telegram_thread_id: Option<String>,
     /// The Pushover application the user's own messages are sent through; the installation's
-    /// when left empty.
+    /// when left empty. A saved one is shown as `********`, and sending that back keeps it.
     #[schema(required = true)]
     pub pushover_application_token: Option<String>,
     /// The Pushover sound; the device's own when left empty.
     #[schema(required = true)]
     pub pushover_sound: Option<String>,
-    /// The Pushbullet access token messages to the user are sent with.
+    /// The Pushbullet access token messages to the user are sent with. A saved one is shown
+    /// as `********`, and sending that back keeps it.
     #[schema(required = true)]
     pub pushbullet_access_token: Option<String>,
     /// The user's public PGP key, which email to them is encrypted with.
     #[schema(required = true)]
     pub pgp_key: Option<String>,
+}
+
+/// What a saved token is shown as: once stored it is not given out again.
+const SECRET_MASK: &str = "********";
+
+impl UserNotificationSettings {
+    fn secrets(&mut self) -> [&mut Option<String>; 2] {
+        [&mut self.pushover_application_token, &mut self.pushbullet_access_token]
+    }
+
+    /// Whether a token came back as it is shown, so that the stored one has to take its
+    /// place.
+    pub(crate) fn holds_mask(&mut self) -> bool {
+        self.secrets().iter().any(|secret| secret.as_deref() == Some(SECRET_MASK))
+    }
+
+    /// Puts the stored tokens where the mask was sent.
+    pub(crate) fn keep_secrets(&mut self, mut stored: Self) {
+        for (sent, stored) in self.secrets().into_iter().zip(stored.secrets()) {
+            if sent.as_deref() == Some(SECRET_MASK) {
+                *sent = stored.take();
+            }
+        }
+    }
+}
+
+/// A user's settings as they are given out, to them as well as to those who manage users.
+fn without_secrets<S: serde::Serializer>(
+    preferences: &UserPreferences,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    let mut shown = preferences.clone();
+    for secret in shown.notifications.secrets() {
+        if secret.as_deref().is_some_and(|token| !token.is_empty()) {
+            *secret = Some(SECRET_MASK.to_string());
+        }
+    }
+    serde::Serialize::serialize(&shown, serializer)
 }
 
 /// The ways of delivering to a user that they can choose events for.
@@ -172,6 +211,7 @@ pub struct UserView {
 pub struct UserDetail {
     #[serde(flatten)]
     pub user: UserView,
+    #[serde(serialize_with = "without_secrets")]
     pub preferences: UserPreferences,
     pub quotas: Vec<UserQuotaStatus>,
 }
@@ -360,6 +400,7 @@ pub struct AuthStatus {
 #[serde(rename_all = "camelCase")]
 pub struct AuthMe {
     pub user: UserView,
+    #[serde(serialize_with = "without_secrets")]
     pub preferences: UserPreferences,
     /// How this visitor is signed in: `session`, `apiKey`, `basic`, `external`, `none`,
     /// `local`.
@@ -482,6 +523,9 @@ pub enum MediaRequestStatus {
     PartiallyAvailable,
     /// Everything asked for is available.
     Available,
+    /// It was available, and none of it is on a media server or in the library any more. It
+    /// can be asked for again.
+    Deleted,
 }
 
 impl MediaRequestStatus {
@@ -493,6 +537,7 @@ impl MediaRequestStatus {
             Self::Failed => "failed",
             Self::PartiallyAvailable => "partiallyAvailable",
             Self::Available => "available",
+            Self::Deleted => "deleted",
         }
     }
 
@@ -503,13 +548,14 @@ impl MediaRequestStatus {
             "failed" => Self::Failed,
             "partiallyAvailable" => Self::PartiallyAvailable,
             "available" => Self::Available,
+            "deleted" => Self::Deleted,
             _ => Self::Pending,
         }
     }
 
     /// Whether the request was approved (and so is in the library).
     pub fn approved(self) -> bool {
-        matches!(self, Self::Approved | Self::PartiallyAvailable | Self::Available)
+        matches!(self, Self::Approved | Self::PartiallyAvailable | Self::Available | Self::Deleted)
     }
 }
 
@@ -621,7 +667,11 @@ pub struct MediaRequestChange {
     pub seasons: Option<Vec<i32>>,
     pub albums: Option<Vec<String>>,
     pub user_id: Option<i64>,
+    /// Null asks for the default: what the request would get with nothing chosen.
+    #[serde(default, with = "mediarr_core::media::library::present")]
     pub profile_id: Option<Option<i64>>,
+    /// Null asks for the default, as for the profile.
+    #[serde(default, with = "mediarr_core::media::library::present")]
     pub root_folder_id: Option<Option<i64>>,
     pub tags: Option<Vec<i64>>,
 }
@@ -637,8 +687,12 @@ pub struct MediaRequestDecline {
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 pub struct MediaRequestApproval {
-    pub profile_id: Option<i64>,
-    pub root_folder_id: Option<i64>,
+    /// Left out, the request keeps its own; null asks for the default.
+    #[serde(default, with = "mediarr_core::media::library::present")]
+    pub profile_id: Option<Option<i64>>,
+    /// Left out, the request keeps its own; null asks for the default.
+    #[serde(default, with = "mediarr_core::media::library::present")]
+    pub root_folder_id: Option<Option<i64>>,
     pub tags: Option<Vec<i64>>,
 }
 
@@ -651,7 +705,7 @@ pub struct MediaRequestQuery {
     #[serde(deserialize_with = "mediarr_core::paging::count")]
     pub page_size: u64,
     /// `all`, `pending`, `approved`, `processing` (approved, nothing available yet),
-    /// `available`, `unavailable` (not fully available), `declined`, `failed`.
+    /// `available`, `unavailable` (not fully available), `declined`, `failed`, `deleted`.
     pub filter: String,
     /// `added` (newest first) or `modified`.
     pub sort: String,
@@ -708,6 +762,39 @@ pub struct MediaRequestRule {
     pub tags: Vec<i64>,
     /// Whether matching requests are approved at once.
     pub auto_approve: bool,
+    /// How the episodes of a matching series are numbered when it is added for the request;
+    /// null to tell anime by the title and take every other series as standard.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub series_type: Option<MediaRequestSeriesType>,
+}
+
+/// How the episodes of a series are numbered and named.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum MediaRequestSeriesType {
+    Standard,
+    Daily,
+    Anime,
+}
+
+impl MediaRequestSeriesType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::Daily => "daily",
+            Self::Anime => "anime",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        Some(match text {
+            "standard" => Self::Standard,
+            "daily" => Self::Daily,
+            "anime" => Self::Anime,
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
@@ -733,6 +820,8 @@ pub struct MediaRequestRuleInput {
     pub tags: Vec<i64>,
     #[serde(default)]
     pub auto_approve: bool,
+    #[serde(default)]
+    pub series_type: Option<MediaRequestSeriesType>,
 }
 
 /// A title that cannot be requested.
@@ -1063,6 +1152,10 @@ pub struct DiscoverTitle {
     pub version_name: String,
     #[schema(required = true)]
     pub four_k_version_name: Option<String>,
+    /// Whether seasons can be asked for one by one; otherwise a request is for every season.
+    pub partial_requests: bool,
+    /// Whether the specials can be asked for.
+    pub allow_specials: bool,
     pub stale: bool,
 }
 
@@ -1233,6 +1326,8 @@ pub struct DiscoverRecent {
 #[serde(rename_all = "camelCase")]
 pub struct UserWatchlistEntry {
     pub id: i64,
+    /// Whose watchlist it is on.
+    pub user_id: i64,
     pub media_type: String,
     pub source: String,
     pub foreign_id: String,
@@ -1260,6 +1355,50 @@ pub struct DiscoverCollection {
     pub overview: Option<String>,
     pub images: Vec<mediarr_metadata::model::Image>,
     pub parts: Vec<DiscoverEntry>,
+}
+
+/// What one person did in one title, with the marks of the title.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoverCredit {
+    pub title: DiscoverEntry,
+    /// The part played, for cast.
+    #[schema(required = true)]
+    pub character: Option<String>,
+    /// The job done, for crew.
+    #[schema(required = true)]
+    pub job: Option<String>,
+    #[schema(required = true)]
+    pub department: Option<String>,
+    /// For a series: in how many episodes.
+    #[schema(required = true)]
+    pub episode_count: Option<i32>,
+}
+
+/// A person with everything they were in and the marks of each title.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoverPerson {
+    pub ids: BTreeMap<String, String>,
+    pub name: String,
+    #[schema(required = true)]
+    pub biography: Option<String>,
+    #[schema(required = true)]
+    pub birthday: Option<String>,
+    #[schema(required = true)]
+    pub deathday: Option<String>,
+    #[schema(required = true)]
+    pub place_of_birth: Option<String>,
+    #[schema(required = true)]
+    pub known_for_department: Option<String>,
+    #[schema(required = true)]
+    pub homepage: Option<String>,
+    pub also_known_as: Vec<String>,
+    #[schema(required = true)]
+    pub popularity: Option<f64>,
+    pub images: Vec<mediarr_metadata::model::Image>,
+    pub cast: Vec<DiscoverCredit>,
+    pub crew: Vec<DiscoverCredit>,
 }
 
 // ---- linked accounts, Quick Connect, password resets ----

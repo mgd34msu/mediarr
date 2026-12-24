@@ -145,6 +145,18 @@ fn summary_artist(artist: &Artist, full: Title) -> Summary {
     }
 }
 
+/// Whether a series is anime: listed as such, or animation first made in Japanese.
+pub(crate) fn is_anime(summary: &Summary) -> bool {
+    let named = |list: &[String], name: &str| list.iter().any(|item| item.eq_ignore_ascii_case(name));
+    let japanese = summary
+        .language
+        .as_deref()
+        .is_some_and(|l| ["ja", "jpn"].iter().any(|code| l.eq_ignore_ascii_case(code)));
+    named(&summary.keywords, "anime")
+        || named(&summary.genres, "anime")
+        || (japanese && named(&summary.genres, "animation"))
+}
+
 /// The scheme a media kind's library titles are known by first.
 pub fn preferred_schemes(kind: Kind) -> &'static [&'static str] {
     match kind {
@@ -152,6 +164,24 @@ pub fn preferred_schemes(kind: Kind) -> &'static [&'static str] {
         Kind::Series => &["tvdb", "tmdb", "imdb", "tvmaze"],
         Kind::Music => &["musicbrainz"],
     }
+}
+
+/// The providers an id can be of when a title is asked for.
+fn sources(kind: Kind) -> &'static [&'static str] {
+    match kind {
+        Kind::Movie => &["tmdb", "imdb", "tvdb"],
+        Kind::Series => &["tvdb", "tmdb", "imdb", "tvmaze", "tvrage"],
+        Kind::Music => &["musicbrainz"],
+    }
+}
+
+/// The source and id of a title as a caller gave them, when they fit where they are kept:
+/// PostgreSQL answers a longer text with an internal error.
+pub(crate) fn kept_id(source: &str, id: &str) -> Result<(String, String)> {
+    Ok((
+        mediarr_core::text::required("the source of an id", source, 40)?,
+        mediarr_core::text::required("the id of a title", id, 190)?,
+    ))
 }
 
 /// The provider ids are of when a request names none.
@@ -185,6 +215,15 @@ impl Users {
 
     /// A title read from the metadata gateway.
     pub(crate) async fn summary(&self, media_type: &str, source: &str, id: &str) -> Result<(Summary, bool)> {
+        // Asked with an id of an unknown kind, the gateway would answer with whatever the
+        // last provider it tried lacks, such as a key.
+        let known = sources(self.kind_of(media_type)?);
+        if !known.contains(&source) {
+            return Err(Error::invalid(format!(
+                "{source} is not a source of ids for {media_type}: name one of {}",
+                known.join(", ")
+            )));
+        }
         let (title, freshness) = self.gateway()?.title(media_type, source, id, Mode::Normal).await?;
         let summary = match &title {
             Title::Movie(movie) => summary_movie(movie, title.clone()),
@@ -270,15 +309,18 @@ pub fn new_title(
             data["status"] = Value::String(if artist.ended { "ended".into() } else { "continuing".into() });
             let mut seen = std::collections::HashSet::new();
             for album in &artist.albums {
-                let Some(mbid) = album.ids.get("musicbrainz") else { continue };
-                if !seen.insert(mbid.to_lowercase()) {
+                // Albums are kept by the bare id, which is what a refresh knows them by.
+                let Some(mbid) = album.ids.get("musicbrainz").map(|id| id.trim().to_lowercase()) else {
+                    continue;
+                };
+                if !seen.insert(mbid.clone()) {
                     continue;
                 }
                 items.push(NewItem {
                     kind: "album".into(),
                     number: None,
                     name: album.title.chars().take(500).collect(),
-                    foreign_id: Some(format!("musicbrainz:{mbid}")),
+                    foreign_id: Some(mbid),
                     data: json!({
                         "albumType": album.kind,
                         "releaseDate": full_date(album.release_date.as_deref()),

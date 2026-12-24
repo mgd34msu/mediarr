@@ -6,9 +6,10 @@ use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 use mediarr_metadata::Kind;
 
-use crate::entity::{user, watchlist};
+use crate::entity::{request, user, watchlist};
 use crate::error::{Error, Result};
-use crate::media::default_source;
+use crate::media::{default_source, kept_id};
+use crate::model::MediaRequestStatus;
 use crate::model::{UserWatchlistEntry, UserWatchlistInput};
 use crate::permissions as p;
 use crate::requests::RequestAsk;
@@ -27,6 +28,7 @@ pub struct WatchlistSync {
 fn entry_view(row: watchlist::Model) -> UserWatchlistEntry {
     UserWatchlistEntry {
         id: row.id,
+        user_id: row.user_id,
         media_type: row.media_type,
         source: row.source,
         foreign_id: row.foreign_id,
@@ -63,11 +65,12 @@ impl Users {
         if title.is_empty() || input.foreign_id.trim().is_empty() {
             return Err(Error::invalid("name the title and its id"));
         }
+        let (source, foreign_id) = kept_id(&source, &input.foreign_id)?;
         let existing = watchlist::Entity::find()
             .filter(watchlist::Column::UserId.eq(who.id()))
             .filter(watchlist::Column::MediaType.eq(input.media_type.clone()))
             .filter(watchlist::Column::Source.eq(source.clone()))
-            .filter(watchlist::Column::ForeignId.eq(input.foreign_id.trim()))
+            .filter(watchlist::Column::ForeignId.eq(foreign_id.clone()))
             .one(self.conn())
             .await?;
         if let Some(existing) = existing {
@@ -77,8 +80,8 @@ impl Users {
             user_id: Set(who.id()),
             media_type: Set(input.media_type),
             source: Set(source),
-            foreign_id: Set(input.foreign_id.trim().to_string()),
-            title: Set(title.chars().take(500).collect()),
+            foreign_id: Set(foreign_id),
+            title: Set(mediarr_core::text::fitted(title, 500)),
             created_at: Set(mediarr_db::now()),
             ..Default::default()
         }
@@ -99,7 +102,9 @@ impl Users {
         if deleted.rows_affected == 0 {
             return Err(Error::not_found(format!("watchlist entry {id}")));
         }
-        self.core().events().deleted("userWatchlist", id);
+        // The owner is named, as in the entry itself: the event is theirs alone to hear.
+        let gone = serde_json::json!({ "id": id, "userId": who.id() });
+        self.core().events().publish("userWatchlist", Action::Deleted, Some(id), &gone);
         Ok(())
     }
 
@@ -151,19 +156,22 @@ impl Users {
                     .filter(watchlist::Column::ForeignId.eq(id.clone()))
                     .one(self.conn())
                     .await?;
-                if stored.is_none() {
-                    watchlist::ActiveModel {
-                        user_id: Set(row.id),
-                        media_type: Set(media_type.clone()),
-                        source: Set(source.into()),
-                        foreign_id: Set(id.clone()),
-                        title: Set(entry.title.chars().take(500).collect()),
-                        created_at: Set(mediarr_db::now()),
-                        ..Default::default()
+                let listed = match stored {
+                    Some(listed) => listed,
+                    None => {
+                        watchlist::ActiveModel {
+                            user_id: Set(row.id),
+                            media_type: Set(media_type.clone()),
+                            source: Set(source.into()),
+                            foreign_id: Set(id.clone()),
+                            title: Set(entry.title.chars().take(500).collect()),
+                            created_at: Set(mediarr_db::now()),
+                            ..Default::default()
+                        }
+                        .insert(self.conn())
+                        .await?
                     }
-                    .insert(self.conn())
-                    .await?;
-                }
+                };
                 let (wants, may) = match kind {
                     Kind::Movie => (
                         preferences.watchlist_sync_movies,
@@ -174,7 +182,19 @@ impl Users {
                         identity.has_any(&[p::AUTO_REQUEST, p::AUTO_REQUEST_TV]),
                     ),
                 };
-                if !wants || !may {
+                // The same switches as for a request made by hand.
+                let open = self.request_settings().of(&media_type).enabled
+                    && Self::may_request(&identity, kind, false).is_ok();
+                if !wants || !may || !open {
+                    continue;
+                }
+                // A watchlist asks for a title once: not again after it was declined or
+                // failed, nor after the request was removed, by hand or as an old one.
+                if listed.requested_at.is_some() {
+                    continue;
+                }
+                if self.asked_before(row.id, &media_type, source, &id).await? {
+                    self.note_requested(listed).await?;
                     continue;
                 }
                 let summary = match self.summary(&media_type, source, &id).await {
@@ -191,7 +211,10 @@ impl Users {
                     ..RequestAsk::default()
                 };
                 match self.make_request(&media_type, summary, ask, &row, &identity).await {
-                    Ok(_) => result.requested += 1,
+                    Ok(_) => {
+                        result.requested += 1;
+                        self.note_requested(listed).await?;
+                    }
                     // Already requested, available, blocklisted or over the quota: the next
                     // sync asks again, nothing to tell.
                     Err(Error::Conflict(_) | Error::Forbidden(_) | Error::QuotaExceeded(_)) => {}
@@ -203,5 +226,28 @@ impl Users {
             self.core().events().publish("userWatchlist", Action::Sync, None, &result);
         }
         Ok(result)
+    }
+
+    /// Whether a title was already requested for this user by itself, or a request of theirs
+    /// for it was declined.
+    async fn asked_before(&self, user_id: i64, media_type: &str, source: &str, id: &str) -> Result<bool> {
+        let rows = request::Entity::find()
+            .filter(request::Column::RequestedBy.eq(user_id))
+            .filter(request::Column::MediaType.eq(media_type))
+            .filter(request::Column::Is4k.eq(false))
+            .all(self.conn())
+            .await?;
+        Ok(rows.into_iter().any(|row| {
+            (row.auto_requested || row.status == MediaRequestStatus::Declined.as_str())
+                && ((row.source == source && row.foreign_id == id)
+                    || row.ids.get(source).and_then(serde_json::Value::as_str) == Some(id))
+        }))
+    }
+
+    async fn note_requested(&self, listed: watchlist::Model) -> Result<()> {
+        let mut active: watchlist::ActiveModel = listed.into();
+        active.requested_at = Set(Some(mediarr_db::now()));
+        active.update(self.conn()).await?;
+        Ok(())
     }
 }

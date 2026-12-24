@@ -2,8 +2,9 @@
 //! changing, retrying and removing, with quotas, the blocklist and the rules that give a
 //! request its profile, root folder and tags.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+use chrono::{DateTime, Duration, Utc};
 use mediarr_core::Action;
 use mediarr_core::paging::Paging;
 use mediarr_db::sea_orm::ActiveValue::Set;
@@ -15,11 +16,13 @@ use mediarr_metadata::Kind;
 
 use crate::entity::{blocklist, request, request_item, rule, user};
 use crate::error::{Error, Result};
-use crate::media::{Summary, default_source};
+use crate::marks::over;
+use crate::media::{Summary, default_source, kept_id};
 use crate::model::{
-    MediaRequestApproval, MediaRequestBlock, MediaRequestBlockInput, MediaRequestChange, MediaRequestCounts,
-    MediaRequestDecline, MediaRequestInput, MediaRequestItemView, MediaRequestPage, MediaRequestQuery,
-    MediaRequestRule, MediaRequestRuleInput, MediaRequestStatus, MediaRequestView, NotificationType,
+    MediaAvailability, MediaRequestApproval, MediaRequestBlock, MediaRequestBlockInput, MediaRequestChange,
+    MediaRequestCounts, MediaRequestDecline, MediaRequestInput, MediaRequestItemView, MediaRequestPage,
+    MediaRequestQuery, MediaRequestRule, MediaRequestRuleInput, MediaRequestSeriesType, MediaRequestStatus,
+    MediaRequestView, NotificationType,
 };
 use crate::permissions::{self as p};
 use crate::service::{Identity, Users};
@@ -29,6 +32,20 @@ use crate::service::{Identity, Users};
 struct Target {
     whole: bool,
     parts: Vec<crate::media::Part>,
+}
+
+/// The only hand on one request while it lasts. Deciding one reads its status, works for
+/// seconds and writes: two at once would leave whatever the slower one found, such as an
+/// added title marked as failed.
+pub(crate) struct Deciding<'a> {
+    users: &'a Users,
+    id: i64,
+}
+
+impl Drop for Deciding<'_> {
+    fn drop(&mut self) {
+        self.users.inner.deciding.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.id);
+    }
 }
 
 /// The settings a request ends up with.
@@ -58,6 +75,7 @@ fn rule_view(row: rule::Model) -> MediaRequestRule {
         root_folder_id: row.root_folder_id,
         tags: json_list(&row.tags),
         auto_approve: row.auto_approve,
+        series_type: row.series_type.as_deref().and_then(MediaRequestSeriesType::parse),
     }
 }
 
@@ -102,6 +120,17 @@ fn rule_fit(rule: &MediaRequestRule, user_id: i64, version: &str, summary: &Summ
     Some(fit)
 }
 
+/// How much a request of so many seasons or albums counts against a quota: one without any
+/// is a film or a whole artist.
+fn counts_as(parts: usize) -> u32 {
+    u32::try_from(parts.max(1)).unwrap_or(u32::MAX)
+}
+
+/// Whether two lists name the same seasons or albums, in whatever order.
+fn same_choice<T: Ord>(a: &[T], b: &[T]) -> bool {
+    a.iter().collect::<BTreeSet<_>>() == b.iter().collect::<BTreeSet<_>>()
+}
+
 fn check_rule(input: &MediaRequestRuleInput) -> Result<()> {
     if input.name.trim().is_empty() || input.name.chars().count() > 200 {
         return Err(Error::invalid("a rule needs a name of at most 200 characters"));
@@ -113,8 +142,9 @@ fn check_rule(input: &MediaRequestRuleInput) -> Result<()> {
         && input.root_folder_id.is_none()
         && input.tags.is_empty()
         && !input.auto_approve
+        && input.series_type.is_none()
     {
-        return Err(Error::invalid("a rule gives a profile, a root folder, tags or approval"));
+        return Err(Error::invalid("a rule gives a profile, a root folder, tags, a series type or approval"));
     }
     Ok(())
 }
@@ -189,6 +219,17 @@ impl Users {
         Ok(self.request_views(vec![row]).await?.remove(0))
     }
 
+    /// Claims a request for a decision. A second one is turned away rather than made to
+    /// wait: what it was about to decide may no longer be there to decide.
+    fn deciding(&self, id: i64) -> Result<Deciding<'_>> {
+        if !self.inner.deciding.lock().unwrap_or_else(|e| e.into_inner()).insert(id) {
+            return Err(Error::conflict(
+                "this request is being approved or changed right now; look at it again in a moment",
+            ));
+        }
+        Ok(Deciding { users: self, id })
+    }
+
     /// Whether `who` may see the requests of everyone.
     fn sees_all(who: &Identity) -> bool {
         who.has_any(&[p::MANAGE_REQUESTS, p::REQUEST_VIEW])
@@ -214,9 +255,12 @@ impl Users {
         }
         select = match query.filter.as_str() {
             "pending" => select.filter(request::Column::Status.eq("pending")),
-            "approved" => {
-                select.filter(request::Column::Status.is_in(["approved", "partiallyAvailable", "available"]))
-            }
+            "approved" => select.filter(request::Column::Status.is_in([
+                "approved",
+                "partiallyAvailable",
+                "available",
+                "deleted",
+            ])),
             "processing" => select.filter(request::Column::Status.is_in(["approved", "partiallyAvailable"])),
             "available" => select.filter(request::Column::Status.eq("available")),
             "unavailable" => select.filter(request::Column::Status.is_in([
@@ -227,6 +271,7 @@ impl Users {
             ])),
             "declined" => select.filter(request::Column::Status.eq("declined")),
             "failed" => select.filter(request::Column::Status.eq("failed")),
+            "deleted" => select.filter(request::Column::Status.eq("deleted")),
             _ => select,
         };
         let total = select.clone().count(self.conn()).await?;
@@ -269,6 +314,7 @@ impl Users {
                     counts.approved += 1;
                     counts.available += 1;
                 }
+                MediaRequestStatus::Deleted => counts.approved += 1,
                 MediaRequestStatus::Declined => counts.declined += 1,
                 MediaRequestStatus::Failed => counts.failed += 1,
             }
@@ -305,7 +351,7 @@ impl Users {
     // ---- making ----
 
     /// Fails unless `who` may request `kind`, and in 4K when asked.
-    fn may_request(who: &Identity, kind: Kind, four_k: bool) -> Result<()> {
+    pub(crate) fn may_request(who: &Identity, kind: Kind, four_k: bool) -> Result<()> {
         let (base, four) = match kind {
             Kind::Movie => (p::REQUEST_MOVIE, p::REQUEST_4K_MOVIE),
             Kind::Series => (p::REQUEST_TV, p::REQUEST_4K_TV),
@@ -365,12 +411,13 @@ impl Users {
                     .filter(|part| settings.allow_specials || part.number != Some(0))
                     .cloned()
                     .collect();
-                if seasons.is_empty() || !settings.partial_requests {
+                if seasons.is_empty() {
                     return Ok(Target { whole: true, parts: allowed });
                 }
                 let mut parts = Vec::new();
                 for number in seasons {
                     match allowed.iter().find(|part| part.number == Some(*number)) {
+                        Some(part) if parts.contains(part) => {}
                         Some(part) => parts.push(part.clone()),
                         None => {
                             return Err(Error::invalid(format!(
@@ -392,20 +439,83 @@ impl Users {
                     match summary.parts.iter().find(|part| {
                         part.foreign_id.as_deref().is_some_and(|f| f.eq_ignore_ascii_case(album))
                     }) {
+                        Some(part) if parts.contains(part) => {}
                         Some(part) => parts.push(part.clone()),
                         None => {
                             return Err(Error::invalid(format!("{} has no album {album}", summary.title)));
                         }
                     }
                 }
-                let whole = parts.len() == summary.parts.len();
-                Ok(Target { whole, parts })
+                // Naming albums asks for exactly those, even when the artist has no others yet:
+                // only a request without names is for the artist, with what is still to come.
+                Ok(Target { whole: false, parts })
             }
         }
     }
 
+    /// The seasons a caller's choice asks for. Where seasons are not requested one by one, a
+    /// choice that leaves some out is refused rather than widened without a word, and one that
+    /// names them all asks for the series.
+    fn named_seasons(&self, summary: &Summary, seasons: Vec<i32>) -> Result<Vec<i32>> {
+        if summary.kind != Kind::Series || self.request_settings().partial_requests || seasons.is_empty() {
+            return Ok(seasons);
+        }
+        let mut numbers = summary.parts.iter().filter_map(|part| part.number);
+        if numbers.any(|number| number != 0 && !seasons.contains(&number)) {
+            return Err(Error::invalid(format!(
+                "seasons of {} cannot be requested one by one here: ask for all of them",
+                summary.title
+            )));
+        }
+        Ok(Vec::new())
+    }
+
+    async fn marked_deleted(
+        &self,
+        media_type: &str,
+        ids: &BTreeMap<String, String>,
+        four_k: bool,
+    ) -> Result<bool> {
+        let set = self.hand_set(media_type, ids).await?;
+        let deleted = MediaAvailability::Deleted.as_str();
+        Ok(set.iter().any(|mark| mark.is_4k == four_k && mark.status == deleted))
+    }
+
+    /// Drops the seasons or albums that are there already in the form asked for, and refuses
+    /// a film that is; fails when nothing is left.
+    async fn not_there_yet(
+        &self,
+        media_type: &str,
+        summary: &Summary,
+        ids: &BTreeMap<String, String>,
+        four_k: bool,
+        version: &str,
+        mut target: Target,
+    ) -> Result<Target> {
+        let holding = self.holding(media_type, summary.kind, ids, four_k, version).await?;
+        if summary.kind == Kind::Movie {
+            if holding.film() {
+                return Err(Error::conflict(format!("{} is already available", summary.title)));
+            }
+            return Ok(target);
+        }
+        target.parts.retain(|part| {
+            holding.part(part.number, part.foreign_id.as_deref(), part.expected)
+                != MediaRequestStatus::Available
+        });
+        if target.parts.is_empty() {
+            return Err(Error::conflict(format!(
+                "everything asked of {} is already available",
+                summary.title
+            )));
+        }
+        Ok(target)
+    }
+
     /// Drops what other requests of the same version already ask for; fails when nothing is
-    /// left.
+    /// left. What was removed since it was fulfilled, or asked for before the title was marked
+    /// deleted, counts for nothing, except to a watchlist (`by_itself`), which would fetch
+    /// again what was just deleted.
     async fn not_requested_yet(
         &self,
         media_type: &str,
@@ -413,17 +523,15 @@ impl Users {
         version: &str,
         mut target: Target,
         except: Option<i64>,
+        by_itself: bool,
     ) -> Result<Target> {
-        let rows = request::Entity::find()
-            .filter(request::Column::MediaType.eq(media_type))
-            .filter(request::Column::Status.is_not_in(["declined", "failed"]))
-            .all(self.conn())
-            .await?;
-        let same: Vec<_> = rows
+        let set = if by_itself { Vec::new() } else { self.hand_set(media_type, &summary.ids).await? };
+        let gone = |status: &str| !by_itself && status == MediaRequestStatus::Deleted.as_str();
+        let same: Vec<_> = self
+            .beside(media_type, &summary.ids, version, except)
+            .await?
             .into_iter()
-            .filter(|row| Some(row.id) != except)
-            .filter(|row| row.version_name.eq_ignore_ascii_case(version))
-            .filter(|row| summary.ids.get(&row.source) == Some(&row.foreign_id))
+            .filter(|row| !gone(&row.status) && !over(row, &set))
             .collect();
         if same.is_empty() {
             return Ok(target);
@@ -437,7 +545,7 @@ impl Users {
             .all(self.conn())
             .await?;
         target.parts.retain(|part| {
-            !taken.iter().any(|item| {
+            !taken.iter().filter(|item| !gone(&item.status)).any(|item| {
                 item.kind == part.kind
                     && item.number == part.number
                     && item.foreign_id.as_deref().map(str::to_lowercase)
@@ -450,13 +558,37 @@ impl Users {
                 summary.title
             )));
         }
-        target.whole = false;
+        // The rest of a series is so many seasons. A whole artist stays one: it also asks for
+        // what is still to come, and its albums are those its metadata profile keeps.
+        target.whole &= summary.kind == Kind::Music;
         Ok(target)
+    }
+
+    /// The requests for one version of a title that were not turned down, without the one
+    /// numbered `except`.
+    pub(crate) async fn beside(
+        &self,
+        media_type: &str,
+        ids: &BTreeMap<String, String>,
+        version: &str,
+        except: Option<i64>,
+    ) -> Result<Vec<request::Model>> {
+        let rows = request::Entity::find()
+            .filter(request::Column::MediaType.eq(media_type))
+            .filter(request::Column::Status.is_not_in(["declined", "failed"]))
+            .all(self.conn())
+            .await?;
+        Ok(rows
+            .into_iter()
+            .filter(|row| Some(row.id) != except)
+            .filter(|row| row.version_name.eq_ignore_ascii_case(version))
+            .filter(|row| ids.get(&row.source) == Some(&row.foreign_id))
+            .collect())
     }
 
     /// The rule that fits a request best: the one with the most conditions met, the oldest of
     /// equals.
-    async fn best_rule(
+    pub(crate) async fn best_rule(
         &self,
         media_type: &str,
         user_id: i64,
@@ -563,11 +695,23 @@ impl Users {
         }
     }
 
-    /// Fails when the user has used up their quota for the media type.
-    async fn check_quota(&self, requester: &user::Model, media_type: &str, adding: u32) -> Result<()> {
+    /// Fails when the user has used up their quota for the media type. For a request of
+    /// theirs that is being changed, `held` says when it was made and how much it counts:
+    /// `adding` is then all of it as it will be.
+    async fn check_quota(
+        &self,
+        requester: &user::Model,
+        media_type: &str,
+        adding: u32,
+        held: Option<(DateTime<Utc>, u32)>,
+    ) -> Result<()> {
         let quotas = self.quotas(requester).await?;
         if let Some(quota) = quotas.iter().find(|q| q.media_type == media_type && q.limit > 0)
-            && quota.used.saturating_add(adding) > quota.limit
+            && held
+                .filter(|(made, _)| *made >= Utc::now() - Duration::days(i64::from(quota.days)))
+                .map_or(quota.used, |(_, counted)| quota.used.saturating_sub(counted))
+                .saturating_add(adding)
+                > quota.limit
         {
             return Err(Error::QuotaExceeded(format!(
                 "{} may request {} of {media_type} in {} days and has {} left",
@@ -581,7 +725,7 @@ impl Users {
     }
 
     /// Makes a request. It is approved at once when the requester's permissions or a rule say
-    /// so; otherwise those who manage requests are told.
+    /// so, or when who makes it manages requests; otherwise those who do are told.
     pub async fn create_request(&self, input: MediaRequestInput, who: &Identity) -> Result<MediaRequestView> {
         self.core().events().allow_change()?;
         let kind = self.kind_of(&input.media_type)?;
@@ -641,29 +785,35 @@ impl Users {
         let (source, foreign_id) = (ask.source.as_str(), ask.foreign_id.as_str());
         let mut ids = summary.ids.clone();
         ids.entry(source.to_string()).or_insert_with(|| foreign_id.to_string());
+        let one_at_a_time = self.inner.requesting.lock().await;
         if self.blocked(media_type, &ids).await? {
             return Err(Error::forbidden(format!("{} is on the blocklist", summary.title)));
         }
         let version = self.version_for(media_type, ask.four_k)?;
-        let target = self.target(&summary, &ask.seasons, &ask.albums)?;
+        let seasons = self.named_seasons(&summary, ask.seasons.clone())?;
+        let target = self.target(&summary, &seasons, &ask.albums)?;
         if summary.kind != Kind::Movie && target.parts.is_empty() {
             return Err(Error::invalid(format!("{} has nothing that can be requested yet", summary.title)));
         }
-        let target = self.not_requested_yet(media_type, &summary, &version, target, None).await?;
-        if summary.kind == Kind::Movie
-            && self.availability_now(media_type, &ids, ask.four_k).await? == MediaRequestStatus::Available
-        {
-            return Err(Error::conflict(format!("{} is already available", summary.title)));
-        }
-        let adding = u32::try_from(target.parts.len().max(1)).unwrap_or(u32::MAX);
+        // What was marked deleted can be asked for, although a server may still list it.
+        let target = if !ask.auto_requested && self.marked_deleted(media_type, &ids, ask.four_k).await? {
+            target
+        } else {
+            self.not_there_yet(media_type, &summary, &ids, ask.four_k, &version, target).await?
+        };
+        let target =
+            self.not_requested_yet(media_type, &summary, &version, target, None, ask.auto_requested).await?;
         let unrestricted = who.has(p::MANAGE_REQUESTS) && who.id() != requester.id;
         if !unrestricted {
-            self.check_quota(requester, media_type, adding).await?;
+            self.check_quota(requester, media_type, counts_as(target.parts.len()), None).await?;
         }
         let placement = self.placement(media_type, ask.four_k, requester, &summary, &version).await?;
         let requester_permissions = if requester.is_owner { p::ALL } else { requester.permissions };
-        let approve =
+        let approved_as_asked =
             Self::auto_approved(requester_permissions, summary.kind, ask.four_k) || placement.auto_approve;
+        // Who manages requests has nothing to wait for, asking for themselves or for another.
+        let manager = who.has(p::MANAGE_REQUESTS);
+        let approve = approved_as_asked || manager;
         let now = mediarr_db::now();
         let tags = ask.tags.clone().unwrap_or(placement.tags.clone());
         let row = request::ActiveModel {
@@ -719,14 +869,22 @@ impl Users {
                 }
             })
             .await?;
+        // Claimed before anyone hears of it, so that nobody decides what is about to be.
+        let claim = if approve { self.deciding(id).ok() } else { None };
+        drop(one_at_a_time);
         let view = self.request_view(id).await?;
         self.core().events().publish("mediaRequest", Action::Created, Some(id), &view);
         if view.auto_requested {
             self.notify_request(NotificationType::RequestAutoRequested, &view).await;
         }
-        if approve {
-            self.notify_request(NotificationType::RequestAutoApproved, &view).await;
-            return self.approve_inner(id, None, MediaRequestApproval::default(), &summary).await;
+        if claim.is_some() {
+            // What a manager asked for on behalf of someone else was approved by them, and
+            // the requester is told as for any other approval.
+            let by = (manager && who.id() != requester.id).then(|| who.id());
+            if by.is_none() {
+                self.notify_request(NotificationType::RequestAutoApproved, &view).await;
+            }
+            return self.approve_inner(id, by, MediaRequestApproval::default(), &summary).await;
         }
         self.notify_request(NotificationType::RequestPending, &view).await;
         Ok(view)
@@ -742,6 +900,7 @@ impl Users {
     ) -> Result<MediaRequestView> {
         self.core().events().allow_change()?;
         who.require(p::MANAGE_REQUESTS, "approve requests")?;
+        let _claim = self.deciding(id)?;
         let row = self.request_row(id).await?;
         if !matches!(
             MediaRequestStatus::parse(&row.status),
@@ -765,11 +924,17 @@ impl Users {
     ) -> Result<MediaRequestView> {
         let row = self.request_row(id).await?;
         let mut active: request::ActiveModel = row.clone().into();
-        if let Some(profile) = approval.profile_id {
-            active.profile_id = Set(Some(profile));
+        let default = if approval.profile_id == Some(None) || approval.root_folder_id == Some(None) {
+            let owner = self.user_row(row.requested_by).await?;
+            self.placement(&row.media_type, row.is_4k, &owner, summary, &row.version_name).await?
+        } else {
+            Placement::default()
+        };
+        if let Some(chosen) = approval.profile_id {
+            active.profile_id = Set(chosen.or(default.profile_id));
         }
-        if let Some(root) = approval.root_folder_id {
-            active.root_folder_id = Set(Some(root));
+        if let Some(chosen) = approval.root_folder_id {
+            active.root_folder_id = Set(chosen.or(default.root_folder_id));
         }
         if let Some(tags) = &approval.tags {
             active.tags = Set(serde_json::to_value(tags).unwrap_or_default());
@@ -778,17 +943,28 @@ impl Users {
         active.decline_reason = Set(None);
         active.updated_at = Set(mediarr_db::now());
         let row = active.update(self.conn()).await?;
-        match self.place(&row, summary).await {
-            Ok((title_id, version_id, note)) => {
+        let placed = {
+            let _one_at_a_time = self.inner.placing.lock().await;
+            self.place(&row, summary).await
+        };
+        match placed {
+            Ok(placed) => {
                 let mut active: request::ActiveModel = row.into();
                 active.status = Set(MediaRequestStatus::Approved.as_str().into());
-                active.title_id = Set(Some(title_id));
-                active.version_id = Set(Some(version_id));
-                active.note = Set(note);
+                active.title_id = Set(Some(placed.title_id));
+                active.version_id = Set(Some(placed.version_id));
+                active.note = Set(placed.note);
                 active.update(self.conn()).await?;
                 self.set_item_status(id, MediaRequestStatus::Approved).await?;
                 // What the servers already have counts at once.
                 self.refresh_request(id).await?;
+                if !placed.search_due.is_empty() {
+                    self.set_search_due(&placed.search_due, true).await?;
+                    // The refresh that reads them may have ended before they were noted.
+                    if let Err(error) = self.search_read_albums().await {
+                        tracing::warn!(request = id, %error, "the albums of the request could not be searched for");
+                    }
+                }
                 let view = self.request_view(id).await?;
                 self.core().events().publish("mediaRequest", Action::Updated, Some(id), &view);
                 if by.is_some() {
@@ -831,6 +1007,7 @@ impl Users {
     ) -> Result<MediaRequestView> {
         self.core().events().allow_change()?;
         who.require(p::MANAGE_REQUESTS, "decline requests")?;
+        let _claim = self.deciding(id)?;
         let row = self.request_row(id).await?;
         if MediaRequestStatus::parse(&row.status) != MediaRequestStatus::Pending {
             return Err(Error::conflict("only a pending request can be declined"));
@@ -854,6 +1031,7 @@ impl Users {
     pub async fn retry_request(&self, id: i64, who: &Identity) -> Result<MediaRequestView> {
         self.core().events().allow_change()?;
         who.require(p::MANAGE_REQUESTS, "retry requests")?;
+        let _claim = self.deciding(id)?;
         let row = self.request_row(id).await?;
         if MediaRequestStatus::parse(&row.status) != MediaRequestStatus::Failed {
             return Err(Error::conflict("only a failed request is retried"));
@@ -863,7 +1041,7 @@ impl Users {
     }
 
     /// Changes a pending request: its requester can change their own, those who manage
-    /// requests any.
+    /// requests any. Of a failed one they can change where it goes, before it is tried again.
     pub async fn update_request(
         &self,
         id: i64,
@@ -871,12 +1049,14 @@ impl Users {
         who: &Identity,
     ) -> Result<MediaRequestView> {
         self.core().events().allow_change()?;
+        let _claim = self.deciding(id)?;
         let row = self.request_row(id).await?;
         let manager = who.has(p::MANAGE_REQUESTS);
         if !manager && row.requested_by != who.id() {
             return Err(Error::forbidden("you may only change your own requests"));
         }
-        if MediaRequestStatus::parse(&row.status) != MediaRequestStatus::Pending {
+        let failed = MediaRequestStatus::parse(&row.status) == MediaRequestStatus::Failed;
+        if MediaRequestStatus::parse(&row.status) != MediaRequestStatus::Pending && !(failed && manager) {
             return Err(Error::conflict("only a pending request can be changed"));
         }
         let advanced =
@@ -901,40 +1081,85 @@ impl Users {
         };
         let (summary, _) = self.summary(&row.media_type, &row.source, &row.foreign_id).await?;
         let version = self.version_for(&row.media_type, four_k)?;
-        let items_changed = change.seasons.is_some() || change.albums.is_some() || four_k != row.is_4k;
+        // Held to the end: the change is checked against the other requests, then written.
+        let _one_at_a_time = self.inner.requesting.lock().await;
+        let existing = request_item::Entity::find()
+            .filter(request_item::Column::RequestId.eq(id))
+            .all(self.conn())
+            .await?;
+        let asked_seasons: Vec<i32> = existing.iter().filter_map(|i| i.number).collect();
+        let asked_albums: Vec<String> = existing.iter().filter_map(|i| i.foreign_id.clone()).collect();
+        // The edit dialog sends the choice back as it stands: only another one changes it.
+        let seasons = change.seasons.clone().filter(|chosen| !same_choice(chosen, &asked_seasons));
+        let albums = change.albums.clone().filter(|chosen| !same_choice(chosen, &asked_albums));
+        let other = seasons.is_some() || albums.is_some() || four_k != row.is_4k;
+        if failed && (other || requester.id != row.requested_by) {
+            return Err(Error::conflict(
+                "of a failed request only the profile, root folder and tags can be changed",
+            ));
+        }
         let mut target = None;
-        if items_changed {
-            let existing = request_item::Entity::find()
-                .filter(request_item::Column::RequestId.eq(id))
-                .all(self.conn())
-                .await?;
-            let seasons = change.seasons.clone().unwrap_or_else(|| {
-                if row.whole { Vec::new() } else { existing.iter().filter_map(|i| i.number).collect() }
-            });
-            let albums = change.albums.clone().unwrap_or_else(|| {
-                if row.whole {
-                    Vec::new()
-                } else {
-                    existing.iter().filter_map(|i| i.foreign_id.clone()).collect()
-                }
-            });
-            let wanted = self.target(&summary, &seasons, &albums)?;
-            target =
-                Some(self.not_requested_yet(&row.media_type, &summary, &version, wanted, Some(id)).await?);
+        if other {
+            let seasons = match seasons {
+                Some(chosen) => self.named_seasons(&summary, chosen)?,
+                None if row.whole => Vec::new(),
+                None => asked_seasons,
+            };
+            let albums = albums.unwrap_or(if row.whole { Vec::new() } else { asked_albums });
+            let mut wanted = self.target(&summary, &seasons, &albums)?;
+            let mut ids: BTreeMap<String, String> =
+                serde_json::from_value(row.ids.clone()).unwrap_or_default();
+            ids.extend(summary.ids.clone());
+            if !self.marked_deleted(&row.media_type, &ids, four_k).await? {
+                wanted =
+                    self.not_there_yet(&row.media_type, &summary, &ids, four_k, &version, wanted).await?;
+            }
+            target = Some(
+                self.not_requested_yet(&row.media_type, &summary, &version, wanted, Some(id), false).await?,
+            );
+        }
+        // More than the request holds, or all of it for another user, has to fit the quota,
+        // with the same exception as when a request is made.
+        let held = counts_as(existing.len());
+        let parts = target.as_ref().map_or(held, |target| counts_as(target.parts.len()));
+        let moved = requester.id != row.requested_by;
+        if (moved || parts > held) && !(manager && who.id() != requester.id) {
+            let held = (!moved).then_some((row.created_at, held));
+            self.check_quota(&requester, &row.media_type, parts, held).await?;
+        }
+        let default = if change.profile_id == Some(None) || change.root_folder_id == Some(None) {
+            self.placement(&row.media_type, four_k, &requester, &summary, &version).await?
+        } else {
+            Placement::default()
+        };
+        let mut profile_id = change.profile_id.map_or(row.profile_id, |chosen| chosen.or(default.profile_id));
+        let mut root_folder_id =
+            change.root_folder_id.map_or(row.root_folder_id, |chosen| chosen.or(default.root_folder_id));
+        let stored_tags: Vec<i64> = json_list(&row.tags);
+        let mut tags = change.tags.clone().unwrap_or_else(|| stored_tags.clone());
+        // Switching between standard and 4K: what is still what the old form was given takes
+        // what the new one is given. A choice of someone's own stays.
+        if four_k != row.is_4k {
+            let owner = self.user_row(row.requested_by).await?;
+            let old = self.placement(&row.media_type, row.is_4k, &owner, &summary, &row.version_name).await?;
+            let new = self.placement(&row.media_type, four_k, &requester, &summary, &version).await?;
+            if profile_id == row.profile_id && row.profile_id == old.profile_id {
+                profile_id = new.profile_id;
+            }
+            if root_folder_id == row.root_folder_id && row.root_folder_id == old.root_folder_id {
+                root_folder_id = new.root_folder_id;
+            }
+            if same_choice(&tags, &stored_tags) && same_choice(&stored_tags, &old.tags) {
+                tags = new.tags;
+            }
         }
         let mut active: request::ActiveModel = row.clone().into();
         active.is_4k = Set(four_k);
         active.version_name = Set(version);
         active.requested_by = Set(requester.id);
-        if let Some(profile) = change.profile_id {
-            active.profile_id = Set(profile);
-        }
-        if let Some(root) = change.root_folder_id {
-            active.root_folder_id = Set(root);
-        }
-        if let Some(tags) = &change.tags {
-            active.tags = Set(serde_json::to_value(tags).unwrap_or_default());
-        }
+        active.profile_id = Set(profile_id);
+        active.root_folder_id = Set(root_folder_id);
+        active.tags = Set(serde_json::to_value(&tags).unwrap_or_default());
         active.modified_by = Set(Some(who.id()));
         active.updated_at = Set(mediarr_db::now());
         if let Some(target) = &target {
@@ -981,6 +1206,7 @@ impl Users {
     /// time. What was put into the library stays there.
     pub async fn delete_request(&self, id: i64, who: &Identity) -> Result<()> {
         self.core().events().allow_change()?;
+        let _claim = self.deciding(id)?;
         let row = self.request_row(id).await?;
         let own_pending = row.requested_by == who.id()
             && MediaRequestStatus::parse(&row.status) == MediaRequestStatus::Pending;
@@ -1002,8 +1228,8 @@ impl Users {
         Ok(())
     }
 
-    /// Removes requests that ended (available, declined or failed) longer ago than the
-    /// settings keep them.
+    /// Removes requests that ended (available, deleted, declined or failed) longer ago than
+    /// the settings keep them.
     pub async fn prune_requests(&self) -> Result<u64> {
         let days = self.request_settings().cleanup_days;
         if days == 0 {
@@ -1011,7 +1237,7 @@ impl Users {
         }
         let before = chrono::Utc::now() - chrono::Duration::days(i64::from(days));
         let ids: Vec<i64> = request::Entity::find()
-            .filter(request::Column::Status.is_in(["available", "declined", "failed"]))
+            .filter(request::Column::Status.is_in(["available", "deleted", "declined", "failed"]))
             .filter(request::Column::UpdatedAt.lt(before))
             .select_only()
             .column(request::Column::Id)
@@ -1056,7 +1282,9 @@ impl Users {
     pub async fn save_rule(&self, id: Option<i64>, input: MediaRequestRuleInput) -> Result<MediaRequestRule> {
         self.core().events().allow_change()?;
         check_rule(&input)?;
-        self.kind_of(&input.media_type)?;
+        if input.series_type.is_some() && self.kind_of(&input.media_type)? != Kind::Series {
+            return Err(Error::invalid("only series have a series type"));
+        }
         let now = mediarr_db::now();
         let mut active = match id {
             Some(id) => {
@@ -1083,6 +1311,7 @@ impl Users {
         active.root_folder_id = Set(input.root_folder_id);
         active.tags = Set(serde_json::to_value(&input.tags).unwrap_or_default());
         active.auto_approve = Set(input.auto_approve);
+        active.series_type = Set(input.series_type.map(|t| t.as_str().to_string()));
         active.updated_at = Set(now);
         let saved = match id {
             Some(_) => active.update(self.conn()).await?,
@@ -1137,15 +1366,16 @@ impl Users {
         if input.title.trim().is_empty() || input.foreign_id.trim().is_empty() {
             return Err(Error::invalid("name the title and its id"));
         }
-        let ids = BTreeMap::from([(source.clone(), input.foreign_id.trim().to_string())]);
+        let (source, foreign_id) = kept_id(&source, &input.foreign_id)?;
+        let ids = BTreeMap::from([(source.clone(), foreign_id.clone())]);
         if self.blocked(&input.media_type, &ids).await? {
             return Err(Error::conflict(format!("{} is already on the blocklist", input.title.trim())));
         }
         let row = blocklist::ActiveModel {
             media_type: Set(input.media_type),
             source: Set(source),
-            foreign_id: Set(input.foreign_id.trim().to_string()),
-            title: Set(input.title.trim().chars().take(500).collect()),
+            foreign_id: Set(foreign_id),
+            title: Set(mediarr_core::text::fitted(input.title.trim(), 500)),
             user_id: Set(Some(who.id())),
             reason: Set(input
                 .reason

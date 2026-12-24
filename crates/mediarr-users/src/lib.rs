@@ -68,7 +68,6 @@ impl Extension for UsersExtension {
 
     async fn attach(&self, core: &mediarr_core::Core) -> mediarr_core::Result<()> {
         core.settings().register::<settings::AuthSettings>();
-        core.settings().register::<settings::AuthSecrets>();
         core.settings().register::<settings::MediaRequestSettings>();
         let users = Users::new(core.clone());
         users.ensure_sliders().await.map_err(|e| mediarr_core::Error::Internal(e.to_string()))?;

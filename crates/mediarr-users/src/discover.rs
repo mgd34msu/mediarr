@@ -9,23 +9,26 @@ use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::{
     ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
 };
-use mediarr_mediaservers::model::MediaServerLibraryKind;
 use mediarr_metadata::Kind;
 use mediarr_metadata::discover::{
-    CollectionDetail, DiscoverHit, DiscoverList, DiscoverMedia, DiscoverPage, DiscoverQuery,
+    CollectionDetail, DiscoverHit, DiscoverList, DiscoverMedia, DiscoverPage, DiscoverQuery, PersonCredit,
 };
 use mediarr_metadata::gateway::Title;
 
-use crate::entity::{blocklist, request, request_item, slider};
+use crate::entity::{blocklist, media_status, request, request_item, slider};
 use crate::error::{Error, Result};
+use crate::marks::{deleted_at, over, standing};
 use crate::media::default_source;
 use crate::model::{
-    DiscoverCollection, DiscoverEntry, DiscoverMediaStatus, DiscoverPartStatus, DiscoverRecent,
-    DiscoverResults, DiscoverSlider, DiscoverSliderInput, DiscoverSliderKind, DiscoverSliderOrder,
-    DiscoverTitle, MediaAvailability, MediaRequestStatus,
+    DiscoverCollection, DiscoverCredit, DiscoverEntry, DiscoverMediaStatus, DiscoverPartStatus,
+    DiscoverPerson, DiscoverRecent, DiscoverResults, DiscoverSlider, DiscoverSliderInput, DiscoverSliderKind,
+    DiscoverSliderOrder, DiscoverTitle, MediaAvailability, MediaRequestStatus,
 };
 use crate::permissions as p;
-use crate::placement::library_title_by_ids;
+use crate::placement::{
+    Form, Held, HeldPart, album_ids, all_there, held, in_form, library_kind, library_title_by_ids,
+    library_titles, part_status,
+};
 use crate::service::{Identity, Users};
 
 /// What is known of one title for its marks.
@@ -60,8 +63,31 @@ fn from_request(status: MediaRequestStatus) -> MediaAvailability {
         MediaRequestStatus::Approved => MediaAvailability::Processing,
         MediaRequestStatus::PartiallyAvailable => MediaAvailability::PartiallyAvailable,
         MediaRequestStatus::Available => MediaAvailability::Available,
-        MediaRequestStatus::Declined | MediaRequestStatus::Failed => MediaAvailability::Unknown,
+        MediaRequestStatus::Declined | MediaRequestStatus::Failed | MediaRequestStatus::Deleted => {
+            MediaAvailability::Unknown
+        }
     }
+}
+
+/// What the requests for one form of a title say of it. One for some seasons or albums says
+/// nothing of the others, so when it is fulfilled only a part of the title is known to be
+/// there; and while another still waits, not even one for all of it says that all is there.
+fn from_rows<'a>(kind: Kind, rows: impl Iterator<Item = &'a request::Model>) -> MediaAvailability {
+    let mut known = MediaAvailability::Unknown;
+    let mut some_only = false;
+    for row in rows {
+        let said = from_request(MediaRequestStatus::parse(&row.status));
+        some_only |= !matches!(said, MediaAvailability::Unknown | MediaAvailability::Available);
+        let part = said == MediaAvailability::Available && !row.whole;
+        raise(
+            &mut known,
+            if part && kind != Kind::Movie { MediaAvailability::PartiallyAvailable } else { said },
+        );
+    }
+    if some_only && kind != Kind::Movie && known == MediaAvailability::Available {
+        known = MediaAvailability::PartiallyAvailable;
+    }
+    known
 }
 
 impl Users {
@@ -76,6 +102,19 @@ impl Users {
             .filter(|r| !r.is_empty())
             .or_else(|| Some(settings.discover_region.clone()).filter(|r| !r.is_empty()));
         (language.map(|l| l.split(['-', '_']).next().unwrap_or_default().to_string()), region)
+    }
+
+    /// The original languages Discover keeps to for this user: their own choice, else the
+    /// installation's; none for every language.
+    fn original_languages(&self, who: &Identity) -> Vec<String> {
+        let mine = Self::preferences_of(&who.user).original_language;
+        let chosen = if mine.trim().is_empty() { self.request_settings().original_language } else { mine };
+        let codes: Vec<String> = chosen
+            .split(['|', ','])
+            .map(|code| code.trim().to_ascii_lowercase())
+            .filter(|code| !code.is_empty())
+            .collect();
+        if codes.iter().any(|code| code == "all") { Vec::new() } else { codes }
     }
 
     /// The region whose streaming services someone sees: the settings' streaming region, else
@@ -102,61 +141,109 @@ impl Users {
             .filter(request::Column::ForeignId.is_in(ids.to_vec()))
             .all(self.conn())
             .await?;
-        for row in requests {
-            let marks = out.entry(row.foreign_id.clone()).or_default();
-            let availability = from_request(MediaRequestStatus::parse(&row.status));
-            if row.is_4k {
-                raise(&mut marks.four_k, availability)
-            } else {
-                raise(&mut marks.standard, availability)
-            }
-            if marks.title_id.is_none() {
-                marks.title_id = row.title_id;
-            }
+        let set = media_status::Entity::find()
+            .filter(media_status::Column::MediaType.eq(media_type.clone()))
+            .filter(media_status::Column::Source.eq(scheme))
+            .filter(media_status::Column::ForeignId.is_in(ids.to_vec()))
+            .all(self.conn())
+            .await?;
+        let mut set_for: HashMap<String, Vec<media_status::Model>> = HashMap::new();
+        for row in set {
+            set_for.entry(row.foreign_id.clone()).or_default().push(row);
         }
-        {
-            use mediarr_core::entity::title;
-            let keys: Vec<String> =
-                ids.iter().map(|id| mediarr_core::text::id_key(&format!("{scheme}:{id}"))).collect();
-            let rows = title::Entity::find()
-                .filter(title::Column::MediaType.eq(media_type.clone()))
-                .filter(title::Column::ForeignKey.is_in(keys))
-                .all(self.conn())
-                .await?;
-            for row in rows {
-                let Some((_, id)) = row.foreign_id.split_once(':') else { continue };
-                let marks = out.entry(id.to_string()).or_default();
-                marks.title_id = Some(row.id);
-                raise(&mut marks.standard, MediaAvailability::Processing);
+        let mut asked: HashMap<String, Vec<request::Model>> = HashMap::new();
+        for row in requests {
+            asked.entry(row.foreign_id.clone()).or_default().push(row);
+        }
+        let mut counting: HashMap<&str, Vec<&request::Model>> = HashMap::new();
+        for (id, rows) in &asked {
+            let set = set_for.get(id).map(Vec::as_slice).unwrap_or_default();
+            let rows: Vec<_> = rows.iter().filter(|row| !over(row, set)).collect();
+            if rows.is_empty() {
+                continue;
+            }
+            let marks = out.entry(id.clone()).or_default();
+            marks.standard = from_rows(kind, rows.iter().copied().filter(|row| !row.is_4k));
+            marks.four_k = from_rows(kind, rows.iter().copied().filter(|row| row.is_4k));
+            marks.title_id = rows.iter().find_map(|row| row.title_id);
+            counting.insert(id, rows);
+        }
+        let settings = self.request_settings();
+        let four_k_name = settings.of(&media_type).four_k_version_name;
+        let forms = [false, true].map(|four_k| self.form(&media_type, four_k));
+        let named = library_titles(self, &media_type, scheme, ids).await?;
+        let mut title_ids: Vec<i64> = named.values().flat_map(|n| n.all()).collect();
+        title_ids.sort_unstable();
+        title_ids.dedup();
+        let library = held(self, kind, &title_ids).await?;
+        let arrived = match kind {
+            Kind::Movie => HashMap::new(),
+            _ => self.arrived(counting.values().flatten().map(|row| row.id).collect()).await?,
+        };
+        let mut newest: HashMap<(String, bool), chrono::DateTime<chrono::Utc>> = HashMap::new();
+        for (id, named) in named {
+            let marks = out.entry(id.clone()).or_default();
+            let titles = named.all();
+            marks.title_id = titles.first().copied();
+            let versions: Vec<&Held> =
+                titles.iter().filter_map(|title| library.get(title)).flatten().collect();
+            let rows = counting.get(id.as_str()).map(Vec::as_slice).unwrap_or_default();
+            for form in forms {
+                let versions: Vec<&Held> = versions
+                    .iter()
+                    .copied()
+                    .filter(|version| in_form(&version.version, &four_k_name, form))
+                    .collect();
+                let arrived: Vec<&request_item::Model> = rows
+                    .iter()
+                    .filter(|row| row.is_4k == form.four_k)
+                    .filter_map(|row| arrived.get(&row.id))
+                    .flatten()
+                    .collect();
+                if !arrived.is_empty() && all_there(kind, settings.allow_specials, &versions, &arrived) {
+                    raise(
+                        if form.four_k { &mut marks.four_k } else { &mut marks.standard },
+                        MediaAvailability::Available,
+                    );
+                }
+            }
+            for version in versions {
+                let have = version.availability(kind, settings.allow_specials);
+                for form in forms.iter().filter(|f| in_form(&version.version, &four_k_name, **f)) {
+                    raise(if form.four_k { &mut marks.four_k } else { &mut marks.standard }, have);
+                    if let Some(added) = version.newest_file {
+                        let latest = newest.entry((id.clone(), form.four_k)).or_insert(added);
+                        *latest = added.max(*latest);
+                    }
+                }
             }
         }
         if let Ok(servers) = self.servers() {
-            let kind = match kind {
-                Kind::Movie => MediaServerLibraryKind::Movie,
-                Kind::Series => MediaServerLibraryKind::Show,
-                Kind::Music => MediaServerLibraryKind::Artist,
+            let four_k_counts = self.form(&media_type, false).four_k_counts;
+            // Of a series or artist no more is known here than that something of it is there.
+            let have = match kind {
+                Kind::Movie => MediaAvailability::Available,
+                _ => MediaAvailability::PartiallyAvailable,
             };
-            for (id, (standard, four_k)) in servers.present(scheme, ids, kind).await? {
-                let marks = out.entry(id).or_default();
-                if standard {
-                    raise(
-                        &mut marks.standard,
-                        if kind == MediaServerLibraryKind::Movie {
-                            MediaAvailability::Available
-                        } else {
-                            MediaAvailability::PartiallyAvailable
-                        },
-                    );
+            for (id, (standard, four_k)) in servers.present(scheme, ids, library_kind(kind)).await? {
+                let mut there = [standard || (four_k && four_k_counts), four_k];
+                // What was marked deleted a server may still list from before.
+                if let Some(set) = set_for.get(&id)
+                    && forms.iter().any(|form| deleted_at(set, form.four_k).is_some())
+                {
+                    let ids = BTreeMap::from([(scheme.to_string(), id.clone())]);
+                    let copies = self.presence_of(kind, &ids).await?;
+                    for (there, form) in there.iter_mut().zip(forms) {
+                        let believed = self.believed(&copies, set, form.four_k).await?;
+                        *there &= believed.iter().any(|copy| form.on(kind, copy));
+                    }
                 }
-                if four_k {
-                    raise(
-                        &mut marks.four_k,
-                        if kind == MediaServerLibraryKind::Movie {
-                            MediaAvailability::Available
-                        } else {
-                            MediaAvailability::PartiallyAvailable
-                        },
-                    );
+                let marks = out.entry(id).or_default();
+                if there[0] {
+                    raise(&mut marks.standard, have);
+                }
+                if there[1] {
+                    raise(&mut marks.four_k, have);
                 }
             }
         }
@@ -167,25 +254,39 @@ impl Users {
             .all(self.conn())
             .await?;
         // A status set by hand stands over what was found.
-        let set = crate::entity::media_status::Entity::find()
-            .filter(crate::entity::media_status::Column::MediaType.eq(media_type.clone()))
-            .filter(crate::entity::media_status::Column::Source.eq(scheme))
-            .filter(crate::entity::media_status::Column::ForeignId.is_in(ids.to_vec()))
-            .all(self.conn())
-            .await?;
-        for row in set {
-            let Some(status) = MediaAvailability::parse(&row.status) else { continue };
-            let marks = out.entry(row.foreign_id).or_default();
-            if row.is_4k {
-                marks.four_k = status;
-            } else {
-                marks.standard = status;
+        for (id, set) in set_for {
+            let requests = asked.get(&id).map(Vec::as_slice).unwrap_or_default();
+            for four_k in [false, true] {
+                let added = newest.get(&(id.clone(), four_k)).copied();
+                let Some(status) = standing(&set, four_k, requests, added) else { continue };
+                let marks = out.entry(id.clone()).or_default();
+                if four_k {
+                    marks.four_k = status;
+                } else {
+                    marks.standard = status;
+                }
             }
         }
         for row in blocked {
             let marks = out.entry(row.foreign_id).or_default();
             marks.standard = MediaAvailability::Blocklisted;
             marks.four_k = MediaAvailability::Blocklisted;
+        }
+        Ok(out)
+    }
+
+    /// The seasons and albums that have arrived for some requests, by request.
+    async fn arrived(&self, requests: Vec<i64>) -> Result<HashMap<i64, Vec<request_item::Model>>> {
+        let mut out: HashMap<i64, Vec<request_item::Model>> = HashMap::new();
+        for some in requests.chunks(500) {
+            let found = request_item::Entity::find()
+                .filter(request_item::Column::RequestId.is_in(some.iter().copied()))
+                .filter(request_item::Column::Status.eq(MediaRequestStatus::Available.as_str()))
+                .all(self.conn())
+                .await?;
+            for item in found {
+                out.entry(item.request_id).or_default().push(item);
+            }
         }
         Ok(out)
     }
@@ -224,7 +325,7 @@ impl Users {
                 entry.poster = row.poster.clone();
             }
         }
-        for row in crate::entity::media_status::Entity::find().all(self.conn()).await? {
+        for row in media_status::Entity::find().all(self.conn()).await? {
             if !wanted(&row.media_type) {
                 continue;
             }
@@ -287,8 +388,9 @@ impl Users {
         Ok(MediaList { page: paging.page(), page_size: paging.page_size(), total, records })
     }
 
-    /// Discover entries with their marks, dropping what the settings hide.
-    async fn entries(&self, hits: Vec<DiscoverHit>) -> Result<Vec<DiscoverEntry>> {
+    /// Discover entries with their marks. With `browsing`, what the settings hide is left out:
+    /// someone who searched for a title, or opened its collection, is to find it there.
+    async fn entries(&self, hits: Vec<DiscoverHit>, browsing: bool) -> Result<Vec<DiscoverEntry>> {
         let settings = self.request_settings();
         let mut by_kind: BTreeMap<(u8, String), Vec<String>> = BTreeMap::new();
         for hit in &hits {
@@ -325,15 +427,13 @@ impl Users {
                 .and_then(|id| marks.get(&(kind, hit.source.clone())).and_then(|m| m.get(id)))
                 .cloned()
                 .unwrap_or_default();
-            if settings.hide_available && found.standard == MediaAvailability::Available {
-                continue;
-            }
-            if settings.hide_blocklisted && found.standard == MediaAvailability::Blocklisted {
-                continue;
-            }
-            if settings.hide_requested
-                && matches!(found.standard, MediaAvailability::Pending | MediaAvailability::Processing)
-            {
+            let hidden = match found.standard {
+                MediaAvailability::Available => settings.hide_available,
+                MediaAvailability::Blocklisted => settings.hide_blocklisted,
+                MediaAvailability::Pending | MediaAvailability::Processing => settings.hide_requested,
+                _ => false,
+            };
+            if browsing && hidden {
                 continue;
             }
             out.push(DiscoverEntry {
@@ -369,8 +469,38 @@ impl Users {
         {
             *region = self.streaming_region(who);
         }
-        let (page, freshness) = self.gateway()?.discover(&query).await?;
-        let entries = self.entries(page.results.clone()).await?;
+        // The lists one browses keep to the original languages chosen. A search, a list of
+        // one language, what goes with one title and what is trending show what there is.
+        let mut languages = match query.list {
+            DiscoverList::Popular
+            | DiscoverList::TopRated
+            | DiscoverList::Upcoming
+            | DiscoverList::NowPlaying
+            | DiscoverList::Genre { .. }
+            | DiscoverList::Studio { .. }
+            | DiscoverList::Network { .. }
+            | DiscoverList::Keyword { .. }
+            | DiscoverList::WatchProvider { .. } => self.original_languages(who),
+            _ => Vec::new(),
+        };
+        // The popular titles of one language the provider lists itself, in full pages.
+        if query.list == DiscoverList::Popular
+            && let [code] = languages.as_slice()
+            && code.len() == 2
+        {
+            query.list = DiscoverList::Language { code: code.clone() };
+            languages.clear();
+        }
+        let (mut page, freshness) = self.gateway()?.discover(&query).await?;
+        if !languages.is_empty() {
+            page.results.retain(|hit| {
+                hit.original_language
+                    .as_ref()
+                    .is_some_and(|own| languages.iter().any(|code| code.eq_ignore_ascii_case(own)))
+            });
+        }
+        let browsing = !matches!(query.list, DiscoverList::Search { .. });
+        let entries = self.entries(page.results.clone(), browsing).await?;
         Ok(self.results(page, entries, freshness.stale))
     }
 
@@ -403,7 +533,7 @@ impl Users {
             })
             .collect();
         let total = hits.len() as u64;
-        let entries = self.entries(hits).await?;
+        let entries = self.entries(hits, false).await?;
         Ok(DiscoverResults {
             page: 1,
             total_pages: 1,
@@ -416,7 +546,7 @@ impl Users {
     /// A collection with the marks of its films.
     pub async fn discover_collection(&self, id: &str) -> Result<DiscoverCollection> {
         let (detail, _): (CollectionDetail, _) = self.gateway()?.collection(id).await?;
-        let parts = self.entries(detail.parts).await?;
+        let parts = self.entries(detail.parts, false).await?;
         Ok(DiscoverCollection {
             ids: detail.ids,
             name: detail.name,
@@ -424,6 +554,42 @@ impl Users {
             images: detail.images,
             parts,
         })
+    }
+
+    /// A person with the marks of the titles they were in.
+    pub async fn discover_person(&self, id: &str) -> Result<DiscoverPerson> {
+        let (person, _) = self.gateway()?.person(id).await?;
+        Ok(DiscoverPerson {
+            ids: person.ids,
+            name: person.name,
+            biography: person.biography,
+            birthday: person.birthday,
+            deathday: person.deathday,
+            place_of_birth: person.place_of_birth,
+            known_for_department: person.known_for_department,
+            homepage: person.homepage,
+            also_known_as: person.also_known_as,
+            popularity: person.popularity,
+            images: person.images,
+            cast: self.credits(person.cast).await?,
+            crew: self.credits(person.crew).await?,
+        })
+    }
+
+    async fn credits(&self, credits: Vec<PersonCredit>) -> Result<Vec<DiscoverCredit>> {
+        let titles = credits.iter().map(|credit| credit.title.clone()).collect();
+        let titles = self.entries(titles, false).await?;
+        Ok(credits
+            .into_iter()
+            .zip(titles)
+            .map(|(credit, title)| DiscoverCredit {
+                title,
+                character: credit.character,
+                job: credit.job,
+                department: credit.department,
+                episode_count: credit.episode_count,
+            })
+            .collect())
     }
 
     /// Everything the request page of one title shows.
@@ -456,23 +622,49 @@ impl Users {
                 .await?
         };
         let presence = self.presence_of(kind, &ids).await?;
+        let set = self.hand_set(media_type, &ids).await?;
+        let counting = || all_rows.iter().filter(|row| !over(row, &set));
         let blocklisted = self.blocked(media_type, &ids).await?;
         let title_id = library_title_by_ids(self, media_type, kind, &ids).await?;
-        let mut standard = MediaAvailability::Unknown;
-        let mut four_k = MediaAvailability::Unknown;
-        for row in &all_rows {
-            let availability = from_request(MediaRequestStatus::parse(&row.status));
-            if row.is_4k { raise(&mut four_k, availability) } else { raise(&mut standard, availability) }
+        let mut standard = from_rows(kind, counting().filter(|row| !row.is_4k));
+        let mut four_k = from_rows(kind, counting().filter(|row| row.is_4k));
+        let settings = self.request_settings();
+        let defaults = settings.of(media_type);
+        let forms = [false, true].map(|four_k| self.form(media_type, four_k));
+        // Only a version that has files or is followed counts, each for its own form.
+        let library: Vec<Held> = match title_id {
+            Some(id) => held(self, kind, &[id]).await?.remove(&id).unwrap_or_default(),
+            None => Vec::new(),
+        };
+        for version in &library {
+            let have = version.availability(kind, settings.allow_specials);
+            for form in forms.iter().filter(|f| in_form(&version.version, &defaults.four_k_version_name, **f))
+            {
+                raise(if form.four_k { &mut four_k } else { &mut standard }, have);
+            }
         }
-        if title_id.is_some() {
-            raise(&mut standard, MediaAvailability::Processing);
-        }
-        // Parts: what the servers have of each season or album, and what is requested of it.
+        let copies =
+            [self.believed(&presence, &set, false).await?, self.believed(&presence, &set, true).await?];
+        let copies = |form: Form| &copies[usize::from(form.four_k)];
+        // Parts: what the servers have of each season or album, what is requested of it, and
+        // what the library has of it or follows without a request.
         let items = request_item::Entity::find()
-            .filter(request_item::Column::RequestId.is_in(all_rows.iter().map(|r| r.id).collect::<Vec<_>>()))
+            .filter(request_item::Column::RequestId.is_in(counting().map(|r| r.id).collect::<Vec<_>>()))
             .all(self.conn())
             .await?;
-        let four_k_of: HashMap<i64, bool> = all_rows.iter().map(|r| (r.id, r.is_4k)).collect();
+        let request_of: HashMap<i64, &request::Model> = all_rows.iter().map(|r| (r.id, r)).collect();
+        for form in forms {
+            let versions: Vec<&Held> =
+                library.iter().filter(|v| in_form(&v.version, &defaults.four_k_version_name, form)).collect();
+            let arrived: Vec<&request_item::Model> = items
+                .iter()
+                .filter(|item| item.status == MediaRequestStatus::Available.as_str())
+                .filter(|item| request_of.get(&item.request_id).is_some_and(|r| r.is_4k == form.four_k))
+                .collect();
+            if !arrived.is_empty() && all_there(kind, settings.allow_specials, &versions, &arrived) {
+                raise(if form.four_k { &mut four_k } else { &mut standard }, MediaAvailability::Available);
+            }
+        }
         let mut parts = Vec::new();
         for part in &summary.parts {
             let mut status = DiscoverPartStatus {
@@ -485,55 +677,90 @@ impl Users {
                 items.iter().filter(|item| item.number == part.number && item.foreign_id == part.foreign_id)
             {
                 let availability = from_request(MediaRequestStatus::parse(&item.status));
-                if four_k_of.get(&item.request_id).copied().unwrap_or(false) {
+                let request = request_of.get(&item.request_id);
+                // A fulfilled request for a whole artist leaves the albums nobody follows:
+                // they are not on their way.
+                if availability == MediaAvailability::Processing
+                    && request.is_some_and(|r| r.status == MediaRequestStatus::Available.as_str())
+                {
+                    continue;
+                }
+                if request.is_some_and(|r| r.is_4k) {
                     raise(&mut status.availability_4k, availability);
                 } else {
                     raise(&mut status.availability, availability);
                 }
             }
-            for server in &presence {
-                let have = match kind {
-                    Kind::Series => server.seasons.iter().find(|s| Some(s.season) == part.number).map(|s| {
-                        if part.expected.max(1) <= s.episodes {
-                            MediaAvailability::Available
-                        } else {
-                            MediaAvailability::PartiallyAvailable
-                        }
-                    }),
-                    Kind::Music => part
-                        .foreign_id
-                        .as_deref()
-                        .filter(|f| server.albums.iter().any(|a| a.eq_ignore_ascii_case(f)))
-                        .map(|_| MediaAvailability::Available),
-                    Kind::Movie => None,
+            for version in &library {
+                let same = |held: &&HeldPart| held.is(part.number, part.foreign_id.as_deref());
+                let Some(have) = version.parts.iter().find(same).map(HeldPart::availability) else {
+                    continue;
                 };
-                if let Some(have) = have {
-                    if server.is_4k {
-                        raise(&mut status.availability_4k, have)
-                    } else {
-                        raise(&mut status.availability, have)
-                    }
+                for form in
+                    forms.iter().filter(|f| in_form(&version.version, &defaults.four_k_version_name, **f))
+                {
+                    let slot =
+                        if form.four_k { &mut status.availability_4k } else { &mut status.availability };
+                    raise(slot, have);
+                }
+            }
+            let album = album_ids(&library, part.foreign_id.as_deref());
+            for form in forms {
+                let have = match part_status(kind, form, part.number, &album, part.expected, copies(form)) {
+                    MediaRequestStatus::Available => MediaAvailability::Available,
+                    MediaRequestStatus::PartiallyAvailable => MediaAvailability::PartiallyAvailable,
+                    _ => continue,
+                };
+                if form.four_k {
+                    raise(&mut status.availability_4k, have)
+                } else {
+                    raise(&mut status.availability, have)
                 }
             }
             parts.push(status);
         }
-        for server in &presence {
-            let have = match kind {
-                Kind::Movie => MediaAvailability::Available,
-                _ if !parts.is_empty()
-                    && parts.iter().all(|p| p.availability == MediaAvailability::Available) =>
-                {
-                    MediaAvailability::Available
-                }
-                _ => MediaAvailability::PartiallyAvailable,
+        for form in forms {
+            // Specials that cannot be asked for do not keep a series from being complete.
+            let mut counted =
+                parts.iter().filter(|p| settings.allow_specials || p.number != Some(0)).peekable();
+            let complete = counted.peek().is_some()
+                && counted.all(|p| {
+                    let availability = if form.four_k { p.availability_4k } else { p.availability };
+                    availability == MediaAvailability::Available
+                });
+            let on_server = copies(form).iter().any(|server| form.on(kind, server));
+            let have = if complete || (on_server && kind == Kind::Movie) {
+                MediaAvailability::Available
+            } else if on_server {
+                MediaAvailability::PartiallyAvailable
+            } else {
+                continue;
             };
-            if server.is_4k { raise(&mut four_k, have) } else { raise(&mut standard, have) }
+            if form.four_k { raise(&mut four_k, have) } else { raise(&mut standard, have) }
+        }
+        // A status set by hand stands over what was found, for the seasons and albums too:
+        // a title marked deleted is offered again as a whole.
+        for form in forms {
+            let newest_file = library
+                .iter()
+                .filter(|v| in_form(&v.version, &defaults.four_k_version_name, form))
+                .filter_map(|v| v.newest_file)
+                .max();
+            let Some(status) = standing(&set, form.four_k, &all_rows, newest_file) else { continue };
+            *(if form.four_k { &mut four_k } else { &mut standard }) = status;
+            for part in &mut parts {
+                let slot = if form.four_k { &mut part.availability_4k } else { &mut part.availability };
+                match status {
+                    MediaAvailability::PartiallyAvailable => {}
+                    MediaAvailability::Deleted => *slot = MediaAvailability::Unknown,
+                    other => *slot = other,
+                }
+            }
         }
         if blocklisted {
             standard = MediaAvailability::Blocklisted;
             four_k = MediaAvailability::Blocklisted;
         }
-        let defaults = self.request_settings().of(media_type);
         let four_k_allowed = defaults.four_k_enabled
             && kind != Kind::Music
             && who.has_any(&[
@@ -567,6 +794,8 @@ impl Users {
             blocklisted,
             version_name: defaults.version_name,
             four_k_version_name: four_k_allowed.then_some(defaults.four_k_version_name),
+            partial_requests: settings.partial_requests,
+            allow_specials: settings.allow_specials,
             stale,
         })
     }
@@ -574,8 +803,13 @@ impl Users {
     /// What was added to the media servers lately.
     pub async fn recently_added(&self, limit: u64) -> Result<Vec<DiscoverRecent>> {
         let Ok(servers) = self.servers() else { return Ok(Vec::new()) };
-        let names: HashMap<i64, String> =
-            servers.rows().await?.into_iter().map(|row| (row.id, row.name)).collect();
+        let names: HashMap<i64, String> = servers
+            .rows()
+            .await?
+            .into_iter()
+            .filter(|row| row.enabled)
+            .map(|row| (row.id, row.name))
+            .collect();
         let mut out = Vec::new();
         for item in servers.recently_added(limit.clamp(1, 100) * 2).await? {
             let (kind, scheme, id) = match item.kind.as_str() {
@@ -592,6 +826,8 @@ impl Users {
             };
             let Some(media_type) = self.media_type_of(kind) else { continue };
             let Some(added_at) = item.added_at else { continue };
+            // What a server that is turned off has is not on offer.
+            let Some(server_name) = names.get(&item.server_id) else { continue };
             out.push(DiscoverRecent {
                 media_type,
                 source: scheme.into(),
@@ -599,7 +835,7 @@ impl Users {
                 title: item.title,
                 year: item.year,
                 added_at,
-                server_name: names.get(&item.server_id).cloned().unwrap_or_default(),
+                server_name: server_name.clone(),
             });
             if out.len() as u64 >= limit {
                 break;
@@ -667,7 +903,7 @@ impl Users {
             DiscoverSliderKind::MovieStreaming | DiscoverSliderKind::SeriesStreaming => data
                 .split_once(':')
                 .is_some_and(|(region, id)| region.len() == 2 && id.parse::<i64>().is_ok()),
-            _ => data.split(',').all(|id| id.trim().parse::<i64>().is_ok()),
+            _ => data.parse::<i64>().is_ok(),
         };
         if !valid {
             return Err(Error::invalid(match input.kind {
@@ -675,7 +911,7 @@ impl Users {
                 DiscoverSliderKind::MovieStreaming | DiscoverSliderKind::SeriesStreaming => {
                     "give the region and the service as US:8"
                 }
-                _ => "give the id, or several separated by commas",
+                _ => "give one id, as a number",
             }));
         }
         Ok(())

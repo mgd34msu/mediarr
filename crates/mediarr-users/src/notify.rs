@@ -124,6 +124,7 @@ fn media_status(status: MediaRequestStatus) -> &'static str {
         MediaRequestStatus::PartiallyAvailable => "partiallyAvailable",
         MediaRequestStatus::Available => "available",
         MediaRequestStatus::Declined | MediaRequestStatus::Failed => "unknown",
+        MediaRequestStatus::Deleted => "deleted",
     }
 }
 
@@ -225,9 +226,10 @@ impl Users {
             NotificationType::RequestAutoRequested => (
                 format!("Requested from a watchlist: {title}"),
                 format!("{title} was requested for {by} from their watchlist."),
-                managers,
+                // Only they are told: who manages requests hears of the request itself.
                 vec![],
                 vec![requester],
+                vec![],
             ),
             NotificationType::RequestAutoApproved => (
                 format!("Request approved automatically: {title}"),
@@ -281,6 +283,7 @@ impl Users {
             MediaRequestStatus::Failed => "Failed",
             MediaRequestStatus::PartiallyAvailable => "Partially Available",
             MediaRequestStatus::Available => "Available",
+            MediaRequestStatus::Deleted => "Deleted",
         };
         extra.push(NoticeField { name: "Request Status".into(), value: status.into() });
         if !request.whole && !request.items.is_empty() {

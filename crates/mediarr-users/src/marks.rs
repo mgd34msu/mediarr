@@ -2,16 +2,87 @@
 //! and `DELETE /media/:id`): marking a title available, processing, pending or deleted, and
 //! clearing what is known of it.
 
+use std::collections::BTreeMap;
+
 use mediarr_db::sea_orm::ActiveValue::Set;
-use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
+use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder};
 
 use crate::entity::{media_status, request, request_item};
 use crate::error::{Error, Result};
-use crate::media::default_source;
-use crate::model::{MediaAvailability, MediaStatusInput, MediaStatusMark, MediaTitleRef};
+use crate::media::{default_source, kept_id};
+use crate::model::{MediaAvailability, MediaRequestStatus, MediaStatusInput, MediaStatusMark, MediaTitleRef};
+use crate::placement::{Named, library_titles};
 use crate::service::{Identity, Users};
 
+/// Whether a request is over: its title was marked deleted after the request last moved.
+/// One that still waits for a decision is not.
+pub(crate) fn over(row: &request::Model, set: &[media_status::Model]) -> bool {
+    row.status != MediaRequestStatus::Pending.as_str()
+        && set.iter().any(|mark| {
+            mark.status == MediaAvailability::Deleted.as_str()
+                && mark.is_4k == row.is_4k
+                && row.updated_at <= mark.created_at
+        })
+}
+
+/// When a title was last marked deleted in one form, if it was.
+pub(crate) fn deleted_at(set: &[media_status::Model], four_k: bool) -> Option<chrono::DateTime<chrono::Utc>> {
+    set.iter()
+        .filter(|mark| mark.is_4k == four_k && mark.status == MediaAvailability::Deleted.as_str())
+        .map(|mark| mark.created_at)
+        .max()
+}
+
+/// The status set by hand that stands for one form of a title, the latest of those given.
+/// "Deleted" gives way to what came after it: a request that counts, or a file added since.
+pub(crate) fn standing(
+    set: &[media_status::Model],
+    four_k: bool,
+    requests: &[request::Model],
+    newest_file: Option<chrono::DateTime<chrono::Utc>>,
+) -> Option<MediaAvailability> {
+    let mark = set.iter().filter(|mark| mark.is_4k == four_k).max_by_key(|mark| mark.created_at)?;
+    let status = MediaAvailability::parse(&mark.status)?;
+    let outdated = status == MediaAvailability::Deleted
+        && (newest_file.is_some_and(|added| added > mark.created_at)
+            || requests.iter().any(|row| {
+                row.is_4k == four_k
+                    && !over(row, set)
+                    && !matches!(
+                        MediaRequestStatus::parse(&row.status),
+                        MediaRequestStatus::Declined
+                            | MediaRequestStatus::Failed
+                            | MediaRequestStatus::Deleted
+                    )
+            }));
+    (!outdated).then_some(status)
+}
+
 impl Users {
+    /// The statuses set by hand for a title under any of its ids.
+    pub(crate) async fn hand_set(
+        &self,
+        media_type: &str,
+        ids: &BTreeMap<String, String>,
+    ) -> Result<Vec<media_status::Model>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut any = Condition::any();
+        for (scheme, id) in ids {
+            any = any.add(
+                Condition::all()
+                    .add(media_status::Column::Source.eq(scheme.clone()))
+                    .add(media_status::Column::ForeignId.eq(id.clone())),
+            );
+        }
+        Ok(media_status::Entity::find()
+            .filter(media_status::Column::MediaType.eq(media_type))
+            .filter(any)
+            .all(self.conn())
+            .await?)
+    }
+
     /// The titles whose status was set by hand, newest first; `status` keeps one status.
     pub async fn status_marks(&self, status: Option<MediaAvailability>) -> Result<Vec<MediaStatusMark>> {
         let mut query = media_status::Entity::find().order_by_desc(media_status::Column::CreatedAt);
@@ -52,10 +123,7 @@ impl Users {
             .clone()
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| default_source(kind).to_string());
-        let foreign_id = input.foreign_id.trim().to_string();
-        if foreign_id.is_empty() || foreign_id.len() > 200 {
-            return Err(Error::invalid("name the title by its id"));
-        }
+        let (source, foreign_id) = kept_id(&source, &input.foreign_id)?;
         if input.status == MediaAvailability::Blocklisted {
             return Err(Error::invalid("titles are blocklisted on the blocklist"));
         }
@@ -197,22 +265,24 @@ impl Users {
         Ok((requests.len() + marks.len()) as u64)
     }
 
-    /// The library title of a title of the request platform, for deleting its files.
+    /// The library title of a title of the request platform, for deleting its files. An id
+    /// that names several titles is refused: the files of the wrong one would go.
     pub async fn library_title_of(&self, target: &MediaTitleRef) -> Result<Option<i64>> {
-        use mediarr_core::entity::title;
         let kind = self.kind_of(&target.media_type)?;
         let source = target
             .source
             .clone()
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| default_source(kind).to_string());
-        let key = mediarr_core::text::id_key(&format!("{source}:{}", target.foreign_id.trim()));
-        Ok(title::Entity::find()
-            .filter(title::Column::MediaType.eq(target.media_type.clone()))
-            .filter(title::Column::ForeignKey.eq(key))
-            .one(self.conn())
-            .await?
-            .map(|row| row.id))
+        let id = target.foreign_id.trim().to_string();
+        let found = library_titles(self, &target.media_type, &source, std::slice::from_ref(&id)).await?;
+        match found.get(&id).map(Named::all).unwrap_or_default().as_slice() {
+            [] => Ok(None),
+            [one] => Ok(Some(*one)),
+            _ => Err(Error::conflict(
+                "several titles in the library have this id; delete the files of the right one in the library",
+            )),
+        }
     }
 
     /// The ratings of a title on IMDb, Rotten Tomatoes and Metacritic (upstream's
@@ -230,7 +300,9 @@ impl Users {
         }
         let gateway = self.gateway()?;
         if !gateway.has_omdb_key() {
-            return Err(Error::not_found("ratings: give an OMDb key in the metadata settings"));
+            return Err(Error::Unavailable(
+                "ratings need an OMDb key, and none is set: give one in the metadata settings".into(),
+            ));
         }
         let source = source.filter(|s| !s.is_empty()).unwrap_or(default_source(kind));
         let imdb = if source == "imdb" {

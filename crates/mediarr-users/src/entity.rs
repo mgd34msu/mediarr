@@ -5,6 +5,8 @@ pub mod user {
     use mediarr_db::sea_orm;
     use mediarr_db::sea_orm::entity::prelude::*;
 
+    use crate::model::UserPreferences;
+
     #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
     #[sea_orm(table_name = "app_user")]
     pub struct Model {
@@ -41,7 +43,34 @@ pub mod user {
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
     pub enum Relation {}
 
-    impl ActiveModelBehavior for ActiveModel {}
+    #[async_trait::async_trait]
+    impl ActiveModelBehavior for ActiveModel {
+        /// The settings come back from whoever read them with the saved tokens masked; the
+        /// stored tokens are put back before anything is written, however it is saved.
+        async fn before_save<C: ConnectionTrait>(mut self, db: &C, _insert: bool) -> Result<Self, DbErr> {
+            use mediarr_db::sea_orm::ActiveValue::{Set, Unchanged};
+
+            let Set(settings) = &self.settings else { return Ok(self) };
+            let Ok(mut preferences) = serde_json::from_value::<UserPreferences>(settings.clone()) else {
+                return Ok(self);
+            };
+            if !preferences.notifications.holds_mask() {
+                return Ok(self);
+            }
+            let stored = match self.id {
+                Set(id) | Unchanged(id) => Entity::find_by_id(id).one(db).await?,
+                _ => None,
+            };
+            let stored = stored
+                .and_then(|row| serde_json::from_value::<UserPreferences>(row.settings).ok())
+                .unwrap_or_default();
+            preferences.notifications.keep_secrets(stored.notifications);
+            let settings =
+                serde_json::to_value(&preferences).map_err(|error| DbErr::Custom(error.to_string()))?;
+            self.settings = Set(settings);
+            Ok(self)
+        }
+    }
 }
 
 /// A signed-in browser.
@@ -154,6 +183,9 @@ pub mod request_item {
         pub name: String,
         pub expected: i32,
         pub status: String,
+        /// An approved album that is still to be searched for: its tracks are not known yet,
+        /// and without their length every release is refused.
+        pub search_due: bool,
     }
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
@@ -212,6 +244,7 @@ pub mod rule {
         pub root_folder_id: Option<i64>,
         pub tags: Json,
         pub auto_approve: bool,
+        pub series_type: Option<String>,
         pub created_at: DateTimeUtc,
         pub updated_at: DateTimeUtc,
     }
@@ -238,6 +271,8 @@ pub mod watchlist {
         pub foreign_id: String,
         pub title: String,
         pub created_at: DateTimeUtc,
+        /// When the watchlist sync asked for it, or found that it had been asked for.
+        pub requested_at: Option<DateTimeUtc>,
     }
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

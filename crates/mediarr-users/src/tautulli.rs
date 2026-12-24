@@ -150,13 +150,16 @@ impl Client {
             .http
             .execute(request)
             .await
-            .map_err(|e| Error::Unavailable(format!("Tautulli could not be reached: {e}")))?;
+            .map_err(|e| Error::Unavailable(format!("Tautulli could not be reached: {}", said(e))))?;
         let status = response.status();
         if !status.is_success() {
             return Err(Error::Unavailable(format!("Tautulli answered {status}")));
         }
         let found: Value = response.json().await.map_err(|e| {
-            Error::Unavailable(format!("Tautulli answered with something that could not be read: {e}"))
+            Error::Unavailable(format!(
+                "Tautulli answered with something that could not be read: {}",
+                said(e)
+            ))
         })?;
         let answer = &found["response"];
         if answer["result"].as_str() != Some("success") {
@@ -164,6 +167,15 @@ impl Client {
             return Err(Error::Unavailable(format!("Tautulli: {message}")));
         }
         Ok(answer["data"].clone())
+    }
+}
+
+/// What went wrong, without the address that was asked: it carries the API key, and users see
+/// this answer on their own profile.
+fn said(error: mediarr_http::Error) -> String {
+    match error {
+        mediarr_http::Error::Transport(inner) => inner.without_url().to_string(),
+        other => other.to_string(),
     }
 }
 
@@ -197,7 +209,7 @@ impl Users {
 
     fn tautulli_client(&self, settings: &TautulliSettings) -> Result<Client> {
         if !settings.configured() {
-            return Err(Error::not_found("Tautulli settings: Tautulli is not set up"));
+            return Err(Error::invalid("Tautulli is not set up: give its address and API key"));
         }
         let base = settings.base_url();
         let http = self

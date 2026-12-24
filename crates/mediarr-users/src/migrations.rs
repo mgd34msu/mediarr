@@ -13,6 +13,9 @@ pub fn all() -> Vec<Box<dyn MigrationTrait>> {
         Box::new(Discovery),
         Box::new(OidcSubject),
         Box::new(Accounts),
+        Box::new(RuleSeriesType),
+        Box::new(WatchlistRequested),
+        Box::new(SearchDue),
     ]
 }
 
@@ -393,6 +396,72 @@ impl MigrationTrait for Accounts {
             "media_status_mark",
             &["media_type", "source", "foreign_id", "is_4k"],
             true,
+        )
+        .await
+    }
+}
+
+/// The series type a request rule gives.
+#[derive(Debug)]
+pub struct RuleSeriesType;
+
+impl MigrationName for RuleSeriesType {
+    fn name(&self) -> &str {
+        "users_0007_rule_series_type"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for RuleSeriesType {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.alter_table(
+            Table::alter().table("request_rule").add_column(string_len_null("series_type", 20)).to_owned(),
+        )
+        .await
+    }
+}
+
+/// Which titles of a watchlist were asked for already.
+#[derive(Debug)]
+pub struct WatchlistRequested;
+
+impl MigrationName for WatchlistRequested {
+    fn name(&self) -> &str {
+        "users_0008_watchlist_requested"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for WatchlistRequested {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.alter_table(
+            Table::alter()
+                .table("user_watchlist")
+                .add_column(timestamp_with_time_zone_null("requested_at"))
+                .to_owned(),
+        )
+        .await
+    }
+}
+
+/// Which requested albums wait for their tracks before they are searched for.
+#[derive(Debug)]
+pub struct SearchDue;
+
+impl MigrationName for SearchDue {
+    fn name(&self) -> &str {
+        "users_0009_search_due"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for SearchDue {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.alter_table(
+            Table::alter()
+                .table("media_request_item")
+                .add_column(boolean("search_due").default(false))
+                .to_owned(),
         )
         .await
     }
