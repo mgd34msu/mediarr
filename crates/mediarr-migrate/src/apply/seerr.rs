@@ -14,6 +14,7 @@ use mediarr_users::settings::UserQuotaLimit;
 use serde_json::{Map, Value, json};
 
 use super::basics::{root_at, root_folders_here};
+use super::library::version_name;
 use crate::ctx::{Ctx, MapKey, touch, upsert};
 use crate::model::SourceApp;
 use crate::source::SourceData;
@@ -283,7 +284,57 @@ fn main_settings(ctx: &mut Ctx, src: &SourceData, main: &Value, requests: &mut M
     }
 }
 
-pub async fn request_settings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
+/// The install of this run that a Radarr or Sonarr server of Seerr is: the one at its address,
+/// else the only one that has both its folder and its profile.
+fn install_of<'a>(
+    ctx: &Ctx,
+    installs: &[&'a SourceData],
+    app: SourceApp,
+    server: &Value,
+) -> Option<&'a SourceData> {
+    let of_app: Vec<&SourceData> = installs.iter().copied().filter(|s| s.app == Some(app)).collect();
+    let (host, port) = (v::text(server, "hostname"), v::i(server, "port"));
+    let base = v::text(server, "baseUrl");
+    let at_address: Vec<&SourceData> = of_app
+        .iter()
+        .copied()
+        .filter(|s| {
+            ctx.addresses.get(&s.key).and_then(|a| url::Url::parse(a).ok()).is_some_and(|url| {
+                url.host_str().is_some_and(|h| h.eq_ignore_ascii_case(&host))
+                    && url.port_or_known_default().map(i64::from) == port
+                    && url.path().trim_matches('/').eq_ignore_ascii_case(base.trim_matches('/'))
+            })
+        })
+        .collect();
+    if let [only] = at_address[..] {
+        return Some(only);
+    }
+    let folder = v::text(server, "activeDirectory");
+    let profile = v::text(server, "activeProfileName");
+    let number = v::i(server, "activeProfileId");
+    let folder = folder.trim_end_matches(['/', '\\']);
+    let has_folder = |s: &SourceData| {
+        s.list("rootFolder").iter().any(|r| v::text(r, "path").trim_end_matches(['/', '\\']) == folder)
+    };
+    let has_profile = |s: &SourceData, number: Option<i64>| {
+        s.list("qualityProfile").iter().any(|p| {
+            v::name_of(p).eq_ignore_ascii_case(&profile) && number.is_none_or(|n| v::i(p, "id") == Some(n))
+        })
+    };
+    let holding: Vec<&SourceData> =
+        of_app.iter().copied().filter(|s| has_folder(s) && has_profile(s, None)).collect();
+    if let [only] = holding[..] {
+        return Some(only);
+    }
+    // Installs that share folder and profile name may still number the profile differently.
+    let numbered: Vec<&SourceData> = holding.into_iter().filter(|s| has_profile(s, number)).collect();
+    match numbered[..] {
+        [only] => Some(only),
+        _ => None,
+    }
+}
+
+pub async fn request_settings(ctx: &mut Ctx, src: &SourceData, installs: &[&SourceData]) -> Result<()> {
     let Some(main) = src.object("settingsMain") else { return Ok(()) };
     ctx.tally.found(&src.key, "requestSettings", 1);
     let Ok(mut requests) = ctx.core.settings().get_named("requests") else {
@@ -306,6 +357,11 @@ pub async fn request_settings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 (None, Some(r)) => r.quality_profiles(media_type).await.unwrap_or_default(),
                 (None, None) => Vec::new(),
             };
+            let app = if kind == "seerrRadarr" { SourceApp::Radarr } else { SourceApp::Sonarr };
+            // The version the media type's default install makes.
+            let usual = ctx.core.library().registry().get(media_type).map(|d| d.default_version_name.clone());
+            let names_before =
+                (defaults.get("versionName").cloned(), defaults.get("fourKVersionName").cloned());
             for server in src.list(kind) {
                 let four_k = v::flag(server, "is4k");
                 if !four_k && !v::flag(server, "isDefault") {
@@ -351,6 +407,25 @@ pub async fn request_settings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 if four_k {
                     defaults.insert("fourKEnabled".into(), json!(true));
                 }
+                // Approved requests find or make their version by this name, so it has to be
+                // the one the files of this server were imported under.
+                match install_of(ctx, installs, app, server).zip(usual.as_deref()) {
+                    Some((install, usual)) => {
+                        defaults.insert(key("versionName"), json!(version_name(install, usual)));
+                    }
+                    None if four_k => ctx.tally.unmapped(
+                        &src.key,
+                        format!("request server: {}", v::name_of(server)),
+                        "is4k",
+                        Some("true".into()),
+                        format!(
+                            "no install of this run is this server, so 4K requests use the version {}; \
+                             if your 4K files are in a version of another name, enter it in the request settings",
+                            v::text(&Value::Object(defaults.clone()), "fourKVersionName")
+                        ),
+                    ),
+                    None => {}
+                }
                 if v::get(server, "apiKey").is_some() {
                     ctx.tally.unmapped(
                         &src.key,
@@ -360,6 +435,23 @@ pub async fn request_settings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                         "Mediarr sends requests to its own library; no connection to Radarr or Sonarr is needed",
                     );
                 }
+            }
+            let name = |key: &str| defaults.get(key).and_then(Value::as_str).unwrap_or_default().trim();
+            // The two versions need names of their own, or none of the request settings is taken.
+            if name("versionName").eq_ignore_ascii_case(name("fourKVersionName")) {
+                for (key, before) in [("versionName", names_before.0), ("fourKVersionName", names_before.1)] {
+                    if let Some(before) = before {
+                        defaults.insert(key.into(), before);
+                    }
+                }
+                ctx.tally.unmapped(
+                    &src.key,
+                    "request settings",
+                    format!("{media_type} versions"),
+                    None,
+                    "Seerr's standard and 4K servers are one install here, so the version names were left as \
+                     they were",
+                );
             }
         }
     }
@@ -832,7 +924,7 @@ async fn update_request(
         ..Default::default()
     };
     let key = Ctx::key(src, "request", id);
-    let (added, moved, dropped) = (&added, &moved, &dropped);
+    let (added, moved, dropped, episodes) = (&added, &moved, &dropped, &episodes);
     let saved = ctx
         .core
         .db()

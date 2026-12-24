@@ -77,7 +77,7 @@ fn relative(folder: &str, path: &str) -> Option<String> {
 
 /// What a version is called: the media type's usual name for the default install, the
 /// install's name for another (`4K`, `Anime`).
-fn version_name(src: &SourceData, default: &str) -> String {
+pub(super) fn version_name(src: &SourceData, default: &str) -> String {
     if src.instance == crate::model::DEFAULT_INSTANCE {
         return default.to_string();
     }

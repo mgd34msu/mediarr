@@ -57,6 +57,8 @@ pub struct Ctx {
     maps: HashMap<MapKey, i64>,
     pending: Vec<(MapKey, i64)>,
     next_placeholder: i64,
+    /// The addresses of the installs read over their API, by the install's key.
+    pub addresses: HashMap<String, String>,
     /// Things this run has done once already, such as setting a media type's naming.
     pub marks: HashSet<String>,
     /// The folders of the titles this run went through, with the instance of the application
@@ -92,6 +94,7 @@ impl Ctx {
             maps,
             pending: Vec::new(),
             next_placeholder: -1,
+            addresses: Default::default(),
             marks: Default::default(),
             folders: Default::default(),
             planned_titles: Default::default(),

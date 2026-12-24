@@ -207,7 +207,7 @@ pub async fn apply(
     }
 
     for src in all.iter().filter(|s| is(s, SEERR)) {
-        step!(ctx, src, "requestSettings", seerr::request_settings(ctx, src));
+        step!(ctx, src, "requestSettings", seerr::request_settings(ctx, src, &all));
         step!(ctx, src, "user", seerr::users(ctx, src));
         step!(ctx, src, "request", seerr::requests(ctx, src));
         step!(ctx, src, "issue", seerr::issues(ctx, src));

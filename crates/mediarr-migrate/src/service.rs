@@ -524,6 +524,7 @@ impl Migrator {
             }
         };
         ctx.tally = tally;
+        ctx.addresses = stored.sources.iter().filter_map(|s| Some((s.key.clone(), s.url.clone()?))).collect();
         let applied = apply::apply(&mut ctx, &data, prowlarr_hosts).await;
         let tally = std::mem::take(&mut ctx.tally);
         let (imported, merged, skipped, failed) = tally.totals();
