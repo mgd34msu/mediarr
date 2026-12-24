@@ -8,8 +8,11 @@ use mediarr_core::proxy::ProxySettings;
 use mediarr_core::root_folders::{DiskSpace, NewRootFolder, RootFolder};
 use mediarr_core::settings::Section;
 use mediarr_core::tags::{Tag, TagDetail};
+use mediarr_users::Identity;
+use mediarr_users::permissions as p;
 
 use super::{ApiError, ApiResult, Body, Path, Query, answers};
+use crate::auth::{Caller, forbidden};
 
 #[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -340,6 +343,16 @@ fn masked(section: &str, mut value: serde_json::Value) -> SettingsDocument {
     SettingsDocument(value)
 }
 
+/// The sections that decide who reaches the server and what code an update runs are for
+/// administrators. The check of the address goes by how the name is spelled there; this one
+/// goes by the section that is really read or saved.
+fn may_use(caller: &Identity, section: &str) -> Result<(), ApiError> {
+    if matches!(section, "auth" | "updates") && !caller.has(p::ADMIN) {
+        return Err(forbidden(format!("the {section} settings are for administrators")));
+    }
+    Ok(())
+}
+
 /// Names of the sections of settings.
 #[utoipa::path(
     get,
@@ -361,14 +374,17 @@ pub async fn settings_sections(State(core): State<Core>) -> Json<Vec<&'static st
     params(("section", description = "Name of the section, for example `history`")),
     responses(
         (status = 200, description = "The section", body = SettingsDocument),
+        (status = 403, description = "`forbidden`: the section is for administrators", body = super::ErrorBody),
         answers::NotFound,
         answers::Internal
     )
 )]
 pub async fn get_settings(
     State(core): State<Core>,
+    Caller(caller): Caller,
     Path(section): Path<String>,
 ) -> ApiResult<SettingsDocument> {
+    may_use(&caller, &section)?;
     if !served(&section) {
         return Err(no_section(&section));
     }
@@ -398,19 +414,22 @@ fn no_section(section: &str) -> ApiError {
     responses(
         (status = 200, description = "The section as saved, complete", body = SettingsDocument),
         answers::Invalid,
-        answers::OtherSite,
+        (status = 403, description = "`refused`: a page of another site asked; `forbidden`: the section is for administrators", body = super::ErrorBody),
         answers::NotFound,
         answers::BodyTooLarge,
         answers::BodyNotJson,
+        answers::BodyOfWrongShape,
         answers::Conflict,
         answers::Internal
     )
 )]
 pub async fn put_settings(
     State(core): State<Core>,
+    Caller(caller): Caller,
     Path(section): Path<String>,
     Body(SettingsDocument(mut value)): Body<SettingsDocument>,
 ) -> ApiResult<SettingsDocument> {
+    may_use(&caller, &section)?;
     if !served(&section) {
         return Err(no_section(&section));
     }
