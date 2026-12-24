@@ -174,7 +174,7 @@ pub async fn migrate(
         let request = mediarr_migrate::model::RunRequest {
             plan_id: plan.id,
             dry_run: args.dry_run,
-            overwrite: false,
+            overwrite: args.overwrite,
         };
         Ok::<_, StartError>(migrator.execute(&request, None).await?)
     }

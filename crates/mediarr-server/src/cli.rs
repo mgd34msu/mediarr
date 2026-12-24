@@ -169,6 +169,13 @@ pub struct Migrate {
     #[arg(long)]
     pub dry_run: bool,
 
+    /// Import everything again, over what was changed or removed in Mediarr since. Without
+    /// this, a later import takes over what is new or was changed at the installs, and leaves
+    /// everything else as it is in Mediarr: what was changed here stays changed, and what was
+    /// removed here stays removed.
+    #[arg(long)]
+    pub overwrite: bool,
+
     /// Write the report as Markdown instead of a summary.
     #[arg(long)]
     pub markdown: bool,
