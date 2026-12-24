@@ -16,6 +16,7 @@ import { TextField } from "@/ui/form";
 import { PageHeader } from "@/ui/PageHeader";
 import { DisplayPreferences, NotificationPreferences, QuotaSummary } from "./Preferences";
 import { Avatar } from "./Users";
+import { forgetBrowserPush } from "./forgetBrowserPush";
 import { LinkedAccounts, WatchData } from "./Linked";
 import { t } from "@/lib/i18n";
 
@@ -275,7 +276,10 @@ export function ProfilePage() {
   const queryClient = useQueryClient();
   const status = useQuery(authStatusQuery());
   const profile = useQuery({ queryKey: ["myProfile"], queryFn: ({ signal }) => apiGet<UserDetail>("/me/profile", signal) });
-  const signOut = useAction(() => apiPost("/auth/logout"), {
+  const signOut = useAction(async () => {
+    await forgetBrowserPush();
+    return apiPost("/auth/logout");
+  }, {
     refresh: [],
     failed: t("You were not signed out."),
     onDone: () => {
