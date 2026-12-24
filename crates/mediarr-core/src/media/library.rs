@@ -1358,6 +1358,25 @@ impl Library {
         self.announce(title_id).await
     }
 
+    /// Records when a title was added, for one that is brought over from another program,
+    /// where it has been for longer than here: lists sort by that date, and rules go by how
+    /// old a title is.
+    pub async fn set_added_at(&self, title_id: i64, added_at: DateTime<Utc>) -> Result<()> {
+        self.db
+            .write(|txn| async move {
+                find_title(&*txn, title_id).await?;
+                title::Entity::update_many()
+                    .col_expr(title::Column::AddedAt, added_at.into())
+                    .filter(title::Column::Id.eq(title_id))
+                    .exec(&*txn)
+                    .await?;
+                touch(&txn, title_id).await
+            })
+            .await?;
+        self.announce(title_id).await?;
+        Ok(())
+    }
+
     /// The title of a media type that has this identifier at a provider, if one has.
     pub async fn find_by_link(&self, media_type: &str, source: &str, value: &str) -> Result<Option<i64>> {
         let found = title_link::Entity::find()
