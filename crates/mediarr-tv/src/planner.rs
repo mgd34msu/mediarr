@@ -119,13 +119,39 @@ fn season_in_name(name: &str) -> Option<i32> {
     found.get(1).or_else(|| found.get(2))?.as_str().parse().ok()
 }
 
+static YEAR_AT_END: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(.+?)[\s._(\[-]+((?:19|20)\d\d)[\s._)\]]*$").expect("a fixed pattern"));
+
+/// A name that ends with a year, as `Title (2022)`: without the year, and the year.
+fn split_year(name: &str) -> Option<(&str, i32)> {
+    let found = YEAR_AT_END.captures(name)?;
+    Some((found.get(1)?.as_str(), found.get(2)?.as_str().parse().ok()?))
+}
+
+/// Whether a name is the series' own: its title, in the user's language or the original one,
+/// or a name of the whole series followed by the year of the series. The latter is how Sonarr
+/// names the files of a series of 2022, while the anime-lists give that same name to a later
+/// part or a film of that year.
+fn is_own_name(title: &Title, name: &str) -> bool {
+    let original = data::text(&title.data, "originalTitle").map(|name| clean(&name));
+    let is_title = |name: &str| {
+        let wanted = clean(name);
+        clean(&title.name) == wanted || original.as_ref() == Some(&wanted)
+    };
+    let is_whole = |name: &str| {
+        is_name_of(title, name) && listed_seasons(title, name).into_iter().flatten().all(Season::is_start)
+    };
+    is_title(name)
+        || split_year(name)
+            .is_some_and(|(name, year)| title.year == Some(year) && (is_title(name) || is_whole(name)))
+}
+
 /// The seasons a release may count its episodes in when that is not simply the season it
 /// states, the likeliest first. Empty when the season it states is meant, or when it counts
 /// from the start of the series.
 fn counted_seasons(title: &Title, parsed: &ParsedEpisode) -> Vec<Season> {
-    let wanted = clean(&parsed.series_title);
-    let original = data::text(&title.data, "originalTitle");
-    let own_name = clean(&title.name) == wanted || original.is_some_and(|name| clean(&name) == wanted);
+    let name = &parsed.series_title;
+    let own_name = is_own_name(title, name);
     let states_season = parsed.full_season || !parsed.episode_numbers.is_empty();
     // The season a release states is the one it is of. Only "season 1" may be a later one: a
     // release under a name of that season alone counts from 1 again (upstream's
@@ -136,13 +162,23 @@ fn counted_seasons(title: &Title, parsed: &ParsedEpisode) -> Vec<Season> {
     if !states_season && parsed.season_number > 1 {
         return vec![Season { number: parsed.season_number, offset: 0, by_scene: true }];
     }
-    let listed = listed_seasons(title, &parsed.series_title);
-    if states_season && !matches!(listed.first(), Some(Some(season)) if !season.is_start()) {
+    let mut listed = listed_seasons(title, name);
+    let short = split_year(name).map(|(name, _)| name);
+    if own_name {
+        // What else a list has under the series' own name is a film or a later part, which
+        // the name alone cannot mean.
+        listed.extend(short.map(|name| listed_seasons(title, name)).unwrap_or_default());
+        listed.retain(|used| used.is_none_or(Season::is_start));
+    }
+    // A later part of season 1 may count from 1 again too, under a name of its own as "Black
+    // Lagoon: The Second Barrage". A year alone does not say so: that is season 1 as stated.
+    let is_later = |season: Season| season.number != 1 || (season.offset > 0 && short.is_none());
+    if states_season && !matches!(listed.first(), Some(Some(season)) if is_later(*season)) {
         return Vec::new();
     }
     if listed.is_empty()
         && !own_name
-        && let Some(number) = season_in_name(&parsed.series_title)
+        && let Some(number) = season_in_name(name)
     {
         return vec![Season { number, offset: 0, by_scene: true }];
     }
