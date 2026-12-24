@@ -7,6 +7,7 @@
 //! directly with Trakt. The tokens it gives are kept in the list's settings and renewed from
 //! the refresh token before they run out, as upstream does.
 
+use mediarr_core::text::fold;
 use serde_json::{Map, Value, json};
 
 use super::signin::{self, Renewal, tokens_of};
@@ -204,12 +205,13 @@ enum Variant {
 
 struct Trakt(Variant);
 
-/// A list name as Trakt writes it in an address: other characters than letters, digits and
-/// underscores become a dash, dashes are not repeated or kept at the ends.
+/// A list name as Trakt writes it in an address: letters lose their accents, other characters
+/// than letters, digits and underscores become a dash, dashes are not repeated or kept at the
+/// ends.
 pub fn slug(name: &str) -> String {
     let mut out = String::new();
     let mut dash = false;
-    for c in name.trim().chars().flat_map(char::to_lowercase) {
+    for c in fold(name.trim()).chars() {
         if c.is_ascii_alphanumeric() || c == '_' {
             if dash && !out.is_empty() {
                 out.push('-');
