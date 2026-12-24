@@ -65,7 +65,11 @@ pub async fn acceptor(fs: &Fs, settings: &HostSettings, password: &str) -> Resul
         .with_no_client_auth()
         .with_single_cert(chain, key)
         .map_err(|e| format!("the certificate and key cannot be used together: {e}"))?;
-    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    // Offer only HTTP/1.1. The program is built without HTTP/2, so offering `h2` here would let
+    // a browser agree on a protocol the server cannot then speak, and the connection would be
+    // closed with no page shown. The realtime channel is a WebSocket, which runs over HTTP/1.1
+    // just as it does on the plain HTTP port.
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(TlsAcceptor::from(Arc::new(config)))
 }
 
