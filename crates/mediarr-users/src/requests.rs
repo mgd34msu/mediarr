@@ -1041,7 +1041,7 @@ impl Users {
     }
 
     /// Changes a pending request: its requester can change their own, those who manage
-    /// requests any.
+    /// requests any. Of a failed one they can change where it goes, before it is tried again.
     pub async fn update_request(
         &self,
         id: i64,
@@ -1055,7 +1055,8 @@ impl Users {
         if !manager && row.requested_by != who.id() {
             return Err(Error::forbidden("you may only change your own requests"));
         }
-        if MediaRequestStatus::parse(&row.status) != MediaRequestStatus::Pending {
+        let failed = MediaRequestStatus::parse(&row.status) == MediaRequestStatus::Failed;
+        if MediaRequestStatus::parse(&row.status) != MediaRequestStatus::Pending && !(failed && manager) {
             return Err(Error::conflict("only a pending request can be changed"));
         }
         let advanced =
@@ -1091,8 +1092,14 @@ impl Users {
         // The edit dialog sends the choice back as it stands: only another one changes it.
         let seasons = change.seasons.clone().filter(|chosen| !same_choice(chosen, &asked_seasons));
         let albums = change.albums.clone().filter(|chosen| !same_choice(chosen, &asked_albums));
+        let other = seasons.is_some() || albums.is_some() || four_k != row.is_4k;
+        if failed && (other || requester.id != row.requested_by) {
+            return Err(Error::conflict(
+                "of a failed request only the profile, root folder and tags can be changed",
+            ));
+        }
         let mut target = None;
-        if seasons.is_some() || albums.is_some() || four_k != row.is_4k {
+        if other {
             let seasons = match seasons {
                 Some(chosen) => self.named_seasons(&summary, chosen)?,
                 None if row.whole => Vec::new(),
