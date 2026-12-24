@@ -661,9 +661,9 @@ fn plan_format(
     let keep = cx.settings.keep_local_edits;
 
     // A format renamed in Mediarr keeps its name and stays linked.
-    let renamed =
-        snapshot.and_then(|s| s.get("name")).and_then(Value::as_str).is_some_and(|name| name != local.name);
-    let name = if renamed {
+    let named = snapshot.and_then(|s| s.get("name")).and_then(Value::as_str);
+    let renamed = named.filter(|name| *name != local.name);
+    let name = if renamed.is_some() {
         if local.name != draft.name {
             item.kept.push(kept(
                 "name",
@@ -725,7 +725,8 @@ fn plan_format(
     let include_written = include.written.clone();
     let include = include.target.as_bool().unwrap_or(local.include_custom_format_when_renaming);
     let snapshot = json!({
-        "name": name,
+        // The name the sync gave it, so that a renamed format is still seen as one next time.
+        "name": renamed.unwrap_or(&name),
         "specifications": specs.written,
         "includeCustomFormatWhenRenaming": include_written,
         "created": created,
@@ -781,11 +782,12 @@ fn plan_profile(
     };
 
     // Name: a profile renamed in Mediarr keeps its name.
+    let named = snap("name").and_then(Value::as_str);
+    let renamed = named.filter(|name| local.is_some_and(|p| p.name != *name));
     let name = match local {
         Some(local) => {
-            let renamed = snap("name").and_then(Value::as_str).is_some_and(|n| n != local.name);
-            if renamed || local.name == guide_name {
-                if renamed && local.name != guide_name {
+            if renamed.is_some() || local.name == guide_name {
+                if local.name != guide_name {
                     item.kept.push(kept(
                         "name",
                         "Name",
@@ -1059,7 +1061,8 @@ fn plan_profile(
     if local.is_some() && !item.changes.is_empty() {
         item.action = PlanAction::Update;
     }
-    written.insert("name".into(), json!(name));
+    // The name the sync gave it, so that a renamed profile is still seen as one next time.
+    written.insert("name".into(), json!(renamed.unwrap_or(&name)));
     written.insert("scores".into(), Value::Object(snapshot_scores));
     if kind != ReleaseKind::Movie {
         written.remove("language");
