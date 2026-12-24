@@ -92,6 +92,20 @@ impl Users {
         (language.map(|l| l.split(['-', '_']).next().unwrap_or_default().to_string()), region)
     }
 
+    /// The original languages Discover keeps to for this user: their own choice, else the
+    /// installation's; none for every language.
+    fn original_languages(&self, who: &Identity) -> Vec<String> {
+        let mine = Self::preferences_of(&who.user).original_language;
+        let chosen =
+            if mine.trim().is_empty() { self.request_settings().original_language } else { mine };
+        let codes: Vec<String> = chosen
+            .split(['|', ','])
+            .map(|code| code.trim().to_ascii_lowercase())
+            .filter(|code| !code.is_empty())
+            .collect();
+        if codes.iter().any(|code| code == "all") { Vec::new() } else { codes }
+    }
+
     /// The region whose streaming services someone sees: the settings' streaming region, else
     /// their Discover region, else the United States (as upstream).
     pub fn streaming_region(&self, who: &Identity) -> String {
@@ -406,7 +420,36 @@ impl Users {
         {
             *region = self.streaming_region(who);
         }
-        let (page, freshness) = self.gateway()?.discover(&query).await?;
+        // The lists one browses keep to the original languages chosen. A search, a list of
+        // one language, what goes with one title and what is trending show what there is.
+        let mut languages = match query.list {
+            DiscoverList::Popular
+            | DiscoverList::TopRated
+            | DiscoverList::Upcoming
+            | DiscoverList::NowPlaying
+            | DiscoverList::Genre { .. }
+            | DiscoverList::Studio { .. }
+            | DiscoverList::Network { .. }
+            | DiscoverList::Keyword { .. }
+            | DiscoverList::WatchProvider { .. } => self.original_languages(who),
+            _ => Vec::new(),
+        };
+        // The popular titles of one language the provider lists itself, in full pages.
+        if query.list == DiscoverList::Popular
+            && let [code] = languages.as_slice()
+            && code.len() == 2
+        {
+            query.list = DiscoverList::Language { code: code.clone() };
+            languages.clear();
+        }
+        let (mut page, freshness) = self.gateway()?.discover(&query).await?;
+        if !languages.is_empty() {
+            page.results.retain(|hit| {
+                hit.original_language
+                    .as_ref()
+                    .is_some_and(|own| languages.iter().any(|code| code.eq_ignore_ascii_case(own)))
+            });
+        }
         let browsing = !matches!(query.list, DiscoverList::Search { .. });
         let entries = self.entries(page.results.clone(), browsing).await?;
         Ok(self.results(page, entries, freshness.stale))
