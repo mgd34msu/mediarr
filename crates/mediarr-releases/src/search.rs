@@ -1053,15 +1053,17 @@ impl ReleaseSearch {
             .as_ref()
             .and_then(|p| p.scope(&detail, &asked))
             .unwrap_or_else(|| scope_of(kind, &detail, &asked));
+        let user_invoked =
+            matches!(source, DecisionSource::UserInvokedSearch | DecisionSource::InteractiveSearch);
+        // A person who searches for one episode or album wants it, monitored or not.
+        let one_item = matches!(request.item_ids.as_slice(), [id]
+            if detail.items.iter().any(|i| i.id == *id && i.kind != "season"));
         let criteria = SearchCriteria {
             title_id: detail.title.id,
             scope: scope.clone(),
-            user_invoked: matches!(
-                source,
-                DecisionSource::UserInvokedSearch | DecisionSource::InteractiveSearch
-            ),
+            user_invoked,
             interactive,
-            monitored_only: !interactive,
+            monitored_only: !(interactive || user_invoked && one_item),
             item_ids: asked.clone(),
         };
         let ctx = self.context(kind, &detail, version, source, Some(criteria)).await?;
