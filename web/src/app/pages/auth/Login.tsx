@@ -95,10 +95,11 @@ function Setup() {
   const [error, setError] = useState<string | null>(null);
   const mismatch = again !== "" && again !== password;
   const short = password !== "" && password.length < 8;
+  const ready = username.trim() !== "" && password !== "" && !short && again === password;
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (mismatch || short || username.trim() === "") return;
+    if (!ready) return;
     setBusy(true);
     setError(null);
     try {
@@ -135,7 +136,7 @@ function Setup() {
           required
         />
         {error ? <Banner tone="danger" title={t("The owner was not made.")}>{error}</Banner> : null}
-        <Button variant="primary" type="submit" busy={busy} disabled={username.trim() === "" || password === "" || mismatch || short}>
+        <Button variant="primary" type="submit" busy={busy} disabled={!ready}>
           {t("Make the owner and sign in")}
         </Button>
       </form>
@@ -313,9 +314,10 @@ function ResetForm({ token, appTitle }: { token: string; appTitle: string }) {
   const [error, setError] = useState<string | null>(null);
   const mismatch = again !== "" && again !== password;
   const short = password !== "" && password.length < 8;
+  const ready = password !== "" && !short && again === password;
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (mismatch || short) return;
+    if (!ready) return;
     setBusy(true);
     setError(null);
     try {
@@ -342,7 +344,7 @@ function ResetForm({ token, appTitle }: { token: string; appTitle: string }) {
           <TextField label={t("Password")} type="password" autoComplete="new-password" value={password} error={short ? t("At least 8 characters.") : undefined} onChange={(event) => setPassword(event.target.value)} required />
           <TextField label={t("Password again")} type="password" autoComplete="new-password" value={again} error={mismatch ? t("The two passwords are not the same.") : undefined} onChange={(event) => setAgain(event.target.value)} required />
           {error ? <Banner tone="danger" title={t("The password was not set.")}>{error}</Banner> : null}
-          <Button variant="primary" type="submit" busy={busy} disabled={password === "" || mismatch || short}>
+          <Button variant="primary" type="submit" busy={busy} disabled={!ready}>
             {t("Set the password")}
           </Button>
         </form>

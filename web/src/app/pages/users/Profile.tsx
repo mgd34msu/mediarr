@@ -89,7 +89,7 @@ function PasswordCard({ hasPassword }: { hasPassword: boolean }) {
         className="mt-4 grid gap-4 sm:grid-cols-3"
         onSubmit={(event) => {
           event.preventDefault();
-          if (!short && !mismatch && password !== "") change.mutate(undefined);
+          if (!short && password !== "" && again === password) change.mutate(undefined);
         }}
         noValidate
       >
@@ -113,7 +113,7 @@ function PasswordCard({ hasPassword }: { hasPassword: boolean }) {
           onChange={(event) => setAgain(event.target.value)}
         />
         <div className="sm:col-span-3 flex justify-end">
-          <Button type="submit" busy={change.isPending} disabled={password === "" || short || mismatch || (hasPassword && current === "")}>
+          <Button type="submit" busy={change.isPending} disabled={password === "" || short || again !== password || (hasPassword && current === "")}>
             {hasPassword ? t("Change") : t("Set")}
           </Button>
         </div>
