@@ -2,6 +2,7 @@
 //! (upstream's `DownloadedMovieImportService`, behind `DownloadedMoviesScan`).
 
 use std::collections::{HashMap, HashSet};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use mediarr_core::files::MediaFile;
@@ -278,6 +279,21 @@ impl Pipeline {
         rows.into_iter().find(|row| row.output_path.as_deref().is_some_and(holds))?.download_id
     }
 
+    /// Fails when there is nothing at the path a person gave, or when Mediarr may not read it.
+    async fn check_can_be_read(&self, path: &Path) -> Result<()> {
+        let fs = self.core().fs();
+        let shown = path.display();
+        let looked = match fs.metadata(path).await {
+            Ok(meta) if meta.is_dir() => fs.read_dir(path).await.map(drop),
+            looked => looked.map(drop),
+        };
+        looked.map_err(|error| match error.io_kind() {
+            Some(ErrorKind::NotFound) => Error::not_found(format!("there is no folder or file {shown}")),
+            Some(ErrorKind::PermissionDenied) => Error::invalid(format!("Mediarr may not read {shown}")),
+            _ => Error::invalid(format!("{shown} cannot be read: {error}")),
+        })
+    }
+
     /// What a manual import would make of the files in a folder or download.
     pub async fn manual_candidates(&self, query: &ManualImportQuery) -> Result<Vec<ManualImportItem>> {
         let folder = match (&query.folder, &query.download_id) {
@@ -289,6 +305,7 @@ impl Pipeline {
         if !root.is_absolute() {
             return Err(Error::invalid("the folder must be a whole path"));
         }
+        self.check_can_be_read(&root).await?;
         let grab = match &query.download_id {
             Some(id) => self.grab_by_download(id).await,
             None => None,
