@@ -561,10 +561,11 @@ impl DownloadClient for Transmission {
                 return Err(Error::Unsupported(format!("{} does not download from usenet", self.name())));
             }
         };
-        let lower = hash.to_lowercase();
+        // Vuze compares ids letter by letter and writes hashes in capitals.
+        let id = self.id_of(&hash.to_uppercase());
         let seed = request.seed();
         if seed.is_set() {
-            let mut arguments = json!({ "ids": [lower] });
+            let mut arguments = json!({ "ids": [id] });
             if let Some(ratio) = seed.ratio {
                 arguments["seedRatioLimit"] = json!(ratio);
                 arguments["seedRatioMode"] = json!(1);
@@ -576,7 +577,7 @@ impl DownloadClient for Transmission {
             self.call("torrent-set", Some(arguments), Some("setting seed limits")).await?;
         }
         if priority_for(&self.settings.recent_priority, &self.settings.older_priority, request) == "first" {
-            self.call("queue-move-top", Some(json!({ "ids": [lower] })), Some("moving a torrent to the top"))
+            self.call("queue-move-top", Some(json!({ "ids": [id] })), Some("moving a torrent to the top"))
                 .await?;
         }
         Ok(hash.to_uppercase())
