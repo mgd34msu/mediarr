@@ -189,13 +189,20 @@ fn counted_seasons(title: &Title, parsed: &ParsedEpisode) -> Vec<Season> {
     seasons
 }
 
-/// Whether a release names the series: by its TVDB id or by any of its names.
+/// Whether a release names the series: by its TVDB id, by any of its names, or by one of them
+/// and the year of the series, as "Show 2009" for the "Show" of that year.
 pub fn is_of_series(title: &Title, parsed: &ParsedEpisode, release_tvdb: i64) -> bool {
     if release_tvdb > 0 && data::tvdb_id(title) == Some(release_tvdb) {
         return true;
     }
-    is_name_of(title, &parsed.series_title)
-        || parsed.series_title_info.all_titles.iter().any(|t| is_name_of(title, t))
+    if is_name_of(title, &parsed.series_title) {
+        return true;
+    }
+    // These are without the year the release states, which tells namesakes apart.
+    let info = &parsed.series_title_info;
+    info.year.is_none_or(|year| title.year == Some(year))
+        && (is_name_of(title, &info.title_without_year)
+            || info.all_titles.iter().any(|name| is_name_of(title, name)))
 }
 
 /// The episodes a parsed release holds, and where the numbering it was read by came from;
