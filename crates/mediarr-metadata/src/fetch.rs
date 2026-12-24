@@ -599,7 +599,8 @@ pub struct Session {
     shared: Arc<Shared>,
     runtime: Arc<Runtime>,
     mode: Mode,
-    /// Nobody waits for the answers: they are only kept current, which is no use of them.
+    /// Nobody waits for the answers: they are only kept current, which is no use of them, and
+    /// what became of each question is what the run reports.
     background: bool,
     parts: Mutex<Age>,
 }
@@ -757,6 +758,8 @@ impl Session {
             Err(Unanswered::TurnedDown(error) | Unanswered::Unasked(error @ Error::NotFound(_))) => {
                 Err(error)
             }
+            // A refresh is to say what became of the question, not what was answered before.
+            Err(Unanswered::Unasked(error)) if self.background => Err(error),
             Err(Unanswered::Unasked(error)) => {
                 let unanswered = matches!(
                     error,
@@ -772,9 +775,7 @@ impl Session {
                         Ok(fetched)
                     }
                     (None, Some(row)) if unanswered => {
-                        if !self.background {
-                            self.shared.store.used(&row).await?;
-                        }
+                        self.shared.store.used(&row).await?;
                         let since = (row.expires_at <= now).then_some(row.expires_at);
                         self.served(&row, since)
                     }

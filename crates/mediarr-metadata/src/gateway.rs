@@ -40,6 +40,8 @@ use crate::needs::{Kind, Needs};
 use crate::provider::{Provider, Query, Scope, has_details};
 use crate::settings::{CacheLimits, MetadataSettings, SourceOrder};
 
+/// After this many questions in a row without an answer, a refresh asks a provider no more.
+const SILENT_TIMES: u32 = 3;
 /// The event resource that tells of a change in the settings of the gateway.
 pub const SETTINGS_EVENT: &str = "metadataSettings";
 /// The event resource that tells that the cache was emptied, refreshed or pruned.
@@ -1434,8 +1436,11 @@ impl Gateway {
             self.runtime(provider)?;
         }
         let mut done = Refreshed::default();
-        // A provider that asked us to stay away is left alone for the rest of this run.
+        // A provider that asked us to stay away, or that does not answer at all, is left alone
+        // for the rest of this run.
         let mut resting: BTreeSet<String> = BTreeSet::new();
+        // How many questions in a row each provider has left without an answer.
+        let mut silent: BTreeMap<String, u32> = BTreeMap::new();
         let mut after = 0;
         loop {
             let due = self.shared.store.due(provider, all, after, 100).await?;
@@ -1459,10 +1464,9 @@ impl Gateway {
                     Ok(ask) => session.text(class, ask.accept(accept)).await,
                     Err(error) => Err(error),
                 };
+                let unreachable = matches!(&outcome, Err(Error::Unreachable { .. }));
                 match outcome {
-                    Ok(fetched) if fetched.stale_since.is_none() && fetched.fetched_at >= row.fetched_at => {
-                        done.current += 1;
-                    }
+                    Ok(fetched) if fetched.stale_since.is_none() => done.current += 1,
                     Ok(_) => done.failed += 1,
                     Err(Error::NotFound(_)) => done.gone += 1,
                     Err(error) => {
@@ -1471,6 +1475,15 @@ impl Gateway {
                         }
                         done.failed += 1;
                     }
+                }
+                if unreachable {
+                    let times = silent.entry(row.provider.clone()).or_default();
+                    *times += 1;
+                    if *times >= SILENT_TIMES {
+                        resting.insert(row.provider.clone());
+                    }
+                } else {
+                    silent.remove(&row.provider);
                 }
             }
         }
