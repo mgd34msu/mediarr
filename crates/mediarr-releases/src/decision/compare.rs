@@ -5,7 +5,7 @@ use std::cmp::Ordering;
 use mediarr_indexers::model::Protocol;
 
 use super::specs::year_score;
-use super::{Decision, DecisionContext, SeriesType};
+use super::{Candidate, Decision, DecisionContext, SeriesType};
 use crate::custom_formats::indexer_flag_bits;
 use crate::kind::ReleaseKind;
 use crate::quality::ProperDownloadType;
@@ -33,6 +33,10 @@ fn quality(ctx: &DecisionContext, x: &Decision, y: &Decision) -> Ordering {
 
 fn format_score(x: &Decision, y: &Decision) -> Ordering {
     x.candidate.format_score.cmp(&y.candidate.format_score)
+}
+
+fn preferred_terms(x: &Decision, y: &Decision) -> Ordering {
+    x.candidate.preferred_score.cmp(&y.candidate.preferred_score)
 }
 
 fn protocol(ctx: &DecisionContext, x: &Decision, y: &Decision) -> Ordering {
@@ -110,6 +114,21 @@ fn age_if_usenet(ctx: &DecisionContext, x: &Decision, y: &Decision) -> Ordering 
     cmp_f64(age_score(ctx, x), age_score(ctx, y))
 }
 
+/// The minutes a film's or a series' release holds, which the preferred size is per: those of
+/// all its episodes together, so that a season pack is not measured against one of them.
+fn minutes(ctx: &DecisionContext, c: &Candidate) -> i64 {
+    let usual = ctx.target.runtime;
+    if c.item_ids.is_empty() {
+        return i64::from(usual);
+    }
+    ctx.target
+        .items
+        .iter()
+        .filter(|i| c.item_ids.contains(&i.id))
+        .map(|i| i64::from(if i.runtime > 0 { i.runtime } else { usual }))
+        .sum()
+}
+
 /// The size's closeness to the preferred size (negative distance), else the size itself.
 fn size_score(ctx: &DecisionContext, d: &Decision) -> i64 {
     let c = &d.candidate;
@@ -128,7 +147,7 @@ fn size_score(ctx: &DecisionContext, d: &Decision) -> i64 {
             }
         }
         _ => {
-            let runtime = i64::from(ctx.target.runtime);
+            let runtime = minutes(ctx, c);
             match preferred {
                 Some(p) if runtime > 0 => {
                     let wanted = runtime.saturating_mul((p * MEGABYTE as f64) as i64);
@@ -181,6 +200,7 @@ pub fn compare(ctx: &DecisionContext, x: &Decision, y: &Decision) -> Ordering {
     match ctx.kind {
         ReleaseKind::Movie => quality(ctx, x, y)
             .then_with(|| format_score(x, y))
+            .then_with(|| preferred_terms(x, y))
             .then_with(|| protocol(ctx, x, y))
             .then_with(|| indexer_priority(x, y))
             .then_with(|| indexer_flags(ctx, x, y))
@@ -189,6 +209,7 @@ pub fn compare(ctx: &DecisionContext, x: &Decision, y: &Decision) -> Ordering {
             .then_with(|| size(ctx, x, y)),
         ReleaseKind::Episode => quality(ctx, x, y)
             .then_with(|| format_score(x, y))
+            .then_with(|| preferred_terms(x, y))
             .then_with(|| protocol(ctx, x, y))
             .then_with(|| episode_count(ctx, x, y))
             .then_with(|| episode_number(ctx, x, y))
@@ -198,6 +219,7 @@ pub fn compare(ctx: &DecisionContext, x: &Decision, y: &Decision) -> Ordering {
             .then_with(|| size(ctx, x, y)),
         ReleaseKind::Music => quality(ctx, x, y)
             .then_with(|| format_score(x, y))
+            .then_with(|| preferred_terms(x, y))
             .then_with(|| year_match(ctx, x, y))
             .then_with(|| protocol(ctx, x, y))
             .then_with(|| indexer_priority(x, y))

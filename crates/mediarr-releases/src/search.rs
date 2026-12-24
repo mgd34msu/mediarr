@@ -4,11 +4,15 @@
 //! `ProcessDownloadDecisions`, shared by every kind. Also the re-search the download service
 //! runs after a failed download.
 
-use std::collections::{BTreeSet, HashMap};
+use std::borrow::Cow;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
-use chrono::{DateTime, Duration, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc};
+use mediarr_core::files::MediaFile;
 use mediarr_core::media::library::{Item, Title, TitleDetail, Version};
+use mediarr_core::media_settings::MediaManagementSettings;
 use mediarr_core::{Core, Error, Result};
 use mediarr_downloads::Downloads;
 use mediarr_downloads::grab::{GrabRequest, GrabResult};
@@ -17,25 +21,28 @@ use mediarr_indexers::search::{SearchQuery, SearchType};
 use mediarr_indexers::service::{IndexerResource, IndexerUse, Indexers, ReleaseResource, SearchMode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::char::is_combining_mark;
 use utoipa::ToSchema;
 
+use crate::criteria::read_album;
 use crate::custom_formats::{FileFormats, original_language_of};
 use crate::decision::lookups::ReleaseParsing;
 use crate::decision::{
     Candidate, CandidateIndexer, Decision, DecisionContext, DecisionSettings, DecisionSource, DecisionTarget,
     MinimumAvailability, MovieAvailability, Rejection, RejectionKind, SearchCriteria, SearchScope,
-    SeriesType, TargetItem, downloads, evaluate, prioritize,
+    SeriesType, TargetItem, downloads, evaluate, prioritize, settled_languages,
 };
 use crate::kind::ReleaseKind;
 use crate::language::Language;
-use crate::parser::model::ParsedRelease;
+use crate::parser::model::{ParsedAlbum, ParsedRelease};
 use crate::parser::{self, clean_title_for};
-use crate::pending::{NewPending, PendingReason, PendingStore, StoredGrab};
+use crate::pending::{NewPending, Pending, PendingReason, PendingStore, StoredGrab};
 use crate::service::Releases;
 
 /// How long releases found by an interactive search can be grabbed by their key.
 const CACHE_MINUTES: i64 = 30;
-/// Releases of something that came out within this many days go to the client's recent priority.
+/// Episodes and albums that came out within this many days go to the client's recent priority.
 const RECENT_DAYS: i64 = 14;
 
 /// The parser, for the releases the engine knows only by title.
@@ -112,7 +119,8 @@ type Planners = Arc<std::sync::RwLock<HashMap<String, Arc<dyn SearchPlanner>>>>;
 #[schema(as = ReleaseSearchRequest)]
 pub struct SearchRequest {
     pub title_id: i64,
-    /// The version releases are for; the title's first version when left out.
+    /// The version releases are for. Left out, a search that grabs is for every monitored
+    /// version, an interactive one for the title's first.
     #[serde(default)]
     pub version_id: Option<i64>,
     /// Episodes or albums of the title; empty searches for the whole title.
@@ -223,44 +231,74 @@ pub struct RssSyncResult {
 }
 
 /// The files of a version as the engine reads them, with the custom formats they match as the
-/// formats are now.
+/// formats are now, and for music the albums they are of.
 pub async fn existing_files(
     core: &Core,
     kind: ReleaseKind,
     version_id: i64,
 ) -> Result<Vec<crate::decision::ExistingFile>> {
     let (title, _) = core.library().version(version_id).await?;
+    let detail = core.library().get_title(title.id).await?;
     let formats = FileFormats::load(core, &title.media_type).await?;
-    files_with_formats(core, kind, &title, version_id, formats).await
+    let files = core.files().of_version(version_id).await?;
+    files_with_formats(kind, &detail, files, formats).await
+}
+
+/// The album each album, release and track of an artist belongs to. Files are recorded for
+/// tracks, releases are decided on for albums.
+fn album_of_each(items: &[Item]) -> HashMap<i64, i64> {
+    let albums: HashSet<i64> = items.iter().filter(|i| i.kind == "album").map(|i| i.id).collect();
+    let parents: HashMap<i64, i64> = items.iter().filter_map(|i| Some((i.id, i.parent_id?))).collect();
+    items
+        .iter()
+        .filter_map(|item| {
+            // A track is of a release, and that of an album.
+            let mut up = std::iter::successors(Some(item.id), |id| parents.get(id).copied()).take(3);
+            Some((item.id, up.find(|id| albums.contains(id))?))
+        })
+        .collect()
 }
 
 async fn files_with_formats(
-    core: &Core,
     kind: ReleaseKind,
-    title: &Title,
-    version_id: i64,
+    detail: &TitleDetail,
+    mut files: Vec<MediaFile>,
     formats: FileFormats,
 ) -> Result<Vec<crate::decision::ExistingFile>> {
-    let files = core.files().of_version(version_id).await?;
     if files.is_empty() {
         return Ok(Vec::new());
     }
-    let title = title.clone();
+    if kind == ReleaseKind::Music {
+        let albums = album_of_each(&detail.items);
+        for file in &mut files {
+            let of: BTreeSet<i64> = file.item_ids.iter().filter_map(|id| albums.get(id).copied()).collect();
+            file.item_ids = of.into_iter().collect();
+        }
+    }
+    let title = detail.title.clone();
+    let original = original_language_of(&title);
     // A series can have thousands of files, and the patterns of every format run on each.
     tokio::task::spawn_blocking(move || {
         files
             .into_iter()
-            .map(|f| crate::decision::ExistingFile {
-                formats: formats.ids(&f, &title),
-                id: f.id,
-                item_ids: f.item_ids,
-                quality: serde_json::from_value::<crate::quality::StoredQuality>(f.quality)
-                    .map(|q| q.resolve(kind))
-                    .unwrap_or_else(|_| crate::quality::QualityModel::unknown(kind)),
-                languages: f.languages.iter().filter_map(|l| Language::by_name(l)).collect(),
-                release_group: f.release_group,
-                date_added: f.added_at,
-                path: Some(f.path),
+            .map(|mut f| {
+                // A file counts as being in the languages the release it came from counts as, or
+                // that release would look better than the file and be fetched again.
+                let named = f.languages.iter().filter_map(|l| Language::by_name(l)).collect();
+                let languages = settled_languages(named, original);
+                f.languages = languages.iter().map(|l| l.name().to_string()).collect();
+                crate::decision::ExistingFile {
+                    formats: formats.ids(&f, &title),
+                    id: f.id,
+                    item_ids: f.item_ids,
+                    quality: serde_json::from_value::<crate::quality::StoredQuality>(f.quality)
+                        .map(|q| q.resolve(kind))
+                        .unwrap_or_else(|_| crate::quality::QualityModel::unknown(kind)),
+                    languages,
+                    release_group: f.release_group,
+                    date_added: f.added_at,
+                    path: Some(f.path),
+                }
             })
             .collect()
     })
@@ -268,44 +306,122 @@ async fn files_with_formats(
     .map_err(|e| Error::Internal(format!("the custom formats of the files could not be worked out: {e}")))
 }
 
+/// Every name releases of a title may carry, the way the parser compares names.
+#[derive(Debug, Default)]
+struct TitleNames {
+    /// What it is called here, at its source and in its original language.
+    own: Vec<String>,
+    /// Its alternate and translated names, and those its media type adds.
+    other: Vec<String>,
+}
+
+impl TitleNames {
+    fn new(kind: ReleaseKind, own: &[&str], other: &[Cow<'_, str>]) -> Self {
+        let mut seen = HashSet::new();
+        let mut clean = |name: &str| {
+            Some(clean_title_for(kind, name)).filter(|n| !n.is_empty() && seen.insert(n.clone()))
+        };
+        Self {
+            own: own.iter().filter_map(|n| clean(n)).collect(),
+            other: other.iter().filter_map(|n| clean(n)).collect(),
+        }
+    }
+
+    fn has(&self, kind: ReleaseKind, name: &str) -> bool {
+        let name = clean_title_for(kind, name);
+        self.own.contains(&name) || self.other.contains(&name)
+    }
+}
+
+/// The names of titles already looked at. A film has a name in dozens of languages, and making
+/// them comparable takes seconds for a large library, which every pushed release would wait for.
+#[derive(Debug, Default)]
+struct KnownNames(Mutex<HashMap<i64, (u64, Arc<TitleNames>)>>);
+
+impl KnownNames {
+    fn of(&self, kind: ReleaseKind, title: &Title, planner: Option<&dyn SearchPlanner>) -> Arc<TitleNames> {
+        let text = |key: &str| title.data.get(key).and_then(Value::as_str);
+        let listed = |key: &str| {
+            let list = title.data.get(key).and_then(Value::as_array);
+            list.into_iter()
+                .flatten()
+                .filter_map(|n| n.as_str().or_else(|| n.get("title").and_then(Value::as_str)))
+        };
+        let mut own = vec![title.name.as_str()];
+        // Where the information is shown in another language, the name is a translated one.
+        own.extend(["providerTitle", "originalTitle"].into_iter().filter_map(text));
+        let mut other: Vec<Cow<'_, str>> =
+            listed("alternateTitles").chain(listed("translations")).map(Cow::Borrowed).collect();
+        if let Some(planner) = planner {
+            other.extend(planner.release_names(title).into_iter().map(Cow::Owned));
+        }
+        let mut hasher = DefaultHasher::new();
+        (kind, &own, &other).hash(&mut hasher);
+        let state = hasher.finish();
+        let known = || self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, names)) = known().get(&title.id).filter(|(of, _)| *of == state) {
+            return names.clone();
+        }
+        let names = Arc::new(TitleNames::new(kind, &own, &other));
+        known().insert(title.id, (state, names.clone()));
+        names
+    }
+}
+
+/// A title that goes by a name.
+#[derive(Debug)]
+struct Named {
+    title_id: i64,
+    year: Option<i32>,
+    /// It is one of the title's own names.
+    own: bool,
+}
+
 /// The titles of a media type by their ids at the sources and their cleaned names, to tell
 /// which title a release from a feed is of.
 struct TitleIndex {
-    by_name: HashMap<String, Vec<(i64, Option<i32>)>>,
+    by_name: HashMap<String, Vec<Named>>,
     by_tmdb: HashMap<i64, i64>,
     by_imdb: HashMap<i64, i64>,
     by_tvdb: HashMap<i64, i64>,
+    /// The year and name of each title, to check an id an indexer gave against.
+    years: HashMap<i64, (Option<i32>, String)>,
+}
+
+/// Whether the year a release names can be that of a film: a year apart at most, or a number
+/// that is part of the film's name. Either one may be unknown.
+fn year_fits(release: Option<i32>, film: Option<i32>, name: &str) -> bool {
+    match (release, film) {
+        (Some(a), Some(b)) if a > 0 => (a - b).abs() <= 1 || name.contains(&a.to_string()),
+        _ => true,
+    }
 }
 
 impl TitleIndex {
-    fn new(kind: ReleaseKind, titles: &[Title], planner: Option<&dyn SearchPlanner>) -> Self {
+    fn new(
+        kind: ReleaseKind,
+        titles: &[Title],
+        planner: Option<&dyn SearchPlanner>,
+        known: &KnownNames,
+    ) -> Self {
         let mut index = Self {
             by_name: HashMap::new(),
             by_tmdb: HashMap::new(),
             by_imdb: HashMap::new(),
             by_tvdb: HashMap::new(),
+            years: HashMap::new(),
         };
         let imdb_number = |s: &str| s.trim().trim_start_matches("tt").parse::<i64>().ok().filter(|n| *n > 0);
         for title in titles {
-            let mut names = vec![title.name.clone()];
-            names.extend(text(&title.data, "originalTitle"));
-            if let Some(alternates) = title.data.get("alternateTitles").and_then(Value::as_array) {
-                names.extend(alternates.iter().filter_map(|a| {
-                    a.as_str()
-                        .map(str::to_string)
-                        .or_else(|| a.get("title").and_then(Value::as_str).map(str::to_string))
-                }));
-            }
-            if let Some(planner) = planner {
-                names.extend(planner.release_names(title));
-            }
-            for name in names {
-                let clean = clean_title_for(kind, &name);
-                if !clean.is_empty() {
-                    let entry = index.by_name.entry(clean).or_default();
-                    if !entry.iter().any(|(id, _)| *id == title.id) {
-                        entry.push((title.id, title.year));
-                    }
+            index.years.insert(title.id, (title.year, title.name.clone()));
+            let names = known.of(kind, title, planner);
+            for (names, own) in [(&names.own, true), (&names.other, false)] {
+                for name in names {
+                    index.by_name.entry(name.clone()).or_default().push(Named {
+                        title_id: title.id,
+                        year: title.year,
+                        own,
+                    });
                 }
             }
             let link = |source: &str| title.links.get(source).cloned();
@@ -331,16 +447,24 @@ impl TitleIndex {
     fn by_names(&self, kind: ReleaseKind, names: &[String], year: Option<i32>) -> Option<i64> {
         for name in names {
             let Some(found) = self.by_name.get(&clean_title_for(kind, name)) else { continue };
-            let fitting: Vec<i64> = found
-                .iter()
-                .filter(|(_, y)| match (year, y) {
-                    (Some(a), Some(b)) if a > 0 => (a - b).abs() <= 1,
-                    _ => true,
-                })
-                .map(|(id, _)| *id)
-                .collect();
-            if fitting.len() == 1 {
-                return fitting.first().copied();
+            let fitting = |own: bool| -> Vec<i64> {
+                found
+                    .iter()
+                    .filter(|named| named.own == own)
+                    .filter(|named| match (year, named.year) {
+                        (Some(a), Some(b)) if a > 0 => (a - b).abs() <= 1,
+                        _ => true,
+                    })
+                    .map(|named| named.title_id)
+                    .collect()
+            };
+            // What a title is called counts before what another one is called elsewhere.
+            let mut titles = fitting(true);
+            if titles.is_empty() {
+                titles = fitting(false);
+            }
+            if let [id] = titles.as_slice() {
+                return Some(*id);
             }
         }
         None
@@ -350,21 +474,35 @@ impl TitleIndex {
         let release = &resource.release;
         match kind {
             ReleaseKind::Movie => {
-                if let Some(id) = self.by_tmdb.get(&release.tmdb_id).filter(|_| release.tmdb_id > 0) {
-                    return Some(*id);
+                let movie = parsed.movie.as_ref();
+                let tmdb = self.by_tmdb.get(&release.tmdb_id).filter(|_| release.tmdb_id > 0);
+                let imdb = self.by_imdb.get(&release.imdb_id).filter(|_| release.imdb_id > 0);
+                // Indexers often give a sequel or a remake the first film's id, so the year has
+                // to fit as well.
+                let by_id = [tmdb, imdb].into_iter().flatten().find(|id| {
+                    self.years
+                        .get(id)
+                        .is_some_and(|(year, name)| year_fits(movie.and_then(|m| m.year), *year, name))
+                });
+                match by_id {
+                    Some(id) => Some(*id),
+                    None => self.by_names(kind, &movie?.titles, movie?.year),
                 }
-                if let Some(id) = self.by_imdb.get(&release.imdb_id).filter(|_| release.imdb_id > 0) {
-                    return Some(*id);
-                }
-                let movie = parsed.movie.as_ref()?;
-                self.by_names(kind, &movie.titles, movie.year)
             }
             ReleaseKind::Episode => {
                 if let Some(id) = self.by_tvdb.get(&release.tvdb_id).filter(|_| release.tvdb_id > 0) {
                     return Some(*id);
                 }
                 let episode = parsed.episode.as_ref()?;
-                self.by_names(kind, std::slice::from_ref(&episode.series_title), None)
+                let info = &episode.series_title_info;
+                // A name such as "Serie / Series" holds several, and a year after the name may
+                // be no part of it (upstream's `ParsingService.GetSeries`).
+                let names: Vec<String> =
+                    std::iter::once(&episode.series_title).chain(&info.all_titles).cloned().collect();
+                self.by_names(kind, &names, None).or_else(|| {
+                    let year = Some(info.year?);
+                    self.by_names(kind, std::slice::from_ref(&info.title_without_year), year)
+                })
             }
             ReleaseKind::Music => {
                 let album = parsed.album.as_ref()?;
@@ -383,6 +521,16 @@ struct Cached {
     found_at: DateTime<Utc>,
 }
 
+/// What a search of the indexers came back with.
+struct Searched {
+    /// The decisions for each version, best first.
+    decided: Vec<(DecisionContext, Vec<Decision>)>,
+    /// Releases the indexers returned.
+    found: usize,
+    /// Why nothing could be searched, when no indexer that was to answer did.
+    unanswered: Option<String>,
+}
+
 /// Searches for releases of library titles and grabs them.
 #[derive(Debug, Clone)]
 pub struct ReleaseSearch {
@@ -390,6 +538,7 @@ pub struct ReleaseSearch {
     releases: Arc<Releases>,
     uses: Arc<HashMap<String, IndexerUse>>,
     cache: Arc<Mutex<HashMap<String, Cached>>>,
+    names: Arc<KnownNames>,
     planners: Planners,
     pending: PendingStore,
 }
@@ -402,6 +551,7 @@ impl ReleaseSearch {
             releases,
             uses: Arc::new(uses),
             cache: Arc::new(Mutex::new(HashMap::new())),
+            names: Arc::default(),
             planners: Planners::default(),
         }
     }
@@ -422,6 +572,15 @@ impl ReleaseSearch {
 
     fn planner(&self, media_type: &str) -> Option<Arc<dyn SearchPlanner>> {
         self.planners.read().unwrap_or_else(|e| e.into_inner()).get(media_type).cloned()
+    }
+
+    /// The titles of a media type, to find the ones releases are of.
+    async fn title_index(&self, kind: ReleaseKind, media_type: &str) -> Result<TitleIndex> {
+        let titles = self.core.library().all_titles(media_type).await?;
+        let (planner, names) = (self.planner(media_type), self.names.clone());
+        tokio::task::spawn_blocking(move || TitleIndex::new(kind, &titles, planner.as_deref(), &names))
+            .await
+            .map_err(|e| Error::Internal(format!("the names of the titles could not be read: {e}")))
     }
 
     /// The media types that search indexers for releases.
@@ -446,17 +605,23 @@ impl ReleaseSearch {
     /// Searches the indexers and decides on every release; best first.
     pub async fn interactive(&self, request: &SearchRequest) -> Result<Vec<SearchedRelease>> {
         let source = DecisionSource::InteractiveSearch;
-        let (ctx, decisions, _) = self.search(request, source, true).await?;
-        let target = grab_target(&ctx);
+        let detail = self.core.library().get_title(request.title_id).await?;
+        let version = pick_version(&detail, request.version_id)?;
+        let Searched { mut decided, unanswered, .. } =
+            self.search(request, &detail, &[version], source, true).await?;
+        if let Some(why) = unanswered {
+            // An empty list would say that there are no releases.
+            return Err(Error::conflict(format!("No indexer could be searched. {why}")));
+        }
+        let Some((ctx, decisions)) = decided.pop() else { return Ok(Vec::new()) };
         let now = Utc::now();
         let mut out = Vec::with_capacity(decisions.len());
         let mut cache =
             self.cache.lock().map_err(|_| Error::Internal("the release cache is poisoned".into()))?;
         cache.retain(|_, c| now - c.found_at < Duration::minutes(CACHE_MINUTES));
         for decision in decisions {
-            let key = cache_key(&decision.candidate);
-            let mut target = target.clone();
-            target.item_ids = decision.candidate.item_ids.clone();
+            let target = grab_target(&ctx, decision.candidate.item_ids.clone());
+            let key = cache_key(&decision.candidate, &target);
             cache.insert(
                 key.clone(),
                 Cached { candidate: decision.candidate.clone(), source, target, found_at: now },
@@ -499,9 +664,13 @@ impl ReleaseSearch {
         request: &SearchRequest,
         source: DecisionSource,
     ) -> Result<AutomaticSearchResult> {
-        let (ctx, decisions, found) = self.search(request, source, false).await?;
+        let detail = self.core.library().get_title(request.title_id).await?;
+        let versions = versions_to_grab(&detail, request)?;
+        let Searched { decided, found, .. } = self.search(request, &detail, &versions, source, false).await?;
         let mut result = AutomaticSearchResult { found, ..Default::default() };
-        self.grab_best(&ctx, &decisions, source, &mut result).await?;
+        for (ctx, decisions) in decided {
+            self.grab_best(&ctx, &decisions, source, &mut result).await?;
+        }
         Ok(result)
     }
 
@@ -516,7 +685,6 @@ impl ReleaseSearch {
         result: &mut AutomaticSearchResult,
     ) -> Result<()> {
         let downloads = self.downloads()?;
-        let target = grab_target(ctx);
         let covered =
             |set: &BTreeSet<i64>, whole: bool, items: &[i64]| whole || items.iter().any(|i| set.contains(i));
         let mut taken: BTreeSet<i64> = BTreeSet::new();
@@ -526,6 +694,7 @@ impl ReleaseSearch {
         let mut failed_protocols: Vec<mediarr_indexers::model::Protocol> = Vec::new();
         let mut keep: Vec<NewPending> = Vec::new();
         let mut grabbed: Vec<(Vec<i64>, i32)> = Vec::new();
+        let mut gone: Vec<&Candidate> = Vec::new();
         let mut privacy: Option<HashMap<i64, mediarr_indexers::model::Privacy>> = None;
         for decision in decisions.iter().filter(|d| d.approved() || d.temporarily_rejected()) {
             let candidate = &decision.candidate;
@@ -533,8 +702,7 @@ impl ReleaseSearch {
             if covered(&taken, whole_taken, items) {
                 continue;
             }
-            let mut target = target.clone();
-            target.item_ids = items.clone();
+            let target = grab_target(ctx, items.clone());
             let release = downloads::grab_release(candidate, source);
             let reason = if decision.temporarily_rejected() {
                 Some(PendingReason::Delay)
@@ -547,6 +715,17 @@ impl ReleaseSearch {
             let reason = match reason {
                 Some(reason) => Some(reason),
                 None => {
+                    let Some(_sending) = self.pending.claim(
+                        ctx.target.title_id,
+                        ctx.target.version_id.unwrap_or_default(),
+                        candidate.title(),
+                        &candidate.indexer.name,
+                    ) else {
+                        // It is being grabbed from the queue: what it holds is taken.
+                        whole_taken |= items.is_empty();
+                        taken.extend(items.iter().copied());
+                        continue;
+                    };
                     let request = GrabRequest {
                         release: release.clone(),
                         target: target.clone(),
@@ -575,7 +754,16 @@ impl ReleaseSearch {
                         Err(e) => {
                             tracing::warn!(release = %candidate.title(), error = %e, "a found release could not be grabbed");
                             result.failed.push(format!("{}: {e}", candidate.title()));
-                            None
+                            if gone_for_good(&e) {
+                                gone.push(candidate);
+                                None
+                            } else {
+                                // One that waits already waits for this now, not for its delay:
+                                // the queue says so, and it is not tried for ever.
+                                self.already_waits(ctx, candidate)
+                                    .await
+                                    .then_some(PendingReason::DownloadClientUnavailable)
+                            }
                         }
                     }
                 }
@@ -608,19 +796,30 @@ impl ReleaseSearch {
                 reason,
             });
         }
-        self.settle_pending(ctx, decisions, source, &grabbed, keep).await;
+        self.settle_pending(ctx, decisions, source, &grabbed, &gone, keep).await;
         Ok(())
     }
 
+    /// Whether a release is among those that wait for the version.
+    async fn already_waits(&self, ctx: &DecisionContext, candidate: &Candidate) -> bool {
+        let waiting = self.pending.for_title(ctx.target.title_id).await.unwrap_or_default();
+        waiting.iter().any(|p| {
+            Some(p.version_id) == ctx.target.version_id
+                && p.is_of(&candidate.indexer.name, &candidate.release)
+        })
+    }
+
     /// After decisions were acted on: drops the waiting releases of what was grabbed that are
-    /// no better than it, and, after an RSS sync, those now refused for good; then keeps the
-    /// new ones waiting (upstream's `RemoveGrabbed`, `RemoveRejected` and `AddMany`).
+    /// no better than it, those that cannot be had any more, and, after an RSS sync, those now
+    /// refused for good; then keeps the new ones waiting (upstream's `RemoveGrabbed`,
+    /// `RemoveRejected` and `AddMany`).
     async fn settle_pending(
         &self,
         ctx: &DecisionContext,
         decisions: &[Decision],
         source: DecisionSource,
         grabbed: &[(Vec<i64>, i32)],
+        gone: &[&Candidate],
         keep: Vec<NewPending>,
     ) {
         let waiting = match self.pending.for_title(ctx.target.title_id).await {
@@ -639,12 +838,10 @@ impl ReleaseSearch {
                     || (!pending.item_ids.is_empty() && pending.item_ids.iter().all(|i| items.contains(i))))
                     && ctx.profile.compare_qualities(*grabbed_quality, quality, false).is_ge()
             });
-            let refused = source == DecisionSource::Rss
-                && decisions.iter().filter(|d| d.permanently_rejected()).any(|d| {
-                    d.candidate.title() == pending.title
-                        && d.candidate.indexer.name == pending.indexer
-                        && d.candidate.release.publish_date == pending.published_at
-                });
+            let is = |candidate: &Candidate| pending.is_of(&candidate.indexer.name, &candidate.release);
+            let refused = gone.iter().any(|c| is(c))
+                || source == DecisionSource::Rss
+                    && decisions.iter().any(|d| d.permanently_rejected() && is(&d.candidate));
             if replaced || refused {
                 drop.push(pending.id);
             }
@@ -678,26 +875,35 @@ impl ReleaseSearch {
             total.found += results.releases.len();
             let known: HashMap<i64, IndexerResource> =
                 indexers.for_use(usage).await?.into_iter().map(|i| (i.id, i)).collect();
-            let titles = self.core.library().all_titles(media_type).await?;
+            let minimums = app_minimum_seeders(&indexers).await?;
             let planner = self.planner(media_type);
-            let index = TitleIndex::new(kind, &titles, planner.as_deref());
-            let mut by_title: HashMap<i64, Vec<(ReleaseResource, ParsedRelease)>> = HashMap::new();
+            let index = self.title_index(kind, media_type).await?;
+            // With each release, the versions it is decided on for: all of them when the feed
+            // lists it (`None`), else those it waits for.
+            type Listed = (ReleaseResource, ParsedRelease, Option<Vec<i64>>);
+            let mut by_title: HashMap<i64, Vec<Listed>> = HashMap::new();
             for resource in results.releases {
                 let name = resource.release.title.clone().unwrap_or_default();
                 let parsed = parser::parse(kind, &name);
                 if let Some(title_id) = index.find(kind, &parsed, &resource) {
-                    by_title.entry(title_id).or_default().push((resource, parsed));
+                    by_title.entry(title_id).or_default().push((resource, parsed, None));
                 }
             }
             // The releases that wait are decided on again with what the feeds brought.
             let now = Utc::now();
-            for pending in self.pending.all(Some(media_type)).await? {
+            let waiting = self.pending.all(Some(media_type)).await?;
+            for pending in &waiting {
                 let Some(resource) = pending.fresh_resource(now) else { continue };
                 let pool = by_title.entry(pending.title_id).or_default();
-                if pool.iter().any(|(r, _)| pending.is_release(pending.title_id, r)) {
-                    continue;
+                match pool.iter_mut().find(|(r, ..)| pending.is_release(pending.title_id, r)) {
+                    Some((.., Some(versions))) => versions.push(pending.version_id),
+                    Some(_) => {}
+                    None => pool.push((
+                        resource,
+                        parser::parse(kind, &pending.title),
+                        Some(vec![pending.version_id]),
+                    )),
                 }
-                pool.push((resource, parser::parse(kind, &pending.title)));
             }
             for (title_id, releases) in by_title {
                 total.mapped += releases.len();
@@ -708,7 +914,27 @@ impl ReleaseSearch {
                         continue;
                     }
                 };
-                for version in detail.title.versions.iter().filter(|v| v.monitored) {
+                let names = self.names.of(kind, &detail.title, planner.as_deref());
+                // What waits for a version that is not monitored (any more), or is no longer
+                // of anything in the title, is never decided on again: it would stay in the
+                // queue for good.
+                let versions = &detail.title.versions;
+                let mut stranded: Vec<i64> = waiting
+                    .iter()
+                    .filter(|p| p.title_id == title_id)
+                    .filter(|p| {
+                        !versions.iter().any(|v| v.id == p.version_id && (v.monitored || p.asked_for()))
+                    })
+                    .map(|p| p.id)
+                    .collect();
+                for version in versions {
+                    let asked: Vec<&Pending> = waiting
+                        .iter()
+                        .filter(|p| p.title_id == title_id && p.version_id == version.id && p.asked_for())
+                        .collect();
+                    if !version.monitored && asked.is_empty() {
+                        continue;
+                    }
                     let ctx = match self.context(kind, &detail, version, DecisionSource::Rss, None).await {
                         Ok(ctx) => ctx,
                         Err(error) => {
@@ -717,18 +943,53 @@ impl ReleaseSearch {
                         }
                     };
                     let mut candidates = Vec::new();
-                    for (resource, parsed) in &releases {
+                    let mut asked_for = Vec::new();
+                    for (resource, parsed, waits_for) in &releases {
+                        if waits_for.as_ref().is_some_and(|versions| !versions.contains(&version.id)) {
+                            continue;
+                        }
+                        let by_a_person = asked.iter().any(|p| p.is_release(title_id, resource));
+                        if !version.monitored && !by_a_person {
+                            continue;
+                        }
                         let mapped = match planner.as_ref().and_then(|p| {
                             p.map_items(&detail, &SearchScope::Title, &[], parsed, &resource.release)
                         }) {
                             Some(mapped) => mapped,
-                            None => map_items(kind, &detail, &SearchScope::Title, &[], parsed, resource)
-                                .map(|items| (items, None)),
+                            None => map_items(
+                                kind,
+                                &detail,
+                                &ctx.target,
+                                &names,
+                                &SearchScope::Title,
+                                &[],
+                                parsed,
+                                resource,
+                            )
+                            .map(|items| (items, None)),
                         };
-                        let Ok((items, scene_mapping)) = mapped else {
+                        let Ok((items, scene_mapping)) = mapped.or_else(|reason| {
+                            // A search that knew the artist and albums may have read a music
+                            // release that waits, which its name alone does not tell.
+                            waiting
+                                .iter()
+                                .find(|p| p.is_release(title_id, resource) && !p.item_ids.is_empty())
+                                .filter(|_| kind == ReleaseKind::Music)
+                                .map(|p| (p.item_ids.clone(), None))
+                                .ok_or(reason)
+                        }) else {
+                            stranded.extend(
+                                waiting
+                                    .iter()
+                                    .filter(|p| {
+                                        p.version_id == version.id && p.is_release(title_id, resource)
+                                    })
+                                    .map(|p| p.id),
+                            );
                             continue;
                         };
-                        let indexer = candidate_indexer(kind, resource, known.get(&resource.indexer_id));
+                        let indexer =
+                            candidate_indexer(kind, resource, known.get(&resource.indexer_id), &minimums);
                         let languages = languages_of(parsed, resource, known.get(&resource.indexer_id));
                         let candidate = Candidate::new(
                             &ctx,
@@ -739,14 +1000,33 @@ impl ReleaseSearch {
                             languages,
                             Vec::new(),
                         );
-                        candidates.push(Candidate { item_ids: items, scene_mapping, ..candidate });
+                        let candidate = Candidate { item_ids: items, scene_mapping, ..candidate };
+                        if by_a_person { &mut asked_for } else { &mut candidates }.push(candidate);
                     }
-                    let decisions = prioritize(evaluate(&ctx, candidates).await, &ctx);
+                    let mut decisions = evaluate(&ctx, candidates).await;
+                    if !asked_for.is_empty() {
+                        // What a person searched for stays that person's wish until a download
+                        // client could take it, and is decided on as it was then.
+                        let search = SearchCriteria {
+                            title_id,
+                            scope: SearchScope::Title,
+                            user_invoked: true,
+                            interactive: false,
+                            monitored_only: false,
+                            item_ids: asked_for.iter().flat_map(|c| c.item_ids.iter().copied()).collect(),
+                        };
+                        let ctx = DecisionContext { search: Some(search), ..ctx.clone() };
+                        decisions.extend(evaluate(&ctx, asked_for).await);
+                    }
+                    let decisions = prioritize(decisions, &ctx);
                     let mut result = AutomaticSearchResult::default();
                     self.grab_best(&ctx, &decisions, DecisionSource::Rss, &mut result).await?;
                     total.approved += result.approved;
                     total.grabbed.extend(result.grabbed);
                     total.failed.extend(result.failed);
+                }
+                if let Err(error) = self.pending.delete(stranded).await {
+                    tracing::warn!(%error, "waiting releases could not be dropped");
                 }
             }
         }
@@ -793,6 +1073,7 @@ impl ReleaseSearch {
             (None, Some(name)) => all.iter().find(|i| i.name.eq_ignore_ascii_case(name.trim())),
             (None, None) => None,
         };
+        let minimums = app_minimum_seeders(&indexers).await?;
         let now = Utc::now();
         let published = pushed.publish_date.unwrap_or(now);
         let age = now - published;
@@ -841,9 +1122,8 @@ impl ReleaseSearch {
         for media_type in media_types {
             let kind = self.releases.kind_of(&media_type)?;
             let parsed = parser::parse(kind, &title);
-            let titles = self.core.library().all_titles(&media_type).await?;
             let planner = self.planner(&media_type);
-            let index = TitleIndex::new(kind, &titles, planner.as_deref());
+            let index = self.title_index(kind, &media_type).await?;
             let Some(title_id) = index.find(kind, &parsed, &resource) else {
                 unmatched.push(media_type.clone());
                 continue;
@@ -855,6 +1135,7 @@ impl ReleaseSearch {
                 title_name: Some(detail.title.name.clone()),
                 ..Default::default()
             };
+            let names = self.names.of(kind, &detail.title, planner.as_deref());
             for version in detail.title.versions.iter().filter(|v| v.monitored) {
                 let ctx = self.context(kind, &detail, version, DecisionSource::ReleasePush, None).await?;
                 let mapped = match planner
@@ -862,8 +1143,17 @@ impl ReleaseSearch {
                     .and_then(|p| p.map_items(&detail, &SearchScope::Title, &[], &parsed, &resource.release))
                 {
                     Some(mapped) => mapped,
-                    None => map_items(kind, &detail, &SearchScope::Title, &[], &parsed, &resource)
-                        .map(|items| (items, None)),
+                    None => map_items(
+                        kind,
+                        &detail,
+                        &ctx.target,
+                        &names,
+                        &SearchScope::Title,
+                        &[],
+                        &parsed,
+                        &resource,
+                    )
+                    .map(|items| (items, None)),
                 };
                 let (items, scene_mapping) = match mapped {
                     Ok(mapped) => mapped,
@@ -872,7 +1162,7 @@ impl ReleaseSearch {
                         continue;
                     }
                 };
-                let candidate_indexer = candidate_indexer(kind, &resource, indexer);
+                let candidate_indexer = candidate_indexer(kind, &resource, indexer, &minimums);
                 let languages = languages_of(&parsed, &resource, indexer);
                 let candidate = Candidate::new(
                     &ctx,
@@ -893,9 +1183,6 @@ impl ReleaseSearch {
                 result.approved |= grabbed.approved > 0;
                 result.grabbed |= !grabbed.grabbed.is_empty();
                 result.rejections.extend(grabbed.failed);
-                if result.grabbed {
-                    break;
-                }
             }
             if detail.title.versions.iter().all(|v| !v.monitored) {
                 result.rejections.push(format!("{} is not monitored", detail.title.name));
@@ -909,66 +1196,84 @@ impl ReleaseSearch {
         })
     }
 
-    /// The decision context, the prioritised decisions and how many releases were found.
+    /// Searches the indexers once for all of the versions and decides for each on its own.
     async fn search(
         &self,
         request: &SearchRequest,
+        detail: &TitleDetail,
+        versions: &[&Version],
         source: DecisionSource,
         interactive: bool,
-    ) -> Result<(DecisionContext, Vec<Decision>, usize)> {
-        let detail = self.core.library().get_title(request.title_id).await?;
+    ) -> Result<Searched> {
         let media_type = detail.title.media_type.clone();
         let kind = self.releases.kind_of(&media_type)?;
-        let version = pick_version(&detail, request.version_id)?;
         for id in &request.item_ids {
             if !detail.items.iter().any(|i| i.id == *id) {
                 return Err(Error::invalid(format!("item {id} is not of title {}", detail.title.id)));
             }
         }
         let planner = self.planner(&media_type);
-        let asked = planner
-            .as_ref()
-            .and_then(|p| p.expand(&detail, version.id, &request.item_ids))
-            .unwrap_or_else(|| request.item_ids.clone());
-        let scope = planner
-            .as_ref()
-            .and_then(|p| p.scope(&detail, &asked))
-            .unwrap_or_else(|| scope_of(kind, &detail, &asked));
-        let criteria = SearchCriteria {
-            title_id: detail.title.id,
-            scope: scope.clone(),
-            user_invoked: matches!(
-                source,
-                DecisionSource::UserInvokedSearch | DecisionSource::InteractiveSearch
-            ),
-            interactive,
-            monitored_only: !interactive,
-            item_ids: asked.clone(),
-        };
-        let ctx = self.context(kind, &detail, version, source, Some(criteria)).await?;
+        let user_invoked =
+            matches!(source, DecisionSource::UserInvokedSearch | DecisionSource::InteractiveSearch);
+        // A person who searches for one episode or album wants it, monitored or not.
+        let one_item = matches!(request.item_ids.as_slice(), [id]
+            if detail.items.iter().any(|i| i.id == *id && i.kind != "season"));
+        let mut planned = Vec::with_capacity(versions.len());
+        let mut queries: Vec<SearchQuery> = Vec::new();
+        for version in versions {
+            let asked = planner
+                .as_ref()
+                .and_then(|p| p.expand(detail, version.id, &request.item_ids))
+                .unwrap_or_else(|| request.item_ids.clone());
+            let scope = planner
+                .as_ref()
+                .and_then(|p| p.scope(detail, &asked))
+                .unwrap_or_else(|| scope_of(kind, detail, &asked));
+            let criteria = SearchCriteria {
+                title_id: detail.title.id,
+                scope: scope.clone(),
+                user_invoked,
+                interactive,
+                monitored_only: !(interactive || user_invoked && one_item),
+                item_ids: asked.clone(),
+            };
+            let ctx = self.context(kind, detail, version, source, Some(criteria)).await?;
+            let wanted = planner
+                .as_ref()
+                .and_then(|p| p.queries(detail, &scope, &asked, interactive))
+                .filter(|q| !q.is_empty())
+                .unwrap_or_else(|| vec![query_of(kind, detail, &scope, &asked, interactive)]);
+            for mut query in wanted {
+                for text in [&mut query.term, &mut query.artist, &mut query.album] {
+                    *text = text.take().map(|t| search_words(kind, &t));
+                }
+                query.protocol = request.protocol;
+                if !queries.contains(&query) {
+                    queries.push(query);
+                }
+            }
+            planned.push((ctx, scope, asked));
+        }
         let usage = self
             .uses
             .get(&media_type)
             .cloned()
             .ok_or_else(|| Error::invalid(format!("{media_type} does not search indexers")))?;
-        let queries = planner
-            .as_ref()
-            .and_then(|p| p.queries(&detail, &scope, &asked, interactive))
-            .filter(|q| !q.is_empty())
-            .unwrap_or_else(|| vec![query_of(kind, &detail, &scope, &asked, interactive)])
-            .into_iter()
-            .map(|mut query| {
-                query.protocol = request.protocol;
-                query
-            })
-            .collect::<Vec<_>>();
         let mode = if interactive { SearchMode::Interactive } else { SearchMode::Automatic };
         let indexers = self.indexers()?;
         // Each search on its own; a release more than one of them found counts once.
         let mut releases: Vec<ReleaseResource> = Vec::new();
         let mut seen: BTreeSet<String> = BTreeSet::new();
+        let mut answered = false;
+        let mut failures: BTreeSet<String> = BTreeSet::new();
         for query in queries {
             let results = indexers.search_for(&usage, query, mode, "releases").await?;
+            for outcome in &results.indexers {
+                match outcome.error.as_ref().or(outcome.skipped.as_ref()) {
+                    Some(why) => drop(failures.insert(format!("{}: {why}", outcome.indexer))),
+                    None => answered = true,
+                }
+            }
             for resource in results.releases {
                 let key = format!(
                     "{}:{}",
@@ -989,18 +1294,35 @@ impl ReleaseSearch {
         let found = releases.len();
         let known: HashMap<i64, IndexerResource> =
             indexers.for_use(&usage).await?.into_iter().map(|i| (i.id, i)).collect();
-        let mut candidates = Vec::with_capacity(found);
-        let mut unmapped = Vec::new();
-        for resource in releases {
-            match self.candidate(&ctx, &detail, &scope, &asked, resource, &known, planner.as_deref()) {
-                Ok(candidate) => candidates.push(candidate),
-                Err(rejected) => unmapped.push(*rejected),
+        let minimums = app_minimum_seeders(&indexers).await?;
+        let names = self.names.of(kind, &detail.title, planner.as_deref());
+        let mut decided = Vec::with_capacity(planned.len());
+        for (ctx, scope, asked) in planned {
+            let mut candidates = Vec::with_capacity(found);
+            let mut unmapped = Vec::new();
+            for resource in releases.iter().cloned() {
+                match self.candidate(
+                    &ctx,
+                    detail,
+                    &names,
+                    &scope,
+                    &asked,
+                    resource,
+                    &known,
+                    &minimums,
+                    planner.as_deref(),
+                ) {
+                    Ok(candidate) => candidates.push(candidate),
+                    Err(rejected) => unmapped.push(*rejected),
+                }
             }
+            let mut decisions = prioritize(evaluate(&ctx, candidates).await, &ctx);
+            decisions.extend(unmapped);
+            decided.push((ctx, decisions));
         }
-        let mut decisions = evaluate(&ctx, candidates).await;
-        decisions = prioritize(decisions, &ctx);
-        decisions.extend(unmapped);
-        Ok((ctx, decisions, found))
+        let unanswered = (!answered && found == 0 && !failures.is_empty())
+            .then(|| failures.into_iter().collect::<Vec<_>>().join("; "));
+        Ok(Searched { decided, found, unanswered })
     }
 
     /// Everything the engine reads about the title.
@@ -1038,6 +1360,8 @@ impl ReleaseSearch {
             self.downloads().map(|d| d.handling().enable_completed_download_handling).unwrap_or(true);
         let custom_formats = self.releases.custom_formats(media_type).await?;
         let file_formats = FileFormats::new(kind, custom_formats.iter().cloned());
+        let files = self.core.files().of_version(version.id).await?;
+        let with_file: HashSet<i64> = files.iter().flat_map(|f| f.item_ids.iter().copied()).collect();
         Ok(DecisionContext {
             kind,
             media_type: media_type.to_string(),
@@ -1046,10 +1370,19 @@ impl ReleaseSearch {
             custom_formats,
             release_profiles,
             delay_profiles: self.releases.delay_profiles(media_type).await?,
-            settings: self.core.settings().get::<DecisionSettings>(),
+            settings: DecisionSettings {
+                // Whether what a deleted file held stops being wanted is one setting, of media
+                // management, for the scan of the library and for this.
+                auto_unmonitor_previously_downloaded: self
+                    .core
+                    .settings()
+                    .get::<MediaManagementSettings>()
+                    .auto_unmonitor_previously_downloaded,
+                ..self.core.settings().get::<DecisionSettings>()
+            },
             completed_download_handling: handling,
-            target: target_of(kind, detail, version, tags),
-            files: files_with_formats(&self.core, kind, &detail.title, version.id, file_formats).await?,
+            target: target_of(kind, detail, version, tags, &with_file),
+            files: files_with_formats(kind, detail, files, file_formats).await?,
             pending: self
                 .pending
                 .for_title(detail.title.id)
@@ -1074,21 +1407,31 @@ impl ReleaseSearch {
         &self,
         ctx: &DecisionContext,
         detail: &TitleDetail,
+        names: &TitleNames,
         scope: &SearchScope,
         asked: &[i64],
         resource: ReleaseResource,
         known: &HashMap<i64, IndexerResource>,
+        minimums: &HashMap<i64, i32>,
         planner: Option<&dyn SearchPlanner>,
     ) -> std::result::Result<Candidate, Box<Decision>> {
         let title = resource.release.title.clone().unwrap_or_default();
-        let parsed = parser::parse(ctx.kind, &title);
-        let indexer = candidate_indexer(ctx.kind, &resource, known.get(&resource.indexer_id));
+        let mut parsed = parser::parse(ctx.kind, &title);
+        let indexer = candidate_indexer(ctx.kind, &resource, known.get(&resource.indexer_id), minimums);
         let languages = languages_of(&parsed, &resource, known.get(&resource.indexer_id));
-        let mapped = match planner.and_then(|p| p.map_items(detail, scope, asked, &parsed, &resource.release))
+        let mut mapped =
+            match planner.and_then(|p| p.map_items(detail, scope, asked, &parsed, &resource.release)) {
+                Some(mapped) => mapped,
+                None => map_items(ctx.kind, detail, &ctx.target, names, scope, asked, &parsed, &resource)
+                    .map(|items| (items, None)),
+            };
+        if mapped.is_err()
+            && let Some(again) = read_again(ctx.kind, detail, names, &parsed)
         {
-            Some(mapped) => mapped,
-            None => map_items(ctx.kind, detail, scope, asked, &parsed, &resource).map(|items| (items, None)),
-        };
+            mapped = map_items(ctx.kind, detail, &ctx.target, names, scope, asked, &again, &resource)
+                .map(|items| (items, None));
+            parsed = again;
+        }
         let candidate =
             Candidate::new(ctx, resource.release, indexer, resource.protocol, parsed, languages, Vec::new());
         match mapped {
@@ -1135,14 +1478,39 @@ impl mediarr_downloads::service::Redownload for SearchRedownload {
     }
 }
 
-fn cache_key(candidate: &Candidate) -> String {
+/// Whether a release that could not be grabbed never can be: its indexer has it no more, or its
+/// torrent is on the blocklist. Anything else may pass, such as an indexer that is away for an
+/// hour or whose grab limit is reached until tomorrow.
+fn gone_for_good(error: &mediarr_downloads::Error) -> bool {
+    match error {
+        mediarr_downloads::Error::ReleaseRejected(_) => true,
+        // The error is the same for every reason a file was not fetched; the text tells them
+        // apart. The first is from the indexer service, the second from a direct request.
+        mediarr_downloads::Error::ReleaseUnavailable(why) => {
+            why.ends_with(": the release on the indexer was not found")
+                || why.starts_with("the indexer no longer has ")
+        }
+        _ => false,
+    }
+}
+
+/// What a found release is grabbed by. It names what the search was for as well: another
+/// search, for another version, may find the same release while this list is still open.
+fn cache_key(candidate: &Candidate, target: &GrabTarget) -> String {
     let id = candidate
         .release
         .guid
         .clone()
         .or_else(|| candidate.release.download_url.clone())
         .unwrap_or_else(|| candidate.title().to_string());
-    format!("{}:{id}", candidate.indexer.id)
+    let items: Vec<String> = target.item_ids.iter().map(i64::to_string).collect();
+    format!(
+        "{}:{}:{}:{}:{id}",
+        target.title_id.unwrap_or_default(),
+        target.version_id.unwrap_or_default(),
+        items.join(","),
+        candidate.indexer.id
+    )
 }
 
 fn pick_version(detail: &TitleDetail, version_id: Option<i64>) -> Result<&Version> {
@@ -1160,6 +1528,25 @@ fn pick_version(detail: &TitleDetail, version_id: Option<i64>) -> Result<&Versio
             .min_by_key(|v| v.position)
             .ok_or_else(|| Error::invalid("the title has no version")),
     }
+}
+
+/// The versions a search that grabs is for: the one named, else every monitored one (of those,
+/// for a single item, the ones that monitor it, when any does), else the first.
+fn versions_to_grab<'a>(detail: &'a TitleDetail, request: &SearchRequest) -> Result<Vec<&'a Version>> {
+    if request.version_id.is_none() {
+        let mut versions: Vec<&Version> = detail.title.versions.iter().filter(|v| v.monitored).collect();
+        if let [id] = request.item_ids.as_slice()
+            && let Some(item) = detail.items.iter().find(|i| i.id == *id)
+            && versions.iter().any(|v| item.monitored_in.contains(&v.id))
+        {
+            versions.retain(|v| item.monitored_in.contains(&v.id));
+        }
+        if !versions.is_empty() {
+            versions.sort_by_key(|v| v.position);
+            return Ok(versions);
+        }
+    }
+    Ok(vec![pick_version(detail, request.version_id)?])
 }
 
 // ----- the title as the engine reads it -------------------------------------------------------
@@ -1222,13 +1609,27 @@ fn season_of(detail: &TitleDetail, item: &Item) -> i32 {
         .unwrap_or(0)
 }
 
-fn target_of(kind: ReleaseKind, detail: &TitleDetail, version: &Version, tags: Vec<i64>) -> DecisionTarget {
+/// The title as the engine reads it. `with_file` holds the items the version has a file for.
+fn target_of(
+    kind: ReleaseKind,
+    detail: &TitleDetail,
+    version: &Version,
+    tags: Vec<i64>,
+    with_file: &HashSet<i64>,
+) -> DecisionTarget {
     let title = &detail.title;
     let data = &title.data;
     let item_kind = match kind {
         ReleaseKind::Movie => None,
         ReleaseKind::Episode => Some("episode"),
         ReleaseKind::Music => Some("album"),
+    };
+    let mut inside: HashMap<i64, Vec<&Item>> = HashMap::new();
+    for item in &detail.items {
+        inside.entry(item.parent_id.unwrap_or(0)).or_default().push(item);
+    }
+    let inside = |parent: i64, kind: &str| -> Vec<&Item> {
+        inside.get(&parent).into_iter().flatten().copied().filter(|i| i.kind == kind).collect()
     };
     let items = detail
         .items
@@ -1248,16 +1649,25 @@ fn target_of(kind: ReleaseKind, detail: &TitleDetail, version: &Version, tags: V
                     ..Default::default()
                 },
                 _ => {
-                    let releases: Vec<&Item> = detail
-                        .items
-                        .iter()
-                        .filter(|r| r.kind == "release" && r.parent_id == Some(item.id))
-                        .collect();
+                    let releases = inside(item.id, "release");
+                    // The release that is wanted: the monitored one, else the one with the most
+                    // tracks, as the album's own page counts them.
+                    let wanted =
+                        releases.iter().find(|r| r.monitored_in.contains(&version.id)).or_else(|| {
+                            releases.iter().max_by_key(|r| number(&r.data, "trackCount").unwrap_or(0))
+                        });
                     let mut release_dates: Vec<DateTime<Utc>> =
                         releases.iter().filter_map(|r| date(&r.data, "releaseDate")).collect();
                     release_dates.extend(date(&item.data, "releaseDate"));
-                    let durations: Vec<i64> =
-                        releases.iter().filter_map(|r| album_duration(detail, r)).collect();
+                    // The size limits go by the releases that would be taken: where one was
+                    // chosen and no other will do, a longer edition must not widen them.
+                    let any = item.data.get("anyReleaseOk").and_then(Value::as_bool).unwrap_or(true);
+                    let chosen = !any && releases.iter().any(|r| r.monitored_in.contains(&version.id));
+                    let durations: Vec<i64> = releases
+                        .iter()
+                        .filter(|r| !chosen || r.monitored_in.contains(&version.id))
+                        .filter_map(|r| album_duration(&inside(r.id, "track")))
+                        .collect();
                     let secondary_types = item
                         .data
                         .get("secondaryTypes")
@@ -1273,7 +1683,8 @@ fn target_of(kind: ReleaseKind, detail: &TitleDetail, version: &Version, tags: V
                         max_duration: durations.iter().copied().max().unwrap_or(0),
                         release_dates,
                         secondary_types,
-                        has_missing_files: true,
+                        has_missing_files: wanted
+                            .is_none_or(|r| inside(r.id, "track").iter().any(|t| !with_file.contains(&t.id))),
                         ..Default::default()
                     }
                 }
@@ -1311,13 +1722,8 @@ fn target_of(kind: ReleaseKind, detail: &TitleDetail, version: &Version, tags: V
 }
 
 /// Seconds of an album release: the sum of its tracks.
-fn album_duration(detail: &TitleDetail, release: &Item) -> Option<i64> {
-    let total: i64 = detail
-        .items
-        .iter()
-        .filter(|t| t.kind == "track" && t.parent_id == Some(release.id))
-        .filter_map(|t| number(&t.data, "duration"))
-        .sum();
+fn album_duration(tracks: &[&Item]) -> Option<i64> {
+    let total: i64 = tracks.iter().filter_map(|t| number(&t.data, "duration")).sum();
     (total > 0).then_some(total)
 }
 
@@ -1346,20 +1752,29 @@ fn resource_of(
     }
 }
 
-fn grab_target(ctx: &DecisionContext) -> GrabTarget {
-    let now = ctx.now;
-    let recent_date = |d: &DateTime<Utc>| *d <= now && now - *d <= Duration::days(RECENT_DAYS);
-    let recent = ctx.target.items.iter().filter_map(|i| i.air_date.as_ref()).any(recent_date)
-        || ctx.target.availability.is_some_and(|a| {
-            [a.in_cinemas, a.physical_release, a.digital_release].iter().flatten().any(recent_date)
-        });
+/// Whether what a release holds came out lately enough for the client's recent priority
+/// (upstream's `IsRecentEpisode`, `IsRecentAlbum` and `IsRecentMovie`). A date still to come
+/// counts as well.
+fn is_recent(ctx: &DecisionContext, item_ids: &[i64]) -> bool {
+    let within = |date: Option<DateTime<Utc>>, days: i64| {
+        date.is_some_and(|date| ctx.now - date <= Duration::days(days))
+    };
+    match ctx.kind {
+        ReleaseKind::Movie => ctx.target.availability.is_some_and(|a| {
+            within(a.in_cinemas, 120) || within(a.physical_release, 21) || within(a.digital_release, 21)
+        }),
+        _ => ctx.target.items.iter().any(|i| item_ids.contains(&i.id) && within(i.air_date, RECENT_DAYS)),
+    }
+}
+
+fn grab_target(ctx: &DecisionContext, item_ids: Vec<i64>) -> GrabTarget {
     GrabTarget {
         media_type: Some(ctx.media_type.clone()),
         title_id: Some(ctx.target.title_id),
         version_id: ctx.target.version_id,
-        item_ids: Vec::new(),
+        recent: is_recent(ctx, &item_ids),
+        item_ids,
         tags: ctx.target.tags.clone(),
-        recent,
     }
 }
 
@@ -1474,6 +1889,43 @@ fn query_of(
     query
 }
 
+/// A name as it is typed into an indexer's search (upstream's `GetCleanSceneTitle` and
+/// `GetQueryTitle`): releases are named without accents or punctuation, and indexers look for
+/// the words as they stand. An apostrophe stays part of the word in names of music, and is left
+/// out of those of films and series.
+fn search_words(kind: ReleaseKind, name: &str) -> String {
+    let mut text = name.trim();
+    if kind == ReleaseKind::Music && text == "Various Artists" {
+        return "VA".to_string();
+    }
+    if text.get(..4).is_some_and(|start| start.eq_ignore_ascii_case("the ")) {
+        text = &text[4..];
+    }
+    // Releases of films and series spell the sign out; those of music leave it out.
+    let text =
+        if kind == ReleaseKind::Music { Cow::Borrowed(text) } else { Cow::Owned(text.replace('&', "and")) };
+    let mut out = String::new();
+    let mut latin = false;
+    for c in text.nfd() {
+        if is_combining_mark(c) {
+            // Accents of Latin letters only: elsewhere a mark makes another letter.
+            if !latin {
+                out.push(c);
+            }
+            continue;
+        }
+        latin = c.is_ascii_alphabetic();
+        match c {
+            '\'' | '`' | '\u{b4}' | '\u{2018}' | '\u{2019}' if kind == ReleaseKind::Music => out.push('\''),
+            '\'' | '.' | '`' | '\u{b4}' | '\u{2018}' | '\u{2019}' if kind != ReleaseKind::Music => {}
+            c if c.is_alphanumeric() || c == '_' => out.push(c),
+            _ => out.push(' '),
+        }
+    }
+    let words: String = out.split_whitespace().collect::<Vec<_>>().join(" ").nfc().collect();
+    if words.is_empty() { name.to_string() } else { words }
+}
+
 fn field_i64(indexer: Option<&IndexerResource>, names: &[&str]) -> Option<i64> {
     let indexer = indexer?;
     indexer
@@ -1483,10 +1935,18 @@ fn field_i64(indexer: Option<&IndexerResource>, names: &[&str]) -> Option<i64> {
         .and_then(|f| f.value.as_i64().or_else(|| f.value.as_str().and_then(|s| s.trim().parse().ok())))
 }
 
+/// The fewest seeders each app profile asks for, by the profile's id.
+async fn app_minimum_seeders(indexers: &Indexers) -> Result<HashMap<i64, i32>> {
+    Ok(indexers.profiles().await?.into_iter().map(|p| (p.id, p.minimum_seeders)).collect())
+}
+
+/// `minimums` are those of the app profiles: one applies to an indexer that sets none itself, as
+/// the automatic search and the RSS sync leave out what is below it.
 fn candidate_indexer(
     kind: ReleaseKind,
     resource: &ReleaseResource,
     indexer: Option<&IndexerResource>,
+    minimums: &HashMap<i64, i32>,
 ) -> CandidateIndexer {
     // Flags are chosen by name, the same for every kind of media, and checked as the kind's bits.
     let bits = crate::custom_formats::indexer_flags(kind);
@@ -1516,7 +1976,8 @@ fn candidate_indexer(
         priority: resource.indexer_priority,
         tags: indexer.map(|i| i.tags.clone()).unwrap_or_default(),
         minimum_seeders: field_i64(indexer, &["minimumSeeders", "torrentBaseSettings.appMinimumSeeders"])
-            .and_then(|v| i32::try_from(v).ok()),
+            .and_then(|v| i32::try_from(v).ok())
+            .or_else(|| indexer.and_then(|i| minimums.get(&i.app_profile_id).copied())),
         required_flags,
         early_release_limit: field_i64(indexer, &["earlyReleaseLimit", "earlyReleaseLimitDays"])
             .and_then(|v| i32::try_from(v).ok()),
@@ -1580,10 +2041,14 @@ fn same_title(kind: ReleaseKind, a: &str, b: &str) -> bool {
     !a.is_empty() && a == clean_title_for(kind, b)
 }
 
-/// The title's items the release holds; an error saying why it is not of the title.
+/// The title's items the release holds; an error saying why it is not of the title. `names` are
+/// those of the title.
+#[allow(clippy::too_many_arguments)]
 fn map_items(
     kind: ReleaseKind,
     detail: &TitleDetail,
+    target: &DecisionTarget,
+    names: &TitleNames,
     scope: &SearchScope,
     asked: &[i64],
     parsed: &ParsedRelease,
@@ -1599,14 +2064,8 @@ fn map_items(
                     let n: i64 = i.trim_start_matches("tt").parse().unwrap_or(0);
                     n != 0 && resource.release.imdb_id == n
                 });
-            let by_title = movie.titles.iter().any(|t| same_title(kind, t, &title.name))
-                || text(&title.data, "originalTitle")
-                    .is_some_and(|o| movie.titles.iter().any(|t| same_title(kind, t, &o)));
-            let year_ok = match (movie.year, title.year) {
-                (Some(y), Some(t)) if y > 0 => (y - t).abs() <= 1,
-                _ => true,
-            };
-            if by_id || (by_title && year_ok) {
+            let by_title = movie.titles.iter().any(|t| names.has(kind, t));
+            if (by_id || by_title) && year_fits(movie.year, title.year, &title.name) {
                 Ok(Vec::new())
             } else {
                 Err(format!(
@@ -1618,7 +2077,7 @@ fn map_items(
         ReleaseKind::Episode => {
             let episode = parsed.episode.as_ref().ok_or("Unable to parse release")?;
             let by_id = ids.tvdb.is_some_and(|t| t != 0 && resource.release.tvdb_id == t);
-            if !by_id && !same_title(kind, &episode.series_title, &title.name) {
+            if !by_id && !names.has(kind, &episode.series_title) {
                 return Err(format!("Unknown Series: {}", episode.series_title));
             }
             let episodes: Vec<&Item> = detail.items.iter().filter(|i| i.kind == "episode").collect();
@@ -1684,7 +2143,7 @@ fn map_items(
         }
         ReleaseKind::Music => {
             let album = parsed.album.as_ref().ok_or("Unable to parse release")?;
-            if !same_title(kind, &album.artist_name, &title.name) {
+            if !names.has(kind, &album.artist_name) {
                 return Err(format!("Unknown Artist: {}", album.artist_name));
             }
             let albums: Vec<&Item> = detail.items.iter().filter(|i| i.kind == "album").collect();
@@ -1702,11 +2161,8 @@ fn map_items(
                     .map(|a| a.id)
                     .collect()
             } else {
-                albums
-                    .iter()
-                    .filter(|a| same_title(kind, &a.name, &album.album_title))
-                    .map(|a| a.id)
-                    .collect()
+                let named = albums.iter().filter(|a| same_title(kind, &a.name, &album.album_title));
+                one_of_that_name(named.map(|a| a.id).collect(), album.release_year, asked, target)
             };
             if found.is_empty() {
                 return Err(format!("Unknown Album: {}", album.album_title));
@@ -1717,6 +2173,58 @@ fn map_items(
             Ok(found)
         }
     }
+}
+
+/// The release's name read again with the artist searched for, for a music release the
+/// patterns read as of nobody or of another artist.
+fn read_again(
+    kind: ReleaseKind,
+    detail: &TitleDetail,
+    names: &TitleNames,
+    parsed: &ParsedRelease,
+) -> Option<ParsedRelease> {
+    let read = |album: &ParsedAlbum| album.discography || names.has(kind, &album.artist_name);
+    if kind != ReleaseKind::Music || parsed.album.as_ref().is_some_and(read) {
+        return None;
+    }
+    let albums: Vec<&str> =
+        detail.items.iter().filter(|i| i.kind == "album").map(|i| i.name.as_str()).collect();
+    let album = read_album(&parsed.release_title, |name| names.has(kind, name), &albums)?;
+    Some(ParsedRelease { album: Some(album), ..parsed.clone() })
+}
+
+/// Several albums of an artist can have one name, as self-titled ones do, and a release is of
+/// one of them: that of the year it names, else one that was asked for, and of those a
+/// monitored one that lacks files.
+fn one_of_that_name(
+    mut named: Vec<i64>,
+    year: Option<i32>,
+    asked: &[i64],
+    target: &DecisionTarget,
+) -> Vec<i64> {
+    if named.len() < 2 {
+        return named;
+    }
+    let of = |id: i64| target.items.iter().find(|i| i.id == id);
+    if let Some(year) = year {
+        // The year an album came out counts before the years it was released again.
+        for first in [true, false] {
+            let away = |id: &i64| {
+                let album = of(*id)?;
+                let dates = if first { album.air_date.as_slice() } else { &album.release_dates };
+                dates.iter().map(|d| (d.year() - year).abs()).min()
+            };
+            if let Some(closest) = named.iter().filter_map(away).min().filter(|years| *years <= 1) {
+                named.retain(|id| away(id) == Some(closest));
+                break;
+            }
+        }
+    }
+    if named.iter().any(|id| asked.contains(id)) {
+        named.retain(|id| asked.contains(id));
+    }
+    let wanted = |id: &i64| of(*id).map_or((true, true), |a| (!a.monitored, !a.has_missing_files));
+    named.into_iter().min_by_key(wanted).into_iter().collect()
 }
 
 /// Name of the command that reads the indexers' newest releases.

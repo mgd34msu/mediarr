@@ -6,18 +6,21 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use mediarr_core::entity::title_version;
+use mediarr_core::entity::{setting, title_version};
 use mediarr_core::events::{Action, EventBus};
 use mediarr_core::tags::{Tags, replace_links};
 use mediarr_core::text;
 use mediarr_core::{Error, Result};
 use mediarr_db::Db;
 use mediarr_db::sea_orm::ActiveValue::Set;
+use mediarr_db::sea_orm::sea_query::{Alias, Expr, ExprTrait, Query};
 use mediarr_db::sea_orm::{
-    ActiveModelTrait, ColumnTrait, DatabaseTransaction, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseTransaction, EntityTrait, Order, PaginatorTrait,
+    QueryFilter, QueryOrder,
 };
 use mediarr_indexers::model::Protocol;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use utoipa::ToSchema;
 
 use crate::custom_formats::{CustomFormat, Specification};
@@ -44,6 +47,82 @@ pub struct ReleaseMediaType {
     pub media_type: String,
     pub kind: ReleaseKind,
     pub label: String,
+}
+
+/// The most names of one sort that are listed when a profile cannot be deleted.
+const NAMED_USERS: usize = 5;
+
+fn named(what: &str, names: Vec<String>) -> Option<String> {
+    let more = names.len().saturating_sub(NAMED_USERS);
+    let mut listed = names.into_iter().take(NAMED_USERS).collect::<Vec<_>>().join(" and ");
+    if more > 0 {
+        listed = format!("{listed} and {more} more");
+    }
+    (!listed.is_empty()).then(|| format!("{what} {listed}"))
+}
+
+/// Whether request defaults, by media type, name the profile.
+fn defaults_name(defaults: Option<&Value>, id: i64, four_k_needs: Option<&str>) -> bool {
+    defaults.and_then(Value::as_object).is_some_and(|media| {
+        media.values().any(|of| {
+            let is = |key: &str| of.get(key).and_then(Value::as_i64) == Some(id);
+            let four_k = four_k_needs.is_none_or(|on| of.get(on).and_then(Value::as_bool) == Some(true));
+            is("profileId") || four_k && is("fourKProfileId")
+        })
+    })
+}
+
+/// What uses a quality profile or would add titles with it, in words. The tables of import
+/// lists, collections and requests belong to parts of the program built on this one, so they
+/// are read by name.
+async fn users_of_quality_profile(db: &impl ConnectionTrait, id: i64) -> Result<Vec<String>> {
+    let column = |name: &str| Alias::new(name.to_string());
+    let mut used = Vec::new();
+    let versions =
+        title_version::Entity::find().filter(title_version::Column::ProfileId.eq(id)).count(db).await?;
+    if versions > 0 {
+        used.push(format!("{versions} version(s)"));
+    }
+    for (table, label, what) in [
+        ("import_list", "name", "the import list(s)"),
+        ("movie_collection", "title", "the collection(s)"),
+        ("request_rule", "name", "the request rule(s)"),
+        ("media_request", "title", "the waiting request(s) for"),
+    ] {
+        let mut query = Query::select();
+        query
+            .column(column(label))
+            .from(column(table))
+            .and_where(Expr::col(column("profile_id")).eq(id))
+            .order_by(column("id"), Order::Asc);
+        // A request that was answered keeps the profile it was asked with, for the record.
+        if table == "media_request" {
+            query.and_where(Expr::col(column("status")).eq("pending"));
+        }
+        let mut names = Vec::new();
+        for row in db.query_all(&query).await? {
+            names.push(row.try_get::<String>("", label)?);
+        }
+        used.extend(named(what, names));
+    }
+    let requests = setting::Entity::find_by_id("requests").one(db).await?;
+    if defaults_name(requests.as_ref().and_then(|r| r.value.get("media")), id, Some("fourKEnabled")) {
+        used.push("the request settings".into());
+    }
+    let users = Query::select()
+        .columns([column("username"), column("settings")])
+        .from(column("app_user"))
+        .order_by(column("id"), Order::Asc)
+        .to_owned();
+    let mut names = Vec::new();
+    for row in db.query_all(&users).await? {
+        let settings: Value = row.try_get("", "settings")?;
+        if defaults_name(settings.get("defaults"), id, None) {
+            names.push(row.try_get::<String>("", "username")?);
+        }
+    }
+    used.extend(named("the request defaults of", names));
+    Ok(used)
 }
 
 /// What is sent to create or change a quality profile.
@@ -438,7 +517,7 @@ impl Releases {
         Ok(updated)
     }
 
-    /// Deletes a profile that no version uses.
+    /// Deletes a profile that nothing uses or would add titles with.
     pub async fn delete_quality_profile(&self, id: i64) -> Result<()> {
         self.events.allow_change()?;
         self.db
@@ -447,14 +526,12 @@ impl Releases {
                     .one(&*txn)
                     .await?
                     .ok_or_else(|| Error::not_found(format!("quality profile {id}")))?;
-                let used = title_version::Entity::find()
-                    .filter(title_version::Column::ProfileId.eq(id))
-                    .count(&*txn)
-                    .await?;
-                if used > 0 {
+                let used = users_of_quality_profile(&*txn, id).await?;
+                if !used.is_empty() {
                     return Err(Error::conflict(format!(
-                        "the quality profile {} is used by {used} version(s) and cannot be deleted",
-                        row.name
+                        "the quality profile {} is used by {} and cannot be deleted",
+                        row.name,
+                        used.join(", ")
                     )));
                 }
                 let left = quality_profile::Entity::find()
@@ -931,14 +1008,19 @@ fn check_samples(kind: ReleaseKind, config: &crate::naming::NamingConfig) -> Res
             }
             continue;
         };
-        let season_ok = check.season_number.is_none_or(|s| s == episode.season_number);
-        let episodes_ok =
-            check.episode_numbers.is_empty() || check.episode_numbers == episode.episode_numbers;
-        let date_ok = check.air_date.is_none() || check.air_date == episode.air_date;
-        let absolute_ok = check.absolute_episode_number.is_none_or(|a| {
-            episode.absolute_episode_numbers.contains(&a) || !episode.episode_numbers.is_empty()
-        });
-        if !(season_ok && episodes_ok && date_ok && absolute_ok) {
+        // Only what is read from the name can be compared: for a daily series the air date, for
+        // anime the absolute number, and season and episode where there is neither.
+        let same = match check.format {
+            "dailyEpisodeFormat" if episode.air_date.is_some() => episode.air_date == check.air_date,
+            "animeEpisodeFormat" if !episode.absolute_episode_numbers.is_empty() => {
+                episode.absolute_episode_numbers.first().copied() == check.absolute_episode_number
+            }
+            _ => {
+                check.season_number.is_none_or(|s| s == episode.season_number)
+                    && check.episode_numbers == episode.episode_numbers
+            }
+        };
+        if !same {
             return Err(Error::invalid(format!(
                 "the {} makes names that are read back as other episodes, for example {}",
                 check.format, check.file_name
@@ -1187,6 +1269,11 @@ fn terms(what: &str, list: &[String]) -> Result<Vec<String>> {
         }
     }
     Ok(out)
+}
+
+/// Whether a release profile can be saved, all but its indexer: an error says why not.
+pub fn check_release_profile(input: &ReleaseProfileInput) -> Result<()> {
+    checked_release(input.clone()).map(drop)
 }
 
 fn checked_release(input: ReleaseProfileInput) -> Result<ReleaseProfileInput> {

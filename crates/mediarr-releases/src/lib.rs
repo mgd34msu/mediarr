@@ -13,6 +13,7 @@
 //!
 //! Nothing here names a media type: a media type declares a [`kind::ReleasesUse`].
 
+mod criteria;
 pub mod custom_formats;
 pub mod decision;
 pub mod extension;

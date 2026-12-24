@@ -84,7 +84,7 @@ impl Extension for ReleasesExtension {
             core.scheduler().register(
                 mediarr_core::scheduler::TaskDefinition::every(
                     crate::search::RSS_SYNC,
-                    std::time::Duration::from_secs(60 * 60),
+                    std::time::Duration::from_secs(15 * 60),
                 )
                 .min(std::time::Duration::from_secs(10 * 60))
                 .max(std::time::Duration::from_secs(120 * 60)),

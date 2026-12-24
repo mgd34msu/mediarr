@@ -6,24 +6,27 @@
 //! grabbed once nothing holds them back any more. The queue shows them beside the downloads;
 //! from there a person can grab one at once or drop it.
 
-use std::collections::{BTreeSet, HashMap};
-use std::sync::Arc;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Duration, Utc};
 use mediarr_core::Core;
+use mediarr_core::scheduler::Task;
 use mediarr_db::Db;
 use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 use mediarr_downloads::Downloads;
 use mediarr_downloads::blocklist::Block;
 use mediarr_downloads::grab::GrabRequest;
-use mediarr_downloads::model::{GrabTarget, ItemStatus, Release as GrabRelease};
+use mediarr_downloads::model::{GrabTarget, ItemStatus, Release as GrabRelease, ReleaseSource};
 use mediarr_downloads::tracking::{QueueItem, StatusMessage, TrackedState, TrackedStatus};
+use mediarr_indexers::model::Release;
 use mediarr_indexers::service::ReleaseResource;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::decision::DecisionSettings;
+use crate::profiles::DelayProfile;
 use crate::service::Releases;
 use crate::store::pending_release as row;
 
@@ -71,6 +74,13 @@ impl PendingReason {
 pub struct StoredGrab {
     pub release: GrabRelease,
     pub target: GrabTarget,
+}
+
+impl StoredGrab {
+    /// Whether a person's search found it.
+    fn asked_for(&self) -> bool {
+        self.release.source == ReleaseSource::UserInvokedSearch
+    }
 }
 
 /// A release to be kept waiting.
@@ -122,13 +132,32 @@ impl Pending {
         }
     }
 
-    /// The same release: its name, its indexer and when it came out (upstream's
-    /// `MatchingReleasePredicate`).
+    /// Whether a person searched for it. It is then wanted although what it holds is not
+    /// monitored, not out yet, or subject to a delay.
+    pub(crate) fn asked_for(&self) -> bool {
+        self.grab.as_ref().is_some_and(StoredGrab::asked_for)
+    }
+
+    /// The same release, for this title.
     pub fn is_release(&self, title_id: i64, resource: &ReleaseResource) -> bool {
-        self.title_id == title_id
-            && resource.release.title.as_deref() == Some(self.title.as_str())
-            && resource.indexer == self.indexer
-            && resource.release.publish_date == self.published_at
+        self.title_id == title_id && self.is_of(&resource.indexer, &resource.release)
+    }
+
+    /// The same release: its name, its indexer, and when it came out (upstream's
+    /// `MatchingReleasePredicate`) or its id there. An indexer that only says how old a release
+    /// is, such as "2 hours ago", gives it another date at every look.
+    pub(crate) fn is_of(&self, indexer: &str, release: &Release) -> bool {
+        fn id(release: &Release) -> Option<&str> {
+            release.guid.as_deref().filter(|id| !id.trim().is_empty())
+        }
+        // To the microsecond: a database keeps no more, and a date that was worked out here has
+        // nanoseconds.
+        let micros = |date: Option<DateTime<Utc>>| date.map(|d| d.timestamp_micros());
+        let own_id = self.resource.as_ref().and_then(|r| id(&r.release));
+        release.title.as_deref() == Some(self.title.as_str())
+            && indexer == self.indexer
+            && (micros(release.publish_date) == micros(self.published_at)
+                || own_id.is_some() && own_id == id(release))
     }
 
     /// The release as the indexer gave it, with its age as of now.
@@ -148,15 +177,46 @@ impl Pending {
     }
 }
 
+/// A release on its way to a download client for a version: title, version, name and indexer.
+type OnItsWay = (i64, i64, String, String);
+
 /// The store of waiting releases.
 #[derive(Debug, Clone)]
 pub struct PendingStore {
     db: Db,
+    sending: Arc<Mutex<HashSet<OnItsWay>>>,
+}
+
+/// Holds a release as being sent until it is dropped.
+#[derive(Debug)]
+pub(crate) struct Sending {
+    of: Arc<Mutex<HashSet<OnItsWay>>>,
+    release: OnItsWay,
+}
+
+impl Drop for Sending {
+    fn drop(&mut self) {
+        self.of.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.release);
+    }
 }
 
 impl PendingStore {
     pub fn new(db: Db) -> Self {
-        Self { db }
+        Self { db, sending: Arc::default() }
+    }
+
+    /// Claims a release for sending, so that a click in the queue and another one, or an RSS
+    /// sync, do not send it twice. `None` when someone else is sending it right now.
+    pub(crate) fn claim(
+        &self,
+        title_id: i64,
+        version_id: i64,
+        title: &str,
+        indexer: &str,
+    ) -> Option<Sending> {
+        let release = (title_id, version_id, title.to_string(), indexer.to_string());
+        let claimed = self.sending.lock().unwrap_or_else(|e| e.into_inner()).insert(release.clone());
+        claimed.then(|| Sending { of: self.sending.clone(), release })
     }
 
     /// Every waiting release, or those of one media type, oldest first.
@@ -185,7 +245,8 @@ impl PendingStore {
     }
 
     /// Keeps releases waiting. One already waiting is not added again: only its reason
-    /// changes, unless it waits for a download client (upstream's `AddMany`).
+    /// changes, unless it waits for a download client (upstream's `AddMany`), and that a person
+    /// has asked for it now.
     pub async fn add_many(&self, entries: Vec<NewPending>) -> mediarr_core::Result<usize> {
         if entries.is_empty() {
             return Ok(0);
@@ -205,9 +266,13 @@ impl PendingStore {
                         .map(Pending::of)
                         .collect();
                     for entry in entries {
+                        // Each version waits for itself: another one's row is not its own.
                         let matching: Vec<&Pending> = waiting
                             .iter()
-                            .filter(|p| p.is_release(entry.title_id, &entry.resource))
+                            .filter(|p| {
+                                p.version_id == entry.version_id
+                                    && p.is_release(entry.title_id, &entry.resource)
+                            })
                             .collect();
                         if let Some(first) = matching.first() {
                             if first.reason != entry.reason
@@ -216,6 +281,15 @@ impl PendingStore {
                                 row::ActiveModel {
                                     id: Set(first.id),
                                     reason: Set(entry.reason.as_str().to_string()),
+                                    ..Default::default()
+                                }
+                                .update(&*txn)
+                                .await?;
+                            }
+                            if entry.grab.asked_for() && !first.asked_for() {
+                                row::ActiveModel {
+                                    id: Set(first.id),
+                                    grab: Set(json(&entry.grab)?),
                                     ..Default::default()
                                 }
                                 .update(&*txn)
@@ -231,10 +305,6 @@ impl PendingStore {
                             }
                             continue;
                         }
-                        let resource = serde_json::to_value(&entry.resource)
-                            .map_err(|e| mediarr_core::Error::Internal(e.to_string()))?;
-                        let grab = serde_json::to_value(&entry.grab)
-                            .map_err(|e| mediarr_core::Error::Internal(e.to_string()))?;
                         let inserted = row::ActiveModel {
                             media_type: Set(entry.media_type.clone()),
                             title_id: Set(entry.title_id),
@@ -246,8 +316,8 @@ impl PendingStore {
                             added: Set(mediarr_db::now()),
                             reason: Set(entry.reason.as_str().to_string()),
                             quality: Set(entry.grab.release.quality.clone()),
-                            resource: Set(resource),
-                            grab: Set(grab),
+                            resource: Set(json(&entry.resource)?),
+                            grab: Set(json(&entry.grab)?),
                             ..Default::default()
                         }
                         .insert(&*txn)
@@ -273,6 +343,17 @@ impl PendingStore {
     }
 }
 
+fn json(value: &impl Serialize) -> mediarr_core::Result<serde_json::Value> {
+    serde_json::to_value(value).map_err(|e| mediarr_core::Error::Internal(e.to_string()))
+}
+
+/// What the times of waiting releases are worked out from, read once for all of them.
+struct Waits {
+    delays: HashMap<String, Vec<DelayProfile>>,
+    minimum_age: i32,
+    rss: Option<Task>,
+}
+
 /// The waiting releases as the queue sees them.
 #[derive(Debug)]
 pub struct PendingQueue {
@@ -288,45 +369,52 @@ impl PendingQueue {
             .ok_or_else(|| mediarr_downloads::Error::Unsupported("no download clients are set up".into()))
     }
 
+    async fn waits(&self, pending: &[Pending]) -> Waits {
+        let mut delays = HashMap::new();
+        for media_type in pending.iter().map(|p| &p.media_type).collect::<BTreeSet<_>>() {
+            let profiles = self.releases.delay_profiles(media_type).await.unwrap_or_default();
+            delays.insert(media_type.clone(), profiles);
+        }
+        Waits {
+            delays,
+            minimum_age: self.core.settings().get::<DecisionSettings>().minimum_age,
+            rss: self.core.scheduler().get(crate::search::RSS_SYNC).await.ok(),
+        }
+    }
+
     /// When the release will be grabbed, if nothing better comes: once its delay is over, at
     /// the RSS sync after (upstream's estimated completion time of a pending release).
-    async fn grabbed_at(&self, pending: &Pending, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    fn grabbed_at(pending: &Pending, waits: &Waits, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
         let published = pending.published_at?;
         let resource = pending.resource.as_ref()?;
         let tags = pending.grab.as_ref().map(|g| g.target.tags.clone()).unwrap_or_default();
-        let delay = self
-            .releases
-            .delay_profiles(&pending.media_type)
-            .await
-            .ok()
-            .and_then(|profiles| {
-                profiles
-                    .into_iter()
-                    .filter(|d| d.tags.is_empty() || d.tags.iter().any(|t| tags.contains(t)))
-                    .min_by_key(|d| d.order)
-            })
+        let delay = waits
+            .delays
+            .get(&pending.media_type)
+            .into_iter()
+            .flatten()
+            .filter(|d| d.tags.is_empty() || d.tags.iter().any(|t| tags.contains(t)))
+            .min_by_key(|d| d.order)
             .map(|d| d.delay(resource.protocol))
             .unwrap_or(0);
-        let minimum_age = self.core.settings().get::<DecisionSettings>().minimum_age;
-        let mut eta = published + Duration::minutes(i64::from(delay.max(minimum_age)));
-        let rss = self.core.scheduler().get(crate::search::RSS_SYNC).await.ok();
-        match rss.as_ref().and_then(|t| t.next_execution) {
+        let mut eta = published + Duration::minutes(i64::from(delay.max(waits.minimum_age)));
+        match waits.rss.as_ref().and_then(|t| t.next_execution) {
             Some(next) if eta < next => eta = next,
-            _ => eta += Duration::seconds(rss.map(|t| t.interval_secs).unwrap_or(0)),
+            _ => eta += Duration::seconds(waits.rss.as_ref().map(|t| t.interval_secs).unwrap_or(0)),
         }
         Some(eta.max(now))
     }
 
-    async fn item(&self, pending: &Pending, names: &HashMap<i64, String>, now: DateTime<Utc>) -> QueueItem {
+    fn item(pending: &Pending, names: &HashMap<i64, String>, waits: &Waits, now: DateTime<Utc>) -> QueueItem {
         let release = pending.grab.as_ref().map(|g| &g.release);
-        let eta = self.grabbed_at(pending, now).await;
+        let eta = Self::grabbed_at(pending, waits, now);
         let size = release.and_then(|r| r.size).unwrap_or(0);
         let mut messages = Vec::new();
         if pending.reason == PendingReason::DownloadClientUnavailable {
             messages.push(StatusMessage {
                 title: pending.title.clone(),
                 messages: vec![
-                    "No download client could take this release; it is tried again at the next RSS sync"
+                    "This release could not be sent to a download client; it is tried again at the next RSS sync"
                         .into(),
                 ],
             });
@@ -389,11 +477,28 @@ impl PendingQueue {
             .collect())
     }
 
+    /// The release and every other one its version waits for in its place: of the same
+    /// episodes or albums, or of the film (upstream's `RemovePendingQueueItems`).
+    async fn waiting_for_the_same(&self, pending: &Pending) -> mediarr_core::Result<Vec<i64>> {
+        let items: BTreeSet<i64> = pending.item_ids.iter().copied().collect();
+        Ok(self
+            .store
+            .for_title(pending.title_id)
+            .await?
+            .into_iter()
+            .filter(|p| {
+                p.id == pending.id
+                    || (p.version_id == pending.version_id
+                        && p.item_ids.iter().copied().collect::<BTreeSet<_>>() == items)
+            })
+            .map(|p| p.id)
+            .collect())
+    }
+
     async fn find(&self, queue_id: i64) -> mediarr_core::Result<Option<Pending>> {
-        if queue_id >= 0 {
-            return Ok(None);
-        }
-        self.store.get(-queue_id).await
+        // The smallest number has no opposite, and no entry either.
+        let Some(id) = queue_id.checked_neg().filter(|id| *id > 0) else { return Ok(None) };
+        self.store.get(id).await
     }
 
     /// The release and the others kept for the same thing with the same name.
@@ -421,11 +526,8 @@ impl mediarr_downloads::service::PendingQueue for PendingQueue {
         let ids: Vec<i64> = shown.iter().map(|p| p.title_id).collect();
         let names = mediarr_downloads::blocklist::title_names(self.core.db(), &ids).await?;
         let now = mediarr_db::now();
-        let mut items = Vec::with_capacity(shown.len());
-        for pending in &shown {
-            items.push(self.item(pending, &names, now).await);
-        }
-        Ok(items)
+        let waits = self.waits(&shown).await;
+        Ok(shown.iter().map(|pending| Self::item(pending, &names, &waits, now)).collect())
     }
 
     async fn remove(&self, queue_id: i64, blocklist: bool) -> mediarr_downloads::Result<bool> {
@@ -445,12 +547,20 @@ impl mediarr_downloads::service::PendingQueue for PendingQueue {
                 })
                 .await?;
         }
-        let ids = self.with_reserve(&pending).await?;
+        // A person who drops the release shown does not want the next one in its place.
+        let ids = self.waiting_for_the_same(&pending).await?;
         self.store.delete(ids).await?;
         Ok(true)
     }
 
     async fn grab(&self, queue_id: i64) -> mediarr_downloads::Result<bool> {
+        let Some(pending) = self.find(queue_id).await? else { return Ok(false) };
+        let Some(_sending) =
+            self.store.claim(pending.title_id, pending.version_id, &pending.title, &pending.indexer)
+        else {
+            return Ok(false);
+        };
+        // Whoever had the claim before may have sent it since it was read.
         let Some(pending) = self.find(queue_id).await? else { return Ok(false) };
         let Some(grab) = pending.grab.clone() else {
             self.store.delete(vec![pending.id]).await?;
@@ -458,8 +568,11 @@ impl mediarr_downloads::service::PendingQueue for PendingQueue {
                 "the waiting release was stored by an older Mediarr and cannot be grabbed; it was dropped",
             ));
         };
+        let mut release = grab.release;
+        // Seeding goals are the indexer's as they are now, not ones stored with the release.
+        release.seed = Default::default();
         self.downloads()?
-            .grab(GrabRequest { release: grab.release, target: grab.target, download_client_id: None })
+            .grab(GrabRequest { release, target: grab.target, download_client_id: None })
             .await?;
         let ids = self.with_reserve(&pending).await?;
         self.store.delete(ids).await?;

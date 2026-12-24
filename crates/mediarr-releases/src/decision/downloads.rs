@@ -1,6 +1,7 @@
 //! The engine's lookups over the download service (blocklist, queue, grab history) and the
 //! core's filesystem gate (free space, missing files). All of them only read.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -22,6 +23,7 @@ use super::lookups::{
     ReleaseParsing,
 };
 use super::{Candidate, DecisionSource};
+use crate::language::Language;
 
 fn downloads_error(e: mediarr_downloads::Error) -> Error {
     match e {
@@ -54,6 +56,10 @@ pub fn grab_release(candidate: &Candidate, source: DecisionSource) -> GrabReleas
     let release = &candidate.release;
     let download_url =
         release.download_url.clone().or_else(|| release.magnet_url.clone()).unwrap_or_default();
+    // A language nobody named is not recorded: the import would believe it over the audio of the
+    // file, which is the first that can tell.
+    let languages: &[Language] =
+        if candidate.languages_assumed { &[Language::UNKNOWN] } else { &candidate.languages };
     GrabRelease {
         title: candidate.title().to_string(),
         protocol: download_protocol(candidate.protocol),
@@ -66,12 +72,16 @@ pub fn grab_release(candidate: &Candidate, source: DecisionSource) -> GrabReleas
         download_client_id: None,
         size: release.size,
         published_at: release.publish_date,
-        seed: SeedConfig { ratio: release.minimum_ratio, seed_time: release.minimum_seed_time },
+        // How long to seed is what is set on the indexer, which the grab fills in; with nothing
+        // set there the client's own limits apply. What the feed states is the least the tracker
+        // asks for, in seconds, and is not sent.
+        seed: SeedConfig::default(),
         download_headers: Default::default(),
         quality: Some(candidate.parsed.quality.quality.name.to_string()),
-        languages: candidate.languages.iter().map(|l| l.name().to_string()).collect(),
+        languages: languages.iter().map(|l| l.name().to_string()).collect(),
         indexer_flags: release.indexer_flags.iter().map(|f| f.name().to_string()).collect(),
-        season_pack: false,
+        season_pack: candidate.parsed.episode.as_ref().is_some_and(|e| e.full_season)
+            || candidate.parsed.album.as_ref().is_some_and(|a| a.discography),
         source: release_source(source),
     }
 }
@@ -88,20 +98,25 @@ impl BlocklistLookup for DownloadsBlocklist {
     }
 }
 
-/// The download queue of the download service.
+/// The download queue of the download service, and the database its grabs are recorded in.
 #[derive(Debug, Clone)]
-pub struct DownloadsQueue(pub Arc<Downloads>);
+pub struct DownloadsQueue(pub Arc<Downloads>, pub Db);
 
 #[async_trait]
 impl QueueLookup for DownloadsQueue {
     async fn queued(&self, media_type: &str, title_id: i64) -> Result<Vec<QueuedRelease>> {
         let mut out = Vec::new();
+        // The grab behind each entry of `out`.
+        let mut grabbed_as = Vec::new();
         let mut page = 1;
         loop {
             let paging = Paging::new(page, MAX_PAGE_SIZE)?;
             let found = self.0.queue(paging, Some(media_type), false).await.map_err(downloads_error)?;
             let count = found.records.len() as u64;
-            for item in found.records.into_iter().filter(|q| q.title_id == Some(title_id)) {
+            // The queue also shows the releases that wait to be grabbed, under negative ids. They
+            // are no downloads: one would stand in the way of its own grab, and of any better one.
+            for item in found.records.into_iter().filter(|q| q.id >= 0 && q.title_id == Some(title_id)) {
+                grabbed_as.push(item.grab_id);
                 out.push(QueuedRelease {
                     title: item.title,
                     version_id: item.version_id,
@@ -110,13 +125,33 @@ impl QueueLookup for DownloadsQueue {
                     quality: item.quality,
                     languages: item.languages,
                     indexer_flags: Vec::new(),
-                    failed_pending: item.tracked_state == TrackedState::FailedPending,
+                    // A failed one stays in the queue until its client has let go of it.
+                    failed_pending: matches!(
+                        item.tracked_state,
+                        TrackedState::FailedPending | TrackedState::Failed
+                    ),
                 });
             }
             if count == 0 || page.saturating_mul(MAX_PAGE_SIZE) >= found.total {
                 break;
             }
             page += 1;
+        }
+        // The queue shows no indexer flags, and a format can ask for one: what was grabbed
+        // has them.
+        let ids: Vec<i64> = grabbed_as.iter().flatten().copied().collect();
+        if !ids.is_empty() {
+            let rows = grab::Entity::find().filter(grab::Column::Id.is_in(ids)).all(self.1.conn()).await?;
+            let flags: HashMap<i64, Vec<String>> = rows
+                .into_iter()
+                .filter_map(|row| {
+                    let release: GrabRelease = serde_json::from_value(row.release).ok()?;
+                    Some((row.id, release.indexer_flags))
+                })
+                .collect();
+            for (queued, id) in out.iter_mut().zip(grabbed_as) {
+                queued.indexer_flags = id.and_then(|id| flags.get(&id).cloned()).unwrap_or_default();
+            }
         }
         Ok(out)
     }
@@ -180,7 +215,13 @@ impl std::fmt::Debug for CoreDisk {
 #[async_trait]
 impl DiskLookup for CoreDisk {
     async fn free_space(&self, path: &str) -> Option<u64> {
-        self.0.fs().disk_space(Path::new(path)).await.ok().map(|space| space.free)
+        // A title's folder is made by its first import: until then the disk is that of the
+        // nearest folder above it that is there.
+        let mut folder = Path::new(path);
+        while !self.0.fs().exists(folder).await {
+            folder = folder.parent()?;
+        }
+        self.0.fs().disk_space(folder).await.ok().map(|space| space.free)
     }
 
     async fn file_exists(&self, path: &str) -> bool {
@@ -197,7 +238,7 @@ pub fn lookups(core: &Core, parser: Arc<dyn ReleaseParsing>) -> Result<DecisionL
         .ok_or_else(|| Error::Internal("the download service is not running".into()))?;
     Ok(DecisionLookups {
         blocklist: Arc::new(DownloadsBlocklist(downloads.clone())),
-        queue: Arc::new(DownloadsQueue(downloads)),
+        queue: Arc::new(DownloadsQueue(downloads, core.db().clone())),
         history: Arc::new(DownloadsHistory(core.db().clone())),
         disk: Arc::new(CoreDisk(core.clone())),
         parser,

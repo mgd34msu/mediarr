@@ -32,7 +32,7 @@ pub struct QueuedRelease {
     pub languages: Vec<String>,
     /// Indexer flag names.
     pub indexer_flags: Vec<String>,
-    /// It failed and is about to be handled: it no longer stands in the way.
+    /// It failed, whether that was dealt with yet or not: it no longer stands in the way.
     pub failed_pending: bool,
 }
 

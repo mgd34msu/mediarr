@@ -170,11 +170,6 @@ impl QualityProfile {
         self.index_of(self.cutoff, false)
     }
 
-    /// Whether a quality is at or past the cutoff.
-    pub fn meets_cutoff(&self, id: i32) -> bool {
-        self.index_of(id, false).compare(&self.cutoff_index(), false) != Ordering::Less
-    }
-
     /// The score of a set of matched custom formats (upstream's `CalculateCustomFormatScore`).
     pub fn format_score(&self, formats: &[i64]) -> i32 {
         self.format_items.iter().filter(|f| formats.contains(&f.format)).map(|f| f.score).sum()
@@ -252,9 +247,6 @@ impl QualityProfile {
         }
         if self.min_upgrade_format_score < 1 {
             return Err("the minimum custom format score increment is at least 1".into());
-        }
-        if self.upgrade_allowed && self.cutoff_format_score < self.min_format_score {
-            return Err("the upgrade-until score cannot be below the minimum score".into());
         }
         match (kind, self.language) {
             (ReleaseKind::Movie, None) => {
