@@ -75,6 +75,42 @@ impl<'a> Upgradable<'a> {
         None
     }
 
+    /// Lidarr's form of [`Self::is_upgradable`], for files that are replaced together: one that
+    /// is better than the new release rules it out, and otherwise it is an upgrade when it is one
+    /// for any of them. With the reason comes the quality it is about.
+    pub fn is_upgradable_over(
+        &self,
+        current: &[QualityModel],
+        current_score: i32,
+        new: &QualityModel,
+        new_score: i32,
+    ) -> Option<(UpgradeRejection, QualityModel)> {
+        let mut upgrade = false;
+        let mut refused = None;
+        for quality in current {
+            match self.is_upgradable(quality, current_score, new, new_score) {
+                None => upgrade = true,
+                Some(reason) if self.is_better(quality, new) => return Some((reason, *quality)),
+                Some(reason) => {
+                    refused.get_or_insert((reason, *quality));
+                }
+            }
+        }
+        refused.filter(|_| !upgrade)
+    }
+
+    /// Whether what is there is of a better quality, or of a newer revision when those count.
+    fn is_better(&self, current: &QualityModel, new: &QualityModel) -> bool {
+        match self.compare_quality(current, new) {
+            Ordering::Greater => true,
+            Ordering::Equal => {
+                self.propers != ProperDownloadType::DoNotPrefer
+                    && current.revision.compare(&new.revision) == Ordering::Greater
+            }
+            Ordering::Less => false,
+        }
+    }
+
     /// The cutoff the profile upgrades to: its cutoff, or its first allowed quality when it
     /// does not upgrade.
     pub fn effective_cutoff(&self) -> i32 {

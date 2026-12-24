@@ -4,10 +4,11 @@
 //! `ProcessDownloadDecisions`, shared by every kind. Also the re-search the download service
 //! runs after a failed download.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Duration, NaiveDate, Utc};
+use mediarr_core::files::MediaFile;
 use mediarr_core::media::library::{Item, Title, TitleDetail, Version};
 use mediarr_core::{Core, Error, Result};
 use mediarr_downloads::Downloads;
@@ -223,29 +224,51 @@ pub struct RssSyncResult {
 }
 
 /// The files of a version as the engine reads them, with the custom formats they match as the
-/// formats are now.
+/// formats are now, and for music the albums they are of.
 pub async fn existing_files(
     core: &Core,
     kind: ReleaseKind,
     version_id: i64,
 ) -> Result<Vec<crate::decision::ExistingFile>> {
     let (title, _) = core.library().version(version_id).await?;
+    let detail = core.library().get_title(title.id).await?;
     let formats = FileFormats::load(core, &title.media_type).await?;
-    files_with_formats(core, kind, &title, version_id, formats).await
+    let files = core.files().of_version(version_id).await?;
+    files_with_formats(kind, &detail, files, formats).await
+}
+
+/// The album each album, release and track of an artist belongs to. Files are recorded for
+/// tracks, releases are decided on for albums.
+fn album_of_each(items: &[Item]) -> HashMap<i64, i64> {
+    let albums: HashSet<i64> = items.iter().filter(|i| i.kind == "album").map(|i| i.id).collect();
+    let parents: HashMap<i64, i64> = items.iter().filter_map(|i| Some((i.id, i.parent_id?))).collect();
+    items
+        .iter()
+        .filter_map(|item| {
+            // A track is of a release, and that of an album.
+            let mut up = std::iter::successors(Some(item.id), |id| parents.get(id).copied()).take(3);
+            Some((item.id, up.find(|id| albums.contains(id))?))
+        })
+        .collect()
 }
 
 async fn files_with_formats(
-    core: &Core,
     kind: ReleaseKind,
-    title: &Title,
-    version_id: i64,
+    detail: &TitleDetail,
+    mut files: Vec<MediaFile>,
     formats: FileFormats,
 ) -> Result<Vec<crate::decision::ExistingFile>> {
-    let files = core.files().of_version(version_id).await?;
     if files.is_empty() {
         return Ok(Vec::new());
     }
-    let title = title.clone();
+    if kind == ReleaseKind::Music {
+        let albums = album_of_each(&detail.items);
+        for file in &mut files {
+            let of: BTreeSet<i64> = file.item_ids.iter().filter_map(|id| albums.get(id).copied()).collect();
+            file.item_ids = of.into_iter().collect();
+        }
+    }
+    let title = detail.title.clone();
     let original = original_language_of(&title);
     // A series can have thousands of files, and the patterns of every format run on each.
     tokio::task::spawn_blocking(move || {
@@ -1046,6 +1069,8 @@ impl ReleaseSearch {
             self.downloads().map(|d| d.handling().enable_completed_download_handling).unwrap_or(true);
         let custom_formats = self.releases.custom_formats(media_type).await?;
         let file_formats = FileFormats::new(kind, custom_formats.iter().cloned());
+        let files = self.core.files().of_version(version.id).await?;
+        let with_file: HashSet<i64> = files.iter().flat_map(|f| f.item_ids.iter().copied()).collect();
         Ok(DecisionContext {
             kind,
             media_type: media_type.to_string(),
@@ -1056,8 +1081,8 @@ impl ReleaseSearch {
             delay_profiles: self.releases.delay_profiles(media_type).await?,
             settings: self.core.settings().get::<DecisionSettings>(),
             completed_download_handling: handling,
-            target: target_of(kind, detail, version, tags),
-            files: files_with_formats(&self.core, kind, &detail.title, version.id, file_formats).await?,
+            target: target_of(kind, detail, version, tags, &with_file),
+            files: files_with_formats(kind, detail, files, file_formats).await?,
             pending: self
                 .pending
                 .for_title(detail.title.id)
@@ -1230,13 +1255,27 @@ fn season_of(detail: &TitleDetail, item: &Item) -> i32 {
         .unwrap_or(0)
 }
 
-fn target_of(kind: ReleaseKind, detail: &TitleDetail, version: &Version, tags: Vec<i64>) -> DecisionTarget {
+/// The title as the engine reads it. `with_file` holds the items the version has a file for.
+fn target_of(
+    kind: ReleaseKind,
+    detail: &TitleDetail,
+    version: &Version,
+    tags: Vec<i64>,
+    with_file: &HashSet<i64>,
+) -> DecisionTarget {
     let title = &detail.title;
     let data = &title.data;
     let item_kind = match kind {
         ReleaseKind::Movie => None,
         ReleaseKind::Episode => Some("episode"),
         ReleaseKind::Music => Some("album"),
+    };
+    let mut inside: HashMap<i64, Vec<&Item>> = HashMap::new();
+    for item in &detail.items {
+        inside.entry(item.parent_id.unwrap_or(0)).or_default().push(item);
+    }
+    let inside = |parent: i64, kind: &str| -> Vec<&Item> {
+        inside.get(&parent).into_iter().flatten().copied().filter(|i| i.kind == kind).collect()
     };
     let items = detail
         .items
@@ -1256,16 +1295,18 @@ fn target_of(kind: ReleaseKind, detail: &TitleDetail, version: &Version, tags: V
                     ..Default::default()
                 },
                 _ => {
-                    let releases: Vec<&Item> = detail
-                        .items
-                        .iter()
-                        .filter(|r| r.kind == "release" && r.parent_id == Some(item.id))
-                        .collect();
+                    let releases = inside(item.id, "release");
+                    // The release that is wanted: the monitored one, else the one with the most
+                    // tracks, as the album's own page counts them.
+                    let wanted =
+                        releases.iter().find(|r| r.monitored_in.contains(&version.id)).or_else(|| {
+                            releases.iter().max_by_key(|r| number(&r.data, "trackCount").unwrap_or(0))
+                        });
                     let mut release_dates: Vec<DateTime<Utc>> =
                         releases.iter().filter_map(|r| date(&r.data, "releaseDate")).collect();
                     release_dates.extend(date(&item.data, "releaseDate"));
                     let durations: Vec<i64> =
-                        releases.iter().filter_map(|r| album_duration(detail, r)).collect();
+                        releases.iter().filter_map(|r| album_duration(&inside(r.id, "track"))).collect();
                     let secondary_types = item
                         .data
                         .get("secondaryTypes")
@@ -1281,7 +1322,8 @@ fn target_of(kind: ReleaseKind, detail: &TitleDetail, version: &Version, tags: V
                         max_duration: durations.iter().copied().max().unwrap_or(0),
                         release_dates,
                         secondary_types,
-                        has_missing_files: true,
+                        has_missing_files: wanted
+                            .is_none_or(|r| inside(r.id, "track").iter().any(|t| !with_file.contains(&t.id))),
                         ..Default::default()
                     }
                 }
@@ -1319,13 +1361,8 @@ fn target_of(kind: ReleaseKind, detail: &TitleDetail, version: &Version, tags: V
 }
 
 /// Seconds of an album release: the sum of its tracks.
-fn album_duration(detail: &TitleDetail, release: &Item) -> Option<i64> {
-    let total: i64 = detail
-        .items
-        .iter()
-        .filter(|t| t.kind == "track" && t.parent_id == Some(release.id))
-        .filter_map(|t| number(&t.data, "duration"))
-        .sum();
+fn album_duration(tracks: &[&Item]) -> Option<i64> {
+    let total: i64 = tracks.iter().filter_map(|t| number(&t.data, "duration")).sum();
     (total > 0).then_some(total)
 }
 

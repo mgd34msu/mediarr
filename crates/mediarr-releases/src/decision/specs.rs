@@ -209,6 +209,13 @@ impl Known {
     }
 }
 
+/// Files a release would replace that are compared with it as one.
+struct Replaced<'a> {
+    files: Vec<&'a ExistingFile>,
+    qualities: Vec<QualityModel>,
+    score: i32,
+}
+
 /// One candidate under the rules.
 #[derive(Debug)]
 pub struct Subject<'a> {
@@ -244,6 +251,42 @@ impl Subject<'_> {
             ReleaseKind::Movie => self.ctx.files.iter().collect(),
             _ => self.ctx.files.iter().filter(|f| self.covers(&f.item_ids)).collect(),
         }
+    }
+
+    /// What the release is compared with to tell whether it is an upgrade: each file by itself,
+    /// and for music all files of an album together. An album that lacks tracks is left out,
+    /// because a release that completes it is wanted.
+    fn replaced(&self) -> Vec<Replaced<'_>> {
+        if self.kind() != ReleaseKind::Music {
+            return self
+                .files()
+                .into_iter()
+                .map(|file| Replaced {
+                    qualities: vec![file.quality],
+                    score: self.file_score(file),
+                    files: vec![file],
+                })
+                .collect();
+        }
+        let mut out = Vec::new();
+        for album in self.covered().into_iter().filter(|a| !a.has_missing_files) {
+            let files: Vec<&ExistingFile> =
+                self.ctx.files.iter().filter(|f| f.item_ids.contains(&album.id)).collect();
+            let mut qualities: Vec<QualityModel> = Vec::new();
+            for file in &files {
+                if !qualities.iter().any(|q| q.same(&file.quality)) {
+                    qualities.push(file.quality);
+                }
+            }
+            // The score in the middle is the album's. One track whose own name matches a format,
+            // or misses one, must not decide: the album would be fetched for it again and again.
+            let mut scores: Vec<i32> = files.iter().map(|f| self.file_score(f)).collect();
+            scores.sort_unstable();
+            if let Some(score) = scores.get(scores.len() / 2).copied() {
+                out.push(Replaced { files, qualities, score });
+            }
+        }
+        out
     }
 
     /// The items the release holds, in order.
@@ -1420,8 +1463,9 @@ fn torrent_seeding(s: &Subject<'_>) -> Check {
 
 fn upgrade_allowed(s: &Subject<'_>) -> Check {
     let upg = s.upg();
-    for file in s.files() {
-        if !upg.is_upgrade_allowed(&file.quality, s.file_score(file), s.quality(), s.c.format_score) {
+    for old in s.replaced() {
+        let allowed = |q| upg.is_upgrade_allowed(q, old.score, s.quality(), s.c.format_score);
+        if !old.qualities.iter().all(allowed) {
             return reject(
                 "QualityUpgradesDisabled",
                 "Existing file and the Quality profile does not allow upgrades",
@@ -1434,48 +1478,54 @@ fn upgrade_allowed(s: &Subject<'_>) -> Check {
 fn upgrade_disk(s: &Subject<'_>) -> Check {
     let upg = s.upg();
     let profile = &s.ctx.profile;
-    for file in s.files() {
-        let score = s.file_score(file);
-        let q = &file.quality;
-        if !upg.cutoff_not_met(q, score, Some(s.quality())) {
-            let formats = s.file_format_names(file);
-            let reason = if s.kind() == ReleaseKind::Movie {
-                format!("Existing file meets cutoff: {} [{formats}]", upg.effective_cutoff_name())
-            } else {
-                format!("Existing file meets cutoff: {}", upg.effective_cutoff_name())
+    for old in s.replaced() {
+        let score = old.score;
+        // For music the rule on the cutoff says so.
+        if s.kind() != ReleaseKind::Music && !upg.any_cutoff_not_met(&old.qualities, score, Some(s.quality()))
+        {
+            let reason = match old.files.first() {
+                Some(file) if s.kind() == ReleaseKind::Movie => format!(
+                    "Existing file meets cutoff: {} [{}]",
+                    upg.effective_cutoff_name(),
+                    s.file_format_names(file)
+                ),
+                _ => format!("Existing file meets cutoff: {}", upg.effective_cutoff_name()),
             };
             return reject("DiskCutoffMet", reason);
         }
-        let verdict = match upg.is_upgradable(q, score, s.quality(), s.c.format_score) {
-            None => continue,
-            Some(UpgradeRejection::BetterQuality) => (
+        let Some((why, q)) = upg.is_upgradable_over(&old.qualities, score, s.quality(), s.c.format_score)
+        else {
+            continue;
+        };
+        let verdict = match why {
+            UpgradeRejection::BetterQuality => (
                 "DiskHigherPreference",
                 format!("Existing file on disk is of equal or higher preference: {q}"),
             ),
-            Some(UpgradeRejection::BetterRevision) => (
+            UpgradeRejection::BetterRevision => (
                 "DiskHigherRevision",
-                format!("Existing file on disk is of equal or higher revision: {}", revision_text(q)),
+                format!("Existing file on disk is of equal or higher revision: {}", revision_text(&q)),
             ),
-            Some(UpgradeRejection::QualityCutoff) => (
+            UpgradeRejection::QualityCutoff => (
                 "DiskCutoffMet",
                 format!("Existing file on disk meets quality cutoff: {}", upg.cutoff_name()),
             ),
-            Some(UpgradeRejection::CustomFormatCutoff) => (
+            UpgradeRejection::CustomFormatCutoff => (
                 "DiskCustomFormatCutoffMet",
                 format!("Existing file on disk meets Custom Format cutoff: {}", profile.cutoff_format_score),
             ),
-            Some(UpgradeRejection::CustomFormatScore) => (
+            UpgradeRejection::CustomFormatScore => (
                 "DiskCustomFormatScore",
                 format!("Existing file on disk has a equal or higher Custom Format score: {score}"),
             ),
-            Some(UpgradeRejection::MinCustomFormatScore) => (
+            UpgradeRejection::MinCustomFormatScore => (
                 "DiskCustomFormatScoreIncrement",
                 format!(
                     "Existing file on disk has Custom Format score within Custom Format score increment: {}",
                     profile.min_upgrade_format_score
                 ),
             ),
-            Some(UpgradeRejection::UpgradesNotAllowed) => (
+            UpgradeRejection::UpgradesNotAllowed => (
                 "DiskUpgradesNotAllowed",
                 format!(
                     "Existing file on disk and Quality Profile '{}' does not allow upgrades",
@@ -1798,20 +1848,8 @@ fn album_requested(s: &Subject<'_>) -> Check {
 
 fn album_cutoff(s: &Subject<'_>) -> Check {
     let upg = s.upg();
-    for album in s.covered() {
-        let files: Vec<&ExistingFile> =
-            s.ctx.files.iter().filter(|f| f.item_ids.contains(&album.id)).collect();
-        if album.has_missing_files || files.is_empty() {
-            continue;
-        }
-        let mut qualities: Vec<QualityModel> = Vec::new();
-        for f in &files {
-            if !qualities.iter().any(|q| q.same(&f.quality)) {
-                qualities.push(f.quality);
-            }
-        }
-        let score = s.file_score(files[0]);
-        if !upg.any_cutoff_not_met(&qualities, score, Some(s.quality())) {
+    for album in s.replaced() {
+        if !upg.any_cutoff_not_met(&album.qualities, album.score, Some(s.quality())) {
             return reject("DiskCutoffMet", format!("Existing files meets cutoff: {}", upg.cutoff_name()));
         }
     }
