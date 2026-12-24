@@ -632,7 +632,6 @@ function ItemDialog({ item, title, type, file, onClose }: { item: Item; title: T
   const label = itemLabel(item, type);
   const parent = title.items.find((candidate) => candidate.id === item.parentId);
   const history = useQuery(titleHistoryQuery(title.id));
-  const mine = (history.data?.records ?? []).filter((record: MediaHistoryRecord) => record.itemIds.includes(item.id));
   const overview = itemText(item, "overview");
   const facts = (kind?.fields ?? []).flatMap((field) => {
     const value = itemText(item, field.key);
@@ -665,18 +664,23 @@ function ItemDialog({ item, title, type, file, onClose }: { item: Item; title: T
         </section>
         <section aria-label={t("History")}>
           <h3 className="mb-1 font-semibold">{t("History")}</h3>
-          {mine.length === 0 ? (
-            <p className="text-sm text-ink-muted">{t("Nothing has happened to this yet.")}</p>
-          ) : (
-            <ul className="divide-y divide-line text-sm">
-              {mine.map((record) => (
-                <li key={record.id} className="py-1">
-                  <span className="font-medium">{EVENT_LABEL[record.eventType] ?? record.eventType}</span> · {record.sourceTitle} ·{" "}
-                  <span className="text-ink-muted">{formatDateTime(record.date)}</span>
-                </li>
-              ))}
-            </ul>
-          )}
+          <QueryView query={history} loading={t("Loading the history")} failure={t("The history could not be loaded.")} compact>
+            {(page) => {
+              const mine = page.records.filter((record: MediaHistoryRecord) => record.itemIds.includes(item.id));
+              return mine.length === 0 ? (
+                <p className="text-sm text-ink-muted">{t("Nothing has happened to this yet.")}</p>
+              ) : (
+                <ul className="divide-y divide-line text-sm">
+                  {mine.map((record) => (
+                    <li key={record.id} className="py-1">
+                      <span className="font-medium">{EVENT_LABEL[record.eventType] ?? record.eventType}</span> · {record.sourceTitle} ·{" "}
+                      <span className="text-ink-muted">{formatDateTime(record.date)}</span>
+                    </li>
+                  ))}
+                </ul>
+              );
+            }}
+          </QueryView>
         </section>
         <ReleaseSearch title={title} itemId={item.id} />
       </div>

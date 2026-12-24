@@ -346,10 +346,14 @@ function eventTone(record: MediaHistoryRecord) {
   }
 }
 
+/** How many records of a title's history are shown at a time: a long series has hundreds. */
+const HISTORY_STEP = 50;
+
 /** What happened to a title: grabs, imports, failures, renames and deletions. */
 export function TitleHistory({ titleId }: { titleId: number }) {
   const history = useQuery(titleHistoryQuery(titleId));
   const [open, setOpen] = useState<MediaHistoryRecord | null>(null);
+  const [shown, setShown] = useState(HISTORY_STEP);
   const columns: Column<MediaHistoryRecord>[] = [
     { id: "event", header: t("Event"), cell: (record) => <Badge tone={eventTone(record)}>{EVENT_LABEL[record.eventType] ?? record.eventType}</Badge> },
     { id: "source", header: t("Release or file"), primary: true, cell: (record) => <span className="wrap-anywhere">{record.sourceTitle}</span> },
@@ -366,13 +370,22 @@ export function TitleHistory({ titleId }: { titleId: number }) {
           page.records.length === 0 ? (
             <p className={`${card} p-4 text-sm text-ink-muted`}>{t("Nothing has happened to this yet.")}</p>
           ) : (
-            <DataList
-              label={t("History")}
-              columns={columns}
-              rows={page.records}
-              rowKey={(record) => record.id}
-              actions={(record) => <IconButton icon="info" label={t("Details of {sourceTitle}", { sourceTitle: record.sourceTitle })} onClick={() => setOpen(record)} />}
-            />
+            <>
+              <DataList
+                label={t("History")}
+                columns={columns}
+                rows={page.records.slice(0, shown)}
+                rowKey={(record) => record.id}
+                actions={(record) => <IconButton icon="info" label={t("Details of {sourceTitle}", { sourceTitle: record.sourceTitle })} onClick={() => setOpen(record)} />}
+              />
+              {page.records.length > shown ? (
+                <div className="mt-2">
+                  <Button variant="quiet" onClick={() => setShown(shown + HISTORY_STEP)}>
+                    {t("Show more")}
+                  </Button>
+                </div>
+              ) : null}
+            </>
           )
         }
       </QueryView>
