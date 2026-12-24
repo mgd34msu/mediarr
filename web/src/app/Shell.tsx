@@ -128,7 +128,7 @@ function NavCount({ count }: { count: number | undefined }) {
 }
 
 /** What the signed-in user may reach: requesting for everyone, the rest by permission. */
-function useNav(): { requesting: NavLink[]; managing: NavLink[]; library: boolean; admin: boolean } {
+function useNav(): { requesting: NavLink[]; managing: NavLink[]; admin: boolean } {
   const me = useMe();
   const permissions = me.user.permissions;
   const admin = hasAny(permissions, "MANAGE_SETTINGS");
@@ -146,7 +146,7 @@ function useNav(): { requesting: NavLink[]; managing: NavLink[]; library: boolea
     managing.push({ to: "/activity", label: t("Activity"), icon: "download", ...(queue.data ? { count: queue.data.total } : {}) });
     managing.push({ to: "/indexers", label: t("Indexers"), icon: "indexer" });
   }
-  return { requesting, managing, library: hasAny(permissions, "MANAGE_SETTINGS", "MANAGE_REQUESTS"), admin };
+  return { requesting, managing, admin };
 }
 
 /** The signed-in user, leading to their account. */
@@ -200,7 +200,8 @@ function ShellLoading({ what }: { what: string[] }) {
 function Sidebar({ areas, issues, version, loading }: { areas: Areas; issues: Health; version: string | undefined; loading: string[] }) {
   const nav = useNav();
   const instanceName = useInstanceName();
-  const types = nav.library ? areas.types : [];
+  // The library is for those who manage it: its figures and every action in it are theirs alone.
+  const types = nav.admin ? areas.types : [];
   const arrows = useArrowKeys("vertical");
   return (
     <nav ref={arrows} aria-label={t("Main")} className="sticky top-0 hidden h-dvh shrink-0 flex-col border-e border-line bg-surface md:flex md:w-24 lg:w-60">
@@ -215,14 +216,14 @@ function Sidebar({ areas, issues, version, loading }: { areas: Areas; issues: He
             {link.label}
           </Link>
         ))}
-        {types.length > 0 || (nav.library && areas.state !== "known") ? <div className="my-2 border-t border-line" /> : null}
+        {types.length > 0 || (nav.admin && areas.state !== "known") ? <div className="my-2 border-t border-line" /> : null}
         {types.map((type) => (
           <AreaLink key={type.id} type={type} className={sideItem}>
             <Icon name={type.icon} />
             <span className="max-w-full truncate">{type.plural}</span>
           </AreaLink>
         ))}
-        {nav.library && areas.state !== "known" ? <AreasUnknown state={areas.state} className={cn(sideItem, "hover:bg-transparent hover:text-ink-muted")} /> : null}
+        {nav.admin && areas.state !== "known" ? <AreasUnknown state={areas.state} className={cn(sideItem, "hover:bg-transparent hover:text-ink-muted")} /> : null}
         {nav.managing.length > 0 || nav.admin ? <div className="my-2 border-t border-line" /> : null}
         {nav.managing.map((link) => (
           <Link key={link.label} to={link.to} className={sideItem}>
@@ -283,7 +284,7 @@ function Sidebar({ areas, issues, version, loading }: { areas: Areas; issues: He
 function BottomBar({ areas, issues }: { areas: Areas; issues: Health }) {
   const [open, setOpen] = useState(false);
   const nav = useNav();
-  const types = nav.library ? areas.types : [];
+  const types = nav.admin ? areas.types : [];
   // Room for four between the edges, More included.
   const inBar = nav.requesting.slice(0, 3);
   const rest = nav.requesting.slice(3);
@@ -307,7 +308,7 @@ function BottomBar({ areas, issues }: { areas: Areas; issues: Health }) {
             <span className="max-w-full truncate">{type.plural}</span>
           </AreaLink>
         ))}
-        {nav.library && areas.state !== "known" && inBar.length < AREAS_IN_BAR ? <AreasUnknown state={areas.state} className={barItem} /> : null}
+        {nav.admin && areas.state !== "known" && inBar.length < AREAS_IN_BAR ? <AreasUnknown state={areas.state} className={barItem} /> : null}
         <button type="button" className={barItem} aria-haspopup="dialog" onClick={() => setOpen(true)}>
           <span className="relative">
             <Icon name="menu" />
@@ -508,7 +509,7 @@ export function Shell() {
         </main>
       </div>
       <BottomBar areas={areas} issues={issues} />
-      <Shortcuts admin={admin} areas={hasAny(me.user.permissions, "MANAGE_SETTINGS", "MANAGE_REQUESTS") ? areas.types : []} />
+      <Shortcuts admin={admin} areas={admin ? areas.types : []} />
     </div>
   );
 }
