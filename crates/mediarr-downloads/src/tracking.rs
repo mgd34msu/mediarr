@@ -355,9 +355,9 @@ pub struct Tracker {
     gone: HashMap<(i64, String), u64>,
     /// What to search another release for, after a person blocklisted a download.
     searches: Vec<GrabInfo>,
-    /// Queue entries that left together with another one of their download: removing them is
-    /// done already.
-    taken_along: HashSet<i64>,
+    /// Queue entries that left together with another one of their download, by their id, with
+    /// what they were grabbed for: removing them is done already.
+    taken_along: HashMap<i64, GrabInfo>,
 }
 
 impl Tracker {
@@ -1763,7 +1763,7 @@ impl Downloads {
                 _ => Err(Error::not_found(format!("queue entry {queue_id}"))),
             };
         }
-        if self.inner.tracker.lock().await.taken_along.remove(&queue_id) {
+        if self.inner.tracker.lock().await.taken_along.remove(&queue_id).is_some() {
             return Ok(());
         }
         let (mut tracked, claim) = self.claim_entry(queue_id).await?;
@@ -1838,7 +1838,8 @@ impl Downloads {
             }
             let mut tracker = self.inner.tracker.lock().await;
             if whole {
-                tracker.taken_along.extend(along.iter().map(Tracked::queue_id));
+                let grabs = along.iter().filter_map(|t| Some((t.queue_id(), t.grab.clone()?)));
+                tracker.taken_along.extend(grabs);
                 tracker.drop_item(tracked.client_id, &tracked.item.download_id);
             } else {
                 tracker.drop_entry(tracked.client_id, queue_id);
@@ -1893,15 +1894,15 @@ impl Downloads {
         }
     }
 
-    /// The grab a queue entry came from, when Mediarr grabbed it.
+    /// The grab a queue entry came from, when Mediarr grabbed it. Also known of an entry that
+    /// has just left the queue together with another one: whoever goes through several entries
+    /// comes to it only then.
     pub async fn grab_of(&self, queue_id: i64) -> Result<GrabInfo> {
-        let tracked = self
-            .inner
-            .tracker
-            .lock()
-            .await
-            .find(queue_id)
-            .ok_or_else(|| Error::not_found(format!("queue entry {queue_id}")))?;
+        let tracker = self.inner.tracker.lock().await;
+        let Some(tracked) = tracker.find(queue_id) else {
+            let along = tracker.taken_along.get(&queue_id).cloned();
+            return along.ok_or_else(|| Error::not_found(format!("queue entry {queue_id}")));
+        };
         tracked.grab.ok_or_else(|| {
             Error::invalid("Mediarr did not grab this download, so it does not know what it was for")
         })
