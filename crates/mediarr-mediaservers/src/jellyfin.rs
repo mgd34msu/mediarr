@@ -258,7 +258,7 @@ impl Jellyfin {
             }
             other => other,
         })?;
-        signed_in(self.http.json(response).await?, self.http.name())
+        self.signed_in(&self.http.json(response).await?)
     }
 
     /// Starts a Quick Connect sign-in: the code to show, and the secret to ask with.
@@ -312,26 +312,32 @@ impl Jellyfin {
             self.with_auth(self.http.request("POST", "/Users/AuthenticateWithQuickConnect")?, None)?;
         let request = request.json(&json!({ "Secret": secret })).map_err(request_error)?;
         let response = self.http.sign_in(request).await?;
-        signed_in(self.http.json(response).await?, self.http.name())
+        self.signed_in(&self.http.json(response).await?)
     }
-}
 
-fn signed_in(found: Value, server: &str) -> Result<SignedIn> {
-    let user = &found["User"];
-    let token =
-        text(&found, "AccessToken").ok_or_else(|| Error::server(server, "the sign-in gave no token"))?;
-    Ok(SignedIn {
-        account: MediaServerAccount {
-            external_id: text(user, "Id")
-                .ok_or_else(|| Error::server(server, "the sign-in named no user"))?,
+    fn signed_in(&self, found: &Value) -> Result<SignedIn> {
+        let user = &found["User"];
+        let missing = |what: &str| Error::server(self.http.name(), what);
+        Ok(SignedIn {
+            account: self.account(user).ok_or_else(|| missing("the sign-in named no user"))?,
+            token: text(found, "AccessToken").ok_or_else(|| missing("the sign-in gave no token"))?,
+            server_id: text(found, "ServerId").or_else(|| text(user, "ServerId")),
+        })
+    }
+
+    /// The account of a user as the server describes one, with the address of the picture when
+    /// there is one.
+    fn account(&self, user: &Value) -> Option<MediaServerAccount> {
+        let id = text(user, "Id")?;
+        Some(MediaServerAccount {
             name: text(user, "Name").unwrap_or_default(),
             email: None,
-            avatar: None,
+            avatar: text(user, "PrimaryImageTag")
+                .map(|_| self.http.url(&format!("/Users/{id}/Images/Primary"))),
             is_admin: user["Policy"]["IsAdministrator"].as_bool().unwrap_or(false),
-        },
-        token,
-        server_id: text(&found, "ServerId").or_else(|| text(user, "ServerId")),
-    })
+            external_id: id,
+        })
+    }
 }
 
 /// The query for the items of the given types anywhere below `parent`.
@@ -603,23 +609,7 @@ impl ServerApi for Jellyfin {
 
     async fn accounts(&self) -> Result<Vec<MediaServerAccount>> {
         let users = self.read(self.get("/Users")?).await?;
-        Ok(users
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|user| {
-                let id = text(user, "Id")?;
-                let avatar = text(user, "PrimaryImageTag")
-                    .map(|_| self.http.url(&format!("/Users/{id}/Images/Primary")));
-                Some(MediaServerAccount {
-                    name: text(user, "Name").unwrap_or_default(),
-                    email: None,
-                    avatar,
-                    is_admin: user["Policy"]["IsAdministrator"].as_bool().unwrap_or(false),
-                    external_id: id,
-                })
-            })
-            .collect())
+        Ok(users.as_array().into_iter().flatten().filter_map(|user| self.account(user)).collect())
     }
 
     async fn scan(&self, _key: &str, path: Option<&str>) -> Result<()> {

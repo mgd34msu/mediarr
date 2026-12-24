@@ -51,7 +51,8 @@ pub fn extension() -> Arc<dyn Extension> {
 
 /// The public sites the lists read, for the HTTP policy of safe mode, where only what is
 /// named is reachable. Addresses a person types in (an RSS feed, a custom list, their own
-/// programs) are not among them: in safe mode those lists cannot be read.
+/// programs) are not among them: such a list names its own when it is read, as AniList's does,
+/// which is asked by POST.
 ///
 /// Where an access token runs out, the one address that renews it is named too, for without
 /// it a list would stop being read.
@@ -63,6 +64,7 @@ pub fn hosts() -> std::result::Result<Policy, GuardError> {
         ("IMDb feeds", "rss.imdb.com"),
         ("StevenLu's lists", "popular-movies-data.stevenlu.com"),
         ("Last.fm", "ws.audioscrobbler.com"),
+        ("MyAnimeList", "api.myanimelist.net"),
         ("Spotify", "api.spotify.com"),
     ] {
         policy.allow_web_content(label, WebContent::host(host))?;

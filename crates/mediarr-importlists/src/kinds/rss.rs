@@ -53,8 +53,9 @@ impl Source for RssList {
     }
 
     async fn fetch(&self, cx: &Context, s: &Value) -> Result<Fetched> {
-        let body =
-            cx.text(text(s, "link"), &[("accept", "application/rss+xml, application/xml, text/xml")]).await?;
+        let link = text(s, "link");
+        let accept = [("accept", "application/rss+xml, application/xml, text/xml")];
+        let body = cx.text_with(&cx.typed(link)?, link, &accept).await?;
         Ok(Fetched::of(movies(util::feed_items(&body)?)))
     }
 }

@@ -229,8 +229,9 @@ impl Source for PlexRss {
     }
 
     async fn fetch(&self, cx: &Context, s: &Value) -> Result<Fetched> {
-        let body =
-            cx.text(text(s, "url"), &[("accept", "application/rss+xml, application/xml, text/xml")]).await?;
+        let url = text(s, "url");
+        let accept = [("accept", "application/rss+xml, application/xml, text/xml")];
+        let body = cx.text_with(&cx.typed(url)?, url, &accept).await?;
         let mut items = Vec::new();
         let mut unusable = 0;
         for FeedItem { title, guid, category, .. } in util::feed_items(&body)? {

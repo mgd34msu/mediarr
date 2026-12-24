@@ -45,6 +45,12 @@ const KEPT_RUNS: usize = 30;
 /// How long a run that did something is kept beyond those: the record of what was deleted.
 const KEPT_ACTING_DAYS: i64 = 90;
 
+/// How old what is known of who watched what may be when a rule acts by it. Rules that are due
+/// together share one reading of the media servers.
+const WATCHED_MINUTES: i64 = 15;
+/// How often the queue is looked at while the media servers are read.
+const LOOK_EVERY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
 /// Media types whose titles cleanup rules can delete.
 const CLEANUP_TYPES: [&str; 2] = [mediarr_movies::MEDIA_TYPE, mediarr_tv::MEDIA_TYPE];
 
@@ -730,7 +736,7 @@ impl Maintenance {
         let refused = !dry_run && input.actions.iter().any(|a| a.deletes()) && self.core().fs().safe_mode();
         let found = match input.kind {
             RuleKind::Stalled => self.stalled_found(&input, started).await.map(|found| (found, None)),
-            RuleKind::Cleanup => self.cleanup_found(&input, started).await,
+            RuleKind::Cleanup => self.cleanup_found(&input, started, !dry_run && !refused).await,
         };
         let (status, done, message) = match found {
             Err(error) => {
@@ -1080,20 +1086,29 @@ impl Maintenance {
         Ok(out)
     }
 
-    /// The longest time between two looks at the queue that still counts as watching it: a
-    /// few rounds of the schedule, so that one late round does not start everything over.
+    /// The longest time between two looks at a download that still counts as watching it: a
+    /// few rounds of the schedule, so that one late round does not start everything over. New
+    /// things are seen as often as the clients are asked, when that is less often.
     async fn max_sample_gap(&self) -> Duration {
-        let every = self.core().scheduler().get(COMMAND).await.map(|task| task.interval_secs).unwrap_or(0);
+        let mut every = 0;
+        for task in [COMMAND, mediarr_downloads::tasks::REFRESH] {
+            every = self.core().scheduler().get(task).await.map_or(0, |task| task.interval_secs).max(every);
+        }
         Duration::seconds(every.saturating_mul(3).max(15 * 60))
     }
 
-    /// Takes one more look at each download in the queue and keeps what it saw.
+    /// Takes one more look at each download in the queue and keeps what it saw. A look is as
+    /// old as the client's answer: while a client cannot be reached the queue goes on showing
+    /// what it last said, and seeing that again is no look at the download. However short it
+    /// was, a time without answers between two looks is not held against the download.
     async fn sample(&self) -> Result<()> {
         let _one_at_a_time = self.inner.sampling.lock().await;
+        // Asked first, so that what the queue shows is not older than this.
+        let answers = self.downloads()?.client_answers().await;
         let items = self.queue().await?;
-        let now = mediarr_db::now();
         let max_gap = self.max_sample_gap().await;
-        let items = &items;
+        let (items, answers) = (&items, &answers);
+        let forgotten = mediarr_db::now() - Duration::minutes(MAX_WINDOW_MINUTES);
         self.core()
             .db()
             .write(|txn| async move {
@@ -1102,33 +1117,40 @@ impl Maintenance {
                 let mut by_key: HashMap<String, download_watch::Model> = HashMap::new();
                 for row in known {
                     let key = format!("{}:{}", row.client_id, row.download_id);
+                    // After a start the queue is empty until the clients have answered, which says
+                    // nothing about their downloads yet.
+                    let answered = answers.contains_key(&row.client_id);
                     if present.contains(&key) {
                         by_key.insert(key, row);
-                    } else {
+                    } else if answered || row.sampled_at < forgotten {
                         download_watch::Entity::delete_by_id(row.id).exec(&*txn).await?;
                     }
                 }
                 for (key, item) in stalled::by_key(items) {
+                    let Some(answered) = answers.get(&item.download_client_id) else { continue };
+                    let at = answered.last;
                     match by_key.remove(&key) {
+                        Some(row) if row.sampled_at == at => {}
                         Some(row) => {
                             let previous = stalled::parse_samples(&row.samples);
-                            let samples = stalled::next_samples(previous, item, now, max_gap);
+                            let watched = answered.since <= row.sampled_at;
+                            let samples = stalled::next_samples(previous, item, at, max_gap, watched);
                             let restarted = samples.len() <= 1;
                             let mut active: download_watch::ActiveModel = row.into();
                             active.samples = Set(serde_json::to_value(&samples).unwrap_or(Value::Null));
-                            active.sampled_at = Set(now);
+                            active.sampled_at = Set(at);
                             if restarted {
-                                active.first_seen_at = Set(now);
+                                active.first_seen_at = Set(at);
                             }
                             active.update(&*txn).await?;
                         }
                         None => {
-                            let samples = stalled::next_samples(Vec::new(), item, now, max_gap);
+                            let samples = stalled::next_samples(Vec::new(), item, at, max_gap, true);
                             download_watch::ActiveModel {
                                 client_id: Set(item.download_client_id),
                                 download_id: Set(item.download_id.chars().take(300).collect()),
-                                first_seen_at: Set(now),
-                                sampled_at: Set(now),
+                                first_seen_at: Set(at),
+                                sampled_at: Set(at),
                                 samples: Set(serde_json::to_value(&samples).unwrap_or(Value::Null)),
                                 ..Default::default()
                             }
@@ -1158,6 +1180,7 @@ impl Maintenance {
             self.core().library().titles(&title_ids).await?.into_iter().map(|t| (t.id, t)).collect();
         let requests = self.requests(&title_ids).await?;
         let tag_names = self.tag_names().await?;
+        let max_gap = self.max_sample_gap().await;
         let filters = &input.filters;
         let empty_files = Vec::new();
         let no_requests = Vec::new();
@@ -1186,8 +1209,13 @@ impl Maintenance {
                     return None;
                 }
             }
-            let seen = samples.get(&stalled::key_of(item)).map(Vec::as_slice).unwrap_or(&[]);
-            stalled::matches(&input.stalled, input.combine, item, seen, now)
+            // How a download is doing whose client has not answered for a while, nobody knows.
+            let seen = samples
+                .get(&stalled::key_of(item))
+                .filter(|seen| seen.last().is_some_and(|last| now - last.at <= max_gap))
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            stalled::matches(&input.stalled, input.combine, item, seen)
         };
         let mut out: Vec<Found> = Vec::new();
         // Where each download is in `out`: several versions can wait for one.
@@ -1364,9 +1392,41 @@ impl Maintenance {
         Ok(out)
     }
 
+    /// Has the media servers say what was watched until now. Between two full syncs, which are
+    /// a day apart, what was played since the last one counts as not played, and a rule that
+    /// acts by it would delete what somebody has just watched or is in the middle of.
+    async fn read_watched(&self, servers: &MediaServers, now: DateTime<Utc>) -> Result<()> {
+        let since = now - Duration::minutes(WATCHED_MINUTES);
+        let reader = servers.clone();
+        let mut reading = tokio::spawn(async move { reader.read_watched_since(since).await });
+        // A large server takes long to read, and downloads nobody looks at for a while start
+        // over for the stalled rules.
+        let read = loop {
+            match tokio::time::timeout(LOOK_EVERY, &mut reading).await {
+                Ok(read) => break read,
+                Err(_) => {
+                    if let Err(error) = self.sample().await {
+                        tracing::warn!(%error, "the queue could not be looked at for stalled downloads");
+                    }
+                }
+            }
+        };
+        let failures = read
+            .map_err(|error| Error::Internal(error.to_string()))?
+            .map_err(|error| Error::Internal(error.to_string()))?;
+        if !failures.is_empty() {
+            return Err(Error::Conflict(format!(
+                "what was watched until now could not be read, and a rule acts by nothing older ({}); a server that is gone for good can be turned off",
+                failures.join("; ")
+            )));
+        }
+        // Not kept when the settings of the server were changed while it was read.
+        self.history_is_newer(servers, since).await
+    }
+
     /// A rule that goes by who watched what must not take an old history for today's: what
-    /// was played since it was read would count as not played. A history is current for two
-    /// rounds of the full sync, and for two days at least.
+    /// was played since it was read would count as not played. Where a rule only reports, a
+    /// history is current for two rounds of the full sync, and for two days at least.
     async fn watch_history_is_current(&self, servers: &MediaServers, now: DateTime<Utc>) -> Result<()> {
         let every = self
             .core()
@@ -1376,6 +1436,11 @@ impl Maintenance {
             .map(|task| task.interval_secs)
             .unwrap_or(0);
         let oldest = now - Duration::seconds(every.saturating_mul(2)).max(Duration::days(2));
+        self.history_is_newer(servers, oldest).await
+    }
+
+    /// Fails when what was watched on one of the servers was last read before `oldest`.
+    async fn history_is_newer(&self, servers: &MediaServers, oldest: DateTime<Utc>) -> Result<()> {
         let stale =
             servers.stale_histories(oldest).await.map_err(|error| Error::Internal(error.to_string()))?;
         if stale.is_empty() {
@@ -1397,11 +1462,13 @@ impl Maintenance {
         )))
     }
 
-    /// The titles that match, and what the report has to say about the conditions.
+    /// The titles that match, and what the report has to say about the conditions. `acts`:
+    /// something is going to be done to them.
     async fn cleanup_found(
         &self,
         input: &RuleInput,
         now: DateTime<Utc>,
+        acts: bool,
     ) -> Result<(Vec<Found>, Option<String>)> {
         let media_types: Vec<String> = if input.filters.media_types.is_empty() {
             CLEANUP_TYPES
@@ -1415,8 +1482,10 @@ impl Maintenance {
         let conditions = &input.cleanup;
         let wants_watch = conditions.watched_by.is_some() || conditions.unwatched_days.is_some();
         let servers = if wants_watch { self.servers() } else { None };
-        if let Some(servers) = &servers {
-            self.watch_history_is_current(servers, now).await?;
+        match &servers {
+            Some(servers) if acts => self.read_watched(servers, now).await?,
+            Some(servers) => self.watch_history_is_current(servers, now).await?,
+            None => {}
         }
         let tag_names = self.tag_names().await?;
         let mut out = Vec::new();

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use mediarr_http::{HttpClient, Request, StatusCode};
+use mediarr_http::{HttpClient, ReadAllowlist, Request, StatusCode};
 use mediarr_metadata::Gateway;
 use serde_json::{Map, Value};
 
@@ -148,6 +148,22 @@ impl Context {
         self.gateway.as_ref().ok_or_else(|| Error::Internal("the metadata gateway is not running".into()))
     }
 
+    /// A client for an address that a person typed in. Safe mode sends nothing to a host it was
+    /// not told of; with this one what is at the address is read there too, and that is all.
+    pub fn typed(&self, url: &str) -> Result<HttpClient> {
+        let allow = ReadAllowlist::builder("list").get("list", ".*").build();
+        let register = |http: &HttpClient, address: &str| {
+            http.for_service("import list", address, allow.clone()).map_err(|e| self.failed(&host_of(url), e))
+        };
+        let http = register(&self.http, url)?;
+        // The address can lead on to another place on its host. It is registered by itself all
+        // the same: so its own path is taken as it was typed, where others have to be plain.
+        match url::Url::parse(url).and_then(|address| address.join("/")) {
+            Ok(host) if self.safe_mode => register(&http, host.as_str()),
+            _ => Ok(http),
+        }
+    }
+
     /// A GET, answered with the body as text.
     pub async fn text(&self, url: &str, headers: &[(&str, &str)]) -> Result<String> {
         self.text_with(&self.http, url, headers).await
@@ -177,8 +193,18 @@ impl Context {
         headers: &[(&str, &str)],
         body: &Value,
     ) -> Result<(StatusCode, Value)> {
-        let (status, retry, text) =
-            self.send(&self.http, Request::post(url), url, headers, Some(body)).await?;
+        self.post_json_with(&self.http, url, headers, body).await
+    }
+
+    /// As [`Context::post_json`], through another client (one registered for a service).
+    pub async fn post_json_with(
+        &self,
+        http: &HttpClient,
+        url: &str,
+        headers: &[(&str, &str)],
+        body: &Value,
+    ) -> Result<(StatusCode, Value)> {
+        let (status, retry, text) = self.send(http, Request::post(url), url, headers, Some(body)).await?;
         if status == StatusCode::TOO_MANY_REQUESTS {
             return Err(Error::RateLimited { retry_after: retry });
         }

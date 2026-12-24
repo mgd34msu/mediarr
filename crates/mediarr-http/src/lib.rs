@@ -668,6 +668,16 @@ impl HttpClientBuilder {
     }
 }
 
+/// Where a service at an `http` address on the usual port is spoken to over `https`.
+fn secured_address(service_url: &str) -> Option<Url> {
+    let mut url = Url::parse(service_url).ok()?;
+    if (url.scheme(), url.port_or_known_default()) != ("http", Some(80)) {
+        return None;
+    }
+    url.set_scheme("https").ok()?;
+    Some(url)
+}
+
 /// The transport of a client: redirects left to [`HttpClient::execute`], names resolved
 /// through the policy, no proxy but the one given, and the cookies of the client it is for.
 fn transport_client(
@@ -872,15 +882,19 @@ impl HttpClient {
     /// refuses everything this client does, in the same safe mode, and records to the same
     /// places. In safe mode the service at `service_url` is also registered as a guarded host
     /// under `label` with `allow`, its read allowlist: only the requests listed there are sent
-    /// to it. Outside safe mode nothing more is restricted. The new client has connections and
+    /// to it. One at an `http` address on the usual port may ask to be spoken to over `https`
+    /// ([`HttpClient::execute`] takes that for the same service), so it is registered there too.
+    /// Outside safe mode nothing more is restricted. The new client has connections and
     /// cookies of its own, so that a session with the service is kept apart from all others.
     pub fn for_service(&self, label: &str, service_url: &str, allow: ReadAllowlist) -> Result<HttpClient> {
         let mut policy = Policy::new().with_default(self.policy.default_access());
         policy.merge(&self.policy);
         if policy.safe_mode() {
-            policy
-                .guard_service(label, service_url, allow)
-                .map_err(|_| Error::InvalidUrl(audit::address_in(service_url)))?;
+            let invalid = |_| Error::InvalidUrl(audit::address_in(service_url));
+            if let Some(secured) = secured_address(service_url) {
+                policy.guard_service(label, secured.as_str(), allow.clone()).map_err(invalid)?;
+            }
+            policy.guard_service(label, service_url, allow).map_err(invalid)?;
         }
         self.sibling(Arc::new(policy), self.transport.clone(), self.proxy.clone(), Cookies::new())
     }

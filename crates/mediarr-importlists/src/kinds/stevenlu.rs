@@ -89,18 +89,20 @@ impl Source for StevenLu {
     }
 
     async fn fetch(&self, cx: &Context, s: &Value) -> Result<Fetched> {
-        let url = if self.standard {
+        let (http, url) = if self.standard {
             let score = number(s, "minScore");
-            match text(s, "source") {
+            let url = match text(s, "source") {
                 "imdb" => format!("{BASE}/movies-imdb-min{score}.json"),
                 "metacritic" => format!("{BASE}/movies-metacritic-min{}.json", score * 10),
                 "rottentomatoes" => format!("{BASE}/movies-rottentomatoes-min{}.json", score * 10),
                 _ => format!("{BASE}/movies.json"),
-            }
+            };
+            (cx.http.clone(), url)
         } else {
-            text(s, "link").to_string()
+            let link = text(s, "link");
+            (cx.typed(link)?, link.to_string())
         };
-        let answer = cx.json(&url, &[("accept", "application/json")]).await?;
+        let answer = cx.json_with(&http, &url, &[("accept", "application/json")]).await?;
         let entries =
             answer.as_array().ok_or_else(|| Error::fetch("the list is not a JSON list of movies"))?;
         let items: Vec<ListItem> = entries
