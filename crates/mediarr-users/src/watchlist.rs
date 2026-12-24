@@ -9,10 +9,10 @@ use mediarr_metadata::Kind;
 use crate::entity::{request, user, watchlist};
 use crate::error::{Error, Result};
 use crate::media::default_source;
+use crate::model::MediaRequestStatus;
 use crate::model::{UserWatchlistEntry, UserWatchlistInput};
 use crate::permissions as p;
 use crate::requests::RequestAsk;
-use crate::model::MediaRequestStatus;
 use crate::service::{Identity, Users};
 
 /// What one watchlist sync did.

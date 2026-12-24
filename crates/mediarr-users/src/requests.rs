@@ -1025,9 +1025,7 @@ impl Users {
         // what the new one is given. A choice of someone's own stays.
         if four_k != row.is_4k {
             let owner = self.user_row(row.requested_by).await?;
-            let old = self
-                .placement(&row.media_type, row.is_4k, &owner, &summary, &row.version_name)
-                .await?;
+            let old = self.placement(&row.media_type, row.is_4k, &owner, &summary, &row.version_name).await?;
             let new = self.placement(&row.media_type, four_k, &requester, &summary, &version).await?;
             if profile_id == row.profile_id && row.profile_id == old.profile_id {
                 profile_id = new.profile_id;

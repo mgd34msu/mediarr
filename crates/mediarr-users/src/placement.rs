@@ -303,8 +303,7 @@ impl Users {
         row: &request::Model,
         summary: &Summary,
     ) -> Result<Option<MediaRequestSeriesType>> {
-        let rule =
-            self.best_rule(&row.media_type, row.requested_by, &row.version_name, summary).await?;
+        let rule = self.best_rule(&row.media_type, row.requested_by, &row.version_name, summary).await?;
         Ok(rule
             .and_then(|rule| rule.series_type)
             .or_else(|| is_anime(summary).then_some(MediaRequestSeriesType::Anime)))
@@ -595,11 +594,8 @@ impl Users {
             .await?;
         let mut returned = status == MediaRequestStatus::Deleted;
         let next = if kind == Kind::Movie {
-            let found = if holding.film() {
-                MediaRequestStatus::Available
-            } else {
-                MediaRequestStatus::Approved
-            };
+            let found =
+                if holding.film() { MediaRequestStatus::Available } else { MediaRequestStatus::Approved };
             settle(status, found, holding.in_library(), holding.servers_read)
         } else {
             let mut statuses = Vec::new();

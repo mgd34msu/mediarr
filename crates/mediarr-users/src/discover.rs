@@ -96,8 +96,7 @@ impl Users {
     /// installation's; none for every language.
     fn original_languages(&self, who: &Identity) -> Vec<String> {
         let mine = Self::preferences_of(&who.user).original_language;
-        let chosen =
-            if mine.trim().is_empty() { self.request_settings().original_language } else { mine };
+        let chosen = if mine.trim().is_empty() { self.request_settings().original_language } else { mine };
         let codes: Vec<String> = chosen
             .split(['|', ','])
             .map(|code| code.trim().to_ascii_lowercase())

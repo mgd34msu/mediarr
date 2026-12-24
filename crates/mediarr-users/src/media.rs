@@ -148,9 +148,10 @@ fn summary_artist(artist: &Artist, full: Title) -> Summary {
 /// Whether a series is anime: listed as such, or animation first made in Japanese.
 pub(crate) fn is_anime(summary: &Summary) -> bool {
     let named = |list: &[String], name: &str| list.iter().any(|item| item.eq_ignore_ascii_case(name));
-    let japanese = summary.language.as_deref().is_some_and(|l| {
-        ["ja", "jpn"].iter().any(|code| l.eq_ignore_ascii_case(code))
-    });
+    let japanese = summary
+        .language
+        .as_deref()
+        .is_some_and(|l| ["ja", "jpn"].iter().any(|code| l.eq_ignore_ascii_case(code)));
     named(&summary.keywords, "anime")
         || named(&summary.genres, "anime")
         || (japanese && named(&summary.genres, "animation"))
