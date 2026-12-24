@@ -237,13 +237,31 @@ export function searchRequestOf(view: SearchView): SearchRequest {
   return { query, indexerIds: view.indexers, mode: "interactive" };
 }
 
+// Which asking a view belongs to. Each asking makes a view of its own, so that the same words
+// asked for again are a new search and not the answer kept from before.
+const askings = new WeakMap<SearchView, number>();
+let lastAsking = 0;
+
+function askingOf(view: SearchView): number {
+  let asking = askings.get(view);
+  if (asking === undefined) {
+    asking = ++lastAsking;
+    askings.set(view, asking);
+  }
+  return asking;
+}
+
 export const searchQuery = (view: SearchView) =>
   queryOptions({
-    queryKey: ["search", view],
+    queryKey: ["search", view, askingOf(view)],
     queryFn: ({ signal }) =>
       apiPost<SearchResults>("/search", searchRequestOf(view), signal),
-    // A search reaches out to the indexers: it is made again only when asked for.
-    staleTime: 5 * 60_000,
+    // A search reaches out to the indexers, whose daily requests are counted: it is made when
+    // asked for and at no other time, not when the page is come back to or the connection is.
+    staleTime: Number.POSITIVE_INFINITY,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    meta: { onlyOnRequest: true },
     retry: false,
   });
 

@@ -159,6 +159,9 @@ export const queueStatusQuery = () => queryOptions({ queryKey: ["queue", "status
 const ALSO: Record<string, string[]> = {
   // A finished command is how tasks, backups and health checks get done.
   command: ["task", "backup", "metadataCache", "queue"],
+  // The reading of a release title is scored with these.
+  customFormat: ["parse"],
+  qualityProfile: ["parse"],
   // Titles carry tags and live in root folders; their counts are part of both.
   title: ["tag", "rootFolder", "discover"],
   tag: ["title", "autoTag"],
