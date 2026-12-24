@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::{Duration as ChronoDuration, Utc};
+use futures_util::FutureExt;
 use mediarr_core::events::Action;
 use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, Set};
 use serde_json::{Value, json};
@@ -168,6 +169,12 @@ pub fn detect_language(text: &str) -> Option<Language> {
         .map(|(code, list)| (code, words.iter().filter(|w| list.contains(&w.as_str())).count()))
         .max_by_key(|(_, n)| *n)?;
     (hits * 100 / words.len() >= 8).then(|| Language::from_code2(best)).flatten()
+}
+
+/// Runs a step, `None` when it crashed: an odd answer of a provider or an odd subtitle must not
+/// end a search through the whole library.
+async fn guarded<T>(step: impl Future<Output = T>) -> Option<T> {
+    std::panic::AssertUnwindSafe(step).catch_unwind().await.ok()
 }
 
 fn is_subtitle_file(name: &str) -> bool {
@@ -609,12 +616,18 @@ impl Subtitles {
                 if wanted.is_empty() {
                     return (info, Ok((Vec::new(), wanted)));
                 }
-                let result =
-                    tokio::time::timeout(Duration::from_secs(180), provider.search(&cx, &video, &wanted))
-                        .await
-                        .unwrap_or_else(|_| {
-                            Err(cx.err(crate::error::ProviderErrorKind::Timeout, "the search took too long"))
-                        });
+                let search =
+                    tokio::time::timeout(Duration::from_secs(180), provider.search(&cx, &video, &wanted));
+                let result = match guarded(search).await {
+                    Some(Ok(result)) => result,
+                    Some(Err(_)) => {
+                        Err(cx.err(crate::error::ProviderErrorKind::Timeout, "the search took too long"))
+                    }
+                    None => Err(cx.err(
+                        crate::error::ProviderErrorKind::Other,
+                        "the search stopped unexpectedly (internal error)",
+                    )),
+                };
                 (info, result.map(|found| (found, wanted)))
             }
         });
@@ -665,7 +678,13 @@ impl Subtitles {
             &self.secrets(),
             &self.tools().await,
         );
-        match provider.download(&cx, found).await {
+        let result = guarded(provider.download(&cx, found)).await.unwrap_or_else(|| {
+            Err(cx.err(
+                crate::error::ProviderErrorKind::Other,
+                "the download stopped unexpectedly (internal error)",
+            ))
+        });
+        match result {
             Ok(bytes) if !bytes.is_empty() => {
                 let _ = self.inner.pool.succeeded(&found.provider, true).await;
                 Ok(bytes)
@@ -992,10 +1011,13 @@ impl Subtitles {
                 continue;
             }
             searched += 1;
-            match self.search_media(&media, false).await {
-                Ok(found) => downloaded += found.len(),
-                Err(error) if error.is_safe_mode() => return Err(error),
-                Err(error) => tracing::warn!(file = %media.label(), %error, "wanted subtitle search failed"),
+            match guarded(self.search_media(&media, false)).await {
+                Some(Ok(found)) => downloaded += found.len(),
+                Some(Err(error)) if error.is_safe_mode() => return Err(error),
+                Some(Err(error)) => {
+                    tracing::warn!(file = %media.label(), %error, "wanted subtitle search failed");
+                }
+                None => tracing::error!(file = %media.label(), "wanted subtitle search stopped unexpectedly"),
             }
         }
         Ok((searched, downloaded))
@@ -1043,18 +1065,22 @@ impl Subtitles {
             let minimum_percent =
                 if movie { settings.minimum_score_movie } else { settings.minimum_score_episode };
             let floor = score.max(score::minimum_points(&settings.scores, movie, minimum_percent));
-            let entry = Entry {
+            let entries = [Entry {
                 language: lang.language.code2,
                 forced: lang.forced,
                 hi: if lang.hi { HiMode::Required } else { HiMode::Normal },
-            };
+            }];
             tried += 1;
             let video = Video::from_media(&media, settings.use_scene_name);
-            match self.search_entries(&media, &video, &profile, &[entry], Some((floor, row.id)), false).await
-            {
-                Ok(done) => upgraded += done.len(),
-                Err(error) if error.is_safe_mode() => return Err(error),
-                Err(error) => tracing::warn!(file = %media.label(), %error, "subtitle upgrade failed"),
+            let search =
+                self.search_entries(&media, &video, &profile, &entries, Some((floor, row.id)), false);
+            match guarded(search).await {
+                Some(Ok(done)) => upgraded += done.len(),
+                Some(Err(error)) if error.is_safe_mode() => return Err(error),
+                Some(Err(error)) => {
+                    tracing::warn!(file = %media.label(), %error, "subtitle upgrade failed");
+                }
+                None => tracing::error!(file = %media.label(), "subtitle upgrade stopped unexpectedly"),
             }
         }
         Ok((tried, upgraded))
@@ -1213,14 +1239,19 @@ impl Subtitles {
         origin: Origin,
     ) -> Result<Saved> {
         let bytes = self.download_found(found).await?;
-        let content = crate::archive::subtitle_from(bytes, video, lang.forced).map_err(|e| {
-            Error::Provider(ProviderError::new(
-                &found.provider,
-                crate::error::ProviderErrorKind::ParseResponseError,
-                e,
-            ))
-        })?;
-        self.save(media, video, &content, lang, original, None, origin).await
+        let write = async {
+            let content = crate::archive::subtitle_from(bytes, video, lang.forced).map_err(|e| {
+                Error::Provider(ProviderError::new(
+                    &found.provider,
+                    crate::error::ProviderErrorKind::ParseResponseError,
+                    e,
+                ))
+            })?;
+            self.save(media, video, &content, lang, original, None, origin).await
+        };
+        guarded(write).await.unwrap_or_else(|| {
+            Err(Error::internal("the subtitle could not be read or written (internal error)"))
+        })
     }
 
     /// Writes a subtitle beside its media file: decoded, checked, turned into SubRip unless
