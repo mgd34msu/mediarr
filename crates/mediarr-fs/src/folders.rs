@@ -19,18 +19,21 @@ pub enum FolderState {
 
 /// What the operating system tells a file or folder apart by; two paths that give the same
 /// lead to the same one. Links are followed.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Identity(#[cfg(unix)] (u64, u64), #[cfg(not(unix))] PathBuf);
+
 #[cfg(unix)]
-fn identity(path: &Path) -> std::io::Result<(u64, u64)> {
+pub(crate) fn identity(path: &Path) -> std::io::Result<Identity> {
     use std::os::unix::fs::MetadataExt as _;
     let meta = std::fs::metadata(path)?;
-    Ok((meta.dev(), meta.ino()))
+    Ok(Identity((meta.dev(), meta.ino())))
 }
 
 /// Where that takes an open file, the path the operating system itself gives does as well: it
 /// has the upper and lower case the disk has.
 #[cfg(not(unix))]
-fn identity(path: &Path) -> std::io::Result<PathBuf> {
-    std::fs::canonicalize(path)
+pub(crate) fn identity(path: &Path) -> std::io::Result<Identity> {
+    std::fs::canonicalize(path).map(Identity)
 }
 
 /// Whether names in `folder` that differ only in upper and lower case are one name. Asks for
