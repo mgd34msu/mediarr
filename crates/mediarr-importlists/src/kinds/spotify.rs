@@ -386,7 +386,8 @@ impl Source for Spotify {
                     return Err(Error::invalid("the sign-in ran out; start it again"));
                 };
                 if let Some(error) = reply.error {
-                    return Err(Error::fetch(format!("Spotify did not sign in: {error}")));
+                    // Asking again cannot help: what Spotify sent back is used up.
+                    return Err(Error::invalid(format!("Spotify did not sign in: {error}")));
                 }
                 let code = reply.code.unwrap_or_default();
                 let auth = basic(s);
@@ -402,9 +403,14 @@ impl Source for Spotify {
                     )
                     .await?;
                 if !status.is_success() {
-                    return Err(Error::fetch(format!(
+                    let why = format!(
                         "Spotify did not finish the sign-in ({status}); check the client id, secret and redirect URI"
-                    )));
+                    );
+                    return Err(if status.is_client_error() {
+                        Error::invalid(why)
+                    } else {
+                        Error::fetch(why)
+                    });
                 }
                 let settings = tokens_of(&answer, LIFETIME)
                     .ok_or_else(|| Error::fetch("Spotify gave no access token"))?;
