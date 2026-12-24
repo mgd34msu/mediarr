@@ -10,6 +10,8 @@ use std::collections::BTreeMap;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
+use crate::model::ListKind;
+
 /// What a secret that is set is shown as, and what keeps it unchanged when sent back.
 pub const MASK: &str = "********";
 
@@ -23,7 +25,7 @@ pub struct FieldOption {
 }
 
 /// What kind of value a field takes.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
 #[serde(tag = "type", rename_all = "camelCase")]
 #[schema(as = ListFieldKind)]
 pub enum FieldKind {
@@ -55,7 +57,7 @@ pub enum FieldKind {
 }
 
 /// One setting of an import list, as the interface should offer it.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 #[schema(as = ListField)]
 pub struct Field {
@@ -211,6 +213,32 @@ impl Field {
         }
         Ok(())
     }
+}
+
+/// What the lists of a media kind set for the titles they add, besides the settings of the
+/// first version. It is kept in `versionData`, which the media type's module is handed when
+/// a title is added.
+pub fn add_fields(kind: ListKind) -> Vec<Field> {
+    match kind {
+        ListKind::Series => vec![Field::select(
+            "seriesType",
+            "Series type",
+            "How the episodes of the series this list adds are numbered. Lists of anime need Anime.",
+            &[("standard", "Standard"), ("daily", "Daily"), ("anime", "Anime")],
+            "standard",
+        )],
+        ListKind::Movie | ListKind::Music => Vec::new(),
+    }
+}
+
+/// What is wrong with one of [`add_fields`] in a list's `versionData`.
+pub(crate) fn check_add_fields(kind: ListKind, version_data: &Value) -> std::result::Result<(), String> {
+    for field in add_fields(kind) {
+        if let Some(value) = version_data.get(&field.key).filter(|value| !value.is_null()) {
+            field.check(value, true).map_err(|why| format!("{} {why}", field.key))?;
+        }
+    }
+    Ok(())
 }
 
 /// Why settings were not accepted: by field key, what is wrong with it.

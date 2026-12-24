@@ -54,6 +54,8 @@ pub struct MediaView {
     pub label: String,
     pub kind: ListKind,
     pub monitor_options: Vec<MonitorOption>,
+    /// Settings its lists have besides those of a version; their values go into `versionData`.
+    pub add_fields: Vec<Field>,
 }
 
 /// A kind of import list, as the interface offers it.
@@ -343,6 +345,7 @@ impl ImportLists {
                     .iter()
                     .map(|(value, label)| MonitorOption { value: (*value).into(), label: (*label).into() })
                     .collect(),
+                add_fields: fields::add_fields(m.kind),
             })
             .collect();
         let kinds = kinds::all()
@@ -422,6 +425,7 @@ impl ImportLists {
             object @ Value::Object(_) => object.clone(),
             _ => return Err(Error::invalid("versionData must be an object")),
         };
+        fields::check_add_fields(media.kind, &version_data).map_err(Error::invalid)?;
         let settings = store::check_settings(&kind, &(kind.fields)(), &input.settings, stored)?;
         Ok((kind, Checked { name, settings, monitor, version_data }))
     }
