@@ -127,6 +127,13 @@ const FILES_SINCE: &str = "core_0010_library_files";
 /// wrong album: the songs of a live album were taken for those of the studio album.
 const MATCHED_BY_FOLDER_SINCE: &str = "core_0014_command_name_index";
 
+/// Stands for a version whose records were checked in the set of what was looked at.
+fn checked_mark(version: &Version) -> u64 {
+    let mut state = std::hash::DefaultHasher::new();
+    ("records", version.id, &version.path).hash(&mut state);
+    state.finish()
+}
+
 /// The recorded files of one group (an album) that a scan made the records of, and its files
 /// without one.
 #[derive(Default, Hash)]
@@ -235,7 +242,7 @@ impl Pipeline {
 
     /// Scans the folder of one version. The caller has the turn of the title and has read
     /// `detail` in it.
-    async fn scan_version(&self, detail: &TitleDetail, version: &Version) -> Result<ScanResult> {
+    pub(crate) async fn scan_version(&self, detail: &TitleDetail, version: &Version) -> Result<ScanResult> {
         let kind = self.handler(&detail.title.media_type)?.kind();
         let mut result =
             ScanResult { title_id: detail.title.id, version_id: version.id, ..Default::default() };
@@ -258,6 +265,7 @@ impl Pipeline {
         let kept = self.check_recorded(detail, version, recorded, &found, &others, &mut result).await?;
         found.retain(|path| !path.parent().is_some_and(|folder| others.contains(folder)));
         let (mut kept, identified) = self.look_again(detail, version, kept, &found, &mut result).await?;
+        self.looked_at.lock().unwrap_or_else(|e| e.into_inner()).insert(checked_mark(version));
         self.read_qualities(detail, version, &mut kept, &mut result).await?;
         self.analyze_again(&kept, &mut result).await?;
         self.record_unknown(detail, version, &kept, &found, identified, &mut result).await?;
@@ -433,12 +441,8 @@ impl Pipeline {
                 .max()
         };
         let made_here = |file: &MediaFile| was_found_here(version, &roots, file);
-        // Files brought over from another program are dated before there was a record here.
-        let db = self.core().db();
-        let dates = db.migrated_at(FILES_SINCE).await?.zip(db.migrated_at(MATCHED_BY_FOLDER_SINCE).await?);
-        let is_old = |file: &MediaFile| {
-            made_here(file) && dates.is_some_and(|(first, since)| (first..since).contains(&file.added_at))
-        };
+        let old = self.old_records(version, &kept).await?;
+        let is_old = |file: &MediaFile| old.contains(&file.id);
         let is_strange = |file: &MediaFile| is_old(file) && named(file) == Some(0);
 
         let mut best: HashMap<i64, i64> = HashMap::new();
@@ -552,6 +556,34 @@ impl Pipeline {
         let kept =
             kept.into_iter().filter_map(|file| changed.remove(&file.id).unwrap_or(Some(file))).collect();
         Ok((kept, out))
+    }
+
+    /// Those of the files that a scan of an older program recorded (see
+    /// [`MATCHED_BY_FOLDER_SINCE`]).
+    async fn old_records(&self, version: &Version, files: &[MediaFile]) -> Result<HashSet<i64>> {
+        // Files brought over from another program are dated before there was a record here.
+        let db = self.core().db();
+        let dates = db.migrated_at(FILES_SINCE).await?.zip(db.migrated_at(MATCHED_BY_FOLDER_SINCE).await?);
+        let Some((first, since)) = dates else { return Ok(HashSet::new()) };
+        let is_old = |file: &MediaFile| (first..since).contains(&file.added_at);
+        if !files.iter().any(is_old) {
+            return Ok(HashSet::new());
+        }
+        let roots = self.root_paths().await?;
+        let old = files.iter().filter(|file| is_old(file) && was_found_here(version, &roots, file));
+        Ok(old.map(|file| file.id).collect())
+    }
+
+    /// Whether a scan has to put the records of a version right before an import deletes files
+    /// because of them. While the program runs it is needed once.
+    pub(crate) async fn has_records_to_check(&self, detail: &TitleDetail, version: &Version) -> Result<bool> {
+        if self.group_handler(&detail.title.media_type).is_none() {
+            return Ok(false);
+        }
+        let is_checked =
+            self.looked_at.lock().unwrap_or_else(|e| e.into_inner()).contains(&checked_mark(version));
+        let files = self.core().files().of_version(version.id).await?;
+        Ok(!is_checked && !self.old_records(version, &files).await?.is_empty())
     }
 
     /// Reads the quality of files that are recorded without one, where it can be read from inside

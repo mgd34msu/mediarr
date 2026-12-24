@@ -1316,13 +1316,23 @@ impl Pipeline {
             ImportResult::failed(&item.path, error)
         };
         let title = async {
-            let detail = self.core.library().get_title(title_id).await?;
+            let mut detail = self.core.library().get_title(title_id).await?;
             let handler = self.handler(&detail.title.media_type)?;
-            let mut waits = None;
+            let (mut waits, mut scanned) = (None, false);
             for version in &detail.title.versions {
-                if waits.is_none() && self.is_folder_there(version).await {
-                    waits = self.recover_from_script(version).await?;
+                if waits.is_some() || !self.is_folder_there(version).await {
+                    continue;
                 }
+                waits = self.recover_from_script(version).await?;
+                // An older program recorded the songs of live albums as those of the studio album,
+                // and would have them deleted with its files.
+                if waits.is_none() && self.has_records_to_check(&detail, version).await? {
+                    self.scan_version(&detail, version).await?;
+                    scanned = true;
+                }
+            }
+            if scanned {
+                detail = self.core.library().get_title(title_id).await?;
             }
             Ok::<_, Error>((detail, handler, waits))
         };
