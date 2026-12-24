@@ -12,8 +12,8 @@ use regex::Regex;
 use serde_json::{Value, json};
 
 use super::common::{
-    ACCEPT_JSON, Modes, OrderedMap, Params, category_map, checkbox, expect_json, field, flag, int, int32,
-    json_body, options, secret_textbox, text, torrent_info, utc_datetime, validate_torrent,
+    ACCEPT_JSON, Modes, OrderedMap, Params, category_map, checkbox, expect_json, expect_ok, field, flag, int,
+    int32, json_body, options, secret_textbox, text, torrent_info, utc_datetime, validate_torrent,
 };
 use crate::cardigann::filters::html_decode;
 use crate::cardigann::is_torrent;
@@ -296,7 +296,46 @@ fn holds_session(cookies: &str) -> bool {
         .any(|(k, v)| k.trim() == "mam_id" && !matches!(v.trim(), "" | "deleted"))
 }
 
+/// Fails unless the site answered as it does to a member.
+fn check_status(response: &HttpResponse) -> Result<(), IndexerError> {
+    if response.is_cloudflare_challenge() {
+        return Err(IndexerError::Cloudflare);
+    }
+    match response.status {
+        401 => Err(IndexerError::Auth("[401 Unauthorized] - mam_id expired or invalid".into())),
+        403 => Err(IndexerError::Auth("[403 Forbidden] - mam_id expired or invalid".into())),
+        429 => {
+            let wait = response.header("retry-after").and_then(|v| v.trim().parse().ok()).unwrap_or(3600);
+            Err(IndexerError::TooManyRequests { retry_after: Duration::from_secs(wait) })
+        }
+        _ => expect_ok(response),
+    }
+}
+
+/// The answer to a search.
+fn search_answer(response: &HttpResponse) -> Result<Value, IndexerError> {
+    check_status(response)?;
+    expect_json(response)?;
+    json_body(response)
+}
+
+/// Whether an error can mean that the site does not take the `mam_id`, for which it may as well
+/// show a page to log in at. A site in trouble, a limit on requests and a missing page say
+/// nothing about the session.
+fn may_be_refusal(error: &IndexerError) -> bool {
+    match error {
+        IndexerError::Auth(_) | IndexerError::Parse(_) => true,
+        IndexerError::Status { status, .. } => *status < 500 && !matches!(status, 404 | 408),
+        _ => false,
+    }
+}
+
 impl MyAnonamouse {
+    /// The session from the settings.
+    fn configured(&self) -> String {
+        format!("mam_id={}", self.mam_id)
+    }
+
     /// The renewed session, when there is one.
     fn renewed(&self) -> Option<String> {
         self.session_cookies.lock().ok().and_then(|c| c.clone())
@@ -319,9 +358,9 @@ impl MyAnonamouse {
     }
 
     /// Drops a session the site refused, unless another request renewed it in the meantime.
-    fn forget(&self, refused: Option<&str>) {
+    fn forget(&self, refused: &str) {
         if let Ok(mut slot) = self.session_cookies.lock()
-            && slot.as_deref() == refused
+            && slot.as_deref() == Some(refused)
         {
             *slot = None;
         }
@@ -332,31 +371,52 @@ impl MyAnonamouse {
         class.is_some_and(|c| c.eq_ignore_ascii_case("VIP") || c.eq_ignore_ascii_case("Elite VIP"))
     }
 
-    /// Asks for the class of the user, with the renewed session first and then with the
-    /// configured one, which may have been pasted in anew.
+    /// Asks for the class of the user with the given session.
+    async fn ask_user_class(
+        &self,
+        session: &Session,
+        cookies: &str,
+    ) -> Result<(Option<String>, HttpResponse), IndexerError> {
+        let mut req = HttpRequest::get(format!("{}/jsonLoad.php", self.base_url.trim_end_matches('/')))
+            .header("Accept", ACCEPT_JSON);
+        req.cookies = Some(cookies.to_string());
+        req.timeout = Some(session.timeout);
+        req.rate_limit = self.rate_limit();
+        let response = session.http.send(&req).await?;
+        check_status(&response)?;
+        let class = text(&json_body(&response)?, "classname").map(|c| c.trim().to_string());
+        Ok((class, response))
+    }
+
+    /// Learns the class of the user, and with it whether the site still takes the renewed session.
+    /// When that is in doubt the configured one is tried, which may have been pasted in anew. The
+    /// renewed one is dropped only when the site takes the other: it may be the only good one.
     async fn fetch_user_class(&self, session: &Session) -> Result<(), IndexerError> {
-        for _ in 0..2 {
-            let mut req = HttpRequest::get(format!("{}/jsonLoad.php", self.base_url.trim_end_matches('/')))
-                .header("Accept", ACCEPT_JSON);
-            req.cookies = self.cookies();
-            req.timeout = Some(session.timeout);
-            req.rate_limit = self.rate_limit();
-            let response = session.http.send(&req).await?;
-            if response.status != 403 {
-                let json = json_body(&response)?;
-                self.renew_from(&response);
-                let class = text(&json, "classname").map(|c| c.trim().to_string());
-                if let Ok(mut slot) = self.user_class.lock() {
-                    *slot = Some((Instant::now(), class));
-                }
-                return Ok(());
+        let sent = self.renewed().unwrap_or_else(|| self.configured());
+        let mut answer = self.ask_user_class(session, &sent).await;
+        let in_doubt = match &answer {
+            // An answer that names no class may be the one for guests.
+            Ok((class, _)) => class.is_none(),
+            Err(e) => may_be_refusal(e),
+        };
+        // Another request may have renewed the session in the meantime.
+        let next = self.renewed().filter(|c| *c != sent).unwrap_or_else(|| self.configured());
+        if in_doubt && next != sent {
+            let second = self.ask_user_class(session, &next).await;
+            let taken = matches!(&second, Ok((class, _)) if class.is_some() || answer.is_err());
+            if taken {
+                self.forget(&sent);
             }
-            self.forget(req.cookies.as_deref());
-            if self.cookies() == req.cookies {
-                break;
+            if taken || answer.is_err() {
+                answer = second;
             }
         }
-        Err(IndexerError::Auth("[403 Forbidden] - mam_id expired or invalid".into()))
+        let (class, response) = answer?;
+        self.renew_from(&response);
+        if let Ok(mut slot) = self.user_class.lock() {
+            *slot = Some((Instant::now(), class));
+        }
+        Ok(())
     }
 
     fn download_url(&self, id: i64, can_use_token: bool) -> String {
@@ -455,18 +515,18 @@ impl Indexer for MyAnonamouse {
     }
 
     fn cookies(&self) -> Option<String> {
-        self.renewed().or_else(|| Some(format!("mam_id={}", self.mam_id)))
+        Some(self.renewed().unwrap_or_else(|| self.configured()))
     }
 
-    /// Whether the site refused a renewed session, which the configured one can take the place of.
+    /// Whether the site may have refused a renewed session, which the configured one can take the
+    /// place of.
     fn login_needed(&self, response: &HttpResponse) -> bool {
         if is_torrent(response) {
             // The only look the indexer gets at a download, which renews the session as well.
             self.renew_from(response);
             return false;
         }
-        self.renewed().is_some()
-            && (response.status == 403 || (response.status == 200 && expect_json(response).is_err()))
+        self.renewed().is_some() && search_answer(response).is_err_and(|e| may_be_refusal(&e))
     }
 
     async fn login(&self, session: &Session) -> Result<SessionUpdate, IndexerError> {
@@ -552,17 +612,7 @@ impl Indexer for MyAnonamouse {
         response: &HttpResponse,
         _now: DateTime<Utc>,
     ) -> Result<Vec<Release>, IndexerError> {
-        if response.status == 403 {
-            return Err(IndexerError::Auth("[403 Forbidden] - mam_id expired or invalid".into()));
-        }
-        if response.status != 200 {
-            return Err(IndexerError::Status {
-                status: response.status,
-                message: format!("Unexpected response status {} code from indexer request", response.status),
-            });
-        }
-        expect_json(response)?;
-        let json = json_body(response)?;
+        let json = search_answer(response)?;
         self.renew_from(response);
         if text(&json, "error").is_some_and(|e| e.to_lowercase().starts_with("nothing returned, out of")) {
             return Ok(Vec::new());
