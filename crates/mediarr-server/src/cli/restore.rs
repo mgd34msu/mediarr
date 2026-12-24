@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use mediarr_core::backups::{BackupInfo, BackupSettings, Backups, RestoreOutcome};
-use mediarr_core::commands::Status;
+use mediarr_core::commands::{CommandQueue, Status};
 use mediarr_core::config::Overrides;
 use mediarr_core::entity::command;
 use mediarr_core::extension::Extension;
@@ -139,7 +139,9 @@ async fn restore_in(db: &Db, fs: &Fs, name: Option<&str>) -> Result<Restored> {
     // The settings say where the backups are.
     let settings = SettingsStore::load(db.clone(), events.clone()).await?;
     settings.register::<BackupSettings>();
-    let backups = Backups::new(db.clone(), fs.clone(), settings, events, || {
+    // Nothing runs while the application is stopped: a restore finds no command to wait for.
+    let commands = CommandQueue::new(db.clone(), events.clone(), 1);
+    let backups = Backups::new(db.clone(), fs.clone(), settings, events, commands, || {
         migrations().unwrap_or_else(|error| {
             // With none known, no backup is fit to be restored.
             tracing::error!(%error, "the list of migrations could not be built");
