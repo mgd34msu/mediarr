@@ -75,16 +75,23 @@ export function FieldInput({ field, value, error, onChange }: { field: SchemaFie
       return <Switch label={field.label} help={help} checked={value === true} onChange={onChange} />;
     case "multiselect":
       return <CheckboxGroup field={field} help={help} error={error} value={Array.isArray(value) ? value : []} onChange={onChange} />;
-    case "select":
+    case "select": {
+      const options = field.options ?? [];
+      const chosen = String(value);
+      // A stored choice that is no longer offered is still what is saved: shown as that, or the
+      // first option would stand in its place and could not even be chosen.
+      const gone = chosen !== "" && options.length > 0 && !options.some((option) => String(option.value) === chosen);
       return (
-        <SelectField label={field.label} help={help} error={error} value={String(value)} onChange={(event) => onChange(event.target.value)}>
-          {(field.options ?? []).map((option) => (
+        <SelectField label={field.label} help={help} error={error} value={chosen} onChange={(event) => onChange(event.target.value)}>
+          {gone ? <option value={chosen}>{field.name === "downloadClientId" ? t("Download client {id}, which was removed", { id: chosen }) : chosen}</option> : null}
+          {options.map((option) => (
             <option key={option.value} value={option.value}>
               {option.name}
             </option>
           ))}
         </SelectField>
       );
+    }
     default: {
       const secret = field.type === "password" || field.secret;
       return (
