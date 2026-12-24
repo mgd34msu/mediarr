@@ -4,12 +4,13 @@
 
 use std::path::{Path, PathBuf};
 
+use mediarr_core::files::MediaFile;
 use mediarr_core::media_info::MediaInfo;
 use mediarr_releases::ReleaseKind;
 use mediarr_releases::custom_formats::{CustomFormat, FileFormats, KnownFile};
 use mediarr_releases::language::Language;
 use mediarr_releases::parser::{self, model::ParsedRelease};
-use mediarr_releases::quality::{self, DetectionSource, QualityModel, QualitySource};
+use mediarr_releases::quality::{self, DetectionSource, QualityModel, QualitySource, StoredQuality};
 use serde::Serialize;
 use utoipa::ToSchema;
 
@@ -360,6 +361,23 @@ impl LocalFile {
                     self.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
                 parser::is_scene_title(kind, &stem).then_some(stem)
             });
+    }
+
+    /// Takes over what is recorded of the file, for one that is in the library already: more was
+    /// known when it was imported than its name says now.
+    pub fn take_over(&mut self, file: &MediaFile) {
+        if let Ok(quality) = serde_json::from_value::<StoredQuality>(file.quality.clone()) {
+            self.quality = quality.resolve(self.file_info.kind);
+        }
+        if !file.languages.is_empty() {
+            self.languages = file.languages.iter().filter_map(|name| Language::by_name(name)).collect();
+        }
+        self.release_group = file.release_group.clone();
+        self.edition = file.edition.clone();
+        self.scene_name = file.scene_name.clone();
+        if self.media_info.is_none() {
+            self.media_info = file.media_info.clone();
+        }
     }
 
     /// Puts the title's original language where nothing said which language the file is in, and

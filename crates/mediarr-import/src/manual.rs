@@ -1,9 +1,12 @@
 //! Importing by hand (upstream's `ManualImportService`) and importing what lies in a folder
 //! (upstream's `DownloadedMovieImportService`, behind `DownloadedMoviesScan`).
 
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
+use mediarr_core::files::MediaFile;
 use mediarr_core::{Error, Result};
+use mediarr_releases::ReleaseKind;
 use mediarr_releases::custom_formats::original_language_of;
 use mediarr_releases::quality::StoredQuality;
 use serde::{Deserialize, Serialize};
@@ -26,6 +29,52 @@ struct Pending {
     detail: mediarr_core::media::library::TitleDetail,
     /// None when the quality of the group has to say it.
     version: Option<mediarr_core::media::library::Version>,
+}
+
+/// The files of the library by their paths, also when these go another way through links.
+struct Recorded {
+    by_path: HashMap<PathBuf, MediaFile>,
+    /// Where folders lead that were asked for.
+    real: HashMap<PathBuf, PathBuf>,
+}
+
+impl Recorded {
+    async fn load(pipeline: &Pipeline) -> Result<Self> {
+        let mut out = Self { by_path: HashMap::new(), real: HashMap::new() };
+        for file in pipeline.core().files().all().await? {
+            let path = PathBuf::from(&file.path);
+            // Links are followed in the folders that hold the versions' folders, of which there
+            // are few, and not in every version's folder.
+            let above = path.ancestors().nth(file.relative_path.split('/').count() + 1);
+            if let Some(above) = above.map(Path::to_path_buf) {
+                let real = out.real_folder(pipeline, &above).await;
+                if real != above
+                    && let Ok(below) = path.strip_prefix(&above)
+                {
+                    out.by_path.insert(real.join(below), file.clone());
+                }
+            }
+            out.by_path.insert(path, file);
+        }
+        Ok(out)
+    }
+
+    async fn real_folder(&mut self, pipeline: &Pipeline, folder: &Path) -> PathBuf {
+        if let Some(real) = self.real.get(folder) {
+            return real.clone();
+        }
+        let real = pipeline.core().fs().real_path(folder).await;
+        self.real.insert(folder.to_path_buf(), real.clone());
+        real
+    }
+
+    async fn get(&mut self, pipeline: &Pipeline, path: &Path) -> Option<MediaFile> {
+        if let Some(file) = self.by_path.get(path) {
+            return Some(file.clone());
+        }
+        let real = self.real_folder(pipeline, path.parent()?).await.join(path.file_name()?);
+        self.by_path.get(&real).cloned()
+    }
 }
 
 /// What a manual import would make of a file.
@@ -134,6 +183,7 @@ impl Pipeline {
             },
         };
         let mut out = Vec::new();
+        let mut recorded = Recorded::load(self).await?;
         for media_type in media_types {
             let handler = self.handler(&media_type)?;
             let kind = handler.kind();
@@ -141,20 +191,25 @@ impl Pipeline {
             let group = self.group_handler(&media_type);
             let mut pending: Vec<Pending> = Vec::new();
             let titles = self.core().library().all_titles(&media_type).await?;
-            let known_paths: Vec<String> = if query.filter_existing_files {
-                self.core().files().all().await?.into_iter().map(|f| f.path).collect()
-            } else {
-                Vec::new()
-            };
             for path in self.media_files_in(kind, &root).await? {
-                if known_paths.contains(&path.display().to_string()) {
+                let known = recorded.get(self, &path).await;
+                if known.is_some() && query.filter_existing_files {
+                    continue;
+                }
+                // A file of the library is what is recorded of it, and not a film as well when it
+                // is an episode.
+                if known.as_ref().is_some_and(|file| !titles.iter().any(|t| t.id == file.title_id)) {
                     continue;
                 }
                 let folder_name = source_folder_name(kind, &path, None);
                 let mut local =
                     self.local_file(kind, &path, folder_name.clone(), grab.clone(), false).await?;
+                if let Some(file) = &known {
+                    local.take_over(file);
+                }
                 let title_id = query
                     .title_id
+                    .or_else(|| known.as_ref().map(|file| file.title_id))
                     .or_else(|| grab.as_ref().and_then(|g| g.title_id))
                     .or_else(|| handler.find_title(&titles, &local.file_info))
                     .or_else(|| local.folder_info.as_ref().and_then(|f| handler.find_title(&titles, f)));
@@ -190,7 +245,9 @@ impl Pipeline {
                 let detail = self.core().library().get_title(title_id).await?;
                 local.fill_in_languages(original_language_of(&detail.title));
                 item.languages = language_names(&local);
-                let said = version_said(&detail, None, grab.as_ref())?;
+                // What is recorded of the file counts for the title it is recorded for.
+                let known = known.filter(|file| file.title_id == title_id);
+                let said = version_said(&detail, known.as_ref().map(|f| f.version_id), grab.as_ref())?;
                 item.title_id = Some(title_id);
                 item.title_name = Some(detail.title.name.clone());
                 if group.is_some() {
@@ -198,7 +255,9 @@ impl Pipeline {
                     out.push(item);
                     continue;
                 }
-                let items = match handler.items_of(&detail, &local) {
+                let recorded_items =
+                    known.map(|f| f.item_ids).filter(|ids| !ids.is_empty() || kind == ReleaseKind::Movie);
+                let items = match recorded_items.map_or_else(|| handler.items_of(&detail, &local), Ok) {
                     Ok(items) => items,
                     Err(reason) => {
                         item.rejections.push(Rejection::permanent("unknownItems", reason));
@@ -340,6 +399,8 @@ impl Pipeline {
         let query = ManualImportQuery {
             folder: Some(folder.to_string()),
             download_id: download_id.map(str::to_string),
+            // Nobody chose these files, and those of the library are where they belong.
+            filter_existing_files: true,
             ..Default::default()
         };
         let candidates = self.manual_candidates(&query).await?;

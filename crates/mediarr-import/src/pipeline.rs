@@ -3,11 +3,12 @@
 //! `UpgradeMediaFileService` and `ImportScriptService`, for every media type).
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use mediarr_core::announce::{Body, DeleteReason, FileInfo, TitleInfo};
-use mediarr_core::files::{MediaFile, NewMediaFile, relative_to};
+use mediarr_core::files::{MediaFile, MediaFiles, NewMediaFile, join_path, relative_to};
+use mediarr_core::folders::{Folders, Relation};
 use mediarr_core::history::{HistoryEventType, NewHistory};
 use mediarr_core::media::library::{TitleDetail, Version};
 use mediarr_core::media_info::MediaInfo;
@@ -177,6 +178,7 @@ impl Held {
 /// The library's files, for every media type that registered its part.
 pub struct Pipeline {
     core: Core,
+    folders: Folders,
     releases: Arc<Releases>,
     handlers: RwLock<HashMap<String, Arc<dyn MediaImport>>>,
     groups: RwLock<HashMap<String, Arc<dyn GroupImport>>>,
@@ -262,6 +264,33 @@ pub fn naming_media_info(info: &MediaInfo) -> NamingMediaInfo {
     }
 }
 
+/// What is recorded of a file of a version, as far as the file itself says it.
+fn record_of(
+    local: &LocalFile,
+    version: &Version,
+    item_ids: Vec<i64>,
+    relative_path: String,
+) -> NewMediaFile {
+    NewMediaFile {
+        title_id: version.title_id,
+        version_id: version.id,
+        item_ids,
+        relative_path,
+        size: local.size,
+        quality: serde_json::to_value(local.quality.stored()).unwrap_or_default(),
+        quality_name: local.quality.quality.name.to_string(),
+        languages: local.languages.iter().map(|l| l.name().to_string()).collect(),
+        custom_formats: local.custom_formats.clone(),
+        custom_format_score: local.custom_format_score,
+        media_info: local.media_info.clone(),
+        release_group: local.release_group.clone(),
+        edition: local.edition.clone(),
+        scene_name: local.scene_name.clone(),
+        original_path: None,
+        indexer_flags: local.grab.as_ref().map(|g| g.indexer_flags.clone()).unwrap_or_default(),
+    }
+}
+
 fn extension_of(path: &Path) -> String {
     path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default()
 }
@@ -292,6 +321,7 @@ fn grab_from_row(row: mediarr_downloads::entity::grab::Model) -> GrabInfo {
 impl Pipeline {
     pub fn new(core: Core, releases: Arc<Releases>) -> Self {
         Self {
+            folders: Folders::new(core.fs().clone()),
             core,
             releases,
             handlers: RwLock::new(HashMap::new()),
@@ -660,10 +690,60 @@ impl Pipeline {
                 Ok(refused) => rejections.extend(refused),
                 Err(error) => rejections.push(Rejection::temporary("rootFolderUnknown", error.to_string())),
             }
+            match self.place_in(version, &local.path).await {
+                Ok(None) => {}
+                Ok(Some(_)) if manual => rejections.push(Rejection::permanent(
+                    "alreadyInLibrary",
+                    "The file is in the title's folder already: importing it only changes what is recorded of it",
+                )),
+                Ok(Some(_)) => rejections.push(Rejection::permanent(
+                    "alreadyInLibrary",
+                    format!("The file is in the folder of {} already", detail.title.name),
+                )),
+                Err(error) => rejections.push(Rejection::permanent("alreadyInLibrary", error.to_string())),
+            }
         }
         let naming = self.releases.naming(&detail.title.media_type).await.ok();
         rejections.extend(handler.reject(detail, local, items, &ctx.existing, naming.as_ref()));
         rejections
+    }
+
+    /// Where a file is below the folder of a version, if it is in it, whatever links or mounts
+    /// its path goes through. Fails when it is in it by a path from which that cannot be told.
+    async fn place_in(&self, version: &Version, file: &Path) -> Result<Option<String>> {
+        let (Some(folder), Some(name)) = (file.parent(), file.file_name()) else { return Ok(None) };
+        if version.path.is_empty() {
+            return Ok(None);
+        }
+        if !folder.components().any(|part| part == Component::ParentDir)
+            && let Some(place) = relative_to(&version.path, file)
+        {
+            return Ok(Some(place));
+        }
+        let own = self.folders.real(Path::new(&version.path)).await;
+        // The file can also be a link to one that is in the folder.
+        let leads_to = self.folders.real(file).await;
+        let mut ways = vec![(self.folders.real(folder).await, name.to_owned())];
+        if let (Some(folder), Some(name)) = (leads_to.parent(), leads_to.file_name())
+            && ways[0].0 != folder
+        {
+            ways.push((folder.to_path_buf(), name.to_owned()));
+        }
+        for (folder, name) in ways {
+            for seen in self.folders.seen(&folder).await.into_iter().filter(|seen| !seen.part) {
+                if let Some(place) = relative_to(&own.display().to_string(), &seen.path.join(&name)) {
+                    return Ok(Some(place));
+                }
+            }
+            if matches!(self.folders.relation(&folder, &own).await, Some(Relation::Is | Relation::IsInside)) {
+                return Err(Error::conflict(format!(
+                    "{} is in the folder {} already, under another path",
+                    file.display(),
+                    version.path
+                )));
+            }
+        }
+        Ok(None)
     }
 
     /// Why nothing can be put into the folder of a version, if so. While the disk of its root
@@ -961,8 +1041,13 @@ impl Pipeline {
         handler: &dyn MediaImport,
         file: Ready,
     ) -> Result<ImportResult> {
-        let Ready { mut local, version, items, rejections: of_group } = file;
         let source = PathBuf::from(&item.path);
+        if request.manual
+            && let Some(place) = self.place_in(&file.version, &source).await?
+        {
+            return self.record_in_place(item, detail, handler.kind(), file, place).await;
+        }
+        let Ready { mut local, version, items, rejections: of_group } = file;
         let formats = self.score_for_import(&mut local, detail, &version, &items).await;
         let existing = self.core.files().of_version(version.id).await?;
         let mut rejections = self.decide(&local, detail, &version, &items, &existing, request.manual).await;
@@ -974,7 +1059,7 @@ impl Pipeline {
             Some(name) => name.clone(),
             None => self.file_name_for(detail, &version, &items, &local, &formats).await?,
         };
-        let destination = PathBuf::from(mediarr_core::files::join_path(&version.path, &relative));
+        let destination = PathBuf::from(join_path(&version.path, &relative));
         let mut replaced: Vec<MediaFile> =
             existing.iter().filter(|f| takes_the_place_of(handler.kind(), &items, f)).cloned().collect();
         // History and announcements tell the formats they were compared by, not those noted when
@@ -987,7 +1072,6 @@ impl Pipeline {
         }
         if self.core.fs().exists(&destination).await
             && !replaced.iter().any(|f| Path::new(&f.path) == destination)
-            && destination != source
         {
             let whose = if existing.iter().any(|f| Path::new(&f.path) == destination) {
                 "is recorded in the library as something else"
@@ -1039,22 +1123,9 @@ impl Pipeline {
             .core
             .files()
             .add(NewMediaFile {
-                title_id: detail.title.id,
-                version_id: version.id,
-                item_ids: items.clone(),
-                relative_path: relative,
-                size: local.size,
-                quality: serde_json::to_value(local.quality.stored()).unwrap_or_default(),
-                quality_name: local.quality.quality.name.to_string(),
-                languages: local.languages.iter().map(|l| l.name().to_string()).collect(),
-                custom_formats: local.custom_formats.clone(),
-                custom_format_score: local.custom_format_score,
                 media_info,
-                release_group: local.release_group.clone(),
-                edition: local.edition.clone(),
-                scene_name: local.scene_name.clone(),
                 original_path: Some(source.display().to_string()),
-                indexer_flags: local.grab.as_ref().map(|g| g.indexer_flags.clone()).unwrap_or_default(),
+                ..record_of(&local, &version, items.clone(), relative)
             })
             .await?;
         if settings.import_extra_files {
@@ -1122,6 +1193,69 @@ impl Pipeline {
             path: item.path.clone(),
             imported: true,
             destination: Some(destination.display().to_string()),
+            file_id: Some(record.id),
+            rejections: Vec::new(),
+            errors: Vec::new(),
+        })
+    }
+
+    /// Records what a person says of a file that is in its version's folder already. Nothing is
+    /// moved, deleted or announced (upstream's `ManualImportService` with an existing file). What
+    /// the request leaves out stays as it was recorded.
+    async fn record_in_place(
+        &self,
+        item: &ImportItem,
+        detail: &TitleDetail,
+        kind: ReleaseKind,
+        file: Ready,
+        place: String,
+    ) -> Result<ImportResult> {
+        let Ready { mut local, version, items, .. } = file;
+        let files = self.core.files();
+        let recorded = files.of_version(version.id).await?;
+        let known = recorded.iter().find(|f| f.relative_path == place);
+        local.path = PathBuf::from(join_path(&version.path, &place));
+        if let Some(known) = known {
+            let said = local.clone();
+            local.take_over(known);
+            if item.quality.is_some() {
+                local.quality = said.quality;
+            }
+            if item.languages.is_some() {
+                local.languages = said.languages;
+            }
+            if item.release_group.as_ref().is_some_and(|text| !text.trim().is_empty()) {
+                local.release_group = said.release_group;
+            }
+            if item.edition.as_ref().is_some_and(|text| !text.trim().is_empty()) {
+                local.edition = said.edition;
+            }
+        }
+        self.score(&mut local, detail, &version).await;
+        let mut new = record_of(&local, &version, items, place);
+        let record = match known {
+            Some(known) => {
+                let before = MediaFiles::as_new(known);
+                new.original_path = before.original_path;
+                new.indexer_flags = before.indexer_flags;
+                files.update(known.id, new).await?
+            }
+            None => files.add(new).await?,
+        };
+        if kind == ReleaseKind::Movie {
+            // A film has one file, and this is it. The others stay on disk.
+            for other in recorded.iter().filter(|f| f.id != record.id) {
+                files.remove(other.id).await?;
+            }
+        }
+        if let Some(group) = self.group_handler(&detail.title.media_type) {
+            group.imported(&record, false).await;
+        }
+        tracing::info!(file = %record.path, "recorded a file that was in its title's folder already");
+        Ok(ImportResult {
+            path: item.path.clone(),
+            imported: true,
+            destination: Some(record.path),
             file_id: Some(record.id),
             rejections: Vec::new(),
             errors: Vec::new(),
