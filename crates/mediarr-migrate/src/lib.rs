@@ -74,10 +74,6 @@ impl CommandHandler for MigrateCommand {
         Exclusivity::Type
     }
 
-    fn long_running(&self) -> bool {
-        true
-    }
-
     fn validate(&self, body: &serde_json::Value) -> Result<(), String> {
         match body.get("planId").and_then(serde_json::Value::as_str) {
             Some(id) if !id.is_empty() => Ok(()),

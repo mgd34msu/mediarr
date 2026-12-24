@@ -57,7 +57,7 @@ use std::time::SystemTime;
 pub use file::{ReadFile, WriteFile};
 pub use folders::{FilesBelow, FolderState, Identity, Link};
 pub use mounts::AlsoAt;
-pub use process::{Program, ProgramOutput, restart_as, restart_current_process};
+pub use process::{Program, ProgramOutput, limit_memory_arenas, restart_as, restart_current_process};
 pub use resolve::{Last, resolve, resolve_with};
 use sandbox::{Open, Outcome, Stop};
 pub use temporary::{is_temporary, temporary_beside};

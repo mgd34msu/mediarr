@@ -101,11 +101,6 @@ impl CommandHandler for RulesCommand {
         Exclusivity::Type
     }
 
-    /// A rule that goes by what was watched reads the media servers first.
-    fn long_running(&self) -> bool {
-        true
-    }
-
     async fn run(&self, ctx: &CommandContext, _body: serde_json::Value) -> Result<Option<String>, String> {
         self.0.tick_for(Some(ctx)).await.map(Some).map_err(|error| error.to_string())
     }

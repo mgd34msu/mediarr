@@ -34,6 +34,11 @@ impl CommandHandler for SyncCommand {
         !self.recent
     }
 
+    /// Somebody waits for the sync of one server they asked for.
+    fn long_run(&self, body: &serde_json::Value) -> bool {
+        self.long_running() && body.get("serverId").is_none_or(serde_json::Value::is_null)
+    }
+
     fn validate(&self, body: &serde_json::Value) -> Result<(), String> {
         match body.get("serverId") {
             None | Some(serde_json::Value::Null) => Ok(()),

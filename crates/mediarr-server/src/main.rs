@@ -16,6 +16,10 @@ const LAST_THREADS: Duration = Duration::from_secs(3);
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    // What only says or checks something is done before it could need much memory.
+    if !cli.openapi && !cli.check_start {
+        mediarr_fs::limit_memory_arenas();
+    }
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         // Building the API description and some deeply nested handlers need more than the
         // 2 MiB a worker thread gets by default, most of all in a debug build.

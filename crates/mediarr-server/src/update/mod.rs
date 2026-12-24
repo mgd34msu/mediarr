@@ -1142,10 +1142,6 @@ impl CommandHandler for PrepareCommand {
         Exclusivity::Type
     }
 
-    fn long_running(&self) -> bool {
-        true
-    }
-
     fn validate(&self, body: &serde_json::Value) -> Result<(), String> {
         let request: PrepareRequest = serde_json::from_value(body.clone()).map_err(|e| e.to_string())?;
         match request.source.as_str() {

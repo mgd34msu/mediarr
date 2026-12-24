@@ -2432,6 +2432,11 @@ impl mediarr_core::commands::CommandHandler for RssSyncCommand {
         mediarr_core::commands::Exclusivity::Type
     }
 
+    /// An indexer lists its newest releases only, so what comes out while this waits is missed.
+    fn takes_worker(&self) -> bool {
+        false
+    }
+
     async fn run(
         &self,
         _ctx: &mediarr_core::commands::CommandContext,

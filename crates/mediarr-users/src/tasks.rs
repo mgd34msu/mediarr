@@ -116,12 +116,23 @@ impl CommandHandler for AvailabilityCommand {
         Exclusivity::Type
     }
 
-    async fn run(&self, _ctx: &CommandContext, _body: serde_json::Value) -> Result<Option<String>, String> {
-        let changed = self.0.refresh_availability().await.map_err(|e| e.to_string())?;
+    // Imports and the media servers tell of what arrives at once, so this one can wait for others.
+    fn long_running(&self) -> bool {
+        true
+    }
+
+    async fn run(&self, ctx: &CommandContext, _body: serde_json::Value) -> Result<Option<String>, String> {
+        let stop = || ctx.is_cancelled();
+        let looked = self.0.refresh_availability(&stop).await.map_err(|e| e.to_string())?;
         // For albums whose tracks came while nobody was listening.
-        self.0.search_read_albums().await.map_err(|e| e.to_string())?;
-        self.0.name_titles().await.map_err(|e| e.to_string())?;
-        Ok(Some(format!("{changed} {} changed", if changed == 1 { "request" } else { "requests" })))
+        self.0.search_read_albums(&stop).await.map_err(|e| e.to_string())?;
+        self.0.name_titles(&stop).await.map_err(|e| e.to_string())?;
+        let changed = looked.changed;
+        let mut said = format!("{changed} {} changed", if changed == 1 { "request" } else { "requests" });
+        if looked.done < looked.all {
+            said.push_str(&format!(", stopped after {} of {}", looked.done, looked.all));
+        }
+        Ok(Some(said))
     }
 }
 
@@ -167,7 +178,7 @@ pub fn follow(users: Users, events: &EventBus) {
                     }
                 }
                 Received::Event(event) if event.resource == "command" && albums_were_read(&event.body) => {
-                    if let Err(error) = users.search_read_albums().await {
+                    if let Err(error) = users.search_read_albums(&|| false).await {
                         tracing::warn!(%error, "requested albums could not be searched for");
                     }
                 }

@@ -42,6 +42,11 @@ impl CommandHandler for RefreshCommand {
         Exclusivity::Type
     }
 
+    /// The downloads are looked at every minute, whatever else keeps the workers busy.
+    fn takes_worker(&self) -> bool {
+        false
+    }
+
     async fn run(&self, _ctx: &CommandContext, _body: serde_json::Value) -> Result<Option<String>, String> {
         self.0.refresh_monitored().await.map(Some).map_err(|error| error.to_string())
     }
@@ -67,6 +72,12 @@ impl CommandHandler for ProcessCommand {
 
     fn long_running(&self) -> bool {
         true
+    }
+
+    /// What is finished is imported at once, also while long tasks have the workers; and one
+    /// large import does not keep a worker from the others.
+    fn takes_worker(&self) -> bool {
+        false
     }
 
     async fn run(&self, ctx: &CommandContext, _body: serde_json::Value) -> Result<Option<String>, String> {
