@@ -30,6 +30,9 @@ const SOON: Duration = Duration::from_secs(60);
 /// even say what it is is not asked for its other titles: the import would wait for each.
 const GIVE_UP_AFTER: usize = 5;
 
+/// The largest answer that is read: the films of a very large library come in one.
+const LARGEST_ANSWER: usize = 1 << 30;
+
 /// How long one request for data may take.
 const READ_LIMIT: Duration = Duration::from_secs(300);
 /// How long an install has to say what it is while somebody waits for the answer: a machine
@@ -127,7 +130,8 @@ impl Api {
             .and_then(|r| r.header("Accept", "application/json"))
             .map_err(|e| Failure::lasting(e.to_string()))?
             .query(query)
-            .timeout(limit);
+            .timeout(limit)
+            .largest_answer(LARGEST_ANSWER);
         let response = self
             .client
             .execute(request)
