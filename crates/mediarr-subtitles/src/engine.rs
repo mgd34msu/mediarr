@@ -844,11 +844,8 @@ impl Subtitles {
                 let _ = self.inner.pool.succeeded(&found.provider, true).await;
                 Ok(bytes)
             }
-            Ok(_) => Err(Error::Provider(ProviderError::new(
-                &found.provider,
-                crate::error::ProviderErrorKind::Other,
-                "the download was empty",
-            ))),
+            // One empty file, and no refusal of the provider.
+            Ok(_) => Err(Error::Unavailable(format!("{}: the download was empty", found.provider))),
             Err(error) => {
                 let _ = self.inner.pool.failed(&error).await;
                 Err(Error::Provider(error))
@@ -936,11 +933,7 @@ impl Subtitles {
 
     /// [`Self::search_media`], saying how far the search got. It only counts as a search of the
     /// wanted entries when a provider was asked.
-    async fn search_missing(
-        &self,
-        media: &SubtitleMedia,
-        on_import: bool,
-    ) -> Result<(Vec<String>, Reached)> {
+    async fn search_missing(&self, media: &SubtitleMedia, on_import: bool) -> Result<(Vec<String>, Reached)> {
         let _permit = self.inner.jobs.acquire().await.map_err(|e| Error::internal(e.to_string()))?;
         let missing = self.index_media(media).await?;
         if missing.is_empty() {
@@ -1011,10 +1004,13 @@ impl Subtitles {
             None => Vec::new(),
         };
         let mut downloaded = Vec::new();
+        // Providers that refused a download in this search.
+        let mut refused: HashSet<String> = HashSet::new();
         for entry in entries {
             // A subtitle written for an earlier entry may leave nothing to get for this one: the
             // cutoff is met, or one of a group that any one will do.
-            if upgrade.is_none() && !downloaded.is_empty() && !self.still_wanted(media.file_id, entry).await? {
+            if upgrade.is_none() && !downloaded.is_empty() && !self.still_wanted(media.file_id, entry).await?
+            {
                 continue;
             }
             let hi_wanted = entry.hi == HiMode::Required;
@@ -1058,7 +1054,11 @@ impl Subtitles {
                 if score < floor {
                     break;
                 }
-                if self.is_blacklisted(&f.provider, &f.id).await? {
+                // Asking a provider that has refused for its other finds counts against the
+                // account and can prolong a ban.
+                if self.left_alone(&f.provider, &refused).await?
+                    || self.is_blacklisted(&f.provider, &f.id).await?
+                {
                     continue;
                 }
                 let lang = entry_lang(entry, &f);
@@ -1078,7 +1078,18 @@ impl Subtitles {
                     not_matched,
                     replaces: upgrade.map(|(_, old)| old.clone()),
                 };
-                match self.fetch_and_save(media, video, &f, lang, profile.original_format, origin).await {
+                let saved = match self.download_found(&f).await {
+                    Ok(bytes) => {
+                        self.save_found(media, video, bytes, lang, profile.original_format, origin).await
+                    }
+                    Err(error) => {
+                        if matches!(error, Error::Provider(_)) {
+                            refused.insert(f.provider.clone());
+                        }
+                        Err(error)
+                    }
+                };
+                match saved {
                     Ok(saved) => {
                         downloaded.push(saved.message);
                         done = true;
@@ -1100,33 +1111,33 @@ impl Subtitles {
                 let fallback_on =
                     if movie { settings.whisper_fallback.movies } else { settings.whisper_fallback.episodes };
                 if fallback_on && (!on_import || settings.whisper_fallback.on_import) {
-                    let whisper: Vec<&Found> = found
-                        .iter()
-                        .filter(|f| f.provider == "whisperai" && f.language == entry.language)
-                        .collect();
-                    if let Some(f) = whisper.first() {
+                    let whisper =
+                        found.iter().find(|f| f.provider == "whisperai" && f.language == entry.language);
+                    if let Some(f) = whisper
+                        && !self.left_alone(&f.provider, &refused).await?
+                    {
                         let (score, _, matched, not_matched) = self.score_of(&settings, video, f, hi_wanted);
                         let origin = Origin {
                             action: HistoryAction::Downloaded,
-                            found: Some((*f).clone()),
+                            found: Some(f.clone()),
                             score: Some(score),
                             matched,
                             not_matched,
                             replaces: None,
                         };
-                        if let Ok(saved) = self
-                            .fetch_and_save(
-                                media,
-                                video,
-                                f,
-                                entry_lang(entry, f),
-                                profile.original_format,
-                                origin,
-                            )
+                        let lang = entry_lang(entry, f);
+                        match self
+                            .fetch_and_save(media, video, f, lang, profile.original_format, origin)
                             .await
                         {
-                            downloaded.push(saved.message);
-                            done = true;
+                            Ok(saved) => {
+                                downloaded.push(saved.message);
+                                done = true;
+                            }
+                            Err(error) => {
+                                tracing::warn!(file = %media.label(), %error, "speech not turned into a subtitle");
+                                refused.insert(f.provider.clone());
+                            }
                         }
                     }
                 }
@@ -1140,6 +1151,12 @@ impl Subtitles {
             }
         }
         Ok((downloaded, reached))
+    }
+
+    /// Whether the search passes a provider over: it refused a download already, or has been
+    /// paused since it answered.
+    async fn left_alone(&self, provider: &str, refused: &HashSet<String>) -> Result<bool> {
+        Ok(refused.contains(provider) || self.inner.pool.throttled().await?.contains_key(provider))
     }
 
     /// Whether a media file is still missing an entry, as of when it was last indexed.
@@ -1196,7 +1213,10 @@ impl Subtitles {
     ///
     /// Returns how many files the providers were asked about, how many subtitles were
     /// downloaded, and why files were left out, when the providers were the reason.
-    pub async fn search_wanted(&self, kind: Option<MediaKind>) -> Result<(usize, usize, Option<&'static str>)> {
+    pub async fn search_wanted(
+        &self,
+        kind: Option<MediaKind>,
+    ) -> Result<(usize, usize, Option<&'static str>)> {
         let settings = self.settings();
         let mut select = wanted::Entity::find().order_by_asc(wanted::Column::MediaFileId);
         if let Some(kind) = kind {
@@ -1502,10 +1522,24 @@ impl Subtitles {
         origin: Origin,
     ) -> Result<Saved> {
         let bytes = self.download_found(found).await?;
+        self.save_found(media, video, bytes, lang, original, origin).await
+    }
+
+    /// Writes what was downloaded for a find, taking the subtitle out of its archive.
+    async fn save_found(
+        &self,
+        media: &SubtitleMedia,
+        video: &Video,
+        bytes: Vec<u8>,
+        lang: SubLang,
+        original: bool,
+        origin: Origin,
+    ) -> Result<Saved> {
+        let provider = origin.found.as_ref().map(|f| f.provider.clone()).unwrap_or_default();
         let write = async {
             let content = crate::archive::subtitle_from(bytes, video, lang.forced).map_err(|e| {
                 Error::Provider(ProviderError::new(
-                    &found.provider,
+                    &provider,
                     crate::error::ProviderErrorKind::ParseResponseError,
                     e,
                 ))
