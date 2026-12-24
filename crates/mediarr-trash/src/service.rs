@@ -588,22 +588,29 @@ impl Trash {
             .filter(link::Column::MediaType.eq(media.media_type.clone()))
             .all(self.db().conn())
             .await?;
-        let profile_id = links
-            .iter()
-            .find(|l| l.kind == PROFILE_LINK && l.trash_id == profile)
-            .map(|l| l.local_id)
-            .ok_or_else(|| {
-                Error::invalid("that profile has not been synced yet, so give the value to keep")
-            })?;
+        // What a sync would write to. Before the first one nothing is linked, and the plan
+        // takes over a profile or format of the same name. The link counts for what is no
+        // longer picked.
+        let (planned, _) = self.planned(false).await?;
+        let local_of = |kind: PlanKind, link_kind: &str, trash_id: &str| {
+            planned
+                .iter()
+                .map(|p| &p.item)
+                .filter(|i| i.media_type == media.media_type && i.kind == kind)
+                .find(|i| i.trash_id.as_deref().is_some_and(|id| id.eq_ignore_ascii_case(trash_id)))
+                .and_then(|i| i.local_id)
+                .or_else(|| {
+                    links.iter().find(|l| l.kind == link_kind && l.trash_id == trash_id).map(|l| l.local_id)
+                })
+        };
+        let profile_id = local_of(PlanKind::QualityProfile, PROFILE_LINK, profile).ok_or_else(|| {
+            Error::invalid("Mediarr does not have that profile yet, so give the value to keep")
+        })?;
         let local = self.releases().quality_profile(profile_id).await?;
         if let Some(trash_id) = score_of {
-            let format = links
-                .iter()
-                .find(|l| l.kind == FORMAT_LINK && l.trash_id == trash_id)
-                .map(|l| l.local_id)
-                .ok_or_else(|| {
-                    Error::invalid("that custom format has not been synced yet, so give the score to keep")
-                })?;
+            let format = local_of(PlanKind::CustomFormat, FORMAT_LINK, trash_id).ok_or_else(|| {
+                Error::invalid("Mediarr does not have that custom format yet, so give the score to keep")
+            })?;
             return Ok(json!(local.format_items.iter().find(|f| f.format == format).map_or(0, |f| f.score)));
         }
         plan::profile_value(media.kind, &local, field)
