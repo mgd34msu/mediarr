@@ -393,6 +393,16 @@ struct TitleIndex {
     years: HashMap<i64, (Option<i32>, String)>,
 }
 
+/// Which years count when a title is looked for by its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Years {
+    /// The one the release names.
+    Same,
+    /// That one, or else the one before or after it: a release can go by the year of a festival
+    /// or of another country.
+    Near,
+}
+
 /// Whether the year a release names can be that of a film: a year apart at most, or a number
 /// that is part of the film's name. Either one may be unknown.
 fn year_fits(release: Option<i32>, film: Option<i32>, name: &str) -> bool {
@@ -450,12 +460,15 @@ impl TitleIndex {
     }
 
     /// The title of one of the names. Two films of one name can be of neighbouring years, so a
-    /// title from a year apart counts only when none is from the very year.
-    fn by_names(&self, kind: ReleaseKind, names: &[String], year: Option<i32>) -> Option<i64> {
+    /// title from a year apart counts only when none is from the very year, and with
+    /// [`Years::Same`] not at all.
+    fn by_names(&self, kind: ReleaseKind, names: &[String], year: Option<i32>, years: Years) -> Option<i64> {
         let year = year.filter(|y| *y > 0);
-        self.by_names_of(kind, names, |of| year.is_none() || of == year).or_else(|| {
-            self.by_names_of(kind, names, |of| of.zip(year).is_none_or(|(a, b)| (a - b).abs() <= 1))
-        })
+        let same = self.by_names_of(kind, names, |of| year.is_none() || of == year);
+        if same.is_some() || years == Years::Same {
+            return same;
+        }
+        self.by_names_of(kind, names, |of| of.zip(year).is_none_or(|(a, b)| (a - b).abs() <= 1))
     }
 
     /// The one title of one of the names whose year `fits`.
@@ -486,7 +499,13 @@ impl TitleIndex {
         None
     }
 
-    fn find(&self, kind: ReleaseKind, parsed: &ParsedRelease, resource: &ReleaseResource) -> Option<i64> {
+    fn find(
+        &self,
+        kind: ReleaseKind,
+        parsed: &ParsedRelease,
+        resource: &ReleaseResource,
+        years: Years,
+    ) -> Option<i64> {
         let release = &resource.release;
         match kind {
             ReleaseKind::Movie => {
@@ -508,7 +527,7 @@ impl TitleIndex {
                         self.by_names_of(kind, &movie?.titles, |of| of == year).or(Some(id))
                     }
                     Some((id, _)) => Some(id),
-                    None => self.by_names(kind, &movie?.titles, year),
+                    None => self.by_names(kind, &movie?.titles, year, years),
                 }
             }
             ReleaseKind::Episode => {
@@ -521,14 +540,14 @@ impl TitleIndex {
                 // be no part of it (upstream's `ParsingService.GetSeries`).
                 let names: Vec<String> =
                     std::iter::once(&episode.series_title).chain(&info.all_titles).cloned().collect();
-                self.by_names(kind, &names, None).or_else(|| {
+                self.by_names(kind, &names, None, years).or_else(|| {
                     let year = Some(info.year?);
-                    self.by_names(kind, std::slice::from_ref(&info.title_without_year), year)
+                    self.by_names(kind, std::slice::from_ref(&info.title_without_year), year, years)
                 })
             }
             ReleaseKind::Music => {
                 let album = parsed.album.as_ref()?;
-                self.by_names(kind, std::slice::from_ref(&album.artist_name), None)
+                self.by_names(kind, std::slice::from_ref(&album.artist_name), None, years)
             }
         }
     }
@@ -540,7 +559,8 @@ pub struct NamedRelease {
     /// The title of the library it is of.
     pub title: TitleDetail,
     pub quality: crate::quality::QualityModel,
-    /// The episodes or albums it holds, none for a film; or why that cannot be said.
+    /// The episodes or albums it holds, none for a film; or why it cannot be said for certain
+    /// what it is.
     pub items: std::result::Result<Vec<i64>, String>,
 }
 
@@ -632,8 +652,17 @@ impl ReleaseSearch {
             file_name: name.to_string(),
         };
         let index = self.title_index(kind, media_type).await?;
-        let Some(title_id) = index.find(kind, &parsed, &resource) else { return Ok(None) };
+        // Nobody chose the title here. Taken for one from the year before or after, another
+        // film or series of that name would replace the files of the right one.
+        let same = index.find(kind, &parsed, &resource, Years::Same);
+        let Some(title_id) = same.or_else(|| index.find(kind, &parsed, &resource, Years::Near)) else {
+            return Ok(None);
+        };
         let title = self.core.library().get_title(title_id).await?;
+        if same.is_none() {
+            let items = Err(of_another_year(&title.title, &parsed));
+            return Ok(Some(NamedRelease { title, quality: parsed.quality, items }));
+        }
         let planner = self.planner(media_type);
         let names = self.names.of(kind, &title.title, planner.as_deref());
         if let Some(again) = read_again(kind, &title, &names, &parsed) {
@@ -952,7 +981,7 @@ impl ReleaseSearch {
             for resource in results.releases {
                 let name = resource.release.title.clone().unwrap_or_default();
                 let parsed = parser::parse(kind, &name);
-                if let Some(title_id) = index.find(kind, &parsed, &resource) {
+                if let Some(title_id) = index.find(kind, &parsed, &resource, Years::Near) {
                     by_title.entry(title_id).or_default().push((resource, parsed, None));
                 }
             }
@@ -1198,7 +1227,7 @@ impl ReleaseSearch {
             let parsed = parser::parse(kind, &title);
             let planner = self.planner(&media_type);
             let index = self.title_index(kind, &media_type).await?;
-            let Some(title_id) = index.find(kind, &parsed, &resource) else {
+            let Some(title_id) = index.find(kind, &parsed, &resource, Years::Near) else {
                 unmatched.push(media_type.clone());
                 continue;
             };
@@ -2153,6 +2182,17 @@ fn languages_of(
     let from_indexer: Vec<Language> =
         resource.release.languages.iter().filter_map(|name| Language::by_name(name)).collect();
     if from_indexer.is_empty() { parsed.languages.clone() } else { from_indexer }
+}
+
+/// Why a release that names another year than the title's is not taken for it.
+fn of_another_year(title: &Title, parsed: &ParsedRelease) -> String {
+    let film = parsed.movie.as_ref().and_then(|movie| movie.year);
+    let year = film.or_else(|| parsed.episode.as_ref()?.series_title_info.year).unwrap_or_default();
+    let of = title.year.map_or("has no year".to_string(), |of| format!("is from {of}"));
+    format!(
+        "The name of this download gives the year {year}, but {} in the library {of}. Import it by hand if it belongs there, or remove it from the queue.",
+        title.name
+    )
 }
 
 fn same_title(kind: ReleaseKind, a: &str, b: &str) -> bool {
