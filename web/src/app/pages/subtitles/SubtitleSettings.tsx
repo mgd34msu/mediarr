@@ -704,7 +704,11 @@ function ProviderForm({ provider, onClose }: { provider: SubtitleProviderView; o
   const body = () => ({ enabled, priority, values });
   const save = useAction(() => apiPut<SubtitleProviderView>(`/subtitle/provider/${provider.key}`, body()), {
     refresh: ["subtitleProvider"],
-    done: () => t("{name} was saved", { name: provider.name }),
+    // A password set to null is one to remove; the answer says whether it is still saved.
+    done: (saved) =>
+      provider.fields.some((field) => field.kind === "password" && values[field.key] === null && (saved.values as Record<string, unknown>)[field.key] === true)
+        ? t("{name} was saved, but the saved password could not be removed", { name: provider.name })
+        : t("{name} was saved", { name: provider.name }),
     failed: t("The provider was not saved."),
     onDone: onClose,
   });
@@ -769,16 +773,24 @@ function ProviderForm({ provider, onClose }: { provider: SubtitleProviderView; o
               return <Chips key={field.key} label={field.label} help={field.help || undefined} values={Array.isArray(value) ? (value as string[]) : []} onChange={(v) => set(field.key, v)} />;
             case "password":
               return (
-                <TextField
-                  key={field.key}
-                  label={field.label}
-                  help={field.help || undefined}
-                  type="password"
-                  autoComplete="new-password"
-                  placeholder={savedSecret ? t("Saved; type to replace") : ""}
-                  value={String(value ?? "")}
-                  onChange={(event) => set(field.key, event.target.value)}
-                />
+                <div key={field.key} className="flex items-end gap-2">
+                  <div className="flex-1">
+                    <TextField
+                      label={field.label}
+                      help={field.help || undefined}
+                      type="password"
+                      autoComplete="new-password"
+                      placeholder={savedSecret ? (value === null ? t("Removed when you save") : t("Saved; type to replace")) : ""}
+                      value={String(value ?? "")}
+                      onChange={(event) => set(field.key, event.target.value)}
+                    />
+                  </div>
+                  {savedSecret && value !== null ? (
+                    <Button variant="quiet" onClick={() => set(field.key, null)}>
+                      {t("Clear")}
+                    </Button>
+                  ) : null}
+                </div>
               );
             default:
               return <TextField key={field.key} label={field.label} help={field.help || undefined} value={String(value ?? "")} onChange={(event) => set(field.key, event.target.value)} />;
@@ -952,6 +964,7 @@ function Translation({ draft, edit }: { draft: SubtitleSettings; edit: Edit }) {
     onDone: setResult,
   });
   const translation = draft.translation;
+  const removingKeys = change.geminiKeys?.length === 0;
   return (
     <>
       <Group title={t("Translator")}>
@@ -965,7 +978,18 @@ function Translation({ draft, edit }: { draft: SubtitleSettings; edit: Edit }) {
           <>
             <TextField label={t("Model")} value={translation.geminiModel} onChange={(event) => edit((d) => void (d.translation.geminiModel = event.target.value))} />
             <NumberField label={t("Lines per request")} value={translation.geminiBatchSize} onChange={(v) => edit((d) => void (d.translation.geminiBatchSize = v))} />
-            <Chips label={t("API keys ({value} saved; the list given replaces them)", { value: secrets.data?.geminiKeys ?? 0 })} values={keys} onChange={setKeys} />
+            <Chips
+              label={removingKeys ? t("API keys (the saved ones are removed when you save)") : t("API keys ({value} saved; the list given replaces them)", { value: secrets.data?.geminiKeys ?? 0 })}
+              values={keys}
+              onChange={setKeys}
+            />
+            {secrets.data && secrets.data.geminiKeys > 0 && !removingKeys ? (
+              <div>
+                <Button variant="quiet" onClick={() => setChange({ ...change, geminiKeys: [] })}>
+                  {t("Remove the saved keys")}
+                </Button>
+              </div>
+            ) : null}
           </>
         ) : null}
         {translation.translator === "openaiCompatible" ? (
@@ -986,7 +1010,8 @@ function Translation({ draft, edit }: { draft: SubtitleSettings; edit: Edit }) {
         ) : null}
         {Object.keys(change).length > 0 || keys.length > 0 ? (
           <div>
-            <Button variant="primary" busy={save.isPending} onClick={() => save.mutate(keys.length > 0 ? { ...change, geminiKeys: keys } : change)}>
+            {/* The list typed in is emptied once it is saved, so that no key stays on the screen. */}
+            <Button variant="primary" busy={save.isPending} onClick={() => save.mutate(keys.length > 0 ? { ...change, geminiKeys: keys } : change, { onSuccess: () => setKeys([]) })}>
               {t("Save the keys")}
             </Button>
           </div>
