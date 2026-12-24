@@ -47,6 +47,12 @@ fn series_ids(body: &Value) -> Vec<i64> {
     ids(body, "seriesIds", "seriesId")
 }
 
+/// The ids under `key` in the entries of a list, as the commands that move many titles have them.
+fn ids_of_each(body: &Value, list: &str, key: &str) -> Vec<i64> {
+    let entries = body.get(list).and_then(Value::as_array);
+    entries.into_iter().flatten().filter_map(|entry| entry.get(key)?.as_i64()).collect()
+}
+
 fn pipeline(core: &Core) -> std::result::Result<Arc<Pipeline>, String> {
     core.service::<Pipeline>().ok_or_else(|| "the import pipeline is not running".to_string())
 }
@@ -138,6 +144,10 @@ impl CommandHandler for RefreshSeries {
         true
     }
 
+    fn titles(&self, body: &Value) -> Vec<i64> {
+        series_ids(body)
+    }
+
     async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
         let wanted = series_ids(&body);
         if wanted.is_empty() {
@@ -173,6 +183,10 @@ impl CommandHandler for RescanSeries {
         true
     }
 
+    fn titles(&self, body: &Value) -> Vec<i64> {
+        series_ids(body)
+    }
+
     async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
         let pipeline = pipeline(&self.0)?;
         let mut wanted = series_ids(&body);
@@ -204,6 +218,10 @@ impl CommandHandler for RenameSeries {
         RENAME_SERIES
     }
 
+    fn titles(&self, body: &Value) -> Vec<i64> {
+        series_ids(body)
+    }
+
     async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
         let pipeline = pipeline(&self.0)?;
         let mut count = 0;
@@ -233,6 +251,10 @@ impl CommandHandler for RenameSeriesFolder {
         RENAME_SERIES_FOLDER
     }
 
+    fn titles(&self, body: &Value) -> Vec<i64> {
+        series_ids(body)
+    }
+
     async fn run(&self, _ctx: &CommandContext, body: Value) -> Outcome {
         let wanted = series_ids(&body);
         let moved = pipeline(&self.0)?.rename_folders(&wanted).await.map_err(|e| e.to_string())?;
@@ -250,6 +272,10 @@ impl CommandHandler for MoveSeries {
 
     fn exclusivity(&self) -> Exclusivity {
         Exclusivity::Type
+    }
+
+    fn titles(&self, body: &Value) -> Vec<i64> {
+        series_ids(body)
     }
 
     fn validate(&self, body: &Value) -> std::result::Result<(), String> {
@@ -320,6 +346,10 @@ impl CommandHandler for BulkMoveSeries {
 
     fn long_running(&self) -> bool {
         true
+    }
+
+    fn titles(&self, body: &Value) -> Vec<i64> {
+        ids_of_each(body, "series", "seriesId")
     }
 
     async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {

@@ -48,9 +48,19 @@ fn search(core: &Core) -> std::result::Result<Arc<ReleaseSearch>, String> {
     core.service::<ReleaseSearch>().ok_or_else(|| "the release search is not running".to_string())
 }
 
+fn movie_ids(body: &Value) -> Vec<i64> {
+    ids(body, "movieIds", "movieId")
+}
+
 fn movie_ids_or_all(body: &Value) -> Option<Vec<i64>> {
-    let ids = ids(body, "movieIds", "movieId");
+    let ids = movie_ids(body);
     (!ids.is_empty()).then_some(ids)
+}
+
+/// The ids under `key` in the entries of a list, as the commands that move many titles have them.
+fn ids_of_each(body: &Value, list: &str, key: &str) -> Vec<i64> {
+    let entries = body.get(list).and_then(Value::as_array);
+    entries.into_iter().flatten().filter_map(|entry| entry.get(key)?.as_i64()).collect()
 }
 
 /// How a command over several titles went: one that fails does not keep the others from
@@ -130,6 +140,10 @@ impl CommandHandler for RefreshMovie {
         true
     }
 
+    fn titles(&self, body: &Value) -> Vec<i64> {
+        movie_ids(body)
+    }
+
     async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
         match movie_ids_or_all(&body) {
             Some(ids) => {
@@ -168,6 +182,10 @@ impl CommandHandler for RescanMovie {
         true
     }
 
+    fn titles(&self, body: &Value) -> Vec<i64> {
+        movie_ids(body)
+    }
+
     async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
         let pipeline = pipeline(&self.0)?;
         let ids = match movie_ids_or_all(&body) {
@@ -198,11 +216,15 @@ impl CommandHandler for RenameMovie {
         RENAME_MOVIE
     }
 
+    fn titles(&self, body: &Value) -> Vec<i64> {
+        movie_ids(body)
+    }
+
     async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
         let pipeline = pipeline(&self.0)?;
         let mut count = 0;
         let mut tally = Tally::default();
-        for id in ids(&body, "movieIds", "movieId") {
+        for id in movie_ids(&body) {
             if ctx.is_cancelled() {
                 break;
             }
@@ -226,8 +248,12 @@ impl CommandHandler for RenameMovieFolder {
         RENAME_MOVIE_FOLDER
     }
 
+    fn titles(&self, body: &Value) -> Vec<i64> {
+        movie_ids(body)
+    }
+
     async fn run(&self, _ctx: &CommandContext, body: Value) -> Outcome {
-        let ids = ids(&body, "movieIds", "movieId");
+        let ids = movie_ids(&body);
         let moved = pipeline(&self.0)?.rename_folders(&ids).await.map_err(|e| e.to_string())?;
         Ok(Some(format!("Moved {moved} folders")))
     }
@@ -243,6 +269,10 @@ impl CommandHandler for MoveMovie {
 
     fn exclusivity(&self) -> Exclusivity {
         Exclusivity::Type
+    }
+
+    fn titles(&self, body: &Value) -> Vec<i64> {
+        movie_ids(body)
     }
 
     fn validate(&self, body: &Value) -> std::result::Result<(), String> {
@@ -315,6 +345,10 @@ impl CommandHandler for BulkMoveMovie {
         true
     }
 
+    fn titles(&self, body: &Value) -> Vec<i64> {
+        ids_of_each(body, "movies", "movieId")
+    }
+
     async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
         let root = body
             .get("destinationRootFolder")
@@ -383,7 +417,7 @@ impl CommandHandler for MoviesSearch {
     }
 
     fn validate(&self, body: &Value) -> std::result::Result<(), String> {
-        if ids(body, "movieIds", "movieId").is_empty() {
+        if movie_ids(body).is_empty() {
             return Err("MoviesSearch needs movieIds".into());
         }
         Ok(())
@@ -399,7 +433,7 @@ impl CommandHandler for MoviesSearch {
         let manual = ctx.trigger == mediarr_core::commands::Trigger::Manual;
         let mut grabbed = 0;
         let mut tally = Tally::default();
-        let movie_ids = ids(&body, "movieIds", "movieId");
+        let movie_ids = movie_ids(&body);
         for (index, id) in movie_ids.iter().enumerate() {
             if ctx.is_cancelled() {
                 break;
