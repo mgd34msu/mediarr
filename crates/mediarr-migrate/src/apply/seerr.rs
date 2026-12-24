@@ -782,6 +782,8 @@ fn request_status(record: &Value) -> &'static str {
         Some(1) => "pending",
         Some(3) => "declined",
         Some(4) => "failed",
+        // Completed is over with, also when the title has been deleted since.
+        Some(5) => "available",
         _ => match media_status {
             Some(5) => "available",
             Some(4) => "partiallyAvailable",
