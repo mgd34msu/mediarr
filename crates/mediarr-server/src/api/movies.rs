@@ -117,6 +117,9 @@ pub struct EditorDelete {
 ///
 /// Nothing is changed when one of the ids is not there. A title that cannot be changed does not
 /// keep the others; the answer then names it and says how many were changed.
+///
+/// With `moveFiles` and another root folder, the answer comes once the rest is saved. The command
+/// `BulkMoveMovie` then moves the files, and each version has its new folder when its files are there.
 #[utoipa::path(
     put,
     path = "/movie/editor",
