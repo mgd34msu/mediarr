@@ -897,12 +897,18 @@ impl MetadataFiles {
         }
         // The hash also says that the picture is one media file's own: its name does not.
         let hash = hash_of(&plan.url);
-        if existing.is_some_and(|e| e.hash.as_deref() == Some(hash.as_str()))
-            && inner.fs.exists(Path::new(&target)).await
+        let is_there = inner.fs.exists(Path::new(&target)).await;
+        // One without a hash was found there. It is somebody's own, and it is recorded.
+        if is_there && existing.is_some_and(|e| e.hash.is_none() || e.hash.as_deref() == Some(hash.as_str()))
         {
             return Ok(());
         }
-        if !inner.fs.exists(Path::new(&target)).await {
+        let mut is_found = false;
+        if is_there {
+            // Asked anew: another writer with a picture of the same name may have just written it.
+            let now = inner.files.extras_of_version(version.id).await?;
+            is_found = !now.iter().any(|e| e.relative_path == plan.relative_path && e.hash.is_some());
+        } else {
             let Some(gateway) = &inner.gateway else { return Ok(()) };
             let picture = gateway.image(&plan.url, None).await.map_err(|e| Error::Internal(e.to_string()))?;
             if let Some(parent) = Path::new(&target).parent() {
@@ -921,7 +927,7 @@ impl MetadataFiles {
                 relative_path: plan.relative_path.clone(),
                 language: None,
                 language_tags: Vec::new(),
-                hash: Some(hash),
+                hash: (!is_found).then_some(hash),
             })
             .await?;
         Ok(())
