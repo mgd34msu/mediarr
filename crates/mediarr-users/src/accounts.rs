@@ -123,18 +123,41 @@ impl Users {
         Ok(())
     }
 
-    /// Whether `by` may set `target`'s password. Signing in with that password grants the
-    /// target's permissions, so a manager who is not an administrator may do it only to a user
-    /// whose permissions do not exceed their own; otherwise it would hand them a permission
-    /// `grantable` forbids them to hold or give.
-    fn may_set_password(by: &Identity, target: &user::Model) -> Result<()> {
+    /// Whether `by` may give `target` a new way to sign in: a password, a changed sign-in name
+    /// or email, or a linked account. Signing in that way grants the target's permissions, so a
+    /// manager who is not an administrator may do it only to a user whose permissions do not
+    /// exceed their own; otherwise it would hand them a permission `grantable` forbids them to
+    /// hold or give. `what` names the action for the message ("set the password of").
+    fn may_take_over(by: &Identity, target: &user::Model, what: &str) -> Result<()> {
         if by.id() != target.id && !by.has(permissions::ADMIN) && target.permissions & !by.permissions() != 0
         {
-            return Err(Error::forbidden(
-                "you can only set the password of a user whose permissions you hold",
-            ));
+            return Err(Error::forbidden(format!(
+                "you can only {what} a user whose permissions you hold"
+            )));
         }
         Ok(())
+    }
+
+    /// Whether `by` may set `target`'s password; see [`Self::may_take_over`].
+    fn may_set_password(by: &Identity, target: &user::Model) -> Result<()> {
+        Self::may_take_over(by, target, "set the password of")
+    }
+
+    /// Permissions `by` may store on a user who currently holds `current`: an administrator any
+    /// known set, otherwise a set that differs from `current` only in bits `by` holds. Unlike
+    /// [`Self::grantable`] this checks only what changes, so a manager can still save a user who
+    /// already holds permissions the manager lacks, as long as those are left untouched.
+    fn grantable_change(by: &Identity, wanted: i64, current: i64) -> Result<i64> {
+        if wanted & !permissions::ALL != 0 {
+            return Err(Error::invalid("unknown permissions"));
+        }
+        if by.has(permissions::ADMIN) {
+            return Ok(wanted);
+        }
+        if (wanted ^ current) & !by.permissions() != 0 {
+            return Err(Error::forbidden("you can only change permissions you hold yourself"));
+        }
+        Ok(wanted)
     }
 
     /// Fails unless `by` may act on the user with `id` the way managing them demands: nobody
@@ -166,10 +189,22 @@ impl Users {
         if taken.is_some() {
             return Err(Error::conflict(format!("the user name {} is taken", input.username.trim())));
         }
-        let permissions =
-            Self::grantable(by, input.permissions.unwrap_or(self.auth_settings().default_permissions))?;
+        // A chosen permission set must be one the creator may grant; the installation's default,
+        // configured by an administrator, is taken as it is when the creator makes no choice.
+        let permissions = match input.permissions {
+            Some(wanted) => Self::grantable(by, wanted)?,
+            None => self.auth_settings().default_permissions,
+        };
         let password_hash = match input.password.as_deref().filter(|p| !p.is_empty()) {
             Some(password) => {
+                // A password lets its holder sign in with the new user's permissions, so a
+                // manager who is not an administrator must not set one on a user whose default
+                // permissions exceed their own.
+                if !by.has(permissions::ADMIN) && permissions & !by.permissions() != 0 {
+                    return Err(Error::forbidden(
+                        "you can only set the password of a user whose permissions you hold",
+                    ));
+                }
                 crypto::check_password(password)?;
                 Some(crypto::hash_password(password)?)
             }
@@ -198,6 +233,9 @@ impl Users {
             check_username(name)?;
             let key = mediarr_core::text::id_key(name);
             if key != row.username_key {
+                // The sign-in name is part of how a user signs in, so changing it follows the
+                // same rule as a password set.
+                Self::may_take_over(by, &row, "change the sign-in name of")?;
                 let taken = user::Entity::find()
                     .filter(user::Column::UsernameKey.eq(key.clone()))
                     .one(self.conn())
@@ -210,14 +248,17 @@ impl Users {
             active.username_key = Set(key);
         }
         if let Some(email) = change.email.as_deref().map(str::trim) {
-            if email.is_empty() {
-                active.email = Set(None);
-                active.email_key = Set(None);
-            } else {
-                check_email(email)?;
-                active.email = Set(Some(email.to_string()));
-                active.email_key = Set(Some(mediarr_core::text::id_key(email)));
+            let key = (!email.is_empty()).then(|| mediarr_core::text::id_key(email));
+            if key.as_deref() != row.email_key.as_deref() {
+                // Changing the email address can lead to a takeover through a password reset,
+                // so the same rule as a password set applies.
+                Self::may_take_over(by, &row, "change the email of")?;
+                if !email.is_empty() {
+                    check_email(email)?;
+                }
             }
+            active.email = Set((!email.is_empty()).then(|| email.to_string()));
+            active.email_key = Set(key);
         }
         if let Some(name) = change.display_name {
             let name = name.trim();
@@ -231,7 +272,7 @@ impl Users {
                 return Err(Error::forbidden("you cannot change your own permissions"));
             }
             if !row.is_owner {
-                active.permissions = Set(Self::grantable(by, wanted)?);
+                active.permissions = Set(Self::grantable_change(by, wanted, row.permissions)?);
             }
         }
         let mut forget = false;
