@@ -494,17 +494,22 @@ pub async fn fetch_within(
     result
 }
 
-/// Whether a search by id, or by artist and album, reaches the site with these in it. Some
-/// definitions list an id that they send only with a certain setting, or never; without it the
-/// site answers with its newest releases, whatever their title.
-fn sends_title(indexer: &dyn Indexer, query: &SearchQuery) -> bool {
+/// Whether the site is asked something else by one search than by the other.
+fn differ(indexer: &dyn Indexer, one: &SearchQuery, other: &SearchQuery) -> bool {
     let sent = |query: &SearchQuery| -> Option<Vec<HttpRequest>> {
         let tiers = indexer.requests(query).ok()?;
         Some(tiers.into_iter().flatten().flatten().map(|request| request.http).collect())
     };
     // What cannot be made into requests is asked, for the error that says why.
-    let Some(requests) = sent(query) else { return true };
-    sent(&query.for_another_title()).is_none_or(|others| others != requests)
+    let (Some(one), Some(other)) = (sent(one), sent(other)) else { return true };
+    one != other
+}
+
+/// Whether a search by id, or by artist and album, reaches the site with these in it. Some
+/// definitions list an id that they send only with a certain setting, or never; without it the
+/// site answers with its newest releases, whatever their title.
+fn sends_title(indexer: &dyn Indexer, query: &SearchQuery) -> bool {
+    differ(indexer, query, &query.for_another_title())
 }
 
 async fn search_as_asked(
@@ -547,7 +552,7 @@ async fn search_library(
         let until = started + session.timeout * 9 / 10;
         read_feed(indexer, session, query, search, until, result).await;
     } else {
-        for query in query.for_indexer(&capabilities, |query| sends_title(indexer, query)) {
+        for query in query.for_indexer(&capabilities, |one, other| differ(indexer, one, other)) {
             result.releases = ask(indexer, session, &query, result).await;
             if !result.releases.is_empty() || result.error.is_some() {
                 break;

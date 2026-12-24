@@ -207,13 +207,28 @@ impl SearchQuery {
     /// in the order they are tried: by the best id the indexer knows, then by the title's name.
     /// The library fills in all it knows about a title, and few indexers take all of it, so each
     /// search holds only what the indexer takes. None when there is nothing it can be asked.
-    /// `sends` says whether a search by an id or by artist and album reaches the site with
-    /// these in it: some indexers list an id that they do not send.
-    pub fn for_indexer(&self, caps: &Capabilities, sends: impl Fn(&SearchQuery) -> bool) -> Vec<SearchQuery> {
+    /// `differ` says whether two searches reach the site as different ones. Some indexers list
+    /// an id that they do not send. Many send the id without the season and episode, and get
+    /// the first page of the whole series, where an older episode is not found: these are asked
+    /// by name first.
+    pub fn for_indexer(
+        &self,
+        caps: &Capabilities,
+        differ: impl Fn(&SearchQuery, &SearchQuery) -> bool,
+    ) -> Vec<SearchQuery> {
         if self.is_rss() || matches!(self.kind, SearchType::Search | SearchType::Book) {
             return if self.supported_by(caps) { vec![self.clone()] } else { Vec::new() };
         }
-        self.by_id(caps).into_iter().find(sends).into_iter().chain(self.by_name(caps)).collect()
+        let mut by_id = self.by_id(caps);
+        by_id.retain(|search| differ(search, &search.for_another_title()));
+        let exact = by_id
+            .iter()
+            .position(|search| search.for_other_episodes().iter().all(|other| differ(search, other)));
+        let (first, last) = match exact {
+            Some(n) => (Some(by_id.swap_remove(n)), None),
+            None => (None, by_id.into_iter().next()),
+        };
+        first.into_iter().chain(self.by_name(caps)).chain(last).collect()
     }
 
     /// The same search by id for another title, or by artist for another album. An indexer that
@@ -237,6 +252,23 @@ impl SearchQuery {
         let name = if present(&self.album) { &mut out.album } else { &mut out.artist };
         if let Some(name) = name {
             name.push('x');
+        }
+        out
+    }
+
+    /// The same search for another season, and for another episode when it is for one.
+    fn for_other_episodes(&self) -> Vec<SearchQuery> {
+        let mut out = Vec::new();
+        if let Some(season) = self.season {
+            out.push(SearchQuery { season: Some(season.saturating_add(1)), ..self.clone() });
+        }
+        if let Some(episode) = self.episode.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
+            let other = match episode {
+                "01/01" => "01/02".to_string(),
+                day if day.contains('/') => "01/01".to_string(),
+                number => crate::parse_util::coerce_int(number).unwrap_or(0).saturating_add(1).to_string(),
+            };
+            out.push(SearchQuery { episode: Some(other), ..self.clone() });
         }
         out
     }
