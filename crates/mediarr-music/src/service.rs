@@ -918,11 +918,19 @@ impl ArtistService {
         force_albums: bool,
         stop: &(dyn Fn() -> bool + Sync),
     ) -> Result<Title> {
+        let mbid = data::artist_mbid(&self.detail(title_id).await?.title)
+            .ok_or_else(|| Error::invalid("the artist has no MusicBrainz id"))?;
+        let fetched = self.fetch_artist(&mbid, Mode::Refresh).await;
+        let pictures = match &fetched {
+            Ok(artist) if data::stored_images(&data::title_data(artist)).is_empty() => {
+                self.pictures(Scope::Title, &mbid).await
+            }
+            _ => None,
+        };
+        // Read after all that was waited for: a metadata profile chosen meanwhile is kept.
         let detail = self.detail(title_id).await?;
         let title = &detail.title;
-        let mbid =
-            data::artist_mbid(title).ok_or_else(|| Error::invalid("the artist has no MusicBrainz id"))?;
-        let artist = match self.fetch_artist(&mbid, Mode::Refresh).await {
+        let artist = match fetched {
             Ok(artist) => artist,
             Err(Error::NotFound(what)) => {
                 if data::text(&title.data, "status").as_deref() != Some("deleted") {
@@ -938,9 +946,7 @@ impl ArtistService {
             Err(other) => return Err(other),
         };
         let mut new_data = data::title_data(&artist);
-        if data::stored_images(&new_data).is_empty()
-            && let Some(images) = self.pictures(Scope::Title, &mbid).await
-        {
+        if let Some(images) = pictures {
             new_data["images"] = json!(images);
         }
         keep_images(&mut new_data, &title.data);
