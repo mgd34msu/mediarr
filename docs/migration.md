@@ -342,9 +342,10 @@ way can simply be started again.
 
 ## Living with both
 
-In safe mode Mediarr shows the imported library, searches indexers, follows the queue of the
-download clients, takes requests and reports what it would do, but it does not grab, import,
-rename, delete, or tell media servers to scan. It sends no notifications either: nobody is told
+In safe mode Mediarr shows the imported library, searches indexers (but not those with
+[a proxy of their own](configuration.md#safe-mode)), follows the queue of the download clients,
+takes requests and reports what it would do, but it does not grab, import, rename, delete, or tell
+media servers to scan. It sends no notifications either: nobody is told
 of a new request, so look at the requests page now and then. The old installs keep doing the
 work and sending theirs. This is the time to:
 

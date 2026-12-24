@@ -449,7 +449,9 @@ In safe mode Mediarr reads but does not change anything outside its own data dir
 - no state-changing call goes to download clients or media servers (no grabs, no removals,
   no library scans);
 - indexers are tested, signed in to and searched, but the file of a release is not fetched from
-  them, because a site counts that as a grab;
+  them, because a site counts that as a grab. The proxy set in Settings › General is used, but none
+  of the HTTP and SOCKS proxies under Indexers › Proxies: an indexer that has one is not searched
+  until safe mode is lifted;
 - no notification is sent: no message, mail, webhook or custom script, so nobody hears of a request
   or an issue either. The Test button says that safe mode refused it. None of this counts as a
   failure of the service, and what happens in safe mode is not sent later;
