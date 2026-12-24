@@ -6,18 +6,24 @@
 //! [`crate::MediaImport`]. Before files are imported, scanned or offered for a manual import,
 //! the pipeline hands each group of them (the files of one title that lie in one folder, or in
 //! the folders of one album's discs) to it, and takes the items it says each file holds and the
-//! decisions it made.
+//! decisions it made. Files of one folder whose tags name several albums are handed over one
+//! album at a time.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
+use mediarr_core::Core;
 use mediarr_core::files::MediaFile;
 use mediarr_core::media::library::{TitleDetail, Version};
-use mediarr_core::media_info::MediaInfo;
+use mediarr_core::media_info::{MediaAnalyzer, MediaInfo};
+use mediarr_core::media_settings::MediaManagementSettings;
+use mediarr_fs::Program;
 use mediarr_releases::ReleaseKind;
 use mediarr_releases::quality::QualityModel;
 use regex::Regex;
+use serde_json::Value;
 
 use crate::local::{LocalFile, Rejection};
 
@@ -69,6 +75,201 @@ pub trait GroupImport: Send + Sync + 'static {
 
     /// A file was put in the library, by import or by a scan.
     async fn imported(&self, _file: &MediaFile, _new: bool) {}
+}
+
+/// The number of a disc at the end of an album's title in the tags: `Night (Disc 2)`.
+static DISC_IN_TITLE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"(?i)(?:^|[\W_])(?:dis[ck]|cd)[\W_]*\d{1,3}[)\]}\s]*$").ok());
+
+/// What the tags of an audio file say of the album it is of; empty where they say nothing.
+#[derive(Debug, Clone, Default)]
+struct AlbumTags {
+    /// The title as it is compared: letters and digits in lower case, without a disc number.
+    album: String,
+    release_group: String,
+    release: String,
+}
+
+/// Those of the tags ffprobe reports, of the file or of its audio stream (Ogg keeps them there).
+fn album_tags(probe: &Value) -> AlbumTags {
+    let streams = probe.get("streams").and_then(Value::as_array);
+    let places = probe.get("format").into_iter().chain(streams.into_iter().flatten());
+    let mut out = AlbumTags::default();
+    for (key, value) in places.filter_map(|p| p.get("tags")?.as_object()).flatten() {
+        // Each format writes the names its own way: `MUSICBRAINZ_ALBUMID`, `MusicBrainz Album Id`.
+        let key: String = key.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+        let Some(value) = value.as_str().map(str::trim).filter(|v| !v.is_empty()) else { continue };
+        match key.as_str() {
+            "album" => {
+                let bare = DISC_IN_TITLE.as_ref().map(|disc| disc.replace(value, ""));
+                let bare = bare.filter(|bare| !bare.trim().is_empty());
+                let title = bare.as_deref().unwrap_or(value).to_lowercase();
+                let letters: String = title.chars().filter(|c| c.is_alphanumeric()).collect();
+                // A title of signs only keeps them.
+                out.album = if letters.is_empty() { title } else { letters };
+            }
+            "musicbrainzreleasegroupid" => out.release_group = value.to_lowercase(),
+            "musicbrainzalbumid" => out.release = value.to_lowercase(),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The changes of single characters that turn one text into the other.
+fn distance(a: &[char], b: &[char]) -> usize {
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut left_above = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let above = row[j + 1];
+            row[j + 1] = (left_above + usize::from(ca != cb)).min(above + 1).min(row[j] + 1);
+            left_above = above;
+        }
+    }
+    row[b.len()]
+}
+
+/// Whether two titles are one with a typing mistake. Numbers must agree: `Vol. 1` and `Vol. 2`
+/// are two albums.
+fn alike(a: &str, b: &str) -> bool {
+    let numbers = |text: &str| text.chars().filter(char::is_ascii_digit).collect::<String>();
+    let (x, y): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    numbers(a) == numbers(b) && distance(&x, &y) * 10 < x.len().max(y.len())
+}
+
+/// Whether the files are of one album, as far as their tags say: they name no two releases by
+/// their ids, and at most a few odd titles stand among many, which are mistakes (upstream
+/// Lidarr's `LooksLikeSingleRelease`).
+fn one_album(tags: &[AlbumTags]) -> bool {
+    let ids = |of: fn(&AlbumTags) -> &str| {
+        tags.iter().map(of).filter(|id| !id.is_empty()).collect::<HashSet<_>>().len()
+    };
+    if ids(|t| &t.release_group) > 1 || ids(|t| &t.release) > 1 {
+        return false;
+    }
+    let mut titles: HashMap<&str, usize> = HashMap::new();
+    for title in tags.iter().map(|t| t.album.as_str()).filter(|t| !t.is_empty()) {
+        *titles.entry(title).or_default() += 1;
+    }
+    let total: usize = titles.values().sum();
+    let Some((&common, &count)) = titles.iter().max_by_key(|(title, count)| (**count, **title)) else {
+        return true;
+    };
+    let (mut distinct, mut of_common) = (titles.len(), count);
+    for (title, count) in titles.iter().filter(|(title, _)| **title != common) {
+        if alike(common, title) {
+            distinct -= 1;
+            of_common += count;
+        }
+    }
+    distinct <= 1 || (distinct * 4 <= total && of_common * 4 >= total * 3)
+}
+
+/// The places of the files of each album: all of them together unless their tags say otherwise.
+fn albums_apart(tags: &[AlbumTags]) -> Vec<Vec<usize>> {
+    if one_album(tags) {
+        return vec![(0..tags.len()).collect()];
+    }
+    let mut titles: Vec<&str> = Vec::new();
+    let mut parts: Vec<Vec<usize>> = Vec::new();
+    for (place, file) in tags.iter().enumerate() {
+        match titles.iter().position(|title| *title == file.album) {
+            Some(part) => parts[part].push(place),
+            None => {
+                titles.push(&file.album);
+                parts.push(vec![place]);
+            }
+        }
+    }
+    parts
+}
+
+/// A group import that is given the files of one album at a time. A folder can hold several, such
+/// as an artist's own folder while files are not renamed, and as one group only the files of the
+/// album most of them name would be found.
+pub(crate) struct ByAlbum {
+    core: Core,
+    inner: Arc<dyn GroupImport>,
+}
+
+impl ByAlbum {
+    pub(crate) fn new(core: Core, inner: Arc<dyn GroupImport>) -> Self {
+        Self { core, inner }
+    }
+
+    /// What the tags of each file say, as ffprobe reads them. Without it nothing is known, and
+    /// the folder alone says what belongs together.
+    async fn tags_of(&self, files: &[LocalFile]) -> Vec<AlbumTags> {
+        let settings = self.core.settings().get::<MediaManagementSettings>();
+        let Some(ffprobe) = MediaAnalyzer::locate(&settings.ffprobe_path) else { return Vec::new() };
+        let mut out = Vec::with_capacity(files.len());
+        for file in files {
+            let asked = Program::new()
+                .args(["-v", "error", "-print_format", "json", "-show_entries", "format_tags:stream_tags"])
+                .arg(file.path.as_os_str())
+                .timeout(Duration::from_secs(60));
+            let tags = match self.core.fs().run_reader(&ffprobe, asked).await {
+                Ok(answer) => serde_json::from_slice(&answer.stdout).map(|p| album_tags(&p)).unwrap_or_default(),
+                Err(error) => {
+                    tracing::debug!(file = %file.path.display(), %error, "the tags could not be read");
+                    AlbumTags::default()
+                }
+            };
+            out.push(tags);
+        }
+        out
+    }
+}
+
+#[async_trait::async_trait]
+impl GroupImport for ByAlbum {
+    async fn identify(
+        &self,
+        detail: &TitleDetail,
+        version: &Version,
+        files: &[LocalFile],
+        items_given: &[i64],
+        context: GroupContext,
+    ) -> Vec<Identified> {
+        // The albums (the items without a parent) a person or the grab named. When that is one,
+        // the files are matched within it together, whatever their tags say.
+        let top = |id: &i64| {
+            let mut item = detail.items.iter().find(|i| i.id == *id)?;
+            while let Some(above) = item.parent_id.and_then(|id| detail.items.iter().find(|i| i.id == id)) {
+                item = above;
+            }
+            Some(item.id)
+        };
+        let named: HashSet<i64> = items_given.iter().filter_map(top).collect();
+        let parts = if named.len() == 1 || files.len() < 2 {
+            Vec::new()
+        } else {
+            albums_apart(&self.tags_of(files).await)
+        };
+        if parts.len() < 2 {
+            return self.inner.identify(detail, version, files, items_given, context).await;
+        }
+        let mut out: Vec<Identified> =
+            files.iter().map(|_| Identified::unknown("The file could not be matched")).collect();
+        for part in parts {
+            let album: Vec<LocalFile> = part.iter().map(|&place| files[place].clone()).collect();
+            let found = self.inner.identify(detail, version, &album, items_given, context).await;
+            for (place, found) in part.into_iter().zip(found) {
+                out[place] = found;
+            }
+        }
+        out
+    }
+
+    async fn accepted(&self, detail: &TitleDetail, version: &Version, items: &[i64]) {
+        self.inner.accepted(detail, version, items).await;
+    }
+
+    async fn imported(&self, file: &MediaFile, new: bool) {
+        self.inner.imported(file, new).await;
+    }
 }
 
 /// The name of a folder with one disc of an album, such as `CD1`, `Disc 02` or

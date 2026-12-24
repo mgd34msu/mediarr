@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::announce::{file_info, item_infos, release_info, title_info};
-use crate::group::{GroupContext, GroupImport, Identified};
+use crate::group::{ByAlbum, GroupContext, GroupImport, Identified};
 use crate::kind::MediaImport;
 use crate::local::{GrabInfo, LocalFile, Rejection, is_media};
 use crate::specs::{self, SpecContext};
@@ -354,6 +354,7 @@ impl Pipeline {
 
     /// Has the files of a media type told apart in groups (see [`crate::group`]).
     pub fn register_group(&self, media_type: &str, group: Arc<dyn GroupImport>) {
+        let group: Arc<dyn GroupImport> = Arc::new(ByAlbum::new(self.core.clone(), group));
         self.groups.write().unwrap_or_else(|e| e.into_inner()).insert(media_type.to_string(), group);
     }
 
