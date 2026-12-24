@@ -42,6 +42,8 @@ export interface SectionSpec {
   title: string;
   about?: string;
   fields: Record<string, FieldSpec>;
+  /** Settings the server still takes but nothing reads: they are sent back as they came and not shown. */
+  unread?: string[];
 }
 
 const LOG_LEVELS: [string, string][] = [
@@ -113,12 +115,6 @@ export const SECTIONS: Record<string, SectionSpec> = {
         label: t("Also for releases picked by hand"),
         help: t("When a release chosen from search results fails."),
       },
-      useHardlinks: {
-        label: t("Hard link torrents instead of copying"),
-        help: t(
-          "Where the download and the library are on one file system, so that torrents keep seeding without taking space twice.",
-        ),
-      },
       downloadClientWorkingFolders: {
         label: t("Working folders"),
         help: t(
@@ -130,6 +126,8 @@ export const SECTIONS: Record<string, SectionSpec> = {
         whole: true,
       },
     },
+    // Whether files are hard linked is said under Media management, for every import.
+    unread: ["useHardlinks"],
   },
   history: {
     title: t("History"),
@@ -712,6 +710,7 @@ function Section({
         noValidate
       >
         {Object.keys(draft)
+          .filter((key) => !spec?.unread?.includes(key))
           // A list or a group of values has no single box to be typed in: it is sent back
           // as it came.
           .filter((key) => draft[key] === null || typeof draft[key] !== "object")
