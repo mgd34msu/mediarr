@@ -359,8 +359,7 @@ impl Users {
             return Ok(None);
         }
         let key = crate::auth::username_key(email);
-        let mut rows =
-            user::Entity::find().filter(user::Column::EmailKey.eq(key)).all(self.conn()).await?;
+        let mut rows = user::Entity::find().filter(user::Column::EmailKey.eq(key)).all(self.conn()).await?;
         // With a duplicate address (from a database that predates uniqueness) do nothing rather
         // than reset whichever account came first; the answer stays the same either way.
         if rows.len() != 1 {

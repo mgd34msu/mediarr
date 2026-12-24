@@ -131,9 +131,7 @@ impl Users {
     fn may_take_over(by: &Identity, target: &user::Model, what: &str) -> Result<()> {
         if by.id() != target.id && !by.has(permissions::ADMIN) && target.permissions & !by.permissions() != 0
         {
-            return Err(Error::forbidden(format!(
-                "you can only {what} a user whose permissions you hold"
-            )));
+            return Err(Error::forbidden(format!("you can only {what} a user whose permissions you hold")));
         }
         Ok(())
     }
