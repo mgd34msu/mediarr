@@ -196,12 +196,25 @@ pub async fn bulk_delete(State(core): State<Core>, Body(ids): Body<Ids>) -> Resu
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[into_params(parameter_in = Query)]
+pub struct SavedParams {
+    /// The id of the saved entry the form edits, whose stored secrets `********` stands for.
+    pub id: Option<i64>,
+}
+
 /// Tests settings before they are saved: the indexer must answer a search with releases.
 #[utoipa::path(post, path = "/indexer/test", operation_id = "testIndexer", tag = "Indexers", request_body = IndexerInput,
-    responses((status = 200, description = "How the test went", body = TestResult), answers::OtherSite, answers::BodyTooLarge, answers::BodyNotJson,
-        answers::BodyOfWrongShape, answers::Internal))]
-pub async fn test(State(core): State<Core>, Body(input): Body<IndexerInput>) -> ApiResult<TestResult> {
-    Ok(Json(service(&core)?.test(input).await?))
+    params(SavedParams),
+    responses((status = 200, description = "How the test went", body = TestResult), answers::Invalid, answers::OtherSite, answers::BodyTooLarge,
+        answers::BodyNotJson, answers::BodyOfWrongShape, answers::Internal))]
+pub async fn test(
+    State(core): State<Core>,
+    Query(p): Query<SavedParams>,
+    Body(input): Body<IndexerInput>,
+) -> ApiResult<TestResult> {
+    Ok(Json(service(&core)?.test(input, p.id).await?))
 }
 
 /// The outcome of testing one saved indexer.
@@ -679,15 +692,16 @@ pub async fn test_saved_proxy(State(core): State<Core>, Path(id): Path<i64>) -> 
 /// An action of an indexer's settings form: `checkCaptcha` (the captcha of a site's login, as
 /// an image to read) or `getUrls` (the addresses the site can be reached at).
 #[utoipa::path(post, path = "/indexer/action/{name}", operation_id = "indexerAction", tag = "Indexers", request_body = IndexerInput,
-    params(("name", description = "The action")),
+    params(("name", description = "The action"), SavedParams),
     responses((status = 200, description = "What the action found", body = serde_json::Value), answers::OtherSite, answers::BodyTooLarge,
         answers::BodyNotJson, answers::BodyOfWrongShape, answers::Invalid, answers::Internal))]
 pub async fn action(
     State(core): State<Core>,
     Path(name): Path<String>,
+    Query(p): Query<SavedParams>,
     Body(input): Body<IndexerInput>,
 ) -> ApiResult<serde_json::Value> {
-    Ok(Json(service(&core)?.action(&name, input).await?))
+    Ok(Json(service(&core)?.action(&name, input, p.id).await?))
 }
 
 /// An action of a proxy's settings form. No proxy kind has one, so the answer is empty, as
@@ -707,8 +721,13 @@ pub async fn proxy_action(
 
 /// Asks the proxy whether it is there.
 #[utoipa::path(post, path = "/indexerproxy/test", operation_id = "testIndexerProxy", tag = "Indexers", request_body = ProxyInput,
-    responses((status = 200, description = "How the test went", body = TestResult), answers::OtherSite, answers::BodyTooLarge, answers::BodyNotJson,
-        answers::BodyOfWrongShape, answers::Internal))]
-pub async fn test_proxy(State(core): State<Core>, Body(input): Body<ProxyInput>) -> ApiResult<TestResult> {
-    Ok(Json(service(&core)?.test_proxy(input).await?))
+    params(SavedParams),
+    responses((status = 200, description = "How the test went", body = TestResult), answers::Invalid, answers::OtherSite, answers::BodyTooLarge,
+        answers::BodyNotJson, answers::BodyOfWrongShape, answers::Internal))]
+pub async fn test_proxy(
+    State(core): State<Core>,
+    Query(p): Query<SavedParams>,
+    Body(input): Body<ProxyInput>,
+) -> ApiResult<TestResult> {
+    Ok(Json(service(&core)?.test_proxy(input, p.id).await?))
 }

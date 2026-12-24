@@ -1610,7 +1610,12 @@ impl Indexers {
         for f in &input.fields {
             text::check("a field name", &f.name, 100)?;
             match &f.value {
-                Json::String(s) if s == SECRET_MASK && map.contains_key(&f.name) => continue,
+                Json::String(s) if s == SECRET_MASK => {
+                    if map.contains_key(&f.name) {
+                        continue;
+                    }
+                    return Err(nothing_to_keep(&f.name));
+                }
                 Json::String(s) => {
                     let value = text::line(&format!("the field {}", f.name), s, 4000)?;
                     map.insert(f.name.clone(), Json::String(value));
@@ -1885,16 +1890,21 @@ impl Indexers {
 
     // ----- tests ---------------------------------------------------------------------------
 
-    /// Tests settings before they are saved: a search the indexer must answer.
-    pub async fn test(&self, input: IndexerInput) -> Result<TestResult> {
-        let existing = match indexer_row::Entity::find()
-            .filter(indexer_row::Column::Name.eq(input.name.trim()))
-            .one(self.db.conn())
-            .await?
-        {
-            Some(row) if row.implementation == input.implementation => Some(row),
-            _ => None,
+    /// The saved indexer a form is of, whose stored secrets its masks stand for: the one with
+    /// the id it gives, or else the one of its name.
+    async fn saved_as(&self, id: Option<i64>, input: &IndexerInput) -> Result<Option<indexer_row::Model>> {
+        let found = match id {
+            Some(id) => indexer_row::Entity::find_by_id(id),
+            None => indexer_row::Entity::find().filter(indexer_row::Column::Name.eq(input.name.trim())),
         };
+        let found = found.one(self.db.conn()).await?;
+        Ok(found.filter(|row| row.implementation == input.implementation))
+    }
+
+    /// Tests settings before they are saved: a search the indexer must answer. `saved` is the
+    /// id of the indexer being edited.
+    pub async fn test(&self, input: IndexerInput, saved: Option<i64>) -> Result<TestResult> {
+        let existing = self.saved_as(saved, &input).await?;
         let (_, settings, profile) = match self.checked(&input, existing.as_ref()).await {
             Ok(v) => v,
             Err(Error::Invalid(message)) => {
@@ -1952,7 +1962,7 @@ impl Indexers {
     /// An action an indexer's settings form asks for: `checkCaptcha` fetches the captcha of a
     /// Cardigann login for a person to read; `getUrls` lists the addresses the site can be
     /// reached at. Other names answer nothing, as upstream does.
-    pub async fn action(&self, name: &str, input: IndexerInput) -> Result<Json> {
+    pub async fn action(&self, name: &str, input: IndexerInput, saved: Option<i64>) -> Result<Json> {
         match name {
             "getUrls" => {
                 let links: Vec<String> = match input.implementation.as_str() {
@@ -1977,13 +1987,9 @@ impl Indexers {
                     .catalog()
                     .get(id)
                     .ok_or_else(|| Error::invalid(format!("the definition {id:?} is not available")))?;
-                let existing = indexer_row::Entity::find()
-                    .filter(indexer_row::Column::Name.eq(input.name.trim()))
-                    .one(self.db.conn())
-                    .await?;
+                let existing = self.saved_as(saved, &input).await?;
                 let mut stored = existing
                     .as_ref()
-                    .filter(|r| r.implementation == "Cardigann")
                     .map(|r| r.settings.clone())
                     .unwrap_or_else(|| json!({}));
                 if let Some(map) = stored.as_object_mut() {
@@ -3001,7 +3007,12 @@ impl Indexers {
         for f in &input.fields {
             text::check("a field name", &f.name, 100)?;
             let value = match &f.value {
-                Json::String(s) if s == SECRET_MASK && map.contains_key(&f.name) => continue,
+                Json::String(s) if s == SECRET_MASK => {
+                    if map.contains_key(&f.name) {
+                        continue;
+                    }
+                    return Err(nothing_to_keep(&f.name));
+                }
                 Json::String(s) => Json::String(text::line(&format!("the field {}", f.name), s, 2000)?),
                 Json::Number(_) | Json::Null | Json::Bool(_) => f.value.clone(),
                 _ => return Err(Error::invalid(format!("the field {} must be text or a number", f.name))),
@@ -3094,8 +3105,15 @@ impl Indexers {
 
     /// Tests a proxy: FlareSolverr must answer as itself; an HTTP or SOCKS proxy must carry a
     /// request to the site of an indexer (one that shares a tag with it, or any enabled one).
-    pub async fn test_proxy(&self, input: ProxyInput) -> Result<TestResult> {
-        self.test_proxy_with(input, None).await
+    /// `saved` is the id of the proxy being edited, whose stored password the form's mask
+    /// stands for; without it the proxy of the form's name is taken.
+    pub async fn test_proxy(&self, input: ProxyInput, saved: Option<i64>) -> Result<TestResult> {
+        let found = match saved {
+            Some(id) => indexer_proxy::Entity::find_by_id(id),
+            None => indexer_proxy::Entity::find().filter(indexer_proxy::Column::Name.eq(input.name.trim())),
+        };
+        let found = found.one(self.db.conn()).await?.filter(|row| row.implementation == input.implementation);
+        self.test_proxy_with(input, found.as_ref().map(|row| &row.settings)).await
     }
 
     /// Tests a saved proxy with its stored settings.
@@ -3399,6 +3417,12 @@ pub struct BulkChange {
     pub tags: Option<Vec<i64>>,
     #[serde(default)]
     pub apply_tags: TagChange,
+}
+
+/// The refusal of a mask where nothing is stored for it to stand for: it would be saved, and
+/// sent to the site, as the value itself.
+fn nothing_to_keep(field: &str) -> Error {
+    Error::invalid(format!("{field}: enter the value; {SECRET_MASK} only stands for one that is saved"))
 }
 
 fn conflict(e: mediarr_db::sea_orm::DbErr, name: &str) -> Error {
