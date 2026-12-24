@@ -1832,6 +1832,9 @@ impl Subtitles {
         let mod_list = mods::parse_all(&settings.mods);
         if !mod_list.is_empty() {
             mods::apply(&mut doc, &mod_list, Some(&lang.language));
+            if shows_nothing(&doc) {
+                return Err(Error::invalid("the modifications leave no line of the subtitle"));
+            }
         }
         let rendered = doc.to_string_as(format);
         let bytes = if settings.utf8_encode {
@@ -2367,11 +2370,21 @@ impl Subtitles {
         let (row, media, path) = self.external(id).await?;
         let lang = Language::from_code2(&row.language);
         let (mut doc, label) = self.read_doc(&path, lang.as_ref(), media.fps).await?;
+        let before = doc.clone();
         let used = mods::apply(&mut doc, &parsed, lang.as_ref());
-        self.write_doc(&path, &doc, label).await?;
+        if shows_nothing(&doc) {
+            return Err(Error::invalid(
+                "the modifications would leave no line, so the subtitle was left as it is",
+            ));
+        }
         let key = SubLang::parse_key(&row.language)
             .map(|l| SubLang { forced: row.forced, hi: row.hi, ..l }.key())
             .unwrap_or(row.language.clone());
+        if doc == before {
+            let message = format!("Nothing in the {} subtitles was to be changed.", language_name(&key));
+            return Ok(SubtitleActionResult { message, subtitle: self.track_at(media.file_id, &path).await? });
+        }
+        self.write_doc(&path, &doc, label).await?;
         let message = format!("{} subtitles modified: {}.", language_name(&key), used.join(", "));
         self.record(
             &media,
@@ -2700,6 +2713,11 @@ fn can_replace(
     // In its own format the find's name is only known once it is there.
     let path = output::subtitle_path(&media.path, &lang, SubFormat::Srt, settings).display().to_string();
     !others.any(|t| t.path.is_some() && (profile.original_format || t.path.as_ref() == Some(&path)))
+}
+
+/// Whether a document has no line a player would show.
+fn shows_nothing(doc: &SubDoc) -> bool {
+    doc.events.iter().all(|e| e.comment || e.is_empty())
 }
 
 fn capitalize(text: &str) -> String {
