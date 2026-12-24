@@ -13,7 +13,7 @@ use mediarr_core::Core;
 use mediarr_core::paging::Paging;
 use mediarr_indexers::categories::{self, Category};
 use mediarr_indexers::feed;
-use mediarr_indexers::indexer::{NO_MORE_PAGES, UNSUPPORTED_SEARCH};
+use mediarr_indexers::indexer::{NO_MORE_PAGES, NO_SUCH_CATEGORY, UNSUPPORTED_SEARCH};
 use mediarr_indexers::search::{SearchQuery, SearchType};
 use mediarr_indexers::service::{
     AppProfile, AppProfileInput, BulkChange, Download, HistoryPage, HistoryRecord, IndexerInput,
@@ -545,7 +545,7 @@ pub async fn newznab(
     let mode = if query.is_rss() { SearchMode::Rss } else { SearchMode::Automatic };
     let results = indexers.search(SearchRequest { query, indexer_ids: vec![id], mode }, &source).await?;
     // A search the indexer has no answer to finds nothing; the asking program did nothing wrong.
-    let nothing_to_ask = |why: &&str| *why == UNSUPPORTED_SEARCH || *why == NO_MORE_PAGES;
+    let nothing_to_ask = |why: &&str| [UNSUPPORTED_SEARCH, NO_MORE_PAGES, NO_SUCH_CATEGORY].contains(why);
     if let Some(outcome) = results.indexers.iter().find(|o| o.indexer_id == id)
         && let Some(e) =
             outcome.error.as_deref().or(outcome.skipped.as_deref().filter(|why| !nothing_to_ask(why)))

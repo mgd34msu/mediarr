@@ -2448,10 +2448,17 @@ impl Indexers {
             let elapsed_ms = i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX);
             let error = fetched.error.as_ref().map(indexer_error);
             self.after_fetch(&row, built.as_ref(), &session, &fetched, &request, &source, elapsed_ms).await?;
+            // Sites may answer with more than the categories asked for, and an indexer none
+            // of them maps to is asked without any.
+            let mut found = fetched.releases;
+            if !request.query.categories.is_empty() {
+                let has = built.capabilities().categories;
+                found.retain(|r| categories::answers(&has, &request.query.categories, &r.categories));
+            }
             outcomes.push(IndexerOutcome {
                 indexer_id: row.id,
                 indexer: row.name.clone(),
-                releases: fetched.releases.len(),
+                releases: found.len(),
                 elapsed_ms,
                 error,
                 skipped: fetched.skipped,
@@ -2463,7 +2470,7 @@ impl Indexers {
                 } else {
                     self.minimum_seeders(&row).await?
                 };
-            for r in fetched.releases {
+            for r in found {
                 if minimum_seeders.is_some_and(|min| r.seeders.is_some_and(|s| i64::from(s) < min)) {
                     continue;
                 }

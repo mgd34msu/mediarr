@@ -311,6 +311,8 @@ pub struct FeedProgress {
 pub const UNSUPPORTED_SEARCH: &str = "it cannot search by what was asked for";
 /// The reason for leaving out an indexer that has one page of results, when another is wanted.
 pub const NO_MORE_PAGES: &str = "it has no further pages";
+/// The reason for leaving out an indexer that has none of the categories searched in.
+pub const NO_SUCH_CATEGORY: &str = "it has none of the categories searched in";
 
 impl FetchResult {
     fn skipped(why: &str) -> Self {
@@ -468,7 +470,7 @@ pub async fn fetch_for_library(
     let capabilities = indexer.capabilities();
     if !capabilities.categories.is_empty() && !categories::serve(&capabilities.categories, &search.categories)
     {
-        return FetchResult::skipped("it has none of the categories searched in");
+        return FetchResult::skipped(NO_SUCH_CATEGORY);
     }
     if query.is_rss() {
         // The search as a whole is given up at the timeout, with everything read by then.
@@ -580,6 +582,12 @@ async fn ready(
     }
     if let Err(e) = indexer.prepare(session).await {
         result.error = Some(e);
+        return false;
+    }
+    // What an indexer that reports its categories has is known only now.
+    let has = indexer.capabilities().categories;
+    if !query.categories.is_empty() && !has.is_empty() && !categories::serve(&has, &query.categories) {
+        *result = FetchResult::skipped(NO_SUCH_CATEGORY);
         return false;
     }
     true

@@ -144,6 +144,22 @@ pub fn serve(categories: &[Category], wanted: &[u32]) -> bool {
     })
 }
 
+/// Whether a release with these categories answers a search for the wanted ones, on an indexer
+/// with those in `indexer`. One without a known category does: nothing says it is outside.
+pub fn answers(indexer: &[Category], wanted: &[u32], release: &[Category]) -> bool {
+    release.is_empty()
+        || release.iter().any(|r| {
+            wanted.iter().any(|&w| {
+                r.id == w
+                    || parent_of(r.id) == Some(w)
+                    || indexer.iter().any(|c| c.id == w && c.contains(r.id))
+                    // An indexer that does not have the sub-category asked for does not tell
+                    // it apart from the rest of its family.
+                    || parent_of(w) == Some(r.id) && !indexer.iter().any(|c| c.contains(w))
+            })
+        })
+}
+
 /// A standard category by id.
 pub fn standard(id: u32) -> Option<Category> {
     STANDARD.iter().find(|(c, _)| *c == id).map(|(c, n)| Category::new(*c, n))
