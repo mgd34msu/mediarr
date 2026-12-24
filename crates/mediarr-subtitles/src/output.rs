@@ -438,18 +438,23 @@ fn inject_rewrite(config: &str, rewrite: &Rewrite) -> String {
     out.join("\n")
 }
 
+/// What stands in an autopulse configuration where the saved secrets belong: they are never
+/// shown again.
+const PLEX_TOKEN_PLACEHOLDER: &str = "PASTE_YOUR_PLEX_TOKEN_HERE";
+const PASSWORD_PLACEHOLDER: &str = "PASTE_YOUR_AUTOPULSE_PASSWORD_HERE";
+
 /// A Plex server for an autopulse configuration.
 #[derive(Debug)]
 pub struct AutopulsePlex<'a> {
     pub name: &'a str,
     pub url: &'a str,
-    pub token: &'a str,
     pub movie_paths: &'a [String],
     pub series_paths: &'a [String],
 }
 
 /// Writes an autopulse configuration from the template autopulse serves at the address of the
-/// external webhook, filled in with the Plex server and the webhook's credentials.
+/// external webhook, filled in with the Plex server and the webhook's user name. The token
+/// and the password are left for the user to paste in.
 pub async fn autopulse_config(
     http: &HttpClient,
     settings: &SubtitleSettings,
@@ -494,14 +499,14 @@ pub async fn autopulse_config(
         return Err("autopulse's template has no configuration in it".into());
     }
     let version = template.get("version").and_then(|v| v.as_str()).unwrap_or("unknown").to_string();
-    let (username, password) = if auth.is_some() {
-        (hook.username.trim(), secrets.external_webhook_password.trim())
-    } else {
-        ("", "")
+    let (username, password) = match (&auth, secrets.external_webhook_password.trim()) {
+        (None, _) => ("", ""),
+        (Some(_), "") => (hook.username.trim(), ""),
+        (Some(_), _) => (hook.username.trim(), PASSWORD_PLACEHOLDER),
     };
     let mut config = base_config
         .replace("{url}", plex.url)
-        .replace("{token}", plex.token)
+        .replace("{token}", PLEX_TOKEN_PLACEHOLDER)
         .replace("{username}", username)
         .replace("{password}", password)
         .replace("refresh = false", "refresh = true")
@@ -510,10 +515,25 @@ pub async fn autopulse_config(
     if let Some(rewrite) = &rewrite {
         config = inject_rewrite(&config, rewrite);
     }
+    let mut to_paste = Vec::new();
+    if config.contains(PLEX_TOKEN_PLACEHOLDER) {
+        to_paste.push(format!("your Plex token in place of {PLEX_TOKEN_PLACEHOLDER}"));
+    }
+    if config.contains(PASSWORD_PLACEHOLDER) {
+        to_paste.push(format!("autopulse's password in place of {PASSWORD_PLACEHOLDER}"));
+    }
+    let to_paste = if to_paste.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "# Before using it, put {}.\n# Mediarr does not show saved passwords and tokens.\n",
+            to_paste.join(" and ")
+        )
+    };
     let status = if rewrite.is_some() { "Path rewriting: on" } else { "Path rewriting: not needed" };
     Ok(AutopulseConfig {
         config: format!(
-            "# Autopulse configuration, written by Mediarr from autopulse's template\n# Server: {}\n# Template version: {version}\n# Trigger: bazarr\n# {status}\n\n{config}\n\n# Mediarr calls GET <autopulse>/triggers/bazarr?path=/parent/directory\n",
+            "# Autopulse configuration, written by Mediarr from autopulse's template\n# Server: {}\n# Template version: {version}\n# Trigger: bazarr\n# {status}\n{to_paste}\n{config}\n\n# Mediarr calls GET <autopulse>/triggers/bazarr?path=/parent/directory\n",
             plex.name
         ),
         server_name: plex.name.to_string(),

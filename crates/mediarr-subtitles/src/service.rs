@@ -201,7 +201,6 @@ impl Subtitles {
             crate::output::AutopulsePlex {
                 name: &plex.name,
                 url: &plex.url,
-                token: &plex.token,
                 movie_paths: &plex.movie_paths,
                 series_paths: &plex.series_paths,
             },
