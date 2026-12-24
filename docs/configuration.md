@@ -514,9 +514,20 @@ no update checks. It talks only to the services you set up and the metadata sour
 you use. On a new installation these include TVmaze, TheXEM and Anime-Lists from the first start,
 for their [local copies](#local-copies).
 
-- **Proxy.** The proxy set in Settings › General carries every outgoing request, not only
-  those of indexers. An indexer that shares a tag with one of the proxies under Indexers ›
-  Proxies goes through that one instead.
+- **Proxy.** The proxy set in Settings › General carries the web requests Mediarr makes, not
+  only those of indexers: download clients, media servers, metadata, lists, subtitle providers
+  and the notifications sent over the web. Hosts in its bypass list are reached directly, and so
+  are this machine and private networks unless you turn that off. An indexer that shares a tag
+  with one of the proxies under Indexers › Proxies goes through that one instead.
+- **What the proxy does not carry.** These connect directly, so they show your own address, and
+  fail on a network that only lets the proxy out:
+  - mail: the connection to your mail server;
+  - the clock check, which asks the time server over UDP;
+  - the programs Mediarr runs: `git`, `bun` and `cargo` of an
+    [in-place update](install.md#updating-in-place), and your custom scripts. They read
+    `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` from Mediarr's own environment, so set those for
+    the service if they should use a proxy;
+  - everything in [safe mode](#safe-mode), which uses no proxy at all.
 - **Clock check.** A health check asks a time server whether this machine's clock is right,
   because indexer sign-ins and signed requests fail when it is off: a warning at five minutes,
   an error at a day. The server is `pool.ntp.org` by default; set *Time server* in

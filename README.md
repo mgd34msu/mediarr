@@ -116,7 +116,8 @@ TMDB and TVmaze.
   - SQLite or PostgreSQL;
   - backups and restore;
   - health checks, including a clock check against an NTP server you choose;
-  - one proxy setting for every outgoing request;
+  - one proxy setting for the web requests to indexers, download clients, metadata and other
+    services (mail and the clock check connect directly);
   - logs and notifications.
 - **Web interface:** works on phones, tablets and desktops, and updates live.
 - **Packaging:**
