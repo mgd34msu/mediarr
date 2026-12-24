@@ -25,7 +25,7 @@ use crate::announce::{file_info, item_infos, title_info};
 use crate::film::plain;
 use crate::group::{GroupContext, Identified, groups};
 use crate::local::LocalFile;
-use crate::pipeline::{Pipeline, is_skipped_folder, pick_version};
+use crate::pipeline::{Pipeline, is_skipped_folder, pick_version, record_of};
 use crate::turns::Work;
 
 /// What a scan of a version's folder found.
@@ -530,7 +530,7 @@ impl Pipeline {
                     items = free;
                 }
             }
-            match self.record_existing(detail, version, local, items).await {
+            match self.record_existing(version, local, items).await {
                 Ok(Some(file)) => {
                     for old in &outdone {
                         self.drop_record(old, "another file holds the same and more, and is better", result)
@@ -766,35 +766,12 @@ impl Pipeline {
     /// Records a media file already in a version's folder.
     async fn record_existing(
         &self,
-        detail: &TitleDetail,
         version: &Version,
         local: LocalFile,
         items: Vec<i64>,
     ) -> Result<Option<MediaFile>> {
         let Some(relative) = relative_to(&version.path, &local.path) else { return Ok(None) };
-        let file = self
-            .core()
-            .files()
-            .add(NewMediaFile {
-                title_id: detail.title.id,
-                version_id: version.id,
-                item_ids: items,
-                relative_path: relative,
-                size: local.size,
-                quality: serde_json::to_value(local.quality.stored()).unwrap_or_default(),
-                quality_name: local.quality.quality.name.to_string(),
-                languages: local.languages.iter().map(|l| l.name().to_string()).collect(),
-                custom_formats: local.custom_formats.clone(),
-                custom_format_score: local.custom_format_score,
-                media_info: local.media_info.clone(),
-                release_group: local.release_group.clone(),
-                edition: local.edition.clone(),
-                scene_name: local.scene_name.clone(),
-                original_path: None,
-                indexer_flags: Vec::new(),
-            })
-            .await?;
-        Ok(Some(file))
+        Ok(Some(self.core().files().add(record_of(&local, version, items, relative)).await?))
     }
 
     /// Forgets a file that is no longer on disk, and unmonitors what it held when the

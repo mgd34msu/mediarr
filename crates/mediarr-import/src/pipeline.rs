@@ -406,7 +406,7 @@ pub fn naming_media_info(info: &MediaInfo) -> NamingMediaInfo {
 }
 
 /// What is recorded of a file of a version, as far as the file itself says it.
-fn record_of(
+pub(crate) fn record_of(
     local: &LocalFile,
     version: &Version,
     item_ids: Vec<i64>,
@@ -426,8 +426,9 @@ fn record_of(
         media_info: local.media_info.clone(),
         release_group: local.release_group.clone(),
         edition: local.edition.clone(),
-        scene_name: local.recorded_name(),
+        scene_name: local.scene_name.clone(),
         original_path: None,
+        release_type: local.release_type.map(|t| t.as_str().to_string()),
         indexer_flags: local.grab.as_ref().map(|g| g.indexer_flags.clone()).unwrap_or_default(),
     }
 }

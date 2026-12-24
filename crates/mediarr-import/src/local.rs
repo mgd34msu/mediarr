@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use mediarr_core::files::MediaFile;
 use mediarr_core::media_info::MediaInfo;
 use mediarr_releases::ReleaseKind;
-use mediarr_releases::custom_formats::{Condition, CustomFormat, FileFormats, KnownFile};
+use mediarr_releases::custom_formats::{CustomFormat, FileFormats, KnownFile};
 use mediarr_releases::language::Language;
 use mediarr_releases::parser::model::{EpisodeReleaseType, ParsedRelease};
 use mediarr_releases::parser::{self};
@@ -99,11 +99,8 @@ pub struct LocalFile {
     /// Whether other videos came with it. What the names of the folder and of the grabbed
     /// release say is then of all of them together, and not of this file alone.
     pub other_videos: bool,
-    /// The name of a release that held more than this file, when the file's kind of release
-    /// (a season pack, say) can only be read from it.
-    kind_name: Option<String>,
-    /// That name, once [`LocalFile::score`] found a format that asks for the kind.
-    recorded_as: Option<String>,
+    /// What the release of an episode file holds, such as a whole season.
+    pub release_type: Option<EpisodeReleaseType>,
     /// The name it gets in the library, below its version's folder; none while that is not
     /// known, and for a file that is there already.
     pub library_name: Option<String>,
@@ -392,8 +389,7 @@ impl LocalFile {
             custom_format_score: 0,
             existing_file,
             other_videos: false,
-            kind_name: None,
-            recorded_as: None,
+            release_type: None,
             library_name: None,
         }
     }
@@ -450,12 +446,7 @@ impl LocalFile {
             .or_else(|| self.folder_info.as_ref().and_then(edition))
             .or_else(|| self.grab_info.as_ref().and_then(edition));
         self.scene_name = self.release_name(kind);
-        self.kind_name = self.release_kind_name(kind);
-    }
-
-    /// The release name the library keeps with the file.
-    pub(crate) fn recorded_name(&self) -> Option<String> {
-        self.recorded_as.clone().or_else(|| self.scene_name.clone())
+        self.release_type = self.type_of_release(kind);
     }
 
     fn grabbed_title(&self) -> Option<&str> {
@@ -491,23 +482,18 @@ impl LocalFile {
         })
     }
 
-    /// The grabbed release's name, else the folder's, when it says the file is of another kind
-    /// of release than the name it is recorded as does (upstream takes the kind from the grabbed
-    /// release, then the folder, then the file).
-    fn release_kind_name(&self, kind: ReleaseKind) -> Option<String> {
+    /// What the grabbed release holds by its name, else the folder, else the file (as upstream).
+    fn type_of_release(&self, kind: ReleaseKind) -> Option<EpisodeReleaseType> {
         if kind != ReleaseKind::Episode {
             return None;
         }
-        let kind_of = |p: &ParsedRelease| {
-            p.episode.as_ref().map(|e| e.release_type()).filter(|t| *t != EpisodeReleaseType::Unknown)
-        };
-        let grabbed = self.grabbed_title().zip(self.grab_info.as_ref());
         let folder = self.folder_name.as_deref().zip(self.folder_info.as_ref());
-        let folder = folder.filter(|(name, _)| parser::is_scene_title(kind, name));
-        let (name, said) =
-            [grabbed, folder].into_iter().flatten().find_map(|(name, info)| Some((name, kind_of(info)?)))?;
-        let recorded = self.scene_name.clone().unwrap_or_else(|| self.file_name());
-        (kind_of(&parser::parse(kind, &recorded)) != Some(said)).then(|| name.to_string())
+        let folder = folder.filter(|(name, _)| parser::is_scene_title(kind, name)).map(|(_, info)| info);
+        [self.grab_info.as_ref(), folder, Some(&self.file_info)]
+            .into_iter()
+            .flatten()
+            .filter_map(|info| Some(info.episode.as_ref()?.release_type()))
+            .find(|t| *t != EpisodeReleaseType::Unknown)
     }
 
     /// Takes over what is recorded of the file, for one that is in the library already: more was
@@ -522,8 +508,7 @@ impl LocalFile {
         self.release_group = file.release_group.clone();
         self.edition = file.edition.clone();
         self.scene_name = file.scene_name.clone();
-        self.kind_name = None;
-        self.recorded_as = None;
+        self.release_type = file.release_type.as_deref().and_then(EpisodeReleaseType::by_name);
         if self.media_info.is_none() {
             self.media_info = file.media_info.clone();
         }
@@ -558,17 +543,9 @@ impl LocalFile {
         original_language: Option<Language>,
         year: Option<i32>,
     ) {
-        // The library keeps no release type with a file: it reads it from the release's name.
-        // Where a format asks for it, that name is recorded, or the file would count for less
-        // than the release it came from and be downloaded again and again. The file is still
-        // named by its own.
-        let asks_kind = |format: &CustomFormat| {
-            format.specifications.iter().any(|s| matches!(s.condition, Condition::ReleaseType(_)))
-        };
-        self.recorded_as = self.kind_name.clone().filter(|_| formats.iter().any(asks_kind));
         let path = self.path.to_string_lossy();
         let known = KnownFile {
-            scene_name: self.recorded_as.as_deref().or(self.scene_name.as_deref()),
+            scene_name: self.scene_name.as_deref(),
             original_path: self.library_name.as_ref().map(|_| &*path),
             path: self.library_name.as_deref().unwrap_or(&path),
             quality: self.quality.quality,
@@ -577,7 +554,7 @@ impl LocalFile {
             edition: self.edition.as_deref(),
             size: self.size,
             indexer_flags: self.grab.as_ref().map_or(&[], |g| g.indexer_flags.as_slice()),
-            release_type: None,
+            release_type: self.release_type,
         };
         let ready = FileFormats::new(kind, formats.iter().cloned());
         let found = ready.matching(&known, original_language, year);

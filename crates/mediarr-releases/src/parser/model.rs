@@ -103,6 +103,26 @@ pub enum EpisodeReleaseType {
     MultiSeasonPack,
 }
 
+impl EpisodeReleaseType {
+    /// As it is recorded with a file.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            EpisodeReleaseType::Unknown => "unknown",
+            EpisodeReleaseType::SingleEpisode => "singleEpisode",
+            EpisodeReleaseType::MultiEpisode => "multiEpisode",
+            EpisodeReleaseType::SeasonPack => "seasonPack",
+            EpisodeReleaseType::MultiSeasonPack => "multiSeasonPack",
+        }
+    }
+
+    /// The type recorded as `text`; `None` for `unknown` and for anything else.
+    pub fn by_name(text: &str) -> Option<Self> {
+        [Self::SingleEpisode, Self::MultiEpisode, Self::SeasonPack, Self::MultiSeasonPack]
+            .into_iter()
+            .find(|t| t.as_str() == text)
+    }
+}
+
 /// What an episode release says about the episodes in it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
