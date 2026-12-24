@@ -37,14 +37,17 @@ fn readable(data: &[u8], language: Option<&Language>) -> bool {
         && crate::format::is_valid(&crate::format::encoding::decode(data, language).0)
 }
 
-/// Whether one of the words is in a name; plain ASCII words must stand alone.
+/// Whether a word is in a lowercase name with no other ASCII letter or digit next to it.
+fn stands_alone(name: &str, word: &str) -> bool {
+    let in_word = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
+    name.match_indices(word)
+        .any(|(at, _)| !name[..at].ends_with(in_word) && !name[at + word.len()..].starts_with(in_word))
+}
+
+/// Whether one of the words is in a lowercase name; plain ASCII words must stand alone.
 fn has_keyword(name: &str, words: &[&str]) -> bool {
     words.iter().any(|w| {
-        if w.is_ascii() && w.chars().all(char::is_alphanumeric) {
-            re(&format!(r"(?<![a-z0-9]){}(?![a-z0-9])", regex::escape(w))).is_match(name)
-        } else {
-            name.contains(w)
-        }
+        if w.chars().all(|c| c.is_ascii_alphanumeric()) { stands_alone(name, w) } else { name.contains(w) }
     })
 }
 
@@ -656,19 +659,22 @@ fn extract_name(name: &str) -> String {
 
 /// The Chinese variants a file name says it holds (`chs`, `cht`), from its own name up.
 fn variant_labels(name: &str) -> Vec<&'static str> {
-    let simplified = re(r"(?<![a-z0-9])(?:chs|chn|zh[-_.](?:cn|sg|hans)|gb(?:2312|k|18030)?)(?![a-z0-9])");
-    let traditional = re(r"(?<![a-z0-9])(?:cht|twn|zh[-_.](?:tw|hk|mo|hant)|big5)(?![a-z0-9])");
+    const SIMPLIFIED: &[&str] =
+        &["chs", "chn", "zh-cn", "zh-sg", "zh-hans", "gb", "gb2312", "gbk", "gb18030"];
+    const TRADITIONAL: &[&str] = &["cht", "twn", "zh-tw", "zh-hk", "zh-mo", "zh-hant", "big5"];
     for part in name.replace('\\', "/").to_lowercase().rsplit('/') {
+        // `zh_cn` and `zh.cn` are the same mark as `zh-cn`.
+        let dashed = part.replace(['_', '.'], "-");
+        let marked = |words: &[&str]| words.iter().any(|w| stands_alone(&dashed, w));
         let mut labels = Vec::new();
-        if simplified.is_match(part)
+        if marked(SIMPLIFIED)
             || ["简体", "簡體", "简中", "簡中", "简英", "簡英", "简日", "簡日"]
                 .iter()
                 .any(|m| part.contains(m))
         {
             labels.push("chs");
         }
-        if traditional.is_match(part)
-            || ["繁体", "繁體", "繁中", "繁英", "繁日"].iter().any(|m| part.contains(m))
+        if marked(TRADITIONAL) || ["繁体", "繁體", "繁中", "繁英", "繁日"].iter().any(|m| part.contains(m))
         {
             labels.push("cht");
         }
