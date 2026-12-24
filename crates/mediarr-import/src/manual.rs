@@ -517,10 +517,15 @@ impl Pipeline {
             ..Default::default()
         };
         let candidates = self.manual_candidates(&query).await?;
+        // Beside a file that can be imported, those of the same title that cannot go along too. The
+        // import turns them down again, and knows of them: a making-of must not become the film
+        // while the film itself does not fit on the disk. An album is matched with all its files.
+        let titles: HashSet<i64> =
+            candidates.iter().filter(|c| c.rejections.is_empty()).filter_map(|c| c.title_id).collect();
         let mut results = Vec::new();
-        let mut accepted = Vec::new();
+        let mut items = Vec::new();
         for candidate in candidates {
-            if !candidate.rejections.is_empty() {
+            let Some(title_id) = candidate.title_id.filter(|id| titles.contains(id)) else {
                 results.push(ImportResult {
                     path: candidate.path,
                     imported: false,
@@ -530,9 +535,8 @@ impl Pipeline {
                     errors: Vec::new(),
                 });
                 continue;
-            }
-            let Some(title_id) = candidate.title_id else { continue };
-            accepted.push(ImportItem {
+            };
+            items.push(ImportItem {
                 path: candidate.path,
                 folder_name: candidate.folder_name,
                 title_id,
@@ -545,14 +549,14 @@ impl Pipeline {
                 download_id: download_id.map(str::to_string),
             });
         }
-        if !accepted.is_empty() {
+        if !items.is_empty() {
             // Imported together: the files of an album are matched to its release as a whole.
             let grab = match download_id {
                 Some(id) => self.grab_by_download(id).await,
                 None => None,
             };
             let source_must_stay = self.source_must_stay(grab.as_ref(), download_id).await;
-            let import = ImportRequest { items: accepted, mode, source_must_stay, manual: false, grab };
+            let import = ImportRequest { items, mode, source_must_stay, manual: false, grab };
             results.extend(self.import(import).await);
         }
         Ok(results)
