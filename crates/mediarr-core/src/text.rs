@@ -107,6 +107,9 @@ fn plain(c: char, out: &mut String) {
         'ł' => out.push('l'),
         'ı' => out.push('i'),
         'þ' => out.push_str("th"),
+        // The form a sigma takes at the end of a word, which is also what lower case makes of a
+        // capital one there.
+        'ς' => out.push('σ'),
         c => out.push(c),
     }
 }

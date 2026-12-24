@@ -23,6 +23,7 @@ mod command_run;
 mod extra_file_indexes;
 mod history_download_id;
 mod library_files;
+mod sigma_keys;
 
 pub fn all() -> Vec<Box<dyn MigrationTrait>> {
     vec![
@@ -38,6 +39,7 @@ pub fn all() -> Vec<Box<dyn MigrationTrait>> {
         Box::new(library_files::LibraryFiles),
         Box::new(extra_file_indexes::ExtraFileIndexes),
         Box::new(history_download_id::HistoryDownloadId),
+        Box::new(sigma_keys::SigmaKeys),
     ]
 }
 
