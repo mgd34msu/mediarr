@@ -272,68 +272,10 @@ fn aggregate_languages(local: &LocalFile) -> Vec<Language> {
     vec![Language::UNKNOWN]
 }
 
-/// The language of an ISO 639-2 code, as media analysis reports audio streams.
+/// The language of a two- or three-letter code, as media analysis reports audio streams and as
+/// subtitles are named.
 pub fn language_of_code(code: &str) -> Option<Language> {
-    let name = match code.to_ascii_lowercase().as_str() {
-        "eng" | "en" => "English",
-        "fre" | "fra" | "fr" => "French",
-        "spa" | "es" => "Spanish",
-        "ger" | "deu" | "de" => "German",
-        "ita" | "it" => "Italian",
-        "dan" | "da" => "Danish",
-        "dut" | "nld" | "nl" => "Dutch",
-        "jpn" | "ja" => "Japanese",
-        "ice" | "isl" | "is" => "Icelandic",
-        // TMDB writes `cn` for Cantonese.
-        "chi" | "zho" | "zh" | "cn" => "Chinese",
-        "rus" | "ru" => "Russian",
-        "pol" | "pl" => "Polish",
-        "vie" | "vi" => "Vietnamese",
-        "swe" | "sv" => "Swedish",
-        "nor" | "nob" | "nno" | "no" | "nb" | "nn" => "Norwegian",
-        "fin" | "fi" => "Finnish",
-        "tur" | "tr" => "Turkish",
-        "por" | "pt" => "Portuguese",
-        "gre" | "ell" | "el" => "Greek",
-        "kor" | "ko" => "Korean",
-        "hun" | "hu" => "Hungarian",
-        "heb" | "he" => "Hebrew",
-        "lit" | "lt" => "Lithuanian",
-        "cze" | "ces" | "cs" => "Czech",
-        "hin" | "hi" => "Hindi",
-        "rum" | "ron" | "ro" | "mo" => "Romanian",
-        "tha" | "th" => "Thai",
-        "bul" | "bg" => "Bulgarian",
-        "ara" | "ar" => "Arabic",
-        "ukr" | "uk" => "Ukrainian",
-        "per" | "fas" | "fa" => "Persian",
-        "ben" | "bn" => "Bengali",
-        "slo" | "slk" | "sk" => "Slovak",
-        "lav" | "lv" => "Latvian",
-        "ind" | "id" => "Indonesian",
-        "cat" | "ca" => "Catalan",
-        "hrv" | "hr" => "Croatian",
-        "srp" | "sr" => "Serbian",
-        "slv" | "sl" => "Slovenian",
-        "est" | "et" => "Estonian",
-        "tam" | "ta" => "Tamil",
-        "tel" | "te" => "Telugu",
-        "mal" | "ml" => "Malayalam",
-        "kan" | "kn" => "Kannada",
-        "alb" | "sqi" | "sq" => "Albanian",
-        "afr" | "af" => "Afrikaans",
-        "mac" | "mkd" | "mk" => "Macedonian",
-        "geo" | "kat" | "ka" => "Georgian",
-        "tgl" | "fil" | "tl" => "Tagalog",
-        "urd" | "ur" => "Urdu",
-        "mar" | "mr" => "Marathi",
-        "mon" | "mn" => "Mongolian",
-        "gle" | "ga" => "Irish",
-        "bos" | "bs" => "Bosnian",
-        "roh" | "rm" => "Romansh",
-        _ => return None,
-    };
-    Language::by_name(name)
+    Language::by_code(code)
 }
 
 /// The three-letter code of a language, as scripts written for Sonarr and Radarr know it; nothing
@@ -395,6 +337,9 @@ pub(crate) fn three_letter_code(language: Language) -> &'static str {
         Language::MONGOLIAN => "mon",
         Language::GEORGIAN => "kat",
         Language::IRISH => "gle",
+        Language::AZERBAIJANI => "aze",
+        Language::UZBEK => "uzb",
+        Language::MALAY => "msa",
         _ => "",
     }
 }
