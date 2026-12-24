@@ -158,18 +158,23 @@ impl WatchFolder {
             return Ok(Vec::new());
         }
         let fs = &context.fs;
-        let entries = fs.read_dir(Path::new(folder)).await?;
+        // Tools that download elsewhere put links here, to files or to folders.
+        let entries = fs.read_dir_through_links(Path::new(folder)).await?;
         let working = context.handling.working_folders();
         let previous = self.seen.lock().map(|s| s.clone()).unwrap_or_default();
         let now = SystemTime::now();
         let mut next = HashMap::new();
         let mut out = Vec::new();
         for entry in entries {
-            if entry.is_symlink {
-                continue;
-            }
             let name = entry.file_name.to_string_lossy().into_owned();
             if is_special(&name) || (entry.is_file && !is_video(&name)) || (!entry.is_dir && !entry.is_file) {
+                continue;
+            }
+            // A link that leads back to the watch folder holds every other download.
+            if entry.is_symlink
+                && entry.is_dir
+                && fs.real_path(Path::new(folder)).await.starts_with(fs.real_path(&entry.path).await)
+            {
                 continue;
             }
             let id = download_id(&name);
@@ -236,30 +241,19 @@ async fn fingerprint(context: &Context, path: &Path, is_dir: bool) -> (String, i
         }
         return (hex::encode(hasher.finalize()), size);
     }
-    let mut files = Vec::new();
-    let mut pending = vec![path.to_path_buf()];
-    while let Some(dir) = pending.pop() {
-        if let Ok(meta) = fs.metadata(&dir).await {
-            note(&dir, &meta);
-        }
-        let Ok(entries) = fs.read_dir(&dir).await else { continue };
-        for entry in entries {
-            if entry.is_symlink {
-                continue;
-            }
-            if entry.is_dir {
-                pending.push(entry.path);
-            } else if entry.is_file {
-                files.push(entry.path);
-            }
+    if let Ok(meta) = fs.metadata(path).await {
+        note(path, &meta);
+    }
+    let found = fs.files_below(path, |_| true).await.unwrap_or_default();
+    for file in &found.files {
+        if let Ok(meta) = fs.metadata(file).await {
+            size += meta.len() as i64;
+            note(file, &meta);
         }
     }
-    files.sort();
-    for file in files {
-        if let Ok(meta) = fs.metadata(&file).await {
-            size += meta.len() as i64;
-            note(&file, &meta);
-        }
+    // A link whose file is not there yet: the download changes once it is.
+    for link in &found.dead_links {
+        hasher.update(link.as_os_str().as_encoded_bytes());
     }
     (hex::encode(hasher.finalize()), size)
 }

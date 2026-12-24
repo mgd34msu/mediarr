@@ -132,30 +132,45 @@ impl FolderImporter {
             let name = root.file_name().map(PathBuf::from).unwrap_or_default();
             return Ok(vec![(root.to_path_buf(), name)]);
         }
-        let mut out = Vec::new();
-        let mut pending = vec![root.to_path_buf()];
-        while let Some(dir) = pending.pop() {
-            for entry in self.fs.read_dir(&dir).await.map_err(std::io::Error::other)? {
-                if entry.is_symlink {
-                    continue;
-                }
-                if entry.is_dir {
-                    pending.push(entry.path);
-                } else if entry.is_file {
-                    let relative = entry.path.strip_prefix(root).map(Path::to_path_buf).unwrap_or_default();
-                    out.push((entry.path, relative));
-                }
-            }
+        let found = self.fs.files_below(root, |_| true).await.map_err(std::io::Error::other)?;
+        let (mut out, mut own) = (Vec::new(), Vec::new());
+        for path in found.files {
+            let relative = path.strip_prefix(root).map(Path::to_path_buf).unwrap_or_default();
+            let list = if self.is_link(&path).await { &mut out } else { &mut own };
+            list.push((path, relative));
         }
-        out.sort();
+        // Links come first: the file one leads to is gone from the download once it was moved.
+        out.append(&mut own);
         Ok(out)
     }
 
-    async fn transfer(&self, from: &Path, to: &Path, job: &ImportJob) -> Result<(), String> {
-        if let Some(parent) = to.parent() {
-            self.fs.create_dir_all(parent).await.map_err(|e| e.to_string())?;
+    async fn is_link(&self, path: &Path) -> bool {
+        self.fs.symlink_metadata(path).await.is_ok_and(|meta| meta.is_symlink())
+    }
+
+    /// Brings one file of the download at `root` into the library.
+    async fn transfer(&self, from: &Path, to: &Path, root: &Path, job: &ImportJob) -> Result<(), String> {
+        let folder = to.parent().unwrap_or(to);
+        self.fs.create_dir_all(folder).await.map_err(|e| e.to_string())?;
+        let mut stays = job.protocol == Protocol::Torrent || !job.can_move_files;
+        let is_link = self.is_link(from).await;
+        let download = if from == root { root.parent().unwrap_or(root) } else { root };
+        let real = self.fs.real_path(from).await;
+        let inside = real.starts_with(self.fs.real_path(download).await);
+        if is_link && !inside {
+            // The download only says where the file is, so the library gets the same link.
+            self.fs.copy_link(from, to, download, folder).await.map_err(|e| e.to_string())?;
+            if !stays {
+                self.fs.remove_file(from).await.map_err(|e| e.to_string())?;
+            }
+            return Ok(());
         }
-        if job.protocol == Protocol::Torrent || !job.can_move_files {
+        // What lies elsewhere is not the download's to give away, which is everything when the
+        // download is itself a link to a folder. A file with a link to it in the download is
+        // imported under its own name as well.
+        stays |= is_link || !inside || (from != root && self.is_link(root).await);
+        let from = if is_link { real.as_path() } else { from };
+        if stays {
             if job.protocol == Protocol::Torrent && self.use_hardlinks() {
                 match self.fs.hard_link(from, to).await {
                     Ok(()) => return Ok(()),
@@ -242,7 +257,7 @@ impl Importer for FolderImporter {
                 });
                 continue;
             }
-            match self.transfer(&path, &destination, job).await {
+            match self.transfer(&path, &destination, &root, job).await {
                 Ok(()) => files.push(ImportedFile {
                     path: shown,
                     destination: Some(destination.display().to_string()),

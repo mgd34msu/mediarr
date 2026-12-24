@@ -830,13 +830,13 @@ impl Downloads {
             return Some((class, paths::file_name(&path.to_string_lossy()).to_string()));
         }
         while let Some((folder, depth)) = folders.pop() {
-            let Ok(entries) = self.inner.fs.read_dir(&folder).await else { continue };
+            let Ok(entries) = self.inner.fs.read_dir_through_links(&folder).await else { continue };
             for entry in entries {
                 looked += 1;
                 if looked > 5000 {
                     return None;
                 }
-                if entry.is_dir && !entry.is_symlink && depth < 4 {
+                if entry.is_dir && depth < 4 {
                     folders.push((entry.path.clone(), depth + 1));
                 } else if entry.is_file
                     && let Some(class) = unsafe_class(&entry.path)
