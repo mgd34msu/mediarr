@@ -310,6 +310,8 @@ work. This is the time to:
 - fill in the credentials listed in the report (download client passwords, indexer keys,
   notification tokens), and any metadata provider key that is still missing (Settings ›
   Metadata), TheTVDB's above all: series from Sonarr are not brought up to date without it;
+- set up [what is not brought over](#what-is-not-brought-over), above all the collections to
+  monitor and the notifications that Jellyseerr, Overseerr or Bazarr sent;
 - check the root folders, profiles and versions of a few titles of each install;
 - add users who did not come from Jellyseerr or Overseerr, and set up sign-in.
 
