@@ -163,6 +163,126 @@ fn with_quotas(settings: &Value, quotas: &[(&str, UserQuotaLimit)]) -> Option<Va
 
 // ----- request settings ------------------------------------------------------------------------
 
+/// Seerr's settings for Discover and the blocklist that hold text: the name there (the older
+/// one second), the name here and what a value has to be like.
+const TEXTS: &[(&[&str], &str, Text)] = &[
+    (&["discoverRegion", "region"], "discoverRegion", Text::Region),
+    (&["streamingRegion"], "streamingRegion", Text::Region),
+    (&["originalLanguage"], "originalLanguage", Text::Languages),
+    (&["locale"], "discoverLanguage", Text::Locale),
+    (&["youtubeUrl"], "youtubeUrl", Text::Address),
+    (&["blocklistRegion", "blacklistRegion"], "blocklistRegion", Text::Region),
+    (&["blocklistLanguage", "blacklistLanguage"], "blocklistLanguage", Text::Language),
+];
+
+#[derive(Debug, Clone, Copy)]
+enum Text {
+    Region,
+    Locale,
+    Language,
+    Languages,
+    Address,
+}
+
+impl Text {
+    /// Why Mediarr's setting does not take `value`.
+    fn refusal(self, value: &str) -> Option<&'static str> {
+        let (takes, why) = match self {
+            Text::Region => (value.len() <= 2, "Mediarr takes one region of two letters"),
+            Text::Locale => (value.len() <= 10, "Mediarr takes a language code"),
+            Text::Language => (value.len() <= 10 && !value.contains('|'), "Mediarr takes one language here"),
+            Text::Languages => (value.len() <= 100, "the list of languages is too long"),
+            Text::Address => (
+                value.len() <= 500
+                    && (value.starts_with("http://") || value.starts_with("https://"))
+                    && !value.contains(char::is_whitespace),
+                "Mediarr takes an http or https address",
+            ),
+        };
+        (!takes).then_some(why)
+    }
+}
+
+/// The settings of Seerr that are taken over, or used for something else than these.
+const TAKEN: &[&str] = &[
+    "partialRequestsEnabled",
+    "enableSpecialEpisodes",
+    "hideAvailable",
+    "hideBlacklisted",
+    "hideBlocklisted",
+    "hideRequested",
+    "blacklistedTags",
+    "blocklistedTags",
+    "blacklistedTagsLimit",
+    "blocklistedTagsLimit",
+    "defaultQuotas",
+    "defaultPermissions",
+    "localLogin",
+    "newPlexLogin",
+    "mediaServerLogin",
+    "mediaServerType",
+];
+
+/// Puts Seerr's main settings for Discover, requests and the blocklist into Mediarr's.
+fn main_settings(ctx: &mut Ctx, src: &SourceData, main: &Value, requests: &mut Map<String, Value>) {
+    for (from, to) in [
+        ("partialRequestsEnabled", "partialRequests"),
+        ("enableSpecialEpisodes", "allowSpecials"),
+        ("hideAvailable", "hideAvailable"),
+        ("hideRequested", "hideRequested"),
+        ("hideBlacklisted", "hideBlocklisted"),
+        ("hideBlocklisted", "hideBlocklisted"),
+    ] {
+        if let Some(b) = v::b(main, from) {
+            requests.insert(to.into(), json!(b));
+        }
+    }
+    for (names, to, kind) in TEXTS {
+        let Some((from, value)) = names.iter().find_map(|name| Some((*name, v::s(main, name)?))) else {
+            continue;
+        };
+        match kind.refusal(&value) {
+            None => {
+                requests.insert((*to).into(), json!(value));
+            }
+            Some(why) => ctx.tally.unmapped(&src.key, "request settings", from, Some(value), why),
+        }
+    }
+    // Keywords whose titles are put on the blocklist, by their TMDB ids.
+    let tags = v::s(main, "blocklistedTags").or_else(|| v::s(main, "blacklistedTags"));
+    if let Some(tags) = tags {
+        let ids: Vec<i64> =
+            tags.split(',').filter_map(|t| t.trim().parse().ok()).filter(|id| *id > 0).collect();
+        if ids.len() > 200 {
+            ctx.tally.unmapped(
+                &src.key,
+                "request settings",
+                "blocklistedTags",
+                Some(tags),
+                "Mediarr takes at most 200 keywords; the first 200 were kept",
+            );
+        }
+        requests.insert("blocklistedKeywords".into(), json!(ids.iter().take(200).collect::<Vec<_>>()));
+        if let Some(pages) = v::i(main, "blocklistedTagsLimit").or_else(|| v::i(main, "blacklistedTagsLimit"))
+        {
+            requests.insert("blocklistedKeywordPages".into(), json!(pages.clamp(1, 250)));
+        }
+    }
+    let used = |key: &str| TAKEN.contains(&key) || TEXTS.iter().any(|(names, _, _)| names.contains(&key));
+    for (key, value) in main.as_object().into_iter().flatten() {
+        if used(key) || value.is_null() || value.as_str() == Some("") {
+            continue;
+        }
+        ctx.tally.unmapped(
+            &src.key,
+            "request settings",
+            key.clone(),
+            v::shown(key, value),
+            "Mediarr has this elsewhere or not at all",
+        );
+    }
+}
+
 pub async fn request_settings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     let Some(main) = src.object("settingsMain") else { return Ok(()) };
     ctx.tally.found(&src.key, "requestSettings", 1);
@@ -172,26 +292,7 @@ pub async fn request_settings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     };
     let Ok(mut auth) = ctx.core.settings().get_named("auth") else { return Ok(()) };
     if let Some(obj) = requests.as_object_mut() {
-        for (from, to) in [
-            ("partialRequestsEnabled", "partialRequests"),
-            ("enableSpecialEpisodes", "allowSpecials"),
-            ("hideAvailable", "hideAvailable"),
-            ("hideBlacklisted", "hideBlocklisted"),
-            ("hideBlocklisted", "hideBlocklisted"),
-        ] {
-            if let Some(b) = v::b(main, from) {
-                obj.insert(to.into(), json!(b));
-            }
-        }
-        for (from, to) in [
-            ("region", "discoverRegion"),
-            ("originalLanguage", "originalLanguage"),
-            ("locale", "discoverLanguage"),
-        ] {
-            if let Some(s) = v::s(main, from) {
-                obj.insert(to.into(), json!(s));
-            }
-        }
+        main_settings(ctx, src, main, obj);
         // The Radarr and Sonarr servers Seerr sends requests to: their folders and profiles
         // become the request defaults of each media type, a 4K server the 4K defaults.
         let roots = root_folders_here(ctx).await?;
@@ -294,17 +395,6 @@ pub async fn request_settings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             if let Some(b) = v::b(main, from) {
                 obj.insert(to.into(), json!(b));
             }
-        }
-    }
-    for key in ["applicationTitle", "applicationUrl", "csrfProtection", "trustProxy", "cacheImages"] {
-        if let Some(value) = v::get(main, key).filter(|v| !v.is_null()) {
-            ctx.tally.unmapped(
-                &src.key,
-                "request settings",
-                key,
-                v::shown(key, value),
-                "Mediarr has this elsewhere or not at all",
-            );
         }
     }
     if ctx.dry_run {
