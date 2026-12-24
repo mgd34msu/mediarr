@@ -630,10 +630,17 @@ for their [local copies](#local-copies).
     belongs there too, for `bun` and `cargo` in an in-place update.
   - Host names are left to the proxy to look up. In safe mode, or with a
     [read-only services](#read-only-services) file, they are looked up on this machine as well.
+  - `bun` fetches the web interface's packages over an HTTP proxy only, not a SOCKS one. With a
+    SOCKS proxy set, an in-place update that has to build (a repository, a source folder or a
+    source archive) stops before `bun install` with a message that says so; set an HTTP proxy for
+    the update, or update from a release archive, which is built already and needs no `bun`.
 - **What the proxy does not carry.** These connect directly, so they show your own address, and
   fail on a network that only lets the proxy out:
   - mail: the connection to your mail server;
   - the clock check, which asks the time server over UDP;
+  - a repository for an in-place update reached with an `ssh://`, `git@host:path` or `git://`
+    address: `git` reaches those directly. Give its `https://` address to have it go through the
+    proxy;
   - your custom scripts. They read `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` from Mediarr's own
     environment, so set those for the service if they should use a proxy;
   - the reading of your existing installs during an [import](migration.md).
@@ -694,9 +701,8 @@ is only restored in safe mode: start Mediarr with safe mode on, restore it, and 
 for the restart. Lift it only after that restart, when you want to leave it: before, on SQLite, the
 mark is not yet in the database, so there is nothing to lift.
 
-A backup is restored on the kind of database it was made on. One made with SQLite can be
-uploaded to an installation on PostgreSQL, and the other way round, but restoring it there is
-refused.
+A backup is restored on the kind of database it was made on. An installation on the other kind
+refuses it, already when it is uploaded.
 
 When Mediarr does not start, or an older version is to take over again, `mediarr restore` does the
 same [from the command line](install.md#going-back-to-an-older-version).
