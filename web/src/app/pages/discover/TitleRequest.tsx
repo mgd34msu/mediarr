@@ -535,7 +535,7 @@ function ManageTitle({ title, name, inLibrary }: { title: DiscoverTitle; name: s
         confirmLabel={confirm === "files" ? t("Delete") : t("Clear")}
         destructive
         onConfirm={() => {
-          if (confirm === "files") files.mutate({ is4k: held !== undefined && fourK, versions: staying !== "" ? going : null });
+          if (confirm === "files") files.mutate({ is4k: fourK, versions: staying !== "" ? going : null });
           else clear.mutate(undefined);
           setConfirm(null);
         }}
