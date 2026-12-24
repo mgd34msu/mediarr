@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use mediarr_core::Result;
-use mediarr_core::root_folders::NewRootFolder;
+use mediarr_core::root_folders::{NewRootFolder, RootFolder};
 use serde_json::Value;
 
 use crate::ctx::Ctx;
@@ -80,20 +80,40 @@ pub fn real(ids: Vec<i64>) -> Vec<i64> {
     ids.into_iter().filter(|id| *id > 0).collect()
 }
 
+/// The root folder an install means by `path`: the one of that name, else the one that leads
+/// to the same folder, as a root folder is kept at the place a link leads to. Of several, one
+/// of the media type asked for.
+pub async fn root_at<'a>(
+    ctx: &Ctx,
+    roots: &'a [RootFolder],
+    media_type: &str,
+    path: &str,
+) -> Option<&'a RootFolder> {
+    let trimmed = |p: &str| p.trim_end_matches(['/', '\\']).to_string();
+    let wanted = trimmed(path);
+    let mut found: Vec<&RootFolder> = roots.iter().filter(|f| trimmed(&f.path) == wanted).collect();
+    if found.is_empty() && Path::new(path).is_absolute() {
+        for root in roots {
+            if ctx.core.fs().is_one_place(Path::new(&root.path), Path::new(path)).await {
+                found.push(root);
+            }
+        }
+    }
+    found.iter().find(|f| f.media_type == media_type).or_else(|| found.first()).copied()
+}
+
 pub async fn root_folders(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     let Some(media_type) = src.app.and_then(|a| a.media_type()) else { return Ok(()) };
     let records = src.list("rootFolder");
     ctx.tally.found(&src.key, "rootFolder", records.len());
-    let existing = ctx.core.root_folders().list(None).await?;
+    let mut existing = ctx.core.root_folders().list(None).await?;
     for folder in records {
         let Some(id) = v::source_id(folder) else { continue };
         let Some(path) = v::s(folder, "path") else {
             ctx.tally.skipped(&src.key, "rootFolder", format!("#{id}"), "it has no path");
             continue;
         };
-        let wanted = path.trim_end_matches(['/', '\\']).to_string();
-        let same = existing.iter().find(|f| f.path.trim_end_matches(['/', '\\']) == wanted);
-        match same {
+        match root_at(ctx, &existing, media_type, &path).await {
             Some(found) if found.media_type == media_type => {
                 ctx.tally.merged(&src.key, "rootFolder");
                 ctx.remember(src, "rootFolder", &id, found.id).await?;
@@ -141,6 +161,7 @@ pub async fn root_folders(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             Ok(folder) => {
                 ctx.tally.imported(&src.key, "rootFolder");
                 ctx.remember(src, "rootFolder", &id, folder.id).await?;
+                existing.push(folder);
             }
             Err(e) => ctx.tally.skipped(
                 &src.key,

@@ -6,6 +6,7 @@
 //! monitored state: two Radarr installs of the same movie give one movie with two versions.
 //! The files are recorded as they are on disk; nothing is moved, renamed or downloaded.
 
+use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use mediarr_core::files::NewMediaFile;
@@ -829,6 +830,8 @@ struct Library<'a> {
     kind: ReleaseKind,
     default_version: String,
     roots: Vec<(String, i64)>,
+    /// Where each root folder leads to, with its name, the innermost first.
+    real_roots: Vec<(PathBuf, String)>,
     children: HashMap<i64, Vec<&'a Value>>,
     tracks: HashMap<i64, Vec<&'a Value>>,
     files: HashMap<i64, Vec<&'a Value>>,
@@ -899,6 +902,13 @@ pub async fn library(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     }
     // The longest root first, so that a title goes to the innermost one.
     roots.sort_by_key(|(p, _)| std::cmp::Reverse(trimmed(p).len()));
+    let mut real_roots = Vec::new();
+    for (root, _) in &roots {
+        if Path::new(root).is_absolute() {
+            real_roots.push((ctx.core.fs().real_path(Path::new(root)).await, root.clone()));
+        }
+    }
+    real_roots.sort_by_key(|(real, _)| std::cmp::Reverse(real.components().count()));
 
     let mut children: HashMap<i64, Vec<&Value>> = HashMap::new();
     let mut tracks: HashMap<i64, Vec<&Value>> = HashMap::new();
@@ -961,6 +971,7 @@ pub async fn library(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         kind,
         default_version: descriptor.default_version_name.clone(),
         roots,
+        real_roots,
         children,
         tracks,
         files,
@@ -1069,10 +1080,11 @@ async fn title(
         ctx.tally.skipped(&src.key, "title", name, format!("it has no {what} id"));
         return Ok(());
     };
-    let Some(path) = v::s(record, "path").filter(|p| !p.trim().is_empty()) else {
+    let Some(named) = v::s(record, "path").filter(|p| !p.trim().is_empty()) else {
         ctx.tally.skipped(&src.key, "title", name, "it has no folder");
         return Ok(());
     };
+    let path = as_rooted(ctx, lib, &named).await;
     // The title, as imported before or as Mediarr has it already.
     let known = match ctx.mapped(src, "title", &source_id) {
         Some(t) if t > 0 => Some(t),
@@ -1340,7 +1352,35 @@ async fn title(
     ctx.remember(src, "title", &source_id, title_id).await?;
     ctx.remember(src, "version", &source_id, version.id).await?;
 
-    adopt_files(ctx, src, lib, &detail, &version, &path, &source_files, &item_of).await
+    let folders = Folders { named: &named, rooted: &path };
+    adopt_files(ctx, src, lib, &detail, &version, folders, &source_files, &item_of).await
+}
+
+/// A title's folder as the install names it and as the root folders here do.
+#[derive(Clone, Copy)]
+struct Folders<'a> {
+    named: &'a str,
+    rooted: &'a str,
+}
+
+/// The path of a title's folder below the root folder that contains it here. A root folder is
+/// kept at the place a link leads to, so a folder an install names through a link is looked for
+/// there; one that no root folder contains either way stays as it is named.
+async fn as_rooted(ctx: &Ctx, lib: &Library<'_>, path: &str) -> String {
+    let folder = Path::new(trimmed(path));
+    let (Some(parent), Some(name)) = (folder.parent(), folder.file_name()) else { return path.to_string() };
+    if root_for(lib, path).is_some() || !folder.is_absolute() {
+        return path.to_string();
+    }
+    // The folder above is followed, not the title's own: one that is a link counts where it is.
+    let real = ctx.core.fs().real_path(parent).await.join(name);
+    lib.real_roots
+        .iter()
+        .find_map(|(real_root, root)| {
+            let rest = real.strip_prefix(real_root).ok()?.to_str()?;
+            (!rest.is_empty()).then(|| format!("{}{MAIN_SEPARATOR}{rest}", trimmed(root)))
+        })
+        .unwrap_or_else(|| path.to_string())
 }
 
 /// Why a file that is of no episode or track is left out. Recorded without one, it would count
@@ -1439,7 +1479,7 @@ async fn adopt_files(
     lib: &Library<'_>,
     detail: &TitleDetail,
     version: &Version,
-    source_path: &str,
+    folders: Folders<'_>,
     source_files: &[&Value],
     item_of: &HashMap<String, i64>,
 ) -> Result<()> {
@@ -1452,13 +1492,17 @@ async fn adopt_files(
         let numeric = v::i(file, "id").unwrap_or(0);
         let absolute = v::s(file, "path").or_else(|| {
             v::s(file, "relativePath")
-                .map(|r| format!("{}/{}", trimmed(source_path), r.trim_start_matches(['/', '\\'])))
+                .map(|r| format!("{}/{}", trimmed(folders.rooted), r.trim_start_matches(['/', '\\'])))
         });
         let Some(absolute) = absolute else {
             ctx.tally.skipped(&src.key, "mediaFile", format!("#{file_id}"), "it has no path");
             continue;
         };
-        let Some(relative_path) = relative(&version.path, &absolute) else {
+        // A file the install names through a link is in the folder under the install's name for it.
+        let inside = relative(&version.path, &absolute).or_else(|| {
+            relative(folders.named, &absolute).filter(|_| trimmed(&version.path) == trimmed(folders.rooted))
+        });
+        let Some(relative_path) = inside else {
             ctx.tally.skipped(
                 &src.key,
                 "mediaFile",

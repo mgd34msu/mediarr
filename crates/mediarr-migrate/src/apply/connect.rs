@@ -13,7 +13,7 @@ use mediarr_notifications::store::{Checked, Stored};
 use mediarr_notifications::types::{Input, Triggers, View};
 use serde_json::{Map, Value, json};
 
-use super::basics::{real, tags_of};
+use super::basics::{real, root_at, tags_of};
 use super::fields::{Filled, described, fill};
 use super::free_name;
 use crate::ctx::Ctx;
@@ -566,12 +566,9 @@ pub async fn import_lists(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             None => None,
         };
         let root_path = v::s(record, "rootFolderPath").unwrap_or_default();
-        let root = roots
-            .iter()
-            .find(|r| {
-                r.media_type == media_type
-                    && r.path.trim_end_matches(['/', '\\']) == root_path.trim_end_matches(['/', '\\'])
-            })
+        let root = root_at(ctx, &roots, media_type, &root_path)
+            .await
+            .filter(|r| r.media_type == media_type)
             .map(|r| r.id);
         if root.is_none() && !root_path.is_empty() {
             ctx.tally.unmapped(

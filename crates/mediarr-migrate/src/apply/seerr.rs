@@ -11,6 +11,7 @@ use mediarr_users::entity::{comment, issue, request, request_item, user};
 use mediarr_users::permissions;
 use serde_json::{Map, Value, json};
 
+use super::basics::root_at;
 use crate::ctx::{Ctx, upsert};
 use crate::model::SourceApp;
 use crate::source::SourceData;
@@ -125,10 +126,8 @@ pub async fn request_settings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     }
                 };
                 if let Some(dir) = v::s(server, "activeDirectory") {
-                    match roots.iter().find(|r| {
-                        r.media_type == media_type
-                            && r.path.trim_end_matches('/') == dir.trim_end_matches('/')
-                    }) {
+                    let root = root_at(ctx, &roots, media_type, &dir).await;
+                    match root.filter(|r| r.media_type == media_type) {
                         Some(root) => {
                             defaults.insert(key("rootFolderId"), json!(root.id));
                         }
