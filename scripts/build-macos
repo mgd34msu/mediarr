@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds Mediarr for macOS on a Mac: the web interface, then the binary for Apple silicon
 # (aarch64-apple-darwin) and for Intel (x86_64-apple-darwin), joined into one universal binary
-# and packed with the licence, the documentation and the launchd file into
+# and packed with the licence, the notices of the third-party code in it, the documentation and
+# the launchd file into
 # target/dist/mediarr-<version>-macos-universal.tar.gz.
 #
 #   scripts/build-macos                        universal (both architectures)
@@ -62,6 +63,9 @@ install -m 0755 "$binary" "$stage/mediarr"
 install -m 0644 LICENSE README.md CHANGELOG.md SECURITY.md "$stage/"
 install -m 0644 docs/*.md "$stage/docs/"
 install -m 0644 packaging/reverse-proxy/* "$stage/packaging/reverse-proxy/"
+notices=()
+for target in "${targets[@]}"; do notices+=(--target "$target"); done
+bun scripts/third-party-licences.ts "${notices[@]}" --out "$stage/THIRD-PARTY-LICENSES.txt"
 install -m 0644 packaging/macos/local.mediarr.plist "$stage/launchd/"
 tar -C "$out" -czf "$out/$name.tar.gz" "$name"
 rm -rf "$stage"

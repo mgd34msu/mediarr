@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds release archives of Mediarr for Linux: the web interface, then one binary per target
-# with the interface inside it, packed with the licence, the documentation and the service
-# files into target/dist/mediarr-<version>-<target>.tar.gz.
+# with the interface inside it, packed with the licence, the notices of the third-party code in
+# it, the documentation and the service files into target/dist/mediarr-<version>-<target>.tar.gz.
 #
 #   scripts/build-release                          x86_64 and aarch64
 #   scripts/build-release x86_64-unknown-linux-gnu one target
@@ -19,7 +19,7 @@
 # Environment:
 #   PROFILE   cargo profile (default dist; release builds faster)
 #   CROSS     zigbuild, cross or cargo, to choose the builder instead of guessing
-#   SKIP_WEB  set to 1 to use web/dist as it is
+#   SKIP_WEB  set to 1 to use web/dist as it is (web/node_modules is still read for the notices)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -66,6 +66,7 @@ if [ "${SKIP_WEB:-0}" != "1" ]; then
     (cd web && bun install --frozen-lockfile && bun run build)
 fi
 [ -f web/dist/index.html ] || die "web/dist/index.html is missing: build the web interface first"
+command -v bun > /dev/null 2>&1 || die "bun is needed to collect the third-party notices (https://bun.sh)"
 
 mkdir -p "$out"
 
@@ -108,6 +109,7 @@ for target in "${targets[@]}"; do
     install -m 0644 LICENSE README.md CHANGELOG.md SECURITY.md "$stage/"
     install -m 0644 docs/*.md "$stage/docs/"
     install -m 0644 packaging/reverse-proxy/* "$stage/packaging/reverse-proxy/"
+    bun scripts/third-party-licences.ts --target "$target" --out "$stage/THIRD-PARTY-LICENSES.txt"
     install -m 0644 packaging/systemd/mediarr.service packaging/systemd/mediarr.sysusers \
         packaging/systemd/mediarr.tmpfiles packaging/systemd/mediarr.env \
         packaging/systemd/self-update.conf "$stage/systemd/"
