@@ -277,7 +277,7 @@ export function RequestCard({ request, showTitle = true }: { request: MediaReque
               {t("Try again")}
             </Button>
           ) : null}
-          {(manage || (own && pending)) && request.status !== "available" ? (
+          {pending && (manage || own) ? (
             <Button icon="edit" onClick={() => setOpen("edit")}>
               {t("Change")}
             </Button>
