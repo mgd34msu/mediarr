@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
-import { tagsQuery } from "@/lib/queries";
+import { mediaTypesQuery, tagsQuery } from "@/lib/queries";
 import type { AppriseServiceView, NotificationActionInput, NotificationField, NotificationInput, NotificationKind, NotificationTestResult, NotificationType, NotificationView, TagDetail, WebhookVariables } from "@/lib/shapes";
 import { useAction } from "@/lib/useAction";
 import { Button, IconButton } from "@/ui/Button";
@@ -54,6 +54,18 @@ const TRIGGERS = [
   { key: "onMaintenance", announcement: "maintenance", label: t("On Maintenance"), help: t("When the TRaSH guide sync or a maintenance rule did something or has something to look at") },
   { key: "onRequest", announcement: "request", label: t("On Request and Issue"), help: t("When a request or an issue is made, approved, declined, available, failed, commented on or resolved") },
 ] as const;
+
+/**
+ * The ids of the media types whose titles a notification is told about; none for every one.
+ * Optional, so that an answer without the field counts as no limit.
+ */
+interface MediaTypeLimit {
+  mediaTypes?: string[];
+}
+
+function mediaTypesOf(notification: (NotificationView & MediaTypeLimit) | null): string[] {
+  return notification?.mediaTypes ?? [];
+}
 
 /** The request and issue events a notification can be limited to. */
 const REQUEST_TYPES = (Object.keys(NOTIFICATION_LABEL) as NotificationType[]).filter((type) => type !== "testNotification");
@@ -531,6 +543,8 @@ function NotificationForm({ kind, notification, tags, onClose }: { kind: Notific
   const [name, setName] = useState(notification?.name ?? kind.name);
   const [triggers, setTriggers] = useState<Triggers>(() => triggersOf(notification ?? undefined));
   const [requestTypes, setRequestTypes] = useState<NotificationType[]>(notification?.requestTypes ?? []);
+  const mediaTypes = useQuery(mediaTypesQuery());
+  const [chosenTypes, setChosenTypes] = useState<string[]>(mediaTypesOf(notification));
   const [chosenTags, setChosenTags] = useState<number[]>(notification?.tags ?? []);
   const [drafts, setDrafts] = useState<Record<string, Draft>>(() => {
     const given = (notification?.settings as Record<string, unknown> | undefined) ?? defaults.settings ?? {};
@@ -543,7 +557,7 @@ function NotificationForm({ kind, notification, tags, onClose }: { kind: Notific
   const { settings, errors } = settingsOf(kind.fields, drafts);
   const nameError = name.trim() === "" ? t("Required.") : undefined;
   const valid = Object.keys(errors).length === 0 && !nameError;
-  const input: NotificationInput = { name: name.trim(), implementation: kind.id, settings, tags: chosenTags, ...triggers, requestTypes };
+  const input: NotificationInput & MediaTypeLimit = { name: name.trim(), implementation: kind.id, settings, tags: chosenTags, mediaTypes: chosenTypes, ...triggers, requestTypes };
 
   const save = useAction(() => (notification ? apiPut<NotificationView>(`/notification/${notification.id}`, input) : apiPost<NotificationView>("/notification", input)), {
     refresh: REFRESH,
@@ -663,6 +677,15 @@ function NotificationForm({ kind, notification, tags, onClose }: { kind: Notific
           />
         ))}
         {hasAdvanced ? <Switch label={t("Show advanced settings")} checked={advanced} onChange={setAdvanced} /> : null}
+        {mediaTypes.data ? (
+          <fieldset className="flex flex-col gap-2">
+            <legend className="mb-1 text-sm font-medium">{t("Media types")}</legend>
+            <p className="text-sm text-ink-muted">{t("With some chosen, only titles of these kinds are told about; with none, titles of every kind. Health, update and maintenance messages, requests and issues are always sent.")}</p>
+            {mediaTypes.data.map((type) => (
+              <Switch key={type.id} label={type.plural} checked={chosenTypes.includes(type.id)} onChange={(on) => setChosenTypes(on ? [...chosenTypes, type.id] : chosenTypes.filter((id) => id !== type.id))} />
+            ))}
+          </fieldset>
+        ) : null}
         {tags.length > 0 ? (
           <fieldset className="flex flex-col gap-2">
             <legend className="mb-1 text-sm font-medium">{t("Tags")}</legend>
@@ -697,6 +720,9 @@ function KindPicker({ kinds, onPick, onClose }: { kinds: NotificationKind[]; onP
 function ConnectionCard({ notification, kind, onEdit, onRemove }: { notification: NotificationView; kind: NotificationKind | undefined; onEdit: () => void; onRemove: () => void }) {
   const supported = new Set<string>(kind?.supports ?? []);
   const active = TRIGGERS.filter((t) => notification[t.key] && supported.has(t.announcement) && t.key !== "includeHealthWarnings");
+  const mediaTypes = useQuery(mediaTypesQuery());
+  const limit = mediaTypesOf(notification);
+  const only = mediaTypes.data ? mediaTypes.data.filter((type) => limit.includes(type.id)).map((type) => type.plural) : limit;
   const failing = notification.status?.disabledTill != null && new Date(notification.status.disabledTill) > new Date();
   const test = useAction(() => apiPost<NotificationTestResult>(`/notification/${notification.id}/testsaved`, {}), {
     refresh: ["notification"],
@@ -710,6 +736,7 @@ function ConnectionCard({ notification, kind, onEdit, onRemove }: { notification
         <div className="min-w-0">
           <p className="font-medium wrap-anywhere">{notification.name}</p>
           <p className="text-sm text-ink-muted">{notification.implementationName}</p>
+          {only.length > 0 ? <p className="text-sm text-ink-muted">{t("Only for {kinds}", { kinds: only.join(", ") })}</p> : null}
         </div>
         <div className="flex shrink-0 gap-1">
           <IconButton icon="play" label={t("Test {name}", { name: notification.name })} busy={test.isPending} onClick={() => test.mutate(undefined)} />
