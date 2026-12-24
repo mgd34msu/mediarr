@@ -294,7 +294,7 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             continue;
         };
         let source = v::settings_of(record);
-        let filled = fill(app, &kind.id, &described(&kind.fields), &source);
+        let mut filled = fill(app, &kind.id, &described(&kind.fields), &source);
         for field in &filled.masked {
             ctx.tally.masked(&src.key, format!("notification: {name}"), field.clone());
         }
@@ -376,13 +376,19 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     tags: all_tags,
                 }
             }
-            None => Input {
-                name: new_name,
-                implementation: kind.id.clone(),
-                settings: Value::Object(filled.settings),
-                triggers,
-                tags,
-            },
+            None => {
+                // Which of Notifiarr's integrations hears of what is about no title.
+                if kind.id == "Notifiarr" && app.media_type().is_some() {
+                    filled.settings.insert("application".into(), json!(app.as_str()));
+                }
+                Input {
+                    name: new_name,
+                    implementation: kind.id.clone(),
+                    settings: Value::Object(filled.settings),
+                    triggers,
+                    tags,
+                }
+            }
         };
         let target = current.as_ref().map(|n| n.id);
         let missing = match input.settings.as_object() {
