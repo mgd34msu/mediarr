@@ -74,7 +74,8 @@ function PlexDevices({ onPick }: { onPick: (host: string, port: number, ssl: boo
   if (!plexAccount) return null;
   if (devices.isLoading) return <p className="text-sm text-ink-muted">{t("Asking plex.tv for your servers…")}</p>;
   if (devices.error) return <p className="text-sm text-ink-muted">{t("Your Plex servers could not be listed: {message}", { message: devices.error.message })}</p>;
-  const connections = (devices.data ?? []).flatMap((device) => device.connections.filter((connection) => !connection.relay).map((connection) => ({ device, connection })));
+  // A server only shared with the account does not take its token, and could not be managed.
+  const connections = (devices.data ?? []).filter((device) => device.owned).flatMap((device) => device.connections.filter((connection) => !connection.relay).map((connection) => ({ device, connection })));
   if (connections.length === 0) return null;
   return (
     <SelectField
