@@ -31,7 +31,6 @@ use mediarr_core::Core;
 use mediarr_core::extension::Extension;
 use mediarr_core::health::{HealthCheck, HealthIssue, Level};
 use mediarr_core::housekeeping::HousekeepingJob;
-use mediarr_downloads::Downloads;
 use mediarr_releases::service::Releases;
 
 pub use group::{GroupContext, GroupImport, Identified};
@@ -68,7 +67,6 @@ impl Extension for ImportExtension {
         let pipeline = Arc::new(Pipeline::new(core.clone(), releases));
         follow::spawn(pipeline.clone());
         watch::spawn(pipeline.clone());
-        core.health().register(Arc::new(ImportMechanismCheck(core.clone())));
         core.health().register(Arc::new(RecyclingBinCheck(core.clone())));
         core.housekeeping().register(Arc::new(OrphanedSubtitlesJob(core.clone())));
         core.commands().register(Arc::new(WantedSearch(pipeline.clone())))?;
@@ -77,32 +75,6 @@ impl Extension for ImportExtension {
         core.commands().register(Arc::new(ManualImportCommand(pipeline.clone())))?;
         core.provide(pipeline);
         Ok(())
-    }
-}
-
-/// Upstream's `ImportMechanismCheck`: finished downloads are not imported by themselves.
-struct ImportMechanismCheck(Core);
-
-#[async_trait::async_trait]
-impl HealthCheck for ImportMechanismCheck {
-    fn name(&self) -> &'static str {
-        "ImportMechanismCheck"
-    }
-
-    fn triggers(&self) -> Vec<&'static str> {
-        vec!["settings"]
-    }
-
-    async fn check(&self) -> Vec<HealthIssue> {
-        let Some(downloads) = self.0.service::<Downloads>() else { return Vec::new() };
-        if downloads.handling().enable_completed_download_handling {
-            return Vec::new();
-        }
-        vec![HealthIssue {
-            source: self.name().into(),
-            level: Level::Warning,
-            message: "Enable Completed Download Handling if possible".into(),
-        }]
     }
 }
 
