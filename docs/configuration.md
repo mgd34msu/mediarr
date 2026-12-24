@@ -345,9 +345,10 @@ looks local.
 With Authelia, Authentik or another proxy that signs people in:
 
 1. Set up the owner first with the `forms` method, using the same user name (or email) the
-   proxy will send. Or turn on "Make users the proxy names" in Settings › Users: a user the
-   proxy names who is not known yet is then made with the default permissions (the very
-   first one becomes the owner).
+   proxy will send. If people the proxy names who have no account yet should get in too, turn
+   on "Make users the proxy names" in Settings › Users: such a user is then made with the
+   default permissions. The setting cannot make the owner for you, because only someone who is
+   signed in can turn it on.
 2. Configure the proxy to send the user name in a header on every request and to remove that
    header from what browsers send. Authelia sends `Remote-User`; Authentik sends
    `X-authentik-username`.
