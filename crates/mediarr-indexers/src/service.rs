@@ -27,7 +27,7 @@ use crate::cardigann::definition::Definition;
 use crate::cardigann::engine::{Cardigann, CardigannSettings, SettingValue, definition_info};
 use crate::cardigann::{self, Entry};
 use crate::categories::{self, Category};
-use crate::http::{FlareSolverr, HttpError, HttpRequest, HttpResponse, IndexerHttp};
+use crate::http::{FlareSolverr, HttpError, HttpRequest, HttpResponse, IndexerHttp, PROXY_SIGN_IN};
 use crate::indexer::{
     self, FeedPosition, FetchResult, Indexer, IndexerError, IndexerInfo, LibrarySearch, Session,
 };
@@ -3534,11 +3534,11 @@ impl Indexers {
 
     /// Tests a saved proxy with its stored settings.
     pub async fn test_saved_proxy(&self, id: i64) -> Result<TestResult> {
-        Ok(self.check_saved_proxy(id).await?.unwrap_or_else(nothing_to_test))
+        Ok(self.check_saved_proxy(id).await?.into())
     }
 
-    /// [`Self::test_saved_proxy`], with `None` when there is nothing to test the proxy against.
-    pub(crate) async fn check_saved_proxy(&self, id: i64) -> Result<Option<TestResult>> {
+    /// [`Self::test_saved_proxy`], telling a proxy that fails from one that could not be tried.
+    pub(crate) async fn check_saved_proxy(&self, id: i64) -> Result<ProxyTrial> {
         let row = indexer_proxy::Entity::find_by_id(id)
             .one(self.db.conn())
             .await?
@@ -3555,56 +3555,52 @@ impl Indexers {
 
     /// Tests a proxy given as input, over stored settings when it has them.
     pub async fn test_proxy_with(&self, input: ProxyInput, stored: Option<&Json>) -> Result<TestResult> {
-        Ok(self.try_proxy(input, stored).await?.unwrap_or_else(nothing_to_test))
+        Ok(self.try_proxy(input, stored).await?.into())
     }
 
-    /// Tries a proxy; `None` when there is nothing to try it against.
-    async fn try_proxy(&self, input: ProxyInput, stored: Option<&Json>) -> Result<Option<TestResult>> {
+    async fn try_proxy(&self, input: ProxyInput, stored: Option<&Json>) -> Result<ProxyTrial> {
         let (_, settings) = match Self::checked_proxy(&input, stored) {
             Ok(v) => v,
-            Err(Error::Invalid(m)) => {
-                return Ok(Some(TestResult { ok: false, message: m, problems: Vec::new() }));
-            }
+            Err(Error::Invalid(m)) => return Ok(ProxyTrial::Fails(m)),
             Err(e) => return Err(e),
         };
         let fields = fields_from_json(&settings);
-        let fail = |message: String| TestResult { ok: false, message, problems: Vec::new() };
         match proxy_choice(&input.implementation, &fields) {
             Some(ProxyChoice::FlareSolverr(proxy)) => {
                 let mut req = HttpRequest::get(proxy.host.trim());
                 req.timeout = Some(Duration::from_secs(15));
-                Ok(Some(match self.http.send(&req).await {
+                Ok(match self.http.send(&req).await {
                     Ok(r) if r.is_success() && String::from_utf8_lossy(&r.body).contains("FlareSolverr") => {
-                        TestResult { ok: true, message: "FlareSolverr answered".into(), problems: Vec::new() }
+                        ProxyTrial::Works("FlareSolverr answered".into())
                     }
-                    Ok(r) => {
-                        fail(format!("the address answered with status {}, not as FlareSolverr", r.status))
-                    }
-                    Err(e) => fail(e.to_string()),
-                }))
+                    Ok(r) => ProxyTrial::Fails(format!(
+                        "the address answered with status {}, not as FlareSolverr",
+                        r.status
+                    )),
+                    Err(e) => ProxyTrial::Fails(e.to_string()),
+                })
             }
             Some(ProxyChoice::Outbound(proxy)) => self.check_outbound(&proxy, &input.tags).await,
-            None => Ok(Some(fail("the proxy's settings are incomplete".into()))),
+            None => Ok(ProxyTrial::Fails("the proxy's settings are incomplete".into())),
         }
     }
 
     /// Tries an HTTP or SOCKS proxy against the sites of enabled indexers, those sharing a tag
-    /// with it first. The proxy works when one of them answers through it: a site that is down
-    /// says nothing about it. `None` when no indexer is enabled.
-    pub(crate) async fn check_outbound(
-        &self,
-        proxy: &OutboundProxy,
-        tags: &[i64],
-    ) -> Result<Option<TestResult>> {
-        let fail = |message: String| TestResult { ok: false, message, problems: Vec::new() };
-        let sites = self.proxy_test_sites(tags).await?;
+    /// with it first. The proxy works when one of them answers through it. When none does, it
+    /// fails only if it takes no connection or refuses its user: a site that is down says
+    /// nothing about it.
+    pub(crate) async fn check_outbound(&self, proxy: &OutboundProxy, tags: &[i64]) -> Result<ProxyTrial> {
+        let sites = self.proxy_test_sites(proxy, tags).await?;
         if sites.is_empty() {
-            return Ok(None);
+            return Ok(ProxyTrial::Unknown(
+                "there is no indexer to test the proxy against; add one first".into(),
+            ));
         }
         let http = match self.http.client().via_proxy(proxy) {
             Ok(c) => self.http.with_client(c),
-            Err(e) => return Ok(Some(fail(e.to_string()))),
+            Err(e) => return Ok(ProxyTrial::Fails(e.to_string())),
         };
+        let refused = |e: &HttpError| matches!(e, HttpError::Connect(why) if why == PROXY_SIGN_IN);
         let mut tries = tokio::task::JoinSet::new();
         for (order, site) in sites.into_iter().enumerate() {
             let http = http.clone();
@@ -3619,34 +3615,40 @@ impl Indexers {
         while let Some(done) = tries.join_next().await {
             let Ok((order, site, answer)) = done else { continue };
             match answer {
-                Ok(r) if r.status == 407 => {
-                    return Ok(Some(fail("the proxy refused the username and password".into())));
-                }
+                Ok(r) if r.status == 407 => return Ok(ProxyTrial::Fails(PROXY_SIGN_IN.into())),
                 Ok(r) => {
-                    return Ok(Some(TestResult {
-                        ok: true,
-                        message: format!("{site} answered through the proxy with status {}", r.status),
-                        problems: Vec::new(),
-                    }));
+                    return Ok(ProxyTrial::Works(format!(
+                        "{site} answered through the proxy with status {}",
+                        r.status
+                    )));
                 }
-                Err(e) => {
-                    failures.push((order, format!("{site} could not be reached through the proxy: {e}")))
-                }
+                Err(e) if refused(&e) => return Ok(ProxyTrial::Fails(PROXY_SIGN_IN.into())),
+                Err(e) => failures.push((order, format!("{site}: {e}"))),
             }
         }
+        if let Err(why) = self.http.client().reach_proxy(proxy).await {
+            return Ok(ProxyTrial::Fails(format!(
+                "{} takes no connection on port {}: {why}",
+                proxy.host, proxy.port
+            )));
+        }
         failures.sort();
-        Ok(failures.into_iter().next().map(|(_, message)| fail(message)))
+        let first = failures.into_iter().next().map(|(_, message)| message).unwrap_or_default();
+        Ok(ProxyTrial::Unknown(format!("no indexer's site answered through the proxy; {first}")))
     }
 
-    /// The sites to try a proxy against: of up to three enabled indexers.
-    async fn proxy_test_sites(&self, proxy_tags: &[i64]) -> Result<Vec<String>> {
+    /// The sites to try a proxy against: of up to three enabled indexers whose requests go
+    /// through it.
+    async fn proxy_test_sites(&self, proxy: &OutboundProxy, proxy_tags: &[i64]) -> Result<Vec<String>> {
         let list = self.list().await?;
         let tagged = list.iter().filter(|i| i.enable && i.tags.iter().any(|t| proxy_tags.contains(t)));
         let any = list.iter().filter(|i| i.enable);
         let mut sites: Vec<String> = Vec::new();
         for indexer in tagged.chain(any) {
             let site = &indexer.site_link;
-            if (site.starts_with("http://") || site.starts_with("https://")) && !sites.contains(site) {
+            let carried = Url::parse(site)
+                .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && proxy.carries(&url));
+            if carried && !sites.contains(site) {
                 sites.push(site.clone());
                 if sites.len() == 3 {
                     break;
@@ -3788,12 +3790,20 @@ const FAILURE_COLUMNS: [indexer_status::Column; 5] = [
     indexer_status::Column::LastFailureMessage,
 ];
 
-/// The answer of a proxy test that could not try anything.
-fn nothing_to_test() -> TestResult {
-    TestResult {
-        ok: false,
-        message: "there is no indexer to test the proxy against; add one first".into(),
-        problems: Vec::new(),
+/// What trying a proxy showed, in words for a person.
+#[derive(Debug)]
+pub(crate) enum ProxyTrial {
+    Works(String),
+    Fails(String),
+    /// No site answered through it, or there was none to ask, and neither is its fault.
+    Unknown(String),
+}
+
+impl From<ProxyTrial> for TestResult {
+    fn from(trial: ProxyTrial) -> Self {
+        let ok = matches!(trial, ProxyTrial::Works(_));
+        let (ProxyTrial::Works(message) | ProxyTrial::Fails(message) | ProxyTrial::Unknown(message)) = trial;
+        Self { ok, message, problems: Vec::new() }
     }
 }
 

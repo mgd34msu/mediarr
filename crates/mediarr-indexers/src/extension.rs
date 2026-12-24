@@ -15,7 +15,7 @@ use mediarr_core::scheduler::TaskDefinition;
 use mediarr_db::sea_orm::{ActiveModelTrait, ActiveValue::Set, EntityTrait};
 
 use crate::http::IndexerHttp;
-use crate::service::{Catalog, IndexerSettings, IndexerUse, Indexers};
+use crate::service::{Catalog, IndexerSettings, IndexerUse, Indexers, ProxyTrial};
 use crate::store::{self, indexer_status};
 
 /// The folder custom definitions are read from, below the application's data.
@@ -402,7 +402,7 @@ impl HealthCheck for ProxyCheck {
     }
 
     fn triggers(&self) -> Vec<&'static str> {
-        vec!["indexerProxy"]
+        vec!["indexerProxy", "indexer"]
     }
 
     async fn check(&self) -> Vec<HealthIssue> {
@@ -413,9 +413,7 @@ impl HealthCheck for ProxyCheck {
             if p.implementation != "FlareSolverr" && self.indexers.safe_mode() {
                 continue;
             }
-            if let Ok(Some(result)) = self.indexers.check_saved_proxy(p.id).await
-                && !result.ok
-            {
+            if let Ok(ProxyTrial::Fails(_)) = self.indexers.check_saved_proxy(p.id).await {
                 failing.push(p.name);
             }
         }
@@ -472,7 +470,7 @@ impl HealthCheck for GlobalProxyCheck {
     }
 
     fn triggers(&self) -> Vec<&'static str> {
-        vec!["settings"]
+        vec!["settings", "indexer"]
     }
 
     async fn check(&self) -> Vec<HealthIssue> {
@@ -490,8 +488,8 @@ impl HealthCheck for GlobalProxyCheck {
             return Vec::new();
         }
         match self.indexers.check_outbound(&proxy, &[]).await {
-            Ok(Some(result)) if !result.ok => {
-                vec![HealthIssue::new(Level::Error, format!("The proxy does not work: {}", result.message))]
+            Ok(ProxyTrial::Fails(why)) => {
+                vec![HealthIssue::new(Level::Error, format!("The proxy does not work: {why}"))]
             }
             _ => Vec::new(),
         }
