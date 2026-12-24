@@ -21,6 +21,7 @@ pub const BULK_REFRESH_ARTIST: &str = "BulkRefreshArtist";
 pub const REFRESH_ALBUM: &str = "RefreshAlbum";
 pub const RESCAN_FOLDERS: &str = "RescanFolders";
 pub const RENAME_ARTIST: &str = "RenameArtist";
+pub const RENAME_ARTIST_FOLDER: &str = "RenameArtistFolder";
 pub const MOVE_ARTIST: &str = "MoveArtist";
 pub const BULK_MOVE_ARTIST: &str = "BulkMoveArtist";
 pub const ARTIST_SEARCH: &str = "ArtistSearch";
@@ -88,6 +89,16 @@ impl Tally {
             _ => Ok(Some(format!("{done} {} {things}", self.done))),
         }
     }
+
+    /// The answer of a command that works on the files of the `asked` artists, `files` of which
+    /// it got done; `done` is such as `Renamed`.
+    fn of_files(self, done: &str, files: usize, asked: usize) -> Outcome {
+        match self.failed {
+            0 => Ok(Some(format!("{done} {files} files"))),
+            _ if asked == 1 => Err(self.error.unwrap_or_default()),
+            failed => Ok(Some(format!("{done} {files} files, {failed} artists failed"))),
+        }
+    }
 }
 
 /// Says how far a command is, every `step` things of more than that.
@@ -109,6 +120,7 @@ pub fn all(core: &Core, artists: &Arc<ArtistService>) -> Vec<Arc<dyn CommandHand
         Arc::new(RefreshAlbum(artists.clone())),
         Arc::new(RescanFolders(core.clone())),
         Arc::new(RenameArtist(core.clone())),
+        Arc::new(RenameArtistFolder(core.clone())),
         Arc::new(MoveArtist(core.clone())),
         Arc::new(BulkMoveArtist(core.clone())),
         Arc::new(ArtistSearch(core.clone())),
@@ -238,13 +250,43 @@ impl CommandHandler for RescanFolders {
     }
 }
 
-/// Upstream's `RenameArtist`: the artists' folders get the name the naming settings give.
+/// Upstream's `RenameArtist`: the artists' files get the names the naming settings give.
 struct RenameArtist(Core);
 
 #[async_trait::async_trait]
 impl CommandHandler for RenameArtist {
     fn name(&self) -> &'static str {
         RENAME_ARTIST
+    }
+
+    fn exclusivity(&self) -> Exclusivity {
+        Exclusivity::Type
+    }
+
+    async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
+        let pipeline = pipeline(&self.0)?;
+        let wanted = artist_ids(&body);
+        let mut renamed = 0;
+        let mut tally = Tally::default();
+        for &id in &wanted {
+            if ctx.is_cancelled() {
+                break;
+            }
+            let outcome = pipeline.rename_files(id, &[]).await;
+            renamed += *outcome.as_ref().unwrap_or(&0);
+            tally.count("renaming the files of an artist", id, outcome);
+        }
+        tally.of_files("Renamed", renamed, wanted.len())
+    }
+}
+
+/// The artists' folders get the name the naming settings give.
+struct RenameArtistFolder(Core);
+
+#[async_trait::async_trait]
+impl CommandHandler for RenameArtistFolder {
+    fn name(&self) -> &'static str {
+        RENAME_ARTIST_FOLDER
     }
 
     fn exclusivity(&self) -> Exclusivity {
@@ -596,11 +638,7 @@ impl CommandHandler for RetagArtist {
             written += *outcome.as_ref().unwrap_or(&0);
             tally.count("retagging an artist", id, outcome);
         }
-        match tally.failed {
-            0 => Ok(Some(format!("Wrote the tags of {written} files"))),
-            _ if wanted.len() == 1 => Err(tally.error.unwrap_or_default()),
-            failed => Ok(Some(format!("Wrote the tags of {written} files, {failed} artists failed"))),
-        }
+        tally.of_files("Wrote the tags of", written, wanted.len())
     }
 }
 
