@@ -856,13 +856,21 @@ impl Users {
                 if holding.film() { MediaRequestStatus::Available } else { MediaRequestStatus::Approved };
             settle(status, found, holding.film_left(), holding.servers_read)
         } else {
+            let lengths = self.missing_lengths(&row, kind, &holding, &items).await;
             let mut statuses = Vec::new();
             for item in &items {
                 let foreign_id = item.foreign_id.as_deref();
                 let stored = MediaRequestStatus::parse(&item.status);
                 returned |= stored == MediaRequestStatus::Deleted;
                 let library = holding.library_part(item.number, foreign_id);
-                let found = holding.part(item.number, foreign_id, item.expected);
+                let expected = match lengths.get(&item.id) {
+                    Some(length) => *length,
+                    None => Some(item.expected),
+                };
+                let found = match expected {
+                    Some(expected) => holding.part(item.number, foreign_id, expected),
+                    None => MediaRequestStatus::PartiallyAvailable,
+                };
                 let left = holding.part_left(item.number, foreign_id);
                 let part = settle(stored, found, left, holding.servers_read);
                 // Of a whole artist that is followed only the albums that are followed are
@@ -875,9 +883,11 @@ impl Users {
                 {
                     statuses.push(part);
                 }
-                if stored != part {
+                let expected = expected.unwrap_or(item.expected);
+                if stored != part || expected != item.expected {
                     let mut active: request_item::ActiveModel = item.clone().into();
                     active.status = Set(part.as_str().into());
+                    active.expected = Set(expected);
                     active.update(self.conn()).await?;
                 }
             }
@@ -885,6 +895,42 @@ impl Users {
         };
         // What comes back after it was removed was announced when it first arrived.
         self.move_to(row, next, returned).await
+    }
+
+    /// How many episodes the seasons of a request have that neither it nor the library
+    /// knows the length of, as those brought over from Seerr, by the id of what is asked for.
+    /// The provider is asked once a media server has something of them; none when it does not
+    /// answer, and nobody can say yet whether the season is all there.
+    async fn missing_lengths(
+        &self,
+        row: &request::Model,
+        kind: Kind,
+        holding: &Holding,
+        items: &[request_item::Model],
+    ) -> HashMap<i64, Option<i32>> {
+        let unknown: Vec<&request_item::Model> = items
+            .iter()
+            .filter(|item| kind == Kind::Series && holding.by_servers && item.expected <= 0)
+            .filter(|item| holding.length(item.number, None) == 0)
+            .filter(|item| holding.part(item.number, None, 0) != MediaRequestStatus::Approved)
+            .collect();
+        if unknown.is_empty() {
+            return HashMap::new();
+        }
+        let parts = match self.summary(&row.media_type, &row.source, &row.foreign_id).await {
+            Ok((summary, _)) => Some(summary.parts),
+            Err(error) => {
+                tracing::debug!(request = row.id, %error, "how long the seasons of the request are is not known");
+                None
+            }
+        };
+        let length = |item: &request_item::Model| {
+            let parts = parts.as_ref()?;
+            let part = parts.iter().find(|part| part.number == item.number);
+            // What the provider knows nothing of is taken for complete, or it would never be.
+            Some(part.map_or(1, |part| part.expected.max(1)))
+        };
+        unknown.into_iter().map(|item| (item.id, length(item))).collect()
     }
 
     /// Moves a request to a status, telling the requester when it became available unless
