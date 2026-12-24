@@ -13,6 +13,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Duration, Utc};
 use mediarr_core::announce::{Body, DeleteReason};
 use mediarr_core::commands::CommandContext;
+use mediarr_core::entity::title;
 use mediarr_core::events::Action as EventAction;
 use mediarr_core::media::library::{Title, VersionChange};
 use mediarr_core::paging::{Page, Paging};
@@ -51,6 +52,11 @@ const WATCHED_MINUTES: i64 = 15;
 /// How often the queue is looked at while the media servers are read.
 const LOOK_EVERY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
+/// How many titles a cleanup rule holds at once. A title with its files can take 100 KB and
+/// more, so those of a large library do not fit into the memory of a small server. Few, because
+/// each thread that reads some of them may keep the memory it once needed.
+const TITLES_AT_ONCE: usize = 100;
+
 /// Media types whose titles cleanup rules can delete.
 const CLEANUP_TYPES: [&str; 2] = [mediarr_movies::MEDIA_TYPE, mediarr_tv::MEDIA_TYPE];
 
@@ -85,7 +91,7 @@ struct Remembered {
 #[derive(Debug, Clone)]
 enum Target {
     Download { queue_ids: Vec<i64> },
-    Title { title: Box<Title> },
+    Title { title_id: i64 },
 }
 
 /// One thing of a run, as it is stored.
@@ -1055,7 +1061,10 @@ impl Maintenance {
         }
         let actions = match &found.target {
             Target::Download { queue_ids } => self.act_on_download(input, queue_ids).await,
-            Target::Title { title } => self.act_on_title(input, title).await,
+            Target::Title { title_id } => match self.title(*title_id).await {
+                Ok(title) => self.act_on_title(input, &title).await,
+                Err(error) => input.actions.iter().map(|a| failed(*a, &error)).collect(),
+            },
         };
         let outcome = if actions.iter().all(|a| a.ok) { Outcome::Acted } else { Outcome::Failed };
         Done { found, outcome, actions, note: None }
@@ -1355,6 +1364,30 @@ impl Maintenance {
         Ok(self.core().tags().list().await?.into_iter().map(|t| (t.id, t.label)).collect())
     }
 
+    /// The ids of every title of a media type, in the order of the titles' names: the order a
+    /// report lists them in.
+    async fn title_ids_by_name(&self, media_type: &str) -> Result<Vec<i64>> {
+        Ok(title::Entity::find()
+            .select_only()
+            .column(title::Column::Id)
+            .filter(title::Column::MediaType.eq(media_type))
+            .order_by_asc(title::Column::SortKey)
+            .order_by_asc(title::Column::Id)
+            .into_tuple()
+            .all(self.core().db().conn())
+            .await?)
+    }
+
+    /// A title as it is now, without its items.
+    async fn title(&self, id: i64) -> Result<Title> {
+        self.core()
+            .library()
+            .titles(&[id])
+            .await?
+            .pop()
+            .ok_or_else(|| Error::not_found(format!("title {id}")))
+    }
+
     /// The requests made for each of the titles, with who made them.
     async fn requests(&self, title_ids: &[i64]) -> Result<HashMap<i64, Vec<RequestFact>>> {
         use mediarr_users::entity::{request, user};
@@ -1491,9 +1524,7 @@ impl Maintenance {
         let mut out = Vec::new();
         let (mut looked_at, mut rated) = (false, false);
         for media_type in media_types {
-            let titles = self.core().library().all_titles(&media_type).await?;
-            let ids: Vec<i64> = titles.iter().map(|t| t.id).collect();
-            let files = self.core().files().of_titles(&ids).await?;
+            let ids = self.title_ids_by_name(&media_type).await?;
             let requests = self.requests(&ids).await?;
             let history = match &servers {
                 Some(servers) => Some(
@@ -1505,42 +1536,46 @@ impl Maintenance {
                 None => None,
             };
             let (no_files, no_requests) = (Vec::new(), Vec::new());
-            for title in &titles {
-                let mut facts = TitleFacts {
-                    title,
-                    files: files.get(&title.id).unwrap_or(&no_files),
-                    requests: requests.get(&title.id).unwrap_or(&no_requests),
-                    watches: None,
-                };
-                if !cleanup::passes(&input.filters, &facts) {
-                    continue;
+            for portion in ids.chunks(TITLES_AT_ONCE) {
+                let titles = self.core().library().titles(portion).await?;
+                let files = self.core().files().of_titles(portion).await?;
+                for title in &titles {
+                    let mut facts = TitleFacts {
+                        title,
+                        files: files.get(&title.id).unwrap_or(&no_files),
+                        requests: requests.get(&title.id).unwrap_or(&no_requests),
+                        watches: None,
+                    };
+                    if !cleanup::passes(&input.filters, &facts) {
+                        continue;
+                    }
+                    looked_at = true;
+                    if let Some(rating) = &conditions.rating {
+                        rated |= cleanup::rating_of(title, &rating.source).is_some();
+                    }
+                    facts.watches = history.as_ref().map(|history| history.of(&ids_of(title)));
+                    let Some(reasons) = cleanup::matches(conditions, input.combine, &facts, now) else {
+                        continue;
+                    };
+                    let excluded = cleanup::excluded(
+                        &input.exclusions,
+                        title.id,
+                        &facts.tags(),
+                        facts.requests,
+                        &tag_names,
+                        now,
+                    );
+                    out.push(Found {
+                        subject: "title",
+                        key: format!("title:{}", title.id),
+                        title_id: Some(title.id),
+                        name: named(title),
+                        reasons,
+                        excluded,
+                        newest_file: facts.files.iter().map(|f| f.added_at).max(),
+                        target: Target::Title { title_id: title.id },
+                    });
                 }
-                looked_at = true;
-                if let Some(rating) = &conditions.rating {
-                    rated |= cleanup::rating_of(title, &rating.source).is_some();
-                }
-                facts.watches = history.as_ref().map(|history| history.of(&ids_of(title)));
-                let Some(reasons) = cleanup::matches(conditions, input.combine, &facts, now) else {
-                    continue;
-                };
-                let excluded = cleanup::excluded(
-                    &input.exclusions,
-                    title.id,
-                    &facts.tags(),
-                    facts.requests,
-                    &tag_names,
-                    now,
-                );
-                out.push(Found {
-                    subject: "title",
-                    key: format!("title:{}", title.id),
-                    title_id: Some(title.id),
-                    name: named(title),
-                    reasons,
-                    excluded,
-                    newest_file: facts.files.iter().map(|f| f.added_at).max(),
-                    target: Target::Title { title: Box::new(title.clone()) },
-                });
             }
         }
         let note = conditions
