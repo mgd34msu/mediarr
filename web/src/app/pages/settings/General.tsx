@@ -11,6 +11,7 @@ import {
 } from "@/lib/queries";
 import { useAction } from "@/lib/useAction";
 import { Button } from "@/ui/Button";
+import { ConfirmDialog } from "@/ui/Dialog";
 import { SelectField, Switch, TextField } from "@/ui/form";
 import { languageOptions, t } from "@/lib/i18n";
 import { selectMask } from "./inputs";
@@ -757,6 +758,7 @@ const keyPasswordQuery = () =>
 function KeyPassword() {
   const state = useQuery(keyPasswordQuery());
   const [password, setPassword] = useState("");
+  const [removing, setRemoving] = useState(false);
   const save = useAction(
     (value: string) =>
       apiPut<KeyPasswordState>("/system/tls/password", { password: value }),
@@ -767,7 +769,10 @@ function KeyPassword() {
           ? t("The key password was removed")
           : t("The key password was saved"),
       failed: t("The key password was not saved."),
-      onDone: () => setPassword(""),
+      onDone: () => {
+        setPassword("");
+        setRemoving(false);
+      },
     },
   );
   const submit = (event: FormEvent) => {
@@ -800,10 +805,7 @@ function KeyPassword() {
       />
       <div className="flex justify-end gap-2">
         {state.data?.set ? (
-          <Button
-            busy={save.isPending && save.variables === ""}
-            onClick={() => save.mutate("")}
-          >
+          <Button onClick={() => setRemoving(true)}>
             {t("Remove password")}
           </Button>
         ) : null}
@@ -816,6 +818,19 @@ function KeyPassword() {
           {t("Save password")}
         </Button>
       </div>
+      <ConfirmDialog
+        open={removing}
+        title={t("Remove the key password?")}
+        confirmLabel={t("Remove password")}
+        destructive
+        busy={save.isPending}
+        onConfirm={() => save.mutate("")}
+        onClose={() => setRemoving(false)}
+      >
+        {t(
+          "It is never shown again. Without it an encrypted key file cannot be opened, so HTTPS fails at the next restart until it is entered anew.",
+        )}
+      </ConfirmDialog>
       {leaving}
     </form>
   );

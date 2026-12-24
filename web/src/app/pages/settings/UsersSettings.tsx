@@ -265,11 +265,15 @@ function OidcSecret() {
   // another: a page that showed that one would be given this answer, and could save it.
   const state = useQuery({ queryKey: ["settings/authSecrets", "state"], queryFn: ({ signal }) => apiGet<SecretState>("/system/oidc/secret", signal) });
   const [secret, setSecret] = useState("");
+  const [removing, setRemoving] = useState(false);
   const save = useAction((value: string) => apiPut<SecretState>("/system/oidc/secret", { password: value }), {
     refresh: ["settings/authSecrets", "authStatus"],
     done: (_, value) => (value === "" ? t("The client secret was removed") : t("The client secret was saved")),
     failed: t("The client secret was not saved."),
-    onDone: () => setSecret(""),
+    onDone: () => {
+      setSecret("");
+      setRemoving(false);
+    },
   });
   const leaving = useUnsaved(secret !== "");
   return (
@@ -291,14 +295,23 @@ function OidcSecret() {
       />
       <div className="flex justify-end gap-2">
         {state.data?.set ? (
-          <Button busy={save.isPending && save.variables === ""} onClick={() => save.mutate("")}>
-            {t("Remove secret")}
-          </Button>
+          <Button onClick={() => setRemoving(true)}>{t("Remove secret")}</Button>
         ) : null}
         <Button variant="primary" type="submit" busy={save.isPending && save.variables !== ""} disabled={secret === ""}>
           {t("Save secret")}
         </Button>
       </div>
+      <ConfirmDialog
+        open={removing}
+        title={t("Remove the client secret?")}
+        confirmLabel={t("Remove secret")}
+        destructive
+        busy={save.isPending}
+        onConfirm={() => save.mutate("")}
+        onClose={() => setRemoving(false)}
+      >
+        {t("It is never shown again. A provider that asks for one refuses single sign-on until it is entered anew.")}
+      </ConfirmDialog>
       {leaving}
     </form>
   );

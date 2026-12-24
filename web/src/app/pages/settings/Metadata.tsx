@@ -66,6 +66,7 @@ function ProviderCard({ provider }: { provider: ProviderStatus }) {
   // What is typed is kept here only: stored values are never sent back by the server.
   const [typed, setTyped] = useState<Record<string, string>>({});
   const [tested, setTested] = useState<TestResult | null>(null);
+  const [clearing, setClearing] = useState(false);
   const state = providerState(provider);
 
   const save = useAction(
@@ -76,11 +77,15 @@ function ProviderCard({ provider }: { provider: ProviderStatus }) {
       ),
     {
       refresh: PROVIDER_KEYS,
-      done: () => t("The keys of {name} were saved", { name: provider.name }),
+      done: (_, credentials) =>
+        Object.values(credentials).every((value) => value === null)
+          ? t("The keys of {name} were removed", { name: provider.name })
+          : t("The keys of {name} were saved", { name: provider.name }),
       failed: t("The keys of {name} were not saved.", { name: provider.name }),
       onDone: () => {
         setTyped({});
         setTested(null);
+        setClearing(false);
       },
     },
   );
@@ -189,20 +194,7 @@ function ProviderCard({ provider }: { provider: ProviderStatus }) {
           ))}
           <div className="flex flex-wrap justify-end gap-2">
             {provider.credentials.some((credential) => credential.isSet) ? (
-              <Button
-                variant="quiet"
-                busy={save.isPending}
-                onClick={() =>
-                  save.mutate(
-                    Object.fromEntries(
-                      provider.credentials.map((credential) => [
-                        credential.name,
-                        null,
-                      ]),
-                    ),
-                  )
-                }
-              >
+              <Button variant="quiet" onClick={() => setClearing(true)}>
                 {t("Clear")}
               </Button>
             ) : null}
@@ -222,6 +214,25 @@ function ProviderCard({ provider }: { provider: ProviderStatus }) {
           {t("Needs no key.")}
         </p>
       )}
+      <ConfirmDialog
+        open={clearing}
+        title={t("Remove the keys of {name}?", { name: provider.name })}
+        confirmLabel={t("Remove the keys")}
+        destructive
+        busy={save.isPending}
+        onConfirm={() =>
+          save.mutate(
+            Object.fromEntries(
+              provider.credentials.map((credential) => [credential.name, null]),
+            ),
+          )
+        }
+        onClose={() => setClearing(false)}
+      >
+        {t(
+          "Stored keys are never shown again. To use this provider afterwards they have to be entered anew.",
+        )}
+      </ConfirmDialog>
       <div className="mt-3 flex flex-wrap items-center gap-3">
         <Button
           icon="refresh"
