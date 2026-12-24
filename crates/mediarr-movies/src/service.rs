@@ -40,6 +40,10 @@ pub async fn is_excluded(core: &Core, tmdb_id: i64) -> bool {
     }
 }
 
+/// Held while the stored data of a film is read and written back: the data is stored whole, so
+/// two who change it at once would otherwise each drop what the other added.
+static TITLE_DATA: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Folders looked up side by side; the providers' rate limits hold them back further.
 const LOOKUPS_AT_ONCE: usize = 8;
 
@@ -377,6 +381,7 @@ impl MovieService {
     /// titles of `SourceType.User`): they count when releases and files are matched to the
     /// film, and refreshes keep them. Those TMDB gives are left as they are.
     pub async fn set_user_alternate_titles(&self, title_id: i64, names: Vec<String>) -> Result<Title> {
+        let _writing = TITLE_DATA.lock().await;
         let detail = self.core.library().get_title(title_id).await?;
         if detail.title.media_type != MEDIA_TYPE {
             return Err(Error::invalid("that title is not a movie"));
@@ -417,6 +422,7 @@ impl MovieService {
     pub async fn learn_release_name(&self, title_id: i64, release_title: &str) -> Result<bool> {
         use mediarr_releases::ReleaseKind;
         use mediarr_releases::parser::{normalize_title_for, parse};
+        let _writing = TITLE_DATA.lock().await;
         let detail = self.core.library().get_title(title_id).await?;
         if detail.title.media_type != MEDIA_TYPE {
             return Ok(false);
@@ -460,11 +466,15 @@ impl MovieService {
                 None => return Err(Error::invalid("the movie has no TMDB or IMDb id to refresh it by")),
             },
         };
-        let movie = self.fetch_again(title_id, &detail.title.data, source, &id).await?;
+        let movie = self.fetch_again(title_id, source, &id).await?;
         let mut new_data = data::title_data(&movie, &self.certification_country());
-        data::keep_own_alternates(&mut new_data, &detail.title.data);
+        let writing = TITLE_DATA.lock().await;
+        // Read again: what was stored while the metadata was fetched, such as a name given by
+        // hand, is kept.
+        let current = self.stored(title_id).await?;
+        data::keep_own_alternates(&mut new_data, &current.data);
         // Keep what is the library's own and not the provider's.
-        if let (Some(object), Some(old)) = (new_data.as_object_mut(), detail.title.data.as_object()) {
+        if let (Some(object), Some(old)) = (new_data.as_object_mut(), current.data.as_object()) {
             for (key, value) in old {
                 if !object.contains_key(key) {
                     object.insert(key.clone(), value.clone());
@@ -481,6 +491,7 @@ impl MovieService {
             links: Some(data::links_of(&movie)),
         };
         let title = self.core.library().update_title(title_id, change).await?;
+        drop(writing);
         if let Err(error) = self.collections.ensure_for(title_id).await {
             tracing::debug!(%error, "the collection of a refreshed movie could not be recorded");
         }
@@ -504,9 +515,15 @@ impl MovieService {
         Ok(title)
     }
 
+    /// The title as it is stored now.
+    async fn stored(&self, title_id: i64) -> Result<Title> {
+        let found = self.core.library().titles(&[title_id]).await?.pop();
+        found.ok_or_else(|| Error::not_found(format!("title {title_id}")))
+    }
+
     /// The film as TMDB has it now. One TMDB no longer has is marked as deleted, as upstream
     /// marks it, and the error is passed on.
-    async fn fetch_again(&self, title_id: i64, data: &Value, source: &str, id: &str) -> Result<Movie> {
+    async fn fetch_again(&self, title_id: i64, source: &str, id: &str) -> Result<Movie> {
         let found = self.gateway()?.title(MEDIA_TYPE, source, id, Mode::Refresh).await.map_err(meta_error);
         let gone = match found {
             Ok((found, freshness)) => {
@@ -526,6 +543,8 @@ impl MovieService {
             Err(Error::NotFound(what)) => what,
             Err(other) => return Err(other),
         };
+        let _writing = TITLE_DATA.lock().await;
+        let data = self.stored(title_id).await?.data;
         if data.get("status").and_then(Value::as_str) != Some("deleted") {
             let mut kept = data.clone();
             kept["status"] = json!("deleted");

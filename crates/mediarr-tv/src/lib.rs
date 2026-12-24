@@ -27,6 +27,10 @@ use mediarr_core::scheduler::TaskDefinition;
 /// Identifier stored with every title of this media type.
 pub const MEDIA_TYPE: &str = "series";
 
+/// Held while the stored data of a series is read and written back: the data is stored whole,
+/// so two who change it at once would otherwise each drop what the other added.
+static TITLE_DATA: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Tv;
 

@@ -32,7 +32,7 @@ use tokio::task::JoinSet;
 use utoipa::ToSchema;
 
 use crate::data::{self, SeriesType};
-use crate::{MEDIA_TYPE, commands};
+use crate::{MEDIA_TYPE, TITLE_DATA, commands};
 
 /// What to monitor of a series (upstream's `MonitorTypes`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -378,6 +378,12 @@ impl SeriesService {
         Err(kept_as_it_is(&detail.title.name, &reason))
     }
 
+    /// The title as it is stored now, without its episodes.
+    async fn stored(&self, title_id: i64) -> Result<Title> {
+        let found = self.core.library().titles(&[title_id]).await?.pop();
+        found.ok_or_else(|| Error::not_found(format!("title {title_id}")))
+    }
+
     /// The series of the library, in full.
     pub async fn detail(&self, title_id: i64) -> Result<TitleDetail> {
         let detail = self.core.library().get_title(title_id).await?;
@@ -712,8 +718,10 @@ impl SeriesService {
             Ok(_) => return Err(Error::Internal(NOT_A_SERIES.into())),
             Err(Error::NotFound(what)) => {
                 // Upstream marks a series the provider no longer knows as deleted.
-                if data::text(&title.data, "status").as_deref() != Some("deleted") {
-                    let mut kept = title.data.clone();
+                let _writing = TITLE_DATA.lock().await;
+                let data = self.stored(title_id).await?.data;
+                if data::text(&data, "status").as_deref() != Some("deleted") {
+                    let mut kept = data;
                     kept["status"] = json!("deleted");
                     self.core
                         .library()
@@ -731,11 +739,15 @@ impl SeriesService {
                 None => error,
             });
         }
-        let series_type = SeriesType::of(title);
+        let writing = TITLE_DATA.lock().await;
+        // Read again: what was stored while the metadata was fetched, such as another series
+        // type, is kept.
+        let current = self.stored(title_id).await?;
+        let series_type = SeriesType::of(&current);
         let mut new_data = data::title_data(&series);
         new_data["lastInfoSync"] = json!(Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
         // Keep what is the library's own and not the provider's.
-        if let (Some(object), Some(old)) = (new_data.as_object_mut(), title.data.as_object()) {
+        if let (Some(object), Some(old)) = (new_data.as_object_mut(), current.data.as_object()) {
             for (key, value) in old {
                 if !object.contains_key(key) {
                     object.insert(key.clone(), value.clone());
@@ -751,6 +763,7 @@ impl SeriesService {
             links: Some(data::links_of(&series)),
         };
         self.core.library().update_title(title_id, change).await?;
+        drop(writing);
         let outcome = self.refresh_episodes(title_id, &series, series_type).await?;
         tracing::info!(
             series = %series.title,
@@ -1106,11 +1119,15 @@ impl SeriesService {
 
     /// Changes the library's own data of a series: its type.
     pub async fn set_series_type(&self, title_id: i64, series_type: SeriesType) -> Result<()> {
-        let detail = self.detail(title_id).await?;
-        if SeriesType::of(&detail.title) == series_type {
+        let _writing = TITLE_DATA.lock().await;
+        let title = self.stored(title_id).await?;
+        if title.media_type != MEDIA_TYPE {
+            return Err(Error::invalid(format!("title {title_id} is not a series")));
+        }
+        if SeriesType::of(&title) == series_type {
             return Ok(());
         }
-        let mut data = detail.title.data.clone();
+        let mut data = title.data;
         data["seriesType"] = json!(series_type.as_str());
         self.core
             .library()
