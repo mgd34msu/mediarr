@@ -40,22 +40,41 @@ pub(crate) fn title_ids(ids: &BTreeMap<String, String>) -> TitleIds {
     }
 }
 
-/// How much of a part the servers have: fully, partly or not at all.
-fn part_status(
+/// The form a title is asked for in.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Form {
+    pub four_k: bool,
+    /// 4K cannot be asked for on its own, so a copy in 4K is as good as any other.
+    pub four_k_counts: bool,
+}
+
+impl Form {
+    /// Whether a server has the title in this form. Of a series a server tells no more than
+    /// that something of it is in 4K, so what it has counts for the normal form all the same.
+    pub(crate) fn on(self, kind: Kind, server: &MediaServerPresence) -> bool {
+        if self.four_k { server.is_4k } else { self.four_k_counts || kind != Kind::Movie || !server.is_4k }
+    }
+}
+
+/// How much of a season or album the servers have in a form: fully, partly or not at all.
+pub(crate) fn part_status(
     kind: Kind,
-    item: &request_item::Model,
-    presence: &[&MediaServerPresence],
+    form: Form,
+    number: Option<i32>,
+    foreign_id: Option<&str>,
+    expected: i32,
+    presence: &[MediaServerPresence],
 ) -> MediaRequestStatus {
+    let mut presence = presence.iter().filter(|server| form.on(kind, server));
     match kind {
         Kind::Series => {
             let have = presence
-                .iter()
                 .flat_map(|p| p.seasons.iter())
-                .filter(|s| Some(s.season) == item.number)
+                .filter(|s| Some(s.season) == number)
                 .map(|s| s.episodes)
                 .max()
                 .unwrap_or(0);
-            if have > 0 && have >= item.expected.max(1) {
+            if have > 0 && have >= expected.max(1) {
                 MediaRequestStatus::Available
             } else if have > 0 {
                 MediaRequestStatus::PartiallyAvailable
@@ -64,8 +83,7 @@ fn part_status(
             }
         }
         Kind::Music => {
-            let wanted = item.foreign_id.as_deref().unwrap_or_default().to_lowercase();
-            if presence.iter().any(|p| p.albums.iter().any(|a| a.to_lowercase() == wanted)) {
+            if presence.any(|p| p.albums.iter().any(|a| same_album(Some(a), foreign_id))) {
                 MediaRequestStatus::Available
             } else {
                 MediaRequestStatus::Approved
@@ -100,6 +118,12 @@ impl Users {
         Ok(servers.presence(&title_ids(ids), library_kind(kind)).await?)
     }
 
+    /// The form a request of a media type is for. While 4K requests are turned off for it, a
+    /// copy in 4K also fulfils a normal request.
+    pub(crate) fn form(&self, media_type: &str, four_k: bool) -> Form {
+        Form { four_k, four_k_counts: !self.request_settings().of(media_type).four_k_enabled }
+    }
+
     /// Whether a film is on a media server already.
     pub(crate) async fn availability_now(
         &self,
@@ -109,7 +133,8 @@ impl Users {
     ) -> Result<MediaRequestStatus> {
         let kind = self.kind_of(media_type)?;
         let presence = self.presence_of(kind, ids).await?;
-        let found = presence.iter().any(|p| p.is_4k == four_k || (!four_k && kind != Kind::Movie));
+        let form = self.form(media_type, four_k);
+        let found = presence.iter().any(|server| form.on(kind, server));
         Ok(if found { MediaRequestStatus::Available } else { MediaRequestStatus::Approved })
     }
 
@@ -369,20 +394,28 @@ impl Users {
         let kind = self.kind_of(&row.media_type)?;
         let ids: BTreeMap<String, String> = serde_json::from_value(row.ids.clone()).unwrap_or_default();
         let presence = self.presence_of(kind, &ids).await?;
-        let matching: Vec<&MediaServerPresence> = presence
-            .iter()
-            .filter(|p| if row.is_4k { p.is_4k } else { kind != Kind::Movie || !p.is_4k })
-            .collect();
+        let form = self.form(&row.media_type, row.is_4k);
         let items = request_item::Entity::find()
             .filter(request_item::Column::RequestId.eq(id))
             .all(self.conn())
             .await?;
         let next = if kind == Kind::Movie {
-            if matching.is_empty() { MediaRequestStatus::Approved } else { MediaRequestStatus::Available }
+            if presence.iter().any(|server| form.on(kind, server)) {
+                MediaRequestStatus::Available
+            } else {
+                MediaRequestStatus::Approved
+            }
         } else {
             let mut statuses = Vec::new();
             for item in &items {
-                let part = part_status(kind, item, &matching);
+                let part = part_status(
+                    kind,
+                    form,
+                    item.number,
+                    item.foreign_id.as_deref(),
+                    item.expected,
+                    &presence,
+                );
                 statuses.push(part);
                 if MediaRequestStatus::parse(&item.status) != part {
                     let mut active: request_item::ActiveModel = item.clone().into();

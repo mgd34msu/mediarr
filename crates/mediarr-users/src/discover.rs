@@ -25,7 +25,7 @@ use crate::model::{
     DiscoverTitle, MediaAvailability, MediaRequestStatus,
 };
 use crate::permissions as p;
-use crate::placement::library_title_by_ids;
+use crate::placement::{library_title_by_ids, part_status};
 use crate::service::{Identity, Users};
 
 /// What is known of one title for its marks.
@@ -136,9 +136,10 @@ impl Users {
                 Kind::Series => MediaServerLibraryKind::Show,
                 Kind::Music => MediaServerLibraryKind::Artist,
             };
+            let four_k_counts = self.form(&media_type, false).four_k_counts;
             for (id, (standard, four_k)) in servers.present(scheme, ids, kind).await? {
                 let marks = out.entry(id).or_default();
-                if standard {
+                if standard || (four_k && four_k_counts) {
                     raise(
                         &mut marks.standard,
                         if kind == MediaServerLibraryKind::Movie {
@@ -473,6 +474,7 @@ impl Users {
             .all(self.conn())
             .await?;
         let four_k_of: HashMap<i64, bool> = all_rows.iter().map(|r| (r.id, r.is_4k)).collect();
+        let forms = [false, true].map(|four_k| self.form(media_type, four_k));
         let mut parts = Vec::new();
         for part in &summary.parts {
             let mut status = DiscoverPartStatus {
@@ -491,43 +493,35 @@ impl Users {
                     raise(&mut status.availability, availability);
                 }
             }
-            for server in &presence {
-                let have = match kind {
-                    Kind::Series => server.seasons.iter().find(|s| Some(s.season) == part.number).map(|s| {
-                        if part.expected.max(1) <= s.episodes {
-                            MediaAvailability::Available
-                        } else {
-                            MediaAvailability::PartiallyAvailable
-                        }
-                    }),
-                    Kind::Music => part
-                        .foreign_id
-                        .as_deref()
-                        .filter(|f| server.albums.iter().any(|a| a.eq_ignore_ascii_case(f)))
-                        .map(|_| MediaAvailability::Available),
-                    Kind::Movie => None,
+            for form in forms {
+                let foreign_id = part.foreign_id.as_deref();
+                let have = match part_status(kind, form, part.number, foreign_id, part.expected, &presence) {
+                    MediaRequestStatus::Available => MediaAvailability::Available,
+                    MediaRequestStatus::PartiallyAvailable => MediaAvailability::PartiallyAvailable,
+                    _ => continue,
                 };
-                if let Some(have) = have {
-                    if server.is_4k {
-                        raise(&mut status.availability_4k, have)
-                    } else {
-                        raise(&mut status.availability, have)
-                    }
+                if form.four_k {
+                    raise(&mut status.availability_4k, have)
+                } else {
+                    raise(&mut status.availability, have)
                 }
             }
             parts.push(status);
         }
-        for server in &presence {
-            let have = match kind {
-                Kind::Movie => MediaAvailability::Available,
-                _ if !parts.is_empty()
-                    && parts.iter().all(|p| p.availability == MediaAvailability::Available) =>
-                {
-                    MediaAvailability::Available
-                }
-                _ => MediaAvailability::PartiallyAvailable,
+        for form in forms {
+            if !presence.iter().any(|server| form.on(kind, server)) {
+                continue;
+            }
+            let there = |part: &DiscoverPartStatus| {
+                let availability = if form.four_k { part.availability_4k } else { part.availability };
+                availability == MediaAvailability::Available
             };
-            if server.is_4k { raise(&mut four_k, have) } else { raise(&mut standard, have) }
+            let have = if kind == Kind::Movie || (!parts.is_empty() && parts.iter().all(there)) {
+                MediaAvailability::Available
+            } else {
+                MediaAvailability::PartiallyAvailable
+            };
+            if form.four_k { raise(&mut four_k, have) } else { raise(&mut standard, have) }
         }
         if blocklisted {
             standard = MediaAvailability::Blocklisted;

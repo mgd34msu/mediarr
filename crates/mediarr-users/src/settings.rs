@@ -385,7 +385,8 @@ pub struct MediaRequestDefaults {
     #[schema(required = true)]
     pub profile_id: Option<i64>,
     pub tags: Vec<i64>,
-    /// Whether a 4K version can be requested.
+    /// Whether a 4K version can be requested. While it cannot, a copy in 4K on a media server
+    /// also fulfils a normal request.
     pub four_k_enabled: bool,
     /// The version a 4K request goes to.
     pub four_k_version_name: String,
@@ -398,6 +399,19 @@ pub struct MediaRequestDefaults {
     pub search_on_approve: bool,
     /// How many of these one user may request, unless the user has their own limit.
     pub quota: UserQuotaLimit,
+}
+
+impl MediaRequestDefaults {
+    /// What a media type starts with: it can be requested, in 4K only once that is turned on.
+    fn untouched() -> Self {
+        Self {
+            enabled: true,
+            version_name: "Standard".into(),
+            four_k_version_name: "4K".into(),
+            search_on_approve: true,
+            ..Default::default()
+        }
+    }
 }
 
 /// Requests: what each media type gets, and how the flow behaves.
@@ -445,20 +459,10 @@ pub struct MediaRequestSettings {
 
 impl Default for MediaRequestSettings {
     fn default() -> Self {
-        let defaults = |four_k: bool| MediaRequestDefaults {
-            enabled: true,
-            version_name: "Standard".into(),
-            four_k_enabled: four_k,
-            four_k_version_name: "4K".into(),
-            search_on_approve: true,
-            ..Default::default()
-        };
         Self {
-            media: BTreeMap::from([
-                ("movie".to_string(), defaults(true)),
-                ("series".to_string(), defaults(true)),
-                ("artist".to_string(), defaults(false)),
-            ]),
+            media: ["movie", "series", "artist"]
+                .map(|media| (media.to_string(), MediaRequestDefaults::untouched()))
+                .into(),
             partial_requests: true,
             allow_specials: false,
             hide_available: false,
@@ -481,13 +485,7 @@ impl Default for MediaRequestSettings {
 impl MediaRequestSettings {
     /// What requests of a media type get; a type not set up gets plain defaults.
     pub fn of(&self, media_type: &str) -> MediaRequestDefaults {
-        self.media.get(media_type).cloned().unwrap_or_else(|| MediaRequestDefaults {
-            enabled: true,
-            version_name: "Standard".into(),
-            four_k_version_name: "4K".into(),
-            search_on_approve: true,
-            ..Default::default()
-        })
+        self.media.get(media_type).cloned().unwrap_or_else(MediaRequestDefaults::untouched)
     }
 }
 
