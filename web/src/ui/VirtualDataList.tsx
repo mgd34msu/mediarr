@@ -41,13 +41,22 @@ export function VirtualDataList<Row>({ label, columns, count, rowAt, rowKey, onR
   const allId = useId();
   const primary = columns.find((column) => column.primary) ?? columns[0];
   const details = columns.filter((column) => column !== primary && column.wideOnly !== true);
-  const { attach, items, before, after, measure, range } = useWindowVirtual({ count, estimate: wide ? 49 : 56 + details.length * 26, overscan: 8, resetKey: `${resetKey ?? ""}|${wide ? "table" : "cards"}` });
+  // A row is left out by what it holds, so one not loaded yet keeps its room until it is.
+  const hiddenAt = hidden
+    ? (index: number) => {
+        const row = rowAt(index);
+        return row === undefined ? undefined : hidden(row);
+      }
+    : undefined;
+  const { attach, items, before, after, measure, range } = useWindowVirtual({ count, estimate: wide ? 49 : 56 + details.length * 26, overscan: 8, resetKey: `${resetKey ?? ""}|${wide ? "table" : "cards"}|${hidden ? "filtered" : "all"}`, hiddenAt });
   const [start, end] = range;
   useEffect(() => {
     onRange?.([start, end]);
   }, [onRange, start, end]);
 
   const drawn = items.map((item) => rowAt(item.index)).filter((row): row is Row => row !== undefined);
+  // Every row is here and left out: an empty table would not say why.
+  const noneShown = count > 0 && items.length === 0 && before === 0 && after === 0 && hidden !== undefined;
   const selectAll = selection ? (
     <SelectShown id={wide ? undefined : `${allId}-cards`} rows={drawn} rowKey={rowKey} selection={selection} />
   ) : null;
@@ -91,9 +100,15 @@ export function VirtualDataList<Row>({ label, columns, count, rowAt, rowKey, onR
                 <td colSpan={span} />
               </tr>
             ) : null}
+            {noneShown ? (
+              <tr>
+                <td colSpan={span} className="px-4 py-4 text-ink-muted">
+                  {t("The filter leaves nothing to show.")}
+                </td>
+              </tr>
+            ) : null}
             {items.map(({ index }) => {
               const row = rowAt(index);
-              if (row !== undefined && hidden?.(row)) return <tr key={`h${index}`} data-index={index} ref={measure} hidden />;
               return (
                 <tr key={row === undefined ? `p${index}` : rowKey(row)} data-index={index} ref={measure} aria-rowindex={index + 2} className="border-b border-line last:border-b-0">
                   {row === undefined ? (
@@ -145,9 +160,9 @@ export function VirtualDataList<Row>({ label, columns, count, rowAt, rowKey, onR
         </div>
       ) : null}
       <ul ref={attach} aria-label={label} style={{ paddingTop: before, paddingBottom: after }}>
+        {noneShown ? <li className="rounded-xl border border-line bg-surface p-4 text-sm text-ink-muted">{t("The filter leaves nothing to show.")}</li> : null}
         {items.map(({ index }) => {
           const row = rowAt(index);
-          if (row !== undefined && hidden?.(row)) return <li key={`h${index}`} data-index={index} ref={measure} hidden />;
           return (
             // The gap between cards is inside each row, so that it is measured with it.
             <li key={row === undefined ? `p${index}` : rowKey(row)} data-index={index} ref={measure} aria-setsize={count} aria-posinset={index + 1} className="pb-2">

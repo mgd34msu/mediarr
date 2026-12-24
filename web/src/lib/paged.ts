@@ -4,7 +4,7 @@
 // starts with the resource's name, so that a change announced on the realtime channel
 // refreshes the pages on screen and no others.
 
-import { keepPreviousData, type QueryKey, useQueries, type UseQueryResult } from "@tanstack/react-query";
+import { keepPreviousData, type QueryKey, useQueries, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
 import { apiGet } from "./api";
 import type { Page } from "./api-types";
@@ -62,8 +62,12 @@ export function usePagedRows<T>({ key, fetch, pageSize = LIST_PAGE_SIZE, enabled
   let total = first.data?.total;
   for (const read of reads) if (read.data && read.dataUpdatedAt > (first.dataUpdatedAt ?? 0)) total = read.data.total;
 
+  const queryClient = useQueryClient();
   const rowAt = (index: number): T | undefined => {
     const page = Math.floor(index / pageSize) + 1;
+    // A page no longer in sight is still known as long as it is kept: what a filter makes of
+    // its rows does not depend on where one has scrolled to.
+    if (!byPage.has(page)) byPage.set(page, queryClient.getQueryData<Page<T>>([...key, "page", pageSize, page]));
     return byPage.get(page)?.records[index - (page - 1) * pageSize];
   };
 
