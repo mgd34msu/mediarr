@@ -89,6 +89,39 @@ impl HealthCheck for SlackUrlCheck {
     }
 }
 
+/// Mail that is to be signed or encrypted with PGP, and no gpg to do it with: such mail is
+/// not sent at all.
+#[derive(Debug)]
+pub struct PgpCheck(pub Notifications);
+
+#[async_trait::async_trait]
+impl HealthCheck for PgpCheck {
+    fn name(&self) -> &'static str {
+        "PgpCheck"
+    }
+
+    fn triggers(&self) -> Vec<&'static str> {
+        vec!["notification"]
+    }
+
+    async fn check(&self) -> Vec<HealthIssue> {
+        let Ok(list) = self.0.store().all().await else { return Vec::new() };
+        // The keys users set for themselves are not seen from here; mail to one of them
+        // that could not be encrypted is remembered.
+        let signs = list.iter().any(|n| {
+            n.row.implementation == "Email"
+                && n.row.settings["pgpPrivateKey"].as_str().is_some_and(|key| !key.is_empty())
+        });
+        if !crate::pgp::missing(self.0.ctx(), signs).await {
+            return Vec::new();
+        }
+        vec![HealthIssue::new(
+            Level::Warning,
+            "gpg could not be started, so mail that is to be signed or encrypted with PGP is not sent; install GnuPG",
+        )]
+    }
+}
+
 /// Removes the standing of notifications that are gone (upstream
 /// `CleanupOrphanedNotificationStatus`).
 #[derive(Debug)]

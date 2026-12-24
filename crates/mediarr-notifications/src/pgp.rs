@@ -8,15 +8,19 @@
 //! `gpg` is not started in safe mode: email that has to be encrypted is then not sent.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use mediarr_fs::{Fs, Program};
+use mediarr_fs::{Fs, Program, ProgramOutput};
 
 use crate::error::{Error, Result};
 use crate::fields::Cfg;
 use crate::model::Ctx;
 
 const GPG: &str = "gpg";
+
+/// Set while gpg could not be started the last time it was asked for.
+static MISSING: AtomicBool = AtomicBool::new(false);
 
 fn unique() -> String {
     let mut bytes = [0u8; 8];
@@ -37,12 +41,36 @@ async fn gpg(ctx: &Ctx, home: &Path, args: &[&str]) -> Result<String> {
         .args(["--batch", "--yes", "--no-tty", "--quiet"])
         .timeout(Duration::from_secs(60));
     program = program.args(args.iter().copied());
-    let output = ctx.fs.run_program(Path::new(GPG), program).await?;
+    let output = run(ctx, program).await?;
     if output.success() {
         return Ok(output.stdout_text());
     }
     let said: String = output.stderr_text().trim().chars().take(300).collect();
     Err(Error::service("gpg", if said.is_empty() { "it failed".into() } else { said }))
+}
+
+/// Runs gpg. That it cannot be started is a failure to show, not a fault of this program's:
+/// whoever runs the installation has to put it there.
+async fn run(ctx: &Ctx, program: Program) -> Result<ProgramOutput> {
+    let outcome = ctx.fs.run_program(Path::new(GPG), program).await;
+    if let Err(error) = &outcome
+        && !error.is_safe_mode()
+    {
+        MISSING.store(true, Ordering::Relaxed);
+        return Err(Error::service("gpg", format!("it could not be started; install GnuPG ({error})")));
+    }
+    MISSING.store(false, Ordering::Relaxed);
+    Ok(outcome?)
+}
+
+/// Whether gpg is known to be missing: since the last message that needed it, or, where
+/// `needed` says that mail will need it, as of now.
+pub async fn missing(ctx: &Ctx, needed: bool) -> bool {
+    if needed || MISSING.load(Ordering::Relaxed) {
+        // What safe mode refuses says nothing about the program.
+        let _ = run(ctx, Program::new().arg("--version").timeout(Duration::from_secs(30))).await;
+    }
+    MISSING.load(Ordering::Relaxed)
 }
 
 /// The folder of one message's keyring. It holds the text in the clear, and the private key
