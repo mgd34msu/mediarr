@@ -101,7 +101,7 @@ function AppriseServices() {
               <p className="font-medium">
                 {service.name} <span className="text-ink-muted">({service.schemes.map((scheme) => `${scheme}://`).join(", ")})</span>
               </p>
-              <ul className="ml-4 list-disc font-mono text-xs text-ink-muted">
+              <ul className="ms-4 list-disc font-mono text-xs text-ink-muted">
                 {service.templates.slice(0, 4).map((template) => (
                   <li key={template}>{template.replace("{schema}", service.schemes[0] ?? "")}</li>
                 ))}
