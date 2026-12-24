@@ -707,7 +707,7 @@ impl Users {
     pub async fn recently_added(&self, limit: u64) -> Result<Vec<DiscoverRecent>> {
         let Ok(servers) = self.servers() else { return Ok(Vec::new()) };
         let names: HashMap<i64, String> =
-            servers.rows().await?.into_iter().map(|row| (row.id, row.name)).collect();
+            servers.rows().await?.into_iter().filter(|row| row.enabled).map(|row| (row.id, row.name)).collect();
         let mut out = Vec::new();
         for item in servers.recently_added(limit.clamp(1, 100) * 2).await? {
             let (kind, scheme, id) = match item.kind.as_str() {
@@ -724,6 +724,8 @@ impl Users {
             };
             let Some(media_type) = self.media_type_of(kind) else { continue };
             let Some(added_at) = item.added_at else { continue };
+            // What a server that is turned off has is not on offer.
+            let Some(server_name) = names.get(&item.server_id) else { continue };
             out.push(DiscoverRecent {
                 media_type,
                 source: scheme.into(),
@@ -731,7 +733,7 @@ impl Users {
                 title: item.title,
                 year: item.year,
                 added_at,
-                server_name: names.get(&item.server_id).cloned().unwrap_or_default(),
+                server_name: server_name.clone(),
             });
             if out.len() as u64 >= limit {
                 break;
