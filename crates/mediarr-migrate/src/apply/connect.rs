@@ -61,18 +61,20 @@ fn triggers_of(record: &Value) -> Triggers {
     }
 }
 
-/// Both sets of switches: what one install had on stays on.
+/// Both sets of switches: what one install had on stays on. What is not a switch stays as `a`
+/// has it.
 fn either(a: &Triggers, b: &Triggers) -> Triggers {
-    let a = serde_json::to_value(a).unwrap_or_default();
-    let b = serde_json::to_value(b).unwrap_or_default();
-    let mut out = Map::new();
-    if let (Some(a), Some(b)) = (a.as_object(), b.as_object()) {
-        for (k, x) in a {
-            let on = x.as_bool().unwrap_or(false) || b.get(k).and_then(Value::as_bool).unwrap_or(false);
-            out.insert(k.clone(), json!(on));
+    let (Ok(mut both), Ok(b)) = (serde_json::to_value(a), serde_json::to_value(b)) else {
+        return a.clone();
+    };
+    if let Some(switches) = both.as_object_mut() {
+        for (key, value) in switches {
+            if value.is_boolean() && v::flag(&b, key) {
+                *value = json!(true);
+            }
         }
     }
-    serde_json::from_value(Value::Object(out)).unwrap_or_default()
+    serde_json::from_value(both).unwrap_or_else(|_| a.clone())
 }
 
 pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
