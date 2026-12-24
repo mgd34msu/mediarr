@@ -372,10 +372,17 @@ impl Users {
         self.core().events().allow_change()?;
         check_preferences(&change.preferences)?;
         let row = self.user_row(me.id()).await?;
+        let stored = Self::preferences_of(&row);
         let mut preferences = change.preferences;
         // Quotas are set by those who manage users, not by the user.
         if !me.has(permissions::MANAGE_USERS) {
-            preferences.quotas = Self::preferences_of(&row).quotas;
+            preferences.quotas = stored.quotas;
+        }
+        // Request defaults (profile, root folder, tags) decide where a request goes, the same
+        // choice the advanced-request permission guards per request, so only a user who may make
+        // that choice may set their own defaults; the rest keep whatever was stored for them.
+        if !me.has_any(&[permissions::REQUEST_ADVANCED, permissions::MANAGE_REQUESTS]) {
+            preferences.defaults = stored.defaults;
         }
         let stored_email_key = row.email_key.clone();
         let mut active: user::ActiveModel = row.into();
