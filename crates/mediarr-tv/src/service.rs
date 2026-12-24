@@ -78,15 +78,6 @@ fn same_name(a: &str, b: &str) -> bool {
     mediarr_core::text::id_key(a) == mediarr_core::text::id_key(b)
 }
 
-fn meta_error(error: mediarr_metadata::Error) -> Error {
-    match error {
-        mediarr_metadata::Error::NotFound(what) => Error::not_found(what),
-        mediarr_metadata::Error::Invalid(what) => Error::Invalid(what),
-        mediarr_metadata::Error::Internal(what) => Error::Internal(what),
-        other => Error::Conflict(other.to_string()),
-    }
-}
-
 /// How to delete series.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema, utoipa::IntoParams)]
 #[serde(rename_all = "camelCase", default)]
@@ -426,7 +417,7 @@ impl SeriesService {
     /// A series in full from the metadata providers, TVDB first and TMDB and TVmaze after it
     /// unless the user set another order.
     pub async fn fetch(&self, source: &str, id: &str, mode: Mode) -> Result<Series> {
-        let (title, _) = self.gateway()?.title(MEDIA_TYPE, source, id, mode).await.map_err(meta_error)?;
+        let (title, _) = self.gateway()?.title(MEDIA_TYPE, source, id, mode).await?;
         match title {
             mediarr_metadata::gateway::Title::Series(series) => Ok(*series),
             _ => Err(Error::Internal(NOT_A_SERIES.into())),
@@ -875,7 +866,7 @@ impl SeriesService {
         {
             return Err(kept_as_it_is(&reason));
         }
-        let fetched = self.gateway()?.title(MEDIA_TYPE, source, &id, Mode::Refresh).await.map_err(meta_error);
+        let fetched = self.gateway()?.title(MEDIA_TYPE, source, &id, Mode::Refresh).await.map_err(Error::from);
         let (series, freshness) = match fetched {
             Ok((mediarr_metadata::gateway::Title::Series(series), freshness)) => (*series, freshness),
             Ok(_) => return Err(Error::Internal(NOT_A_SERIES.into())),

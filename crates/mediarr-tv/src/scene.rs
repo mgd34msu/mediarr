@@ -95,10 +95,7 @@ pub async fn update_title(core: &Core, title_id: i64) -> Result<bool> {
     let Some(tvdb) = data::tvdb_id(&detail.title) else {
         return Ok(false);
     };
-    let (mappings, freshness) = gateway(core)?
-        .mappings(MEDIA_TYPE, "tvdb", &tvdb.to_string())
-        .await
-        .map_err(|e| Error::Conflict(e.to_string()))?;
+    let (mappings, freshness) = gateway(core)?.mappings(MEDIA_TYPE, "tvdb", &tvdb.to_string()).await?;
     let unanswered = |provider: &str| {
         freshness.sources.iter().any(|r| {
             r.provider == provider

@@ -20,7 +20,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use utoipa::ToSchema;
 
-use crate::service::meta_error;
 use crate::{MEDIA_TYPE, data};
 
 pub const COLLECTION_RESOURCE: &str = "collection";
@@ -508,10 +507,8 @@ impl Collections {
             .service::<Gateway>()
             .ok_or_else(|| Error::Internal("the metadata service is not running".into()))?;
         let address = format!("https://api.themoviedb.org/3/collection/{}", row.tmdb_id);
-        let found = gateway
-            .provider_json("tmdb", &address, &[("language", "en-US")], &[], &[], Mode::Normal)
-            .await
-            .map_err(meta_error)?;
+        let found =
+            gateway.provider_json("tmdb", &address, &[("language", "en-US")], &[], &[], Mode::Normal).await?;
         let picture = |v: &Value| v.as_str().filter(|p| !p.is_empty()).map(|p| format!("{PICTURES}{p}"));
         let movies: Vec<CollectionMovie> = found
             .get("parts")

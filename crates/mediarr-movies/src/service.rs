@@ -95,15 +95,6 @@ fn same_name(a: &str, b: &str) -> bool {
     mediarr_core::text::id_key(a) == mediarr_core::text::id_key(b)
 }
 
-pub(crate) fn meta_error(error: mediarr_metadata::Error) -> Error {
-    match error {
-        mediarr_metadata::Error::NotFound(what) => Error::not_found(what),
-        mediarr_metadata::Error::Invalid(what) => Error::Invalid(what),
-        mediarr_metadata::Error::Internal(what) => Error::Internal(what),
-        other => Error::Conflict(other.to_string()),
-    }
-}
-
 /// How to delete movies.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema, utoipa::IntoParams)]
 #[serde(rename_all = "camelCase", default)]
@@ -328,7 +319,7 @@ impl MovieService {
 
     /// A film in full from the metadata providers.
     pub async fn fetch(&self, source: &str, id: &str, mode: Mode) -> Result<Movie> {
-        let (title, _) = self.gateway()?.title(MEDIA_TYPE, source, id, mode).await.map_err(meta_error)?;
+        let (title, _) = self.gateway()?.title(MEDIA_TYPE, source, id, mode).await?;
         match title {
             mediarr_metadata::gateway::Title::Movie(movie) => Ok(*movie),
             _ => {
@@ -688,7 +679,7 @@ impl MovieService {
     /// The film as TMDB has it now, and whether every source asked has answered. One TMDB no
     /// longer has is marked as deleted, as upstream marks it, and the error is passed on.
     async fn fetch_again(&self, title_id: i64, source: &str, id: &str) -> Result<(Movie, bool)> {
-        let found = self.gateway()?.title(MEDIA_TYPE, source, id, Mode::Refresh).await.map_err(meta_error);
+        let found = self.gateway()?.title(MEDIA_TYPE, source, id, Mode::Refresh).await.map_err(Error::from);
         let gone = match found {
             Ok((found, freshness)) => {
                 // Another provider may still answer for a film TMDB has dropped.

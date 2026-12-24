@@ -195,13 +195,6 @@ fn named(failed: &[(String, Error)]) -> String {
     reasons.join("; ")
 }
 
-fn meta_error(error: mediarr_metadata::Error) -> Error {
-    match error {
-        mediarr_metadata::Error::NotFound(what) => Error::not_found(what),
-        other => Error::Conflict(other.to_string()),
-    }
-}
-
 fn now_text() -> String {
     Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
@@ -464,8 +457,7 @@ impl ArtistService {
 
     /// An artist from MusicBrainz, with the list of its albums.
     pub async fn fetch_artist(&self, id: &str, mode: Mode) -> Result<Artist> {
-        let (title, _) =
-            self.gateway()?.title(MEDIA_TYPE, "musicbrainz", id, mode).await.map_err(meta_error)?;
+        let (title, _) = self.gateway()?.title(MEDIA_TYPE, "musicbrainz", id, mode).await?;
         match title {
             mediarr_metadata::gateway::Title::Artist(artist) => Ok(*artist),
             _ => Err(Error::Internal(
@@ -476,8 +468,7 @@ impl ArtistService {
 
     /// An album from MusicBrainz, with its releases and their tracks.
     pub async fn fetch_album(&self, id: &str, mode: Mode) -> Result<Album> {
-        let (album, _) =
-            self.gateway()?.album(MEDIA_TYPE, "musicbrainz", id, mode).await.map_err(meta_error)?;
+        let (album, _) = self.gateway()?.album(MEDIA_TYPE, "musicbrainz", id, mode).await?;
         Ok(album)
     }
 
