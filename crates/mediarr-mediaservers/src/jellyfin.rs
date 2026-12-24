@@ -165,13 +165,14 @@ impl Jellyfin {
         }
     }
 
-    /// The series of a library that got something since `since`, each read whole.
-    async fn new_series(&self, key: &str, since: DateTime<Utc>) -> Result<Option<Vec<SyncedItem>>> {
-        let new = self.new_entries(key, "Series,Season,Episode", since).await?;
+    /// The series that something among `new` belongs to, each read whole. Nothing, when they
+    /// are so many that reading the library is less work.
+    async fn series_of(&self, new: &[Value]) -> Result<Option<Vec<SyncedItem>>> {
         let ids: BTreeSet<String> = new
             .iter()
             .filter_map(|entry| match text(entry, "Type")?.as_str() {
                 "Series" => text(entry, "Id"),
+                // A film belongs to none.
                 _ => text(entry, "SeriesId"),
             })
             .collect();
@@ -341,6 +342,8 @@ fn library_kind(collection: Option<&str>) -> MediaServerLibraryKind {
         Some("movies") => MediaServerLibraryKind::Movie,
         Some("tvshows") => MediaServerLibraryKind::Show,
         Some("music") => MediaServerLibraryKind::Artist,
+        // A library of films and series together names no type, or says that it is mixed.
+        None | Some("mixed") => MediaServerLibraryKind::Mixed,
         _ => MediaServerLibraryKind::Other,
     }
 }
@@ -526,13 +529,20 @@ impl ServerApi for Jellyfin {
             MediaServerLibraryKind::Movie => "Movie",
             MediaServerLibraryKind::Show => "Series,Season",
             MediaServerLibraryKind::Artist => "MusicArtist,MusicAlbum",
+            MediaServerLibraryKind::Mixed => "Movie,Series,Season",
             MediaServerLibraryKind::Other => return Ok(Vec::new()),
         };
+        // Whether the library can hold series, whose episodes are counted.
+        let series = matches!(kind, MediaServerLibraryKind::Show | MediaServerLibraryKind::Mixed);
         if let Some(since) = since {
             match kind {
-                MediaServerLibraryKind::Show => {
+                MediaServerLibraryKind::Show | MediaServerLibraryKind::Mixed => {
+                    let new = self.new_entries(key, &format!("{types},Episode"), since).await?;
                     // With very many series to read again, reading the library is less work.
-                    if let Some(found) = self.new_series(key, since).await? {
+                    if let Some(mut found) = self.series_of(&new).await? {
+                        let films =
+                            new.iter().filter(|e| text(e, "Type").as_deref() == Some("Movie"));
+                        found.extend(films.filter_map(item));
                         return Ok(found);
                     }
                 }
@@ -543,7 +553,7 @@ impl ServerApi for Jellyfin {
         let admin = self.admin().await?;
         let entries = self.paged(&format!("/Users/{admin}/Items"), &library_query(key, types)).await?;
         let mut out: Vec<SyncedItem> = entries.iter().filter_map(item).collect();
-        if kind == MediaServerLibraryKind::Show {
+        if series {
             let listed: Vec<(&str, String)> = vec![
                 ("ParentId", key.to_string()),
                 ("Recursive", "true".into()),

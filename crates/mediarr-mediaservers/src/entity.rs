@@ -59,7 +59,7 @@ pub mod library {
         /// The server's id of the library.
         pub key: String,
         pub name: String,
-        /// `movie`, `show`, `artist` or `other`.
+        /// `movie`, `show`, `artist`, `mixed` or `other`.
         pub kind: String,
         /// Synced, and scanned after imports.
         pub enabled: bool,

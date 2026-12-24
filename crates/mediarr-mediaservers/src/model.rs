@@ -65,6 +65,8 @@ pub enum MediaServerLibraryKind {
     Movie,
     Show,
     Artist,
+    /// Films and series together (Jellyfin and Emby).
+    Mixed,
     Other,
 }
 
@@ -74,6 +76,7 @@ impl MediaServerLibraryKind {
             MediaServerLibraryKind::Movie => "movie",
             MediaServerLibraryKind::Show => "show",
             MediaServerLibraryKind::Artist => "artist",
+            MediaServerLibraryKind::Mixed => "mixed",
             MediaServerLibraryKind::Other => "other",
         }
     }
@@ -83,6 +86,7 @@ impl MediaServerLibraryKind {
             "movie" => MediaServerLibraryKind::Movie,
             "show" => MediaServerLibraryKind::Show,
             "artist" => MediaServerLibraryKind::Artist,
+            "mixed" => MediaServerLibraryKind::Mixed,
             _ => MediaServerLibraryKind::Other,
         }
     }

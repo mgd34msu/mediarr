@@ -244,7 +244,8 @@ impl ServerApi for Plex {
             MediaServerLibraryKind::Movie => ("movie", None, ""),
             MediaServerLibraryKind::Show => ("show", Some(SEASON_TYPE), "season"),
             MediaServerLibraryKind::Artist => ("artist", Some(ALBUM_TYPE), "album"),
-            MediaServerLibraryKind::Other => return Ok(Vec::new()),
+            // Plex has no libraries of mixed content.
+            MediaServerLibraryKind::Mixed | MediaServerLibraryKind::Other => return Ok(Vec::new()),
         };
         let Some(since) = since else {
             let mut out: Vec<SyncedItem> =

@@ -749,7 +749,14 @@ impl MediaServers {
                     let locations = serde_json::to_value(&library.locations).unwrap_or_default();
                     match known.iter().find(|k| k.key == library.key) {
                         Some(row) => {
+                            // One of a type that could not be synced could not be turned on
+                            // either, so nobody chose that it is off.
+                            let became_usable =
+                                row.kind == "other" && library.kind == MediaServerLibraryKind::Mixed;
                             let mut active: library::ActiveModel = row.clone().into();
+                            if became_usable {
+                                active.enabled = Set(true);
+                            }
                             active.name = Set(cut(&library.name, 300));
                             active.kind = Set(library.kind.as_str().into());
                             active.locations = Set(locations);
@@ -995,7 +1002,7 @@ impl MediaServers {
             MediaServerLibraryKind::Movie => "movie",
             MediaServerLibraryKind::Show => "show",
             MediaServerLibraryKind::Artist => "artist",
-            MediaServerLibraryKind::Other => return Ok(Vec::new()),
+            MediaServerLibraryKind::Mixed | MediaServerLibraryKind::Other => return Ok(Vec::new()),
         };
         let mut condition = mediarr_db::sea_orm::Condition::any();
         let mut any = false;
@@ -1312,7 +1319,11 @@ impl MediaServers {
                     .iter()
                     .filter(|l| {
                         let holds = MediaServerLibraryKind::parse(&l.kind);
-                        holds != MediaServerLibraryKind::Other && kind.is_none_or(|kind| kind == holds)
+                        let both = holds == MediaServerLibraryKind::Mixed;
+                        holds != MediaServerLibraryKind::Other
+                            && kind.is_none_or(|kind| {
+                                kind == holds || (both && kind != MediaServerLibraryKind::Artist)
+                            })
                     })
                     .collect();
                 // Jellyfin and Emby look through everything at once.
@@ -1481,7 +1492,7 @@ impl MediaServers {
             MediaServerLibraryKind::Movie => "movie",
             MediaServerLibraryKind::Show => "show",
             MediaServerLibraryKind::Artist => "artist",
-            MediaServerLibraryKind::Other => return Ok(Vec::new()),
+            MediaServerLibraryKind::Mixed | MediaServerLibraryKind::Other => return Ok(Vec::new()),
         };
         let mut condition = mediarr_db::sea_orm::Condition::any();
         let mut any = false;
@@ -1564,7 +1575,7 @@ impl MediaServers {
             MediaServerLibraryKind::Movie => "movie",
             MediaServerLibraryKind::Show => "show",
             MediaServerLibraryKind::Artist => "artist",
-            MediaServerLibraryKind::Other => return Ok(HashMap::new()),
+            MediaServerLibraryKind::Mixed | MediaServerLibraryKind::Other => return Ok(HashMap::new()),
         };
         let column = match scheme {
             "tmdb" => item::Column::TmdbId,
