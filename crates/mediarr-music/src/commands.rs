@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use mediarr_core::Core;
 use mediarr_core::commands::{CommandContext, CommandHandler, Exclusivity, Trigger};
+use mediarr_core::{Core, Error};
 use mediarr_import::Pipeline;
 use mediarr_import::transfer::ImportMode;
 use mediarr_releases::decision::DecisionSource;
@@ -254,7 +254,11 @@ impl CommandHandler for BulkMoveArtist {
         Exclusivity::Type
     }
 
-    async fn run(&self, _ctx: &CommandContext, body: Value) -> Outcome {
+    fn long_running(&self) -> bool {
+        true
+    }
+
+    async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
         let root = body
             .get("destinationRootFolder")
             .and_then(Value::as_str)
@@ -263,23 +267,49 @@ impl CommandHandler for BulkMoveArtist {
         let pipeline = pipeline(&self.0)?;
         let artists = body.get("artist").and_then(Value::as_array).cloned().unwrap_or_default();
         let mut moved = 0;
-        for entry in artists {
+        let mut left = Vec::new();
+        for (index, entry) in artists.iter().enumerate() {
+            if ctx.is_cancelled() {
+                break;
+            }
             let Some(id) = entry.get("artistId").and_then(Value::as_i64) else { continue };
-            let detail = self.0.library().get_title(id).await.map_err(|e| e.to_string())?;
-            for version in &detail.title.versions {
-                let name = std::path::Path::new(&version.path)
+            // A `versionId` moves that version alone.
+            let only = entry.get("versionId").and_then(Value::as_i64);
+            let detail = match self.0.library().get_title(id).await {
+                Ok(detail) => detail,
+                // Removed from the library since the move was asked for.
+                Err(Error::NotFound(_)) => continue,
+                Err(error) => return Err(error.to_string()),
+            };
+            let name = &detail.title.name;
+            ctx.progress(format!("Moving {name} ({} of {})", index + 1, artists.len())).await;
+            for version in detail.title.versions.iter().filter(|v| only.is_none_or(|id| id == v.id)) {
+                let folder = std::path::Path::new(&version.path)
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                let target = std::path::Path::new(root).join(name).display().to_string();
-                pipeline
-                    .move_version(id, version.id, &target, move_files)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                moved += 1;
+                let target = std::path::Path::new(root).join(folder).display().to_string();
+                match pipeline.move_version(id, version.id, &target, move_files).await {
+                    Ok(_) => moved += 1,
+                    // The trouble of this one alone, such as a folder another artist uses.
+                    Err(error @ (Error::Invalid(_) | Error::Conflict(_) | Error::NotFound(_))) => {
+                        tracing::warn!(artist = %name, %error, "an artist could not be moved");
+                        left.push(format!("{name}: {error}"));
+                    }
+                    // A disk that is full or gone would stop each of the others half way too.
+                    Err(error) => {
+                        return Err(format!(
+                            "{name} could not be moved, and nothing after it was tried: {error}. Moved before it: {moved}"
+                        ));
+                    }
+                }
             }
         }
-        Ok(Some(format!("Moved {moved} artists")))
+        if left.is_empty() {
+            Ok(Some(format!("Moved {moved} artists")))
+        } else {
+            Err(format!("Moved {moved} artists. Not moved: {}", left.join("; ")))
+        }
     }
 }
 
