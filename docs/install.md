@@ -570,8 +570,9 @@ database once (`mediarr --check-start`, which upgrades the database) before it t
 that check fails, or the new version later fails to start or exits three times before it is
 serving, Mediarr puts the old program back, along with the database copy, and starts it
 again. With PostgreSQL the database is not copied: if the old version then refuses the
-newer database, and so does not start, [go back with the update
-backup](#going-back-to-an-older-version). System › Updates shows how the last update ended.
+newer database, and so does not start, [restore the update
+backup](#going-back-to-an-older-version) with `mediarr restore`. System › Updates shows how the
+last update ended.
 
 The updater is off in three cases:
 
@@ -613,39 +614,38 @@ repository address needs neither: Mediarr clones it into its data directory.
 
 Once a newer version has upgraded the database, an older one does not start on it: it stops with
 "the database was last used by a newer version of Mediarr" (and systemd or Docker start it over
-and over). There is then no System › Backups to restore from. Give the older version an empty
-database, and restore the backup made before the upgrade into that:
+and over). `mediarr restore` puts the backup made before the upgrade back while Mediarr is
+stopped, also on a database that a newer version has upgraded:
 
 1. Stop Mediarr (`sudo systemctl stop mediarr`, `docker compose stop mediarr`).
-2. Put the newer database aside, without deleting it.
-   - **SQLite:** in the [data directory](configuration.md#the-data-directory), move `mediarr.db`
-     into another folder, together with `mediarr.db-wal` and `mediarr.db-shm` where they exist.
-     Leave everything else where it is, `backups/` and `token.key` above all.
-   - **PostgreSQL:** rename the database and make an empty one under the old name, as an
-     administrator of the database server:
+2. Put the older version in place (after a failed in-place update it is back already).
+3. List the backups, and restore one by its name:
 
-     ```sql
-     ALTER DATABASE mediarr RENAME TO mediarr_newer;
-     CREATE DATABASE mediarr OWNER mediarr;
-     ```
+   ```sh
+   mediarr --data-dir DIR restore
+   mediarr --data-dir DIR restore mediarr_backup_v0.1.0_2026.12.24_17.37.19.zip
+   ```
 
-     With `MEDIARR_POSTGRES_SCHEMA`, rename that schema and create it again instead, inside the
-     database: `ALTER SCHEMA mediarr RENAME TO mediarr_newer;` and
-     `CREATE SCHEMA mediarr AUTHORIZATION mediarr;`. With the compose files:
+   The backup an in-place update made has the kind *update*. Give the command the options or
+   variables that say where the data is, as the application has them, and run it as the same
+   user: `mediarr_cli restore` [with the systemd service](configuration.md#with-the-systemd-service),
+   `docker compose run --rm mediarr restore` with Docker Compose.
+4. Start Mediarr, and sign in as before.
 
-     ```sh
-     docker compose -f docker-compose.yml -f packaging/docker/docker-compose.postgres.yml \
-       exec mediarr-db psql -U mediarr -d postgres \
-       -c 'ALTER DATABASE mediarr RENAME TO mediarr_newer' -c 'CREATE DATABASE mediarr'
-     ```
+With SQLite, the start replaces the database, and the one it replaces stays beside it as
+`mediarr.db.before-restore`. With PostgreSQL, the data is in the database as soon as the command
+has ended. What changed after the backup was made is not in it.
 
-3. Put the older version in place (after a failed in-place update it is back already) and start
-   it.
-4. Create an owner account. Any name and password will do: the restore replaces the account with
-   those the backup holds.
-5. In System › Backups, restore the backup made before the upgrade. The backups in the data
-   directory are listed there, the one of an in-place update with the kind *update*. When you
-   had set another folder for backups, the empty database does not know it: upload the file.
-6. Restart Mediarr, and sign in as before.
+In place of a name, the command takes the path of a backup file. Data that an import put into
+[safe mode](configuration.md#safe-mode) needs `--safe-mode=true` before `restore`.
 
-What changed after the backup was made is not in it.
+**When the database is lost or damaged,** the backups cannot be listed: give the name or the path
+of one. The files are in the folders `manual`, `scheduled` and `update` of `backups/` in the
+[data directory](configuration.md#the-data-directory), unless you had set another folder.
+
+- **SQLite:** move `mediarr.db` into another folder first, with `mediarr.db-wal` and
+  `mediarr.db-shm` if they are there. Leave everything else where it is, `token.key` above all.
+- **PostgreSQL:** the command needs an empty database, or an empty schema when you use
+  `MEDIARR_POSTGRES_SCHEMA`. Rename the damaged one and create it again, as an administrator of the
+  database server: `ALTER DATABASE mediarr RENAME TO mediarr_damaged;` and
+  `CREATE DATABASE mediarr OWNER mediarr;`.
