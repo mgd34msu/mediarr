@@ -25,11 +25,19 @@
 #           readTimeout: 1h
 
 http:
+  middlewares:
+    # This proxy signs nobody in, so a user name a visitor sends is not passed on.
+    mediarr-strip-user:
+      headers:
+        customRequestHeaders:
+          Remote-User: ""
+
   routers:
     # At its own host name.
     mediarr:
       rule: "Host(`mediarr.example.com`)"
       entryPoints: [websecure]
+      middlewares: [mediarr-strip-user]
       service: mediarr
       tls:
         certResolver: letsencrypt
@@ -38,6 +46,7 @@ http:
     mediarr-path:
       rule: "Host(`example.com`) && PathPrefix(`/mediarr`)"
       entryPoints: [websecure]
+      middlewares: [mediarr-strip-user]
       service: mediarr
       tls:
         certResolver: letsencrypt

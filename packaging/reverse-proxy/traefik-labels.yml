@@ -36,6 +36,10 @@ services:
       traefik.http.routers.mediarr.rule: "Host(`mediarr.example.com`)"
       traefik.http.routers.mediarr.entrypoints: "websecure"
       traefik.http.routers.mediarr.tls.certresolver: "letsencrypt"
+      # Traefik signs nobody in here, so a user name a visitor sends is not passed on. A
+      # middleware that signs people in goes after this one, not in its place.
+      traefik.http.middlewares.mediarr-strip-user.headers.customrequestheaders.Remote-User: ""
+      traefik.http.routers.mediarr.middlewares: "mediarr-strip-user"
       traefik.http.services.mediarr.loadbalancer.server.port: "7979"
     # Traefik reaches the port over the network; nothing needs publishing on the host.
     ports: !reset []
