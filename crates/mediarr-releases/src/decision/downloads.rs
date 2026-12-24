@@ -23,6 +23,7 @@ use super::lookups::{
     ReleaseParsing,
 };
 use super::{Candidate, DecisionSource};
+use crate::language::Language;
 
 fn downloads_error(e: mediarr_downloads::Error) -> Error {
     match e {
@@ -55,6 +56,10 @@ pub fn grab_release(candidate: &Candidate, source: DecisionSource) -> GrabReleas
     let release = &candidate.release;
     let download_url =
         release.download_url.clone().or_else(|| release.magnet_url.clone()).unwrap_or_default();
+    // A language nobody named is not recorded: the import would believe it over the audio of the
+    // file, which is the first that can tell.
+    let languages: &[Language] =
+        if candidate.languages_assumed { &[Language::UNKNOWN] } else { &candidate.languages };
     GrabRelease {
         title: candidate.title().to_string(),
         protocol: download_protocol(candidate.protocol),
@@ -73,7 +78,7 @@ pub fn grab_release(candidate: &Candidate, source: DecisionSource) -> GrabReleas
         seed: SeedConfig::default(),
         download_headers: Default::default(),
         quality: Some(candidate.parsed.quality.quality.name.to_string()),
-        languages: candidate.languages.iter().map(|l| l.name().to_string()).collect(),
+        languages: languages.iter().map(|l| l.name().to_string()).collect(),
         indexer_flags: release.indexer_flags.iter().map(|f| f.name().to_string()).collect(),
         season_pack: candidate.parsed.episode.as_ref().is_some_and(|e| e.full_season)
             || candidate.parsed.album.as_ref().is_some_and(|a| a.discography),

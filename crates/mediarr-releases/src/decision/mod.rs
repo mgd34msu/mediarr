@@ -304,6 +304,9 @@ pub struct Candidate {
     pub parsed: ParsedRelease,
     /// The languages the release is in, after the indexer's word and the title's language.
     pub languages: Vec<Language>,
+    /// Neither the release nor its indexer names a language: `languages` is taken from the title.
+    #[serde(skip)]
+    pub languages_assumed: bool,
     /// The items of the title the release holds.
     pub item_ids: Vec<i64>,
     /// The container the indexer named (`iso`, `m2ts`, ...).
@@ -349,6 +352,7 @@ impl Candidate {
             indexer,
             protocol,
             parsed,
+            languages_assumed: languages.iter().all(|l| *l == Language::UNKNOWN),
             languages: settled_languages(languages, ctx.target.original_language),
             item_ids,
             container: None,
