@@ -1613,23 +1613,36 @@ impl Pipeline {
         Ok(deleted)
     }
 
+    /// What was imported from a download since it was grabbed; what came before that is of an
+    /// earlier download with the same id. Unread history counts as none, which leaves the
+    /// download waiting for the next check.
+    async fn imported_since_grab(&self, job: &ImportJob) -> Vec<HistoryRecord> {
+        let mut history = match self.core.history().of_download(&job.download_id).await {
+            Ok(history) => history,
+            Err(error) => {
+                tracing::warn!(download = %job.release.title, %error, "the history of a download could not be read");
+                return Vec::new();
+            }
+        };
+        keep_of_version(&mut history, job);
+        let grabbed =
+            history.iter().filter(|h| h.event_type == HistoryEventType::Grabbed).map(|h| h.date).max();
+        history.retain(|h| {
+            h.event_type == HistoryEventType::DownloadFolderImported
+                && grabbed.is_none_or(|date| h.date >= date)
+        });
+        history
+    }
+
     /// Whether a person has taken what a download holds into the library: since it was grabbed,
     /// at least as many items were imported from it as it was grabbed for, and nothing is left in
     /// it that did not come in from where it lies, samples aside (upstream marks a download
     /// imported after a manual import).
     async fn was_taken_in(&self, job: &ImportJob, left: &[PathBuf]) -> bool {
-        // Unread history leaves the download waiting, which the next check looks at again.
-        let Ok(mut history) = self.core.history().of_download(&job.download_id).await else { return false };
-        keep_of_version(&mut history, job);
-        let grabbed =
-            history.iter().filter(|h| h.event_type == HistoryEventType::Grabbed).map(|h| h.date).max();
-        let since = history
-            .iter()
-            .filter(|h| h.event_type == HistoryEventType::DownloadFolderImported)
-            .filter(|h| grabbed.is_none_or(|date| h.date >= date));
+        let since = self.imported_since_grab(job).await;
         let imported: HashSet<&str> =
-            since.clone().filter_map(|h| h.data.get("droppedPath").map(String::as_str)).collect();
-        let items: HashSet<i64> = since.flat_map(|h| h.item_ids.iter().copied()).collect();
+            since.iter().filter_map(|h| h.data.get("droppedPath").map(String::as_str)).collect();
+        let items: HashSet<i64> = since.iter().flat_map(|h| h.item_ids.iter().copied()).collect();
         let sample = |path: &Path| {
             path.file_name().is_some_and(|n| n.to_string_lossy().to_ascii_lowercase().contains("sample"))
         };
@@ -1643,28 +1656,12 @@ impl Pipeline {
     /// (upstream's `TrackedDownloadAlreadyImported`). What else the download holds, such as an
     /// opening without credits, is no reason to keep it waiting.
     async fn all_grabbed_are_in(&self, kind: ReleaseKind, job: &ImportJob) -> bool {
-        let mut history = match self.core.history().of_download(&job.download_id).await {
-            Ok(history) => history,
-            Err(error) => {
-                tracing::warn!(download = %job.release.title, %error, "the history of a download could not be read");
-                return false;
-            }
-        };
-        keep_of_version(&mut history, job);
-        // What was imported before it was grabbed again is of an earlier download.
-        let grabbed =
-            history.iter().filter(|h| h.event_type == HistoryEventType::Grabbed).map(|h| h.date).max();
-        let imported: Vec<i64> = history
-            .iter()
-            .filter(|h| {
-                h.event_type == HistoryEventType::DownloadFolderImported && h.title_id == job.title_id
-            })
-            .filter(|h| grabbed.is_none_or(|date| h.date >= date))
-            .flat_map(|h| h.item_ids.iter().copied())
-            .collect();
         if job.item_ids.is_empty() {
             return false;
         }
+        let since = self.imported_since_grab(job).await;
+        let of_title = since.iter().filter(|h| h.title_id == job.title_id);
+        let imported: HashSet<i64> = of_title.flat_map(|h| h.item_ids.iter().copied()).collect();
         if kind != ReleaseKind::Music {
             return job.item_ids.iter().all(|item| imported.contains(item));
         }
@@ -2137,6 +2134,11 @@ fn told_of(result: ImportResult) -> ImportedFile {
     }
 }
 
+/// What is told of a download of which not everything came that it was grabbed for.
+fn expected_but_missing(what: &str) -> String {
+    format!("One or more {what} expected in this release were not imported or are missing from it")
+}
+
 /// What kept each file of a download from being imported.
 fn reasons(results: &[ImportResult]) -> Vec<String> {
     let left = results.iter().filter(|r| !r.imported);
@@ -2203,7 +2205,10 @@ impl Importer for DownloadImporter {
             return ImportOutcome { files: Vec::new(), already_imported: true };
         }
         if files.is_empty() {
-            return ImportOutcome::default();
+            // The files of a pack that came in were moved into the library. What keeps the download
+            // waiting is that some never came.
+            let partly = kind == ReleaseKind::Episode && !pipeline.imported_since_grab(job).await.is_empty();
+            return if partly { fail(expected_but_missing("episodes")) } else { ImportOutcome::default() };
         }
         let grab = pipeline.grab_by_id(job.grab_id).await.or_else(|| {
             Some(GrabInfo {
@@ -2279,9 +2284,7 @@ impl Importer for DownloadImporter {
             ReleaseKind::Episode => Some("episodes"),
             ReleaseKind::Music => (!results.iter().all(|r| r.imported || is_in(r))).then_some("tracks"),
         };
-        let missing = missing.map(|what| {
-            format!("One or more {what} expected in this release were not imported or are missing from it")
-        });
+        let missing = missing.map(expected_but_missing);
         // Samples and other files the decisions turned down permanently do not hold the
         // download back once what was grabbed is there.
         let complete = imported_any
