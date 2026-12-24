@@ -82,6 +82,7 @@ impl Extension for NotificationsExtension {
             app,
             settings: core.settings().clone(),
             db: core.db().clone(),
+            library: core.library().clone(),
             vapid: Arc::new(vapid),
         };
         let notifications =

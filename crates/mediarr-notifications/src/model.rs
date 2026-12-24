@@ -31,6 +31,8 @@ pub struct Ctx {
     /// The installation's settings: the application's name and address as people know it.
     pub settings: mediarr_core::settings::SettingsStore,
     pub db: mediarr_db::Db,
+    /// For what a payload names beyond what an announcement carries.
+    pub library: mediarr_core::media::library::Library,
     /// The keys Web Push messages are signed with.
     pub vapid: Arc<crate::webpush::Vapid>,
 }
@@ -62,6 +64,18 @@ impl Ctx {
 
     pub fn usage_of(&self, announcement: &Announcement) -> NotificationUse {
         self.usage(announcement.title().map(|t| t.media_type.as_str()))
+    }
+
+    /// The uses to word something about `media_type` with: its own, and for what is about no
+    /// media type every one, so that a script or a receiver written for any of them finds its
+    /// names.
+    pub fn usages(&self, media_type: Option<&str>) -> Vec<NotificationUse> {
+        let own = media_type.and_then(|m| self.uses.iter().find(|(id, _)| id == m));
+        let found: Vec<NotificationUse> = match own {
+            Some((_, usage)) => vec![*usage],
+            None => self.uses.iter().map(|(_, u)| *u).collect(),
+        };
+        if found.is_empty() { vec![FALLBACK] } else { found }
     }
 
     /// The words of every media type, for help texts: `movie`, or `movie / series`.

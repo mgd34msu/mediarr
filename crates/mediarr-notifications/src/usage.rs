@@ -81,6 +81,12 @@ pub struct NotificationUse {
 }
 
 impl NotificationUse {
+    /// Whether scripts and receivers are written for upstream Lidarr, which names a title by
+    /// its artist's fields and tells what happened by album, where the items are tracks.
+    pub fn by_album(&self) -> bool {
+        self.env_prefix == "Lidarr"
+    }
+
     /// What files are named after: `Movie`, `Episode`.
     pub fn file_label(&self) -> &'static str {
         self.items.map(|i| i.file).unwrap_or(self.label)
