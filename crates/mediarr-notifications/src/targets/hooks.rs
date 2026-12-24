@@ -804,11 +804,11 @@ fn item_list(title: &TitleInfo, items: &[ItemInfo]) -> Value {
 }
 
 fn image_list(title: &TitleInfo) -> Vec<Value> {
-    title
-        .images
-        .iter()
-        .map(|i| json!({ "coverType": capitalised(&i.kind), "url": i.url, "remoteUrl": i.url }))
-        .collect()
+    title.images.iter().map(|i| image_object(&i.kind, &i.url)).collect()
+}
+
+fn image_object(kind: &str, url: &str) -> Value {
+    json!({ "coverType": camel_case(kind), "url": url, "remoteUrl": url })
 }
 
 fn language(name: &str) -> Value {
@@ -861,6 +861,9 @@ fn title_object(title: &TitleInfo, usage: &NotificationUse, detail: Option<&Titl
 
 fn album_object(album: &Album) -> Value {
     let of = |key: &str| album.data.get(key).cloned().unwrap_or(Value::Null);
+    let kept = album.data.get("images").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    let images: Vec<Value> =
+        kept.iter().map(|image| image_object(&text_of(image, "kind"), &text_of(image, "url"))).collect();
     json!({
         "id": album.id,
         "mbId": album.mbid,
@@ -871,7 +874,7 @@ fn album_object(album: &Album) -> Value {
         "secondaryAlbumTypes": of("secondaryTypes"),
         "releaseDate": (!album.date.is_empty()).then_some(&album.date),
         "genres": of("genres"),
-        "images": of("images"),
+        "images": images,
     })
 }
 
