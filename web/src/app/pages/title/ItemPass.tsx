@@ -4,7 +4,8 @@ import { useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { apiPut } from "@/lib/api";
 import type { Item, MediaTypeDescriptor, Title, TitleDetail, Version } from "@/lib/api-types";
-import { libraryQuery, PAGE_SIZE, titleQuery } from "@/lib/queries";
+import { libraryQuery, titleQuery } from "@/lib/queries";
+import { pageRows } from "@/lib/uiSettings";
 import { useAction } from "@/lib/useAction";
 import { usePageTitle } from "@/lib/usePageTitle";
 import { EmptyState } from "@/ui/feedback";
@@ -13,6 +14,7 @@ import { PageHeader } from "@/ui/PageHeader";
 import { SearchBox } from "@/ui/SearchBox";
 import { AreaUnknown, useArea } from "../Library";
 import { NotFound } from "../NotFound";
+import { useLastPage } from "../useLastPage";
 import { t } from "@/lib/i18n";
 
 const REFRESH = ["title"];
@@ -102,7 +104,8 @@ export function ItemPassPage() {
   const { type, known, types } = useArea(area);
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
-  const list = useQuery({ ...libraryQuery(type?.id ?? "", { page, search }), enabled: type !== undefined && type.itemKinds.length > 0 });
+  const list = useQuery({ ...libraryQuery(type?.id ?? "", { page, search, pageSize: pageRows }), enabled: type !== undefined && type.itemKinds.length > 0 });
+  useLastPage(list, pageRows, setPage);
   const unable = known && (!type || type.itemKinds.length === 0);
   usePageTitle(unable ? t("Not found") : t("{value} pass", { value: type?.itemKinds[0]?.label ?? "" }), type?.plural);
   if (unable) return <NotFound />;
@@ -132,7 +135,7 @@ export function ItemPassPage() {
                   <Row key={title.id} type={type} title={title} />
                 ))}
               </ul>
-              <Pagination page={result.page} pageSize={PAGE_SIZE} total={result.total} onPage={setPage} />
+              <Pagination page={result.page} pageSize={result.pageSize} total={result.total} onPage={setPage} />
             </>
           )
         }
