@@ -127,16 +127,29 @@ fn pictures(found: &Value, main: ImageKind) -> Vec<Image> {
 fn remote(found: &Value, list: &str, id_field: &str, ids: &mut Ids) {
     for entry in each(found, list) {
         let (Some(id), Some(source)) = (text(entry, id_field), text(entry, "sourceName")) else { continue };
-        let scheme = match source.to_ascii_lowercase().as_str() {
-            "imdb" => "imdb",
-            "themoviedb.com" | "themoviedb" | "tmdb" => "tmdb",
-            "tv maze" | "tvmaze" => "tvmaze",
-            "wikidata" => "wikidata",
-            "eidr" => "eidr",
-            _ => continue,
-        };
+        let Some(scheme) = scheme_of(&source) else { continue };
         ids.entry(scheme.to_string()).or_insert(id);
     }
+}
+
+/// The scheme of the identifiers of a site, by the name TheTVDB gives it.
+fn scheme_of(source: &str) -> Option<&'static str> {
+    Some(match source.to_ascii_lowercase().as_str() {
+        "imdb" => "imdb",
+        "themoviedb.com" | "themoviedb" | "tmdb" => "tmdb",
+        "tv maze" | "tvmaze" => "tvmaze",
+        "wikidata" => "wikidata",
+        "eidr" => "eidr",
+        _ => return None,
+    })
+}
+
+/// Whether a record names `number` as its identifier at TMDB.
+fn names_tmdb(record: &Value, number: &str) -> bool {
+    each(record, "remoteIds").any(|entry| {
+        text(entry, "id").as_deref() == Some(number)
+            && text(entry, "sourceName").and_then(|source| scheme_of(&source)) == Some("tmdb")
+    })
 }
 
 fn translations(found: &Value) -> Vec<Translation> {
@@ -401,6 +414,24 @@ fn extended(kind: Kind, id: &str) -> Result<Ask> {
 
 const SCHEMES: &[&str] = &[ID, "imdb", "tmdb"];
 
+/// The most records found by one number that are read to see whose number it is.
+const MOST_OF_A_NUMBER: usize = 10;
+
+/// Of the records a search for a TMDB number found, those that have it as their TMDB id. The
+/// search takes a bare number and finds it whichever site it is an identifier of.
+async fn of_tmdb(session: &Session, kind: Kind, found: Vec<Hit>, number: &str) -> Result<Vec<Hit>> {
+    let mut theirs = Vec::new();
+    for hit in found.into_iter().take(MOST_OF_A_NUMBER) {
+        let Some(own) = hit.ids.get(ID) else { continue };
+        match session.json(Class::Details, extended(kind, own)?).await {
+            Ok(record) if names_tmdb(&record["data"], number) => theirs.push(hit),
+            Ok(_) | Err(Error::NotFound(_)) => {}
+            Err(other) => return Err(other),
+        }
+    }
+    Ok(theirs)
+}
+
 #[async_trait::async_trait]
 impl Provider for Tvdb {
     fn info(&self) -> &Info {
@@ -485,11 +516,14 @@ impl Lookup for Tvdb {
             Err(Error::NotFound(_)) => return Ok(Vec::new()),
             Err(other) => return Err(other),
         };
-        Ok(if scheme == ID {
-            record_hit(&found["data"]).into_iter().collect()
-        } else {
-            each(&found, "data").filter_map(|entry| record_hit(&entry[record])).collect()
-        })
+        if scheme == ID {
+            return Ok(record_hit(&found["data"]).into_iter().collect());
+        }
+        let hits: Vec<Hit> = each(&found, "data").filter_map(|entry| record_hit(&entry[record])).collect();
+        if scheme == "tmdb" {
+            return of_tmdb(session, kind, hits, &number_id("TMDB", id)?).await;
+        }
+        Ok(hits)
     }
 }
 

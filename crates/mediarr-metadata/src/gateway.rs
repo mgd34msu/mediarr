@@ -779,6 +779,26 @@ impl Gateway {
         if let Some(id) = ids.get(own) {
             return Ok(id.clone());
         }
+        // A TMDB number means something only to TMDB: another site may hold the same number for
+        // another title. So TMDB is asked first what the title is called elsewhere.
+        let tmdb = crate::providers::tmdb::ID;
+        if own != tmdb
+            && let Some(number) = ids.get(tmdb).cloned()
+            && let Ok(issuer) = self.runtime(tmdb)
+            && let Some(references) = issuer.provider.cross_references()
+            && self.unusable(issuer).await.is_none()
+        {
+            let asking = self.session(issuer, Mode::Normal);
+            // When TMDB does not answer, the provider is left to find the number itself.
+            if let Ok(found) = references.cross_references(&asking, kind, tmdb, &number).await {
+                for (scheme, id) in found {
+                    ids.entry(scheme).or_insert(id);
+                }
+            }
+            if let Some(id) = ids.get(own) {
+                return Ok(id.clone());
+            }
+        }
         let Some(references) = runtime.provider.cross_references() else {
             return Err(Error::invalid(format!("{own} cannot be asked with the identifiers that are known")));
         };

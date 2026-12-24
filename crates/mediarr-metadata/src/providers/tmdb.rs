@@ -28,7 +28,7 @@ use crate::provider::{
 
 pub(crate) const API: &str = "https://api.themoviedb.org/3";
 const PICTURES: &str = "https://image.tmdb.org/t/p/original";
-const ID: &str = "tmdb";
+pub(crate) const ID: &str = "tmdb";
 const LANGUAGE: &str = "en-US";
 
 static INFO: Info = Info {
