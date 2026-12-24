@@ -155,6 +155,7 @@ impl Extension for Metadata {
         core.health().register(Arc::new(health::KeyRejectedCheck(gateway.clone())));
         core.health().register(Arc::new(health::NoUsableProviderCheck(gateway.clone())));
         core.health().register(Arc::new(health::SeriesWithoutKeyCheck(gateway.clone())));
+        core.health().register(Arc::new(health::PictureRoomCheck(gateway.clone())));
         core.health().register(Arc::new(health::ContactMissingCheck(gateway.clone())));
         core.provide(gateway);
         Ok(())

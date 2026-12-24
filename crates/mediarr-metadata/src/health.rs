@@ -5,7 +5,7 @@ use std::sync::Arc;
 use mediarr_core::health::{HealthCheck, HealthIssue, Level};
 
 use crate::fetch::PROVIDER_EVENT;
-use crate::gateway::{Gateway, SOURCE_EVENT};
+use crate::gateway::{CACHE_EVENT, Gateway, SOURCE_EVENT};
 
 const TRIGGERS: [&str; 3] = [PROVIDER_EVENT, SOURCE_EVENT, "settings/metadata"];
 
@@ -107,6 +107,33 @@ impl HealthCheck for SeriesWithoutKeyCheck {
                 )
             })
             .collect()
+    }
+}
+
+/// The pictures in use do not fit into the room they are given.
+#[derive(Debug)]
+pub struct PictureRoomCheck(pub Arc<Gateway>);
+
+#[async_trait::async_trait]
+impl HealthCheck for PictureRoomCheck {
+    fn name(&self) -> &'static str {
+        "MetadataPictureRoom"
+    }
+
+    fn triggers(&self) -> Vec<&'static str> {
+        vec![CACHE_EVENT, "settings/metadata"]
+    }
+
+    async fn check(&self) -> Vec<HealthIssue> {
+        let issue = |allowed: u32| {
+            HealthIssue::new(
+                Level::Notice,
+                format!(
+                    "The pictures of the library need more room than the {allowed} MB they are given, so pictures seen in the last days were removed and have to be fetched again. Raise \"Most megabytes of pictures\" in the metadata settings."
+                ),
+            )
+        };
+        self.0.pictures_out_of_room().map(issue).into_iter().collect()
     }
 }
 
