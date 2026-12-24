@@ -9,6 +9,7 @@ use super::{Cx, Found, PResult, Provider, ProviderInfo, SubtitleProviderField as
 use crate::embedded;
 use crate::error::ProviderErrorKind;
 use crate::language::{Language, SubLang};
+use crate::score;
 use crate::video::Video;
 
 pub struct Embedded;
@@ -119,6 +120,13 @@ impl Provider for Embedded {
         }
         let only_forced = languages.iter().all(|l| l.forced);
         let also_forced = languages.iter().any(|l| l.forced);
+        // With the preference on, a track of the file counts as matching in every respect, which
+        // puts it before other subtitles of the same score.
+        let preferred: &[&str] = match (cx.flag("prefer_embedded"), video.is_movie()) {
+            (false, _) => &[],
+            (true, true) => score::MOVIE_KEYS,
+            (true, false) => score::EPISODE_KEYS,
+        };
         let stem = video.stem();
         let mut out = Vec::new();
         for (stream, lang) in streams {
@@ -141,6 +149,7 @@ impl Provider for Embedded {
                     .release(format!("{stem}.{suffix}"))
                     .link(video.path.display().to_string())
                     .matched(&["hash"])
+                    .matched(preferred)
                     .data(json!({"index": stream.index, "codec": stream.codec}));
             found.hi_verifiable = true;
             if lang.hi {

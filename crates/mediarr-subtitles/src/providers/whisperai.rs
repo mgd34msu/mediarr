@@ -334,18 +334,6 @@ impl Provider for WhisperAi {
                     .with_default(json!("http://127.0.0.1:9000")),
                 F::number("response", "Connection/response timeout in seconds", 5),
                 F::number("timeout", "Transcription/translation timeout in seconds", 3600),
-                F::select(
-                    "loglevel",
-                    "Logging level",
-                    &[
-                        ("DEBUG", "DEBUG"),
-                        ("INFO", "INFO"),
-                        ("WARNING", "WARNING"),
-                        ("ERROR", "ERROR"),
-                        ("CRITICAL", "CRITICAL"),
-                    ],
-                    "INFO",
-                ),
                 F::switch("pass_video_name", "Pass video filename to Whisper (for logging)", false),
             ])
             .required(&["endpoint"])
