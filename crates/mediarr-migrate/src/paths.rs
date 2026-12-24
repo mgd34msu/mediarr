@@ -11,8 +11,20 @@ use crate::model::FolderMapping;
 use crate::source::SourceData;
 
 /// The fields of the records read that hold a path on the install's machine.
-const PATH_FIELDS: &[&str] =
-    &["path", "localPath", "rootFolderPath", "folderPath", "video_path", "subtitles_path"];
+const PATH_FIELDS: &[&str] = &[
+    "path",
+    "localPath",
+    "rootFolderPath",
+    "folderPath",
+    "video_path",
+    "subtitles_path",
+    "activeDirectory",
+    "activeAnimeDirectory",
+];
+
+/// The settings in single documents that hold one, without regard to case, as the database of
+/// an install writes their names in lower case.
+const PATH_SETTINGS: &[&str] = &["recycleBin", "scriptImportPath", "subfolder_custom"];
 
 /// At most this many mappings in a plan.
 pub const MAPPINGS_MAX: usize = 100;
@@ -58,6 +70,24 @@ pub fn apply(data: &mut SourceData, mappings: &[FolderMapping]) {
     for records in data.lists.values_mut() {
         for record in records.iter_mut() {
             map_record(record, mappings);
+        }
+    }
+    for document in data.objects.values_mut() {
+        map_settings(document, mappings);
+    }
+}
+
+fn map_settings(document: &mut Value, mappings: &[FolderMapping]) {
+    let Some(object) = document.as_object_mut() else { return };
+    for (key, value) in object {
+        match value {
+            Value::String(path) if PATH_SETTINGS.iter().any(|s| s.eq_ignore_ascii_case(key)) => {
+                if let Some(mapped) = map(path, mappings) {
+                    *path = mapped;
+                }
+            }
+            Value::Object(_) => map_settings(value, mappings),
+            _ => {}
         }
     }
 }

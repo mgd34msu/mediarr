@@ -5,6 +5,7 @@
 //! of a media type (the default one first) sets them; a later install whose value differs is
 //! reported, with the value that was kept.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use mediarr_core::{Error, Result};
@@ -376,6 +377,46 @@ const ELSEWHERE: &[(&str, &str)] = &[
     ("userRejectedExtensions", "Mediarr does not use this setting"),
 ];
 
+/// Takes a recycle bin out of what is to be stored when Mediarr cannot use it as one, and
+/// says when the folder named is not on this machine.
+async fn recycle_bin(ctx: &mut Ctx, src: &SourceData, wanted: &mut Vec<(&'static str, &'static str, Value)>) {
+    let Some(at) = wanted.iter().position(|(_, key, _)| *key == "recycleBin") else { return };
+    let path = wanted[at].2.as_str().unwrap_or_default().trim().to_string();
+    if path.is_empty() {
+        return;
+    }
+    if let Err(e) = ctx.core.root_folders().check_recycle_bin(&path).await {
+        wanted.remove(at);
+        ctx.tally.unmapped(
+            &src.key,
+            "settings",
+            "recycleBin",
+            Some(path),
+            format!(
+                "Mediarr cannot use this folder, so no recycle bin was set and what is replaced or deleted \
+                 is gone; set one before safe mode is lifted: {e}"
+            ),
+        );
+        return;
+    }
+    let folder = Path::new(&path);
+    let there = |p: &Path| {
+        let fs = ctx.core.fs().clone();
+        let p = p.to_path_buf();
+        async move { fs.exists(&p).await }
+    };
+    if !there(folder).await && !there(folder.parent().unwrap_or(folder)).await {
+        ctx.tally.unmapped(
+            &src.key,
+            "settings",
+            "recycleBin",
+            Some(path),
+            "this folder is not on this machine, and replaced and deleted files are moved into it first; \
+             give a folder mapping or change it in the media management settings",
+        );
+    }
+}
+
 pub async fn configuration(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     if src.app.and_then(|a| a.media_type()).is_none() {
         return Ok(());
@@ -399,6 +440,7 @@ pub async fn configuration(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             wanted.push((rule.section, rule.to, value));
         }
     }
+    recycle_bin(ctx, src, &mut wanted).await;
     for (key, why) in ELSEWHERE {
         if let Some(value) = documents.iter().find_map(|doc| v::get(doc, key)).filter(|v| !v.is_null()) {
             ctx.tally.unmapped(&src.key, "settings", *key, v::shown(key, value), *why);
