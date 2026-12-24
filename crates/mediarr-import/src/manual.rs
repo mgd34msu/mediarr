@@ -481,9 +481,10 @@ impl Pipeline {
                 mode: request.import_mode,
                 source_must_stay,
                 manual: true,
-                grab,
+                grab: grab.clone(),
             };
             let imported = self.import(import).await;
+            self.announce_albums(&imported, grab.as_ref()).await;
             if let Some(id) = &download_id
                 && self.all_of_download_is_in(id, &imported).await
                 && let Some(downloads) = self.core().service::<Downloads>()
@@ -564,8 +565,10 @@ impl Pipeline {
                 None => None,
             };
             let source_must_stay = self.source_must_stay(grab.as_ref(), download_id).await;
-            let import = ImportRequest { items, mode, source_must_stay, manual: false, grab };
-            results.extend(self.import(import).await);
+            let import = ImportRequest { items, mode, source_must_stay, manual: false, grab: grab.clone() };
+            let imported = self.import(import).await;
+            self.announce_albums(&imported, grab.as_ref()).await;
+            results.extend(imported);
         }
         Ok(results)
     }

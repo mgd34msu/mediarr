@@ -1939,11 +1939,43 @@ impl Pipeline {
         job.item_ids.iter().all(|&album| below(album).any(|release| whole(release.id)))
     }
 
+    /// Tells of the albums that came in by hand or from a folder, each on its own, with all its
+    /// new files (upstream Lidarr's `AlbumImportedEvent`). There is no download whose end would
+    /// tell it.
+    pub(crate) async fn announce_albums(&self, results: &[ImportResult], grab: Option<&GrabInfo>) {
+        let mut titles: HashMap<i64, Option<TitleDetail>> = HashMap::new();
+        let mut albums: BTreeMap<(i64, Option<i64>), Vec<ImportResult>> = BTreeMap::new();
+        for result in results.iter().filter(|r| r.imported && r.destination.as_ref() != Some(&r.path)) {
+            let Some(id) = result.file_id else { continue };
+            let Ok(file) = self.core.files().get(id).await else { continue };
+            if let std::collections::hash_map::Entry::Vacant(place) = titles.entry(file.title_id) {
+                place.insert(self.core.library().get_title(file.title_id).await.ok());
+            }
+            let Some(Some(detail)) = titles.get(&file.title_id) else { continue };
+            if !self.handler(&detail.title.media_type).is_ok_and(|h| h.kind() == ReleaseKind::Music) {
+                continue;
+            }
+            let above = |id: i64| detail.items.iter().find(|i| i.id == id).and_then(|i| i.parent_id);
+            let album = file.item_ids.first().and_then(|track| above(*track)).and_then(above);
+            albums.entry((file.title_id, album)).or_default().push(result.clone());
+        }
+        for ((title_id, _), results) in albums {
+            // The folder the discs lie in, of an album that has one for each.
+            let folder = results.first().and_then(|r| {
+                let folder = Path::new(&r.path).parent()?;
+                let is_disc = crate::group::group_folder(Path::new(&r.path)) != folder;
+                if is_disc { folder.parent() } else { Some(folder) }
+            });
+            let from = folder.map(|folder| folder.display().to_string()).unwrap_or_default();
+            self.announce_complete(&from, title_id, &results, grab).await;
+        }
+    }
+
     /// Tells that every file of a download was imported (upstream's `DownloadCompletedEvent`
     /// and `OnImportComplete`): one announcement with all the files and what they hold.
     async fn announce_complete(
         &self,
-        job: &ImportJob,
+        source_path: &str,
         title_id: i64,
         results: &[ImportResult],
         grab: Option<&GrabInfo>,
@@ -1966,7 +1998,6 @@ impl Pipeline {
                 }
             }
         }
-        let source_path = job.output_path.clone();
         let destination_path = results
             .iter()
             .filter_map(|r| r.destination.as_deref())
@@ -1989,7 +2020,7 @@ impl Pipeline {
             items: item_infos(&detail.items, &item_ids),
             files,
             release,
-            source_path,
+            source_path: source_path.to_string(),
             destination_path,
         });
     }
@@ -2548,7 +2579,8 @@ impl Importer for DownloadImporter {
         if kind != ReleaseKind::Movie && pipeline.all_grabbed_are_in(kind, job).await {
             self.is_news(job.grab_id, &[]);
             if imported_any {
-                pipeline.announce_complete(job, title_id, &results, announced_grab.as_ref()).await;
+                let from = &job.output_path;
+                pipeline.announce_complete(from, title_id, &results, announced_grab.as_ref()).await;
             }
             return ImportOutcome {
                 files: results.into_iter().filter(|r| r.imported).map(told_of).collect(),
@@ -2574,7 +2606,8 @@ impl Importer for DownloadImporter {
                 r.imported || (r.errors.is_empty() && r.rejections.iter().all(|x| x.kind != "temporary"))
             });
         if complete {
-            pipeline.announce_complete(job, title_id, &results, announced_grab.as_ref()).await;
+            let from = &job.output_path;
+            pipeline.announce_complete(from, title_id, &results, announced_grab.as_ref()).await;
         }
         let already = !imported_any && missing.is_none() && results.iter().all(is_in);
         if !already {
