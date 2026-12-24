@@ -1,5 +1,6 @@
 use std::io::Write;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use clap::Parser;
 use mediarr_server::cli::Command;
@@ -8,6 +9,10 @@ use mediarr_server::{
     Cli, Exit, finish_logging, init_logging, lift_safe_mode, media_modules, migrate, serve, stop_signal,
     write_openapi,
 };
+
+/// How long the threads that work on files may take to end once everything is closed. One that
+/// asks a share whose server is away gets no answer, and would keep the process from ending.
+const LAST_THREADS: Duration = Duration::from_secs(3);
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -28,7 +33,11 @@ fn main() -> ExitCode {
         // The icon's event loop takes this thread, the main one, as macOS requires; the
         // application runs on the runtime's threads.
         #[cfg(feature = "tray")]
-        return mediarr_server::tray::run(&runtime, cli);
+        {
+            let code = mediarr_server::tray::run(&runtime, cli);
+            runtime.shutdown_timeout(LAST_THREADS);
+            return code;
+        }
         #[cfg(not(feature = "tray"))]
         {
             let _ = writeln!(
@@ -38,7 +47,9 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
-    runtime.block_on(run(cli))
+    let code = runtime.block_on(run(cli));
+    runtime.shutdown_timeout(LAST_THREADS);
+    code
 }
 
 async fn run(cli: Cli) -> ExitCode {
