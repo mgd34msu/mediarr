@@ -45,7 +45,7 @@ pub async fn is_excluded(core: &Core, tmdb_id: i64) -> bool {
 static TITLE_DATA: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Films of a bulk change read from the library at a time.
-const CHANGED_AT_ONCE: usize = 100;
+const CHANGED_AT_ONCE: usize = 200;
 
 /// Folders looked up side by side; the providers' rate limits hold them back further.
 const LOOKUPS_AT_ONCE: usize = 8;
@@ -149,6 +149,51 @@ pub struct EditorChange {
     pub all_versions: bool,
 }
 
+/// What became of a bulk change.
+#[derive(Debug, Default)]
+pub struct Edited {
+    /// The films that were changed, as they are now.
+    pub titles: Vec<Title>,
+    /// The names of those that could not be changed, each with the reason.
+    pub failed: Vec<(String, Error)>,
+}
+
+/// What a bulk change does to one film.
+struct Planned {
+    title_id: i64,
+    versions: Vec<(i64, VersionChange)>,
+    tags: Option<Vec<i64>>,
+    /// The versions whose files are to move, as the command that moves them names them.
+    to_move: Vec<Value>,
+}
+
+/// How far a bulk change is.
+#[derive(Default)]
+struct Progress {
+    changed: Vec<i64>,
+    failed: Vec<(String, Error)>,
+    to_move: Vec<Value>,
+}
+
+impl Progress {
+    /// Notes what became of one film. An error is given back, and ends the whole change, when it
+    /// is not the trouble of this one alone, as a folder that another title uses is, or files
+    /// that are being moved.
+    fn keep(&mut self, name: &str, saved: Result<Planned>) -> Result<()> {
+        match saved {
+            Ok(planned) => {
+                self.changed.push(planned.title_id);
+                self.to_move.extend(planned.to_move);
+            }
+            Err(error @ (Error::Invalid(_) | Error::Conflict(_) | Error::NotFound(_))) => {
+                self.failed.push((name.to_string(), error));
+            }
+            Err(error) => return Err(error),
+        }
+        Ok(())
+    }
+}
+
 /// A folder of a root folder that no movie of the library uses, with what TMDB thinks it is.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -200,6 +245,59 @@ fn yes() -> bool {
 
 fn released() -> String {
     "released".into()
+}
+
+/// What a bulk change does to a film as it is now.
+fn plan(title: &Title, change: &EditorChange, root: Option<&RootFolder>) -> Planned {
+    let mut versions = Vec::new();
+    let mut to_move = Vec::new();
+    let default = title.versions.iter().min_by_key(|v| v.position).map(|v| v.id);
+    for version in &title.versions {
+        // Each version has settings of its own, which a change for another one of the
+        // versions must not overwrite.
+        let chosen = change.all_versions
+            || match &change.version {
+                Some(name) => same_name(&version.name, name),
+                None => default == Some(version.id),
+            };
+        if !chosen {
+            if change.version.is_none() && change.monitored == Some(false) {
+                let off = VersionChange { monitored: Some(false), ..Default::default() };
+                versions.push((version.id, off));
+            }
+            continue;
+        }
+        let mut version_change = VersionChange {
+            monitored: change.monitored,
+            profile_id: change.profile_id,
+            data: change.minimum_availability.as_ref().map(|a| json!({ "minimumAvailability": a })),
+            ..Default::default()
+        };
+        if let Some(root) = root
+            && version.root_folder_id != Some(root.id)
+        {
+            if change.move_files {
+                to_move.push(json!({ "movieId": title.id, "versionId": version.id }));
+            } else {
+                version_change.root_folder_id = Some(root.id);
+            }
+        }
+        if version_change != VersionChange::default() {
+            versions.push((version.id, version_change));
+        }
+    }
+    let tags = change.tags.as_ref().map(|tags| {
+        let mut current = title.tags.clone();
+        match change.apply_tags.as_deref() {
+            Some("add") => current.extend(tags.iter().copied()),
+            Some("remove") => current.retain(|t| !tags.contains(t)),
+            _ => current = tags.clone(),
+        }
+        current.sort_unstable();
+        current.dedup();
+        current
+    });
+    Planned { title_id: title.id, versions, tags, to_move }
 }
 
 /// What the library knows of movies besides the core: how to add and refresh them.
@@ -726,81 +824,124 @@ impl MovieService {
     }
 
     /// Changes many films at once. Everything that can be refused is refused before the first
-    /// film is changed; one that cannot be changed then does not keep the others from it.
+    /// film is changed; one that cannot be changed then does not keep the others from it, and is
+    /// named in the answer.
+    pub async fn edit_many(&self, change: EditorChange) -> Result<Edited> {
+        self.core.events().allow_change()?;
+        let root = self.check_change(&change).await?;
+        if let Some(name) = &change.version {
+            self.check_version(&change.title_ids, name).await?;
+        }
+        self.change_all(&change, root).await
+    }
+
+    /// [`MovieService::edit_many`], which fails when one of the films could not be changed. The
+    /// others are changed all the same.
+    ///
+    /// Asked for one title at a time, a title without the version keeps its versions as they
+    /// are; whoever asks that way checks the name once, with [`MovieService::check_version`].
     pub async fn edit(&self, change: EditorChange) -> Result<Vec<Title>> {
         self.core.events().allow_change()?;
         let root = self.check_change(&change).await?;
-        let found = self.core.library().titles(&change.title_ids).await?;
-        let films: HashSet<i64> = found.iter().filter(|t| t.media_type == MEDIA_TYPE).map(|t| t.id).collect();
-        if let Some(id) = change.title_ids.iter().find(|id| !films.contains(id)) {
-            return Err(if found.iter().any(|t| t.id == *id) {
-                Error::invalid(format!("title {id} is not a movie"))
-            } else {
-                Error::not_found(format!("title {id}"))
-            });
-        }
-        // Asked for one title at a time, a title without the version keeps its versions as they
-        // are; whoever asks that way checks the name once, with check_version.
         if let Some(name) = &change.version
             && change.title_ids.len() > 1
         {
             self.check_version(&change.title_ids, name).await?;
         }
-        // Moving the files may take hours, longer than anybody waits for an answer: a command
-        // does that once everything else is saved.
-        let mut to_move = Vec::new();
-        let mut changed = Vec::new();
-        let mut failed = Vec::new();
-        // Read a few at a time, shortly before each is changed: tags are added to and taken
-        // from what a title has at that moment.
-        for ids in change.title_ids.chunks(CHANGED_AT_ONCE) {
-            for title in self.core.library().titles(ids).await? {
-                match self.edit_title(&title, &change, root.as_ref(), &mut to_move).await {
-                    Ok(()) => changed.push(title.id),
-                    // The trouble of this one alone, such as a folder another title uses, or
-                    // files that are being moved.
-                    Err(error @ (Error::Invalid(_) | Error::Conflict(_) | Error::NotFound(_))) => {
-                        failed.push((title.name, error));
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
+        let Edited { titles, mut failed } = self.change_all(&change, root).await?;
+        if failed.is_empty() {
+            return Ok(titles);
         }
-        if let Some(root) = root.filter(|_| !to_move.is_empty()) {
-            let body = json!({ "destinationRootFolder": root.path, "moveFiles": true, "movies": to_move });
+        if failed.len() == 1 && titles.is_empty() {
+            return Err(failed.remove(0).1);
+        }
+        const NAMED: usize = 10;
+        let mut reasons: Vec<String> =
+            failed.iter().take(NAMED).map(|(name, error)| format!("{name}: {error}")).collect();
+        if failed.len() > NAMED {
+            reasons.push(format!("and {} more", failed.len() - NAMED));
+        }
+        Err(Error::Conflict(format!(
+            "Changed {} of {} movies. Not changed: {}",
+            titles.len(),
+            titles.len() + failed.len(),
+            reasons.join("; ")
+        )))
+    }
+
+    async fn change_all(&self, change: &EditorChange, root: Option<RootFolder>) -> Result<Edited> {
+        let mut progress = Progress::default();
+        let saved = self.save_all(change, root.as_ref(), &mut progress).await;
+        // Moving the files may take hours, longer than anybody waits for an answer: a command
+        // does that once everything else is saved. When an error ended the change half way,
+        // those that were changed before it are still to move.
+        if let Some(root) = root.filter(|_| !progress.to_move.is_empty()) {
+            let body =
+                json!({ "destinationRootFolder": root.path, "moveFiles": true, "movies": progress.to_move });
             self.core
                 .commands()
                 .push(crate::commands::BULK_MOVE_MOVIE, body, Priority::Normal, Trigger::Manual)
                 .await?;
         }
-        if let Some((_, error)) = failed.first()
-            && change.title_ids.len() == 1
-        {
-            return Err(match error {
-                Error::Invalid(why) => Error::Invalid(why.clone()),
-                Error::NotFound(what) => Error::NotFound(what.clone()),
-                other => Error::Conflict(other.to_string()),
-            });
-        }
-        if !failed.is_empty() {
-            const NAMED: usize = 10;
-            let mut reasons: Vec<String> =
-                failed.iter().take(NAMED).map(|(name, error)| format!("{name}: {error}")).collect();
-            if failed.len() > NAMED {
-                reasons.push(format!("and {} more", failed.len() - NAMED));
-            }
-            return Err(Error::Conflict(format!(
-                "Changed {} of {} movies. Not changed: {}",
-                changed.len(),
-                changed.len() + failed.len(),
-                reasons.join("; ")
-            )));
-        }
-        self.core.library().titles(&changed).await
+        saved?;
+        let titles = self.core.library().titles(&progress.changed).await?;
+        Ok(Edited { titles, failed: progress.failed })
     }
 
-    /// Refuses a change that asks for something that does not exist or makes no sense, and
-    /// gives the root folder it names.
+    /// Saves a bulk change, a few hundred films at a time: a write for each would take minutes
+    /// for a large library.
+    async fn save_all(
+        &self,
+        change: &EditorChange,
+        root: Option<&RootFolder>,
+        progress: &mut Progress,
+    ) -> Result<()> {
+        // A new folder recorded without moving the files must not come between an import's
+        // choice of the folder and its record of the file, so each film then waits for its turn.
+        let turns = self.pipeline().filter(|_| root.is_some() && !change.move_files);
+        for ids in change.title_ids.chunks(CHANGED_AT_ONCE) {
+            // Read shortly before they are changed: tags are added to and taken from what a
+            // title has at that moment.
+            let titles = self.core.library().titles(ids).await?;
+            if let Some(pipeline) = &turns {
+                for title in &titles {
+                    let in_turn = async {
+                        let planned = plan(&self.stored(title.id).await?, change, root);
+                        self.save(std::slice::from_ref(&planned)).await?;
+                        Ok(planned)
+                    };
+                    let saved = pipeline.for_title(title.id, Work::Changing, in_turn).await;
+                    progress.keep(&title.name, saved)?;
+                }
+                continue;
+            }
+            let planned: Vec<Planned> = titles.iter().map(|title| plan(title, change, root)).collect();
+            let all_saved = match self.save(&planned).await {
+                Ok(()) => true,
+                // One that is refused takes the others of its write back with it. Saved one by
+                // one, only that one is left out.
+                Err(Error::Invalid(_) | Error::Conflict(_) | Error::NotFound(_)) => false,
+                Err(error) => return Err(error),
+            };
+            for (title, planned) in titles.iter().zip(planned) {
+                let saved = if all_saved { Ok(()) } else { self.save(std::slice::from_ref(&planned)).await };
+                progress.keep(&title.name, saved.map(|()| planned))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Saves what is planned for several films in as few writes as possible.
+    async fn save(&self, planned: &[Planned]) -> Result<()> {
+        let library = self.core.library();
+        let versions: Vec<_> = planned.iter().flat_map(|one| one.versions.iter().cloned()).collect();
+        library.update_versions(&versions).await?;
+        let tags: Vec<_> = planned.iter().filter_map(|one| Some((one.title_id, one.tags.clone()?))).collect();
+        library.set_tags_of_many(&tags).await
+    }
+
+    /// Refuses a change that asks for something that does not exist, a title included, or makes
+    /// no sense, and gives the root folder it names.
     async fn check_change(&self, change: &EditorChange) -> Result<Option<RootFolder>> {
         if let Some(availability) = &change.minimum_availability
             && !matches!(availability.as_str(), "announced" | "inCinemas" | "released")
@@ -832,91 +973,21 @@ impl MovieService {
         {
             return Err(Error::invalid("that quality profile is not for movies"));
         }
+        let found = self.core.library().titles(&change.title_ids).await?;
+        let known: HashSet<i64> = found.iter().filter(|t| t.media_type == MEDIA_TYPE).map(|t| t.id).collect();
+        if let Some(id) = change.title_ids.iter().find(|id| !known.contains(id)) {
+            return Err(if found.iter().any(|t| t.id == *id) {
+                Error::invalid(format!("title {id} is not a movie"))
+            } else {
+                Error::not_found(format!("title {id}"))
+            });
+        }
         let Some(id) = change.root_folder_id else { return Ok(None) };
         let folder = self.core.root_folders().get_without_unmapped(id).await?;
         if folder.media_type != MEDIA_TYPE {
             return Err(Error::invalid("that root folder is not for movies"));
         }
         Ok(Some(folder))
-    }
-
-    /// Changes one film of an [`EditorChange`] and notes the versions whose files are to move.
-    async fn edit_title(
-        &self,
-        title: &Title,
-        change: &EditorChange,
-        root: Option<&RootFolder>,
-        to_move: &mut Vec<Value>,
-    ) -> Result<()> {
-        // A new folder recorded without moving the files must not come between an import's
-        // choice of the folder and its record of the file.
-        if root.is_some()
-            && !change.move_files
-            && let Some(pipeline) = self.pipeline()
-        {
-            let in_turn = async {
-                let current = self.stored(title.id).await?;
-                self.save_change(&current, change, root, to_move).await
-            };
-            return pipeline.for_title(title.id, Work::Changing, in_turn).await;
-        }
-        self.save_change(title, change, root, to_move).await
-    }
-
-    async fn save_change(
-        &self,
-        title: &Title,
-        change: &EditorChange,
-        root: Option<&RootFolder>,
-        to_move: &mut Vec<Value>,
-    ) -> Result<()> {
-        let default = title.versions.iter().min_by_key(|v| v.position).map(|v| v.id);
-        for version in &title.versions {
-            // Each version has settings of its own, which a change for another one of the
-            // versions must not overwrite.
-            let chosen = change.all_versions
-                || match &change.version {
-                    Some(name) => same_name(&version.name, name),
-                    None => default == Some(version.id),
-                };
-            if !chosen {
-                if change.version.is_none() && change.monitored == Some(false) {
-                    let off = VersionChange { monitored: Some(false), ..Default::default() };
-                    self.core.library().update_version(version.id, off).await?;
-                }
-                continue;
-            }
-            let mut version_change = VersionChange {
-                monitored: change.monitored,
-                profile_id: change.profile_id,
-                data: change.minimum_availability.as_ref().map(|a| json!({ "minimumAvailability": a })),
-                ..Default::default()
-            };
-            if let Some(root) = root
-                && version.root_folder_id != Some(root.id)
-            {
-                if change.move_files {
-                    to_move.push(json!({ "movieId": title.id, "versionId": version.id }));
-                } else {
-                    version_change.root_folder_id = Some(root.id);
-                }
-            }
-            if version_change != VersionChange::default() {
-                self.core.library().update_version(version.id, version_change).await?;
-            }
-        }
-        if let Some(tags) = &change.tags {
-            let mut current = title.tags.clone();
-            match change.apply_tags.as_deref() {
-                Some("add") => current.extend(tags.iter().copied()),
-                Some("remove") => current.retain(|t| !tags.contains(t)),
-                _ => current = tags.clone(),
-            }
-            current.sort_unstable();
-            current.dedup();
-            self.core.library().set_tags(title.id, &current).await?;
-        }
-        Ok(())
     }
 
     /// The folders of a root folder no film uses, each with the films its name fits.
