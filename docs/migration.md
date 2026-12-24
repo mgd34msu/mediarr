@@ -326,8 +326,10 @@ writing anything. Its report has:
 - **Installs**: whether each was read, and its version.
 - **Counts**: per install and kind of record (titles, versions, files, profiles, custom
   formats, indexers, download clients, history, and so on): found, would import, would merge
-  (already in Mediarr from an earlier run or from another install), skipped and failed, each
-  skipped and failed record with its reason. Common reasons: a title without a TMDB, TVDB or
+  (already in Mediarr from an earlier run or from another install), unchanged and left removed (see
+  [Importing](#importing)), skipped and failed, each skipped and failed record with its reason. The
+  dry run also finds what the import would refuse, such as a root folder inside another one or a
+  download client whose settings do not fit. Common reasons: a title without a TMDB, TVDB or
   MusicBrainz id; a file the install lists that is not at its path from Mediarr's view; a title in
   the same folder as one of another install of the application
   ([how to import both](#installs-that-use-the-same-folder-name)). A title that the install could
@@ -342,7 +344,9 @@ writing anything. Its report has:
 - **Credentials the installs did not give out**: records that will need their secret filled
   in.
 
-When something would keep the import itself from being made, the dry run ends by saying what.
+When something would keep the import from being made at all, such as nobody who could sign in as the
+owner afterwards, the message of the dry run ends with *the import itself will be refused* and the
+reason.
 
 Read the skipped and failed lists. Most issues are fixed on Mediarr's side (a folder mapping,
 a mount) or in the old install (an unmatched title), followed by another dry run.
