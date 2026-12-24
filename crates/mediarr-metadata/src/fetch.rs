@@ -28,7 +28,7 @@
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use mediarr_core::events::{Action, EventBus};
@@ -195,12 +195,24 @@ pub(crate) struct State {
     pub key_rejected: bool,
     /// When the key was last refused.
     refused_at: Option<DateTime<Utc>>,
+    /// The key has been used as often as it may be, and is left alone until then. It is not
+    /// kept in the database.
+    used_up_until: Option<Instant>,
     pub contact_missed_at: Option<DateTime<Utc>>,
     pub last_success_at: Option<DateTime<Utc>>,
     pub last_error_at: Option<DateTime<Utc>>,
     pub last_error: Option<String>,
     /// When the state was last written; successes are written at most once a minute.
     saved_at: Option<DateTime<Utc>>,
+}
+
+impl State {
+    /// How long the key is still left alone because it is used up, when it is.
+    fn used_up_for(&self) -> Option<Duration> {
+        self.used_up_until
+            .and_then(|until| until.checked_duration_since(Instant::now()))
+            .filter(|rest| !rest.is_zero())
+    }
 }
 
 /// One credential of a provider, as far as anyone outside the gateway may know it.
@@ -294,6 +306,7 @@ impl Runtime {
                 key_rejected: row.key_rejected,
                 // Nothing is asked with a refused key, so the last error was the refusal.
                 refused_at: row.last_error_at.filter(|_| row.key_rejected),
+                used_up_until: None,
                 contact_missed_at: row.contact_missed_at,
                 last_success_at: row.last_success_at,
                 last_error_at: row.last_error_at,
@@ -337,11 +350,13 @@ impl Runtime {
         self.concealed.write().unwrap_or_else(|e| e.into_inner()).clear();
     }
 
-    /// Forgets that the provider refused the credentials: they have just been changed.
+    /// Forgets that the provider refused the credentials or that they were used up: they have
+    /// just been changed.
     pub(crate) fn forgive(&self) {
         self.change(|state| {
             state.key_rejected = false;
             state.refused_at = None;
+            state.used_up_until = None;
         });
     }
 
@@ -387,7 +402,7 @@ impl Runtime {
         let info = self.provider.info();
         let state = self.state();
         let credentials = self.credentials.read().unwrap_or_else(|e| e.into_inner());
-        let held = self.limiter.held_for();
+        let held = self.limiter.held_for().max(state.used_up_for());
         let configured = info.credentials.iter().all(|c| !c.required || credentials.contains_key(c.name));
         let failing = match (state.last_error_at, state.last_success_at) {
             (Some(error), Some(success)) => error > success,
@@ -543,6 +558,7 @@ impl Shared {
             state.last_success_at = Some(now);
             state.key_rejected = false;
             state.refused_at = None;
+            state.used_up_until = None;
             (was_failing, state.saved_at.is_none_or(|at| now - at > chrono::Duration::minutes(1)))
         });
         if was_failing || due {
@@ -960,7 +976,9 @@ impl Session {
                 return Unanswered::TurnedDown(self.unexpected(format!("it does not answer this: {why}")));
             }
             Some(Refusal::UsedUp(rest)) => {
-                self.runtime.limiter.hold(rest);
+                // That is said of the key, not of the address the questions come from: another
+                // key is asked with at once.
+                self.runtime.change(|state| state.used_up_until = Some(Instant::now() + rest));
                 Error::RateLimited { provider: self.name(), retry_after: rest }
             }
             Some(Refusal::Key) => Error::KeyRejected { provider: self.name() },
@@ -973,13 +991,18 @@ impl Session {
         Unanswered::Unasked(error)
     }
 
-    /// Waits for the provider's rate limit, or says how long it would have been.
+    /// Waits for the provider's rate limit, or says how long it would have been. A key that is
+    /// used up is not waited for.
     pub(crate) async fn wait(&self, patience: Duration) -> Result<()> {
-        self.runtime
-            .limiter
-            .acquire(patience)
-            .await
-            .map_err(|retry_after| Error::RateLimited { provider: self.name(), retry_after })
+        let limited = |retry_after| Error::RateLimited { provider: self.name(), retry_after };
+        let used_up = || match self.runtime.state().used_up_for() {
+            Some(rest) if self.mode != Mode::Probe => Err(limited(rest)),
+            _ => Ok(()),
+        };
+        used_up()?;
+        self.runtime.limiter.acquire(patience).await.map_err(limited)?;
+        // Those who asked in the meantime may have used it up.
+        used_up()
     }
 
     /// The bare request of a question: a GET, or a POST when it has a form. The form is packed,
