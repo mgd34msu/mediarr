@@ -16,10 +16,19 @@ use crate::entity::setting;
 use crate::error::{Error, Result};
 use crate::events::{Action, EventBus};
 
+/// What a saved password or key reads as when its section is read by name. Saving a section
+/// with this in such a field keeps what is saved.
+pub const SECRET_MASK: &str = "********";
+
 /// A group of settings saved and loaded together.
 pub trait Section: serde::Serialize + serde::de::DeserializeOwned + Default + Send + Sync {
     /// Storage key and API name, for example `general`.
     const KEY: &'static str;
+
+    /// The fields that hold a password or a key, by their names in the stored document. Read
+    /// by name, they show [`SECRET_MASK`] instead of what is saved. In a section whose key
+    /// ends in `Secrets`, every text is one without being named here.
+    const SECRETS: &'static [&'static str] = &[];
 
     /// Rejects values that must not be saved. The message is shown to the user.
     fn validate(&self) -> std::result::Result<(), String> {
@@ -34,13 +43,44 @@ pub trait Section: serde::Serialize + serde::de::DeserializeOwned + Default + Se
 /// Turns a document into the section's full, validated form.
 type Check = Arc<dyn Fn(serde_json::Value) -> std::result::Result<serde_json::Value, String> + Send + Sync>;
 
+/// What is known of a section that can be read and written by name.
+#[derive(Clone)]
+struct Known {
+    check: Check,
+    secrets: &'static [&'static str],
+}
+
+impl Known {
+    /// The fields of a document of the section `key` that are not to be shown.
+    fn secret_fields(&self, key: &str, document: &serde_json::Value) -> Vec<String> {
+        match document.as_object() {
+            Some(fields) if key.ends_with("Secrets") => {
+                fields.iter().filter(|(_, v)| v.is_string()).map(|(name, _)| name.clone()).collect()
+            }
+            _ => self.secrets.iter().map(|name| name.to_string()).collect(),
+        }
+    }
+
+    /// The document with [`SECRET_MASK`] in place of every password or key that is set.
+    fn masked(&self, key: &str, mut document: serde_json::Value) -> serde_json::Value {
+        for name in self.secret_fields(key, &document) {
+            if let Some(value) = document.get_mut(&name)
+                && value.as_str().is_some_and(|text| !text.is_empty())
+            {
+                *value = SECRET_MASK.into();
+            }
+        }
+        document
+    }
+}
+
 #[derive(Clone)]
 pub struct SettingsStore {
     db: Db,
     events: EventBus,
     cache: Arc<RwLock<HashMap<String, serde_json::Value>>>,
     /// The sections that can be read and written by name.
-    known: Arc<RwLock<HashMap<&'static str, Check>>>,
+    known: Arc<RwLock<HashMap<&'static str, Known>>>,
     /// Held while a section is saved: the write to the database and the change of the copy in
     /// memory are one step, so two saves at once cannot leave the two holding different values.
     saving: Arc<tokio::sync::Mutex<()>>,
@@ -100,7 +140,8 @@ impl SettingsStore {
             section.validate()?;
             serde_json::to_value(&section).map_err(|e| e.to_string())
         });
-        self.known.write().unwrap_or_else(|e| e.into_inner()).insert(S::KEY, check);
+        let known = Known { check, secrets: S::SECRETS };
+        self.known.write().unwrap_or_else(|e| e.into_inner()).insert(S::KEY, known);
     }
 
     /// Names of the registered sections, sorted.
@@ -111,7 +152,7 @@ impl SettingsStore {
         names
     }
 
-    fn check(&self, key: &str) -> Result<Check> {
+    fn known(&self, key: &str) -> Result<Known> {
         self.known
             .read()
             .unwrap_or_else(|e| e.into_inner())
@@ -120,30 +161,46 @@ impl SettingsStore {
             .ok_or_else(|| Error::not_found(format!("settings section {key}")))
     }
 
-    /// A registered section as a document: what is saved, with defaults for anything missing.
+    /// A registered section as a document: what is saved, with defaults for anything missing,
+    /// and with its passwords and keys replaced by [`SECRET_MASK`].
     pub fn get_named(&self, key: &str) -> Result<serde_json::Value> {
-        let check = self.check(key)?;
+        let known = self.known(key)?;
         let stored = self.get_raw(key).unwrap_or_else(|| serde_json::json!({}));
         // The same fallback as `get`: a stored document that no longer fits gives defaults.
-        check(stored).or_else(|_| check(serde_json::json!({}))).map_err(Error::Internal)
+        let full = (known.check)(stored)
+            .or_else(|_| (known.check)(serde_json::json!({})))
+            .map_err(Error::Internal)?;
+        Ok(known.masked(key, full))
     }
 
     /// The document a registered section has when nothing was ever saved for it.
     pub fn defaults_named(&self, key: &str) -> Result<serde_json::Value> {
-        self.check(key)?(serde_json::json!({})).map_err(Error::Internal)
+        (self.known(key)?.check)(serde_json::json!({})).map_err(Error::Internal)
     }
 
     /// Validates and saves a registered section given as a document. Fields that are left
     /// out get their defaults; a field of the wrong type or a value the section refuses is an
-    /// error and nothing is saved.
-    pub async fn set_named(&self, key: &str, value: serde_json::Value) -> Result<serde_json::Value> {
-        let check = self.check(key)?;
+    /// error and nothing is saved. A password or key given as [`SECRET_MASK`] stays as it is.
+    /// Returns the document as it now reads.
+    pub async fn set_named(&self, key: &str, mut value: serde_json::Value) -> Result<serde_json::Value> {
+        let known = self.known(key)?;
         if !value.is_object() {
             return Err(Error::invalid("settings are given as an object"));
         }
-        let full = check(value).map_err(Error::Invalid)?;
+        let stored = self.get_raw(key).unwrap_or_default();
+        for name in known.secret_fields(key, &value) {
+            if let Some(fields) = value.as_object_mut()
+                && fields.get(&name).and_then(serde_json::Value::as_str) == Some(SECRET_MASK)
+            {
+                match stored.get(&name) {
+                    Some(kept) => fields.insert(name, kept.clone()),
+                    None => fields.remove(&name),
+                };
+            }
+        }
+        let full = (known.check)(value).map_err(Error::Invalid)?;
         self.set_raw(key, full.clone()).await?;
-        Ok(full)
+        Ok(known.masked(key, full))
     }
 
     /// The raw stored document of a section, if it was ever saved.
