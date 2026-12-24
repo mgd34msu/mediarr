@@ -1388,7 +1388,7 @@ impl SeriesService {
             return Err(Error::invalid("that quality profile is not for series"));
         }
         let Some(id) = change.root_folder_id else { return Ok(None) };
-        let folder = self.core.root_folders().get(id).await?;
+        let folder = self.core.root_folders().get_without_unmapped(id).await?;
         if folder.media_type != MEDIA_TYPE {
             return Err(Error::invalid("that root folder is not for series"));
         }
@@ -1559,7 +1559,7 @@ impl SeriesService {
 
     /// The folders of a root folder no series uses, not yet looked up.
     pub async fn import_folders(&self, root_folder_id: i64) -> Result<Vec<UnmappedFolder>> {
-        let root = self.core.root_folders().get(root_folder_id).await?;
+        let root = self.core.root_folders().get_without_unmapped(root_folder_id).await?;
         if root.media_type != MEDIA_TYPE {
             return Err(Error::invalid("that root folder is not for series"));
         }
