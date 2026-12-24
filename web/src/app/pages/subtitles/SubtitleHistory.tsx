@@ -14,7 +14,7 @@ import { ConfirmDialog, Dialog } from "@/ui/Dialog";
 import { Badge, EmptyState, type Tone } from "@/ui/feedback";
 import { SelectField, Switch } from "@/ui/form";
 import { Pagination } from "@/ui/Pagination";
-import { t } from "@/lib/i18n";
+import { t, tn } from "@/lib/i18n";
 import { VirtualDataList } from "@/ui/VirtualDataList";
 import { serverList, usePagedRows } from "@/lib/paged";
 
@@ -153,7 +153,7 @@ function Statistics() {
             <div className="grid gap-3 md:grid-cols-3">
               <div className={`${card} p-4`}>
                 <h3 className="mb-2 text-sm font-semibold">{t("Downloads by day: {total}", { total })}</h3>
-                <div className="flex h-24 items-end gap-px" role="img" aria-label={t("{total} subtitles downloaded in {days} days", { total, days })}>
+                <div className="flex h-24 items-end gap-px" role="img" aria-label={tn("{count} subtitle downloaded in {days} days", "{total} subtitles downloaded in {days} days", total, { total, days })}>
                   {[...data.days].reverse().map((d) => (
                     <span
                       key={d.date}

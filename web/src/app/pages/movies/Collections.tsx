@@ -19,7 +19,7 @@ import { AreaUnknown, useArea } from "../Library";
 import { Artwork } from "../MetadataSearch";
 import { NotFound } from "../NotFound";
 import { qualityProfilesQuery } from "../settings/profiles/common";
-import { t } from "@/lib/i18n";
+import { t, tn } from "@/lib/i18n";
 
 const REFRESH = ["collection", "title"];
 
@@ -182,7 +182,7 @@ export function CollectionsPage() {
     <>
       <PageHeader
         title={t("Collections")}
-        description={collections.data ? t("{length} collections", { length: collections.data.length }) : undefined}
+        description={collections.data ? tn("{count} collection", "{length} collections", collections.data.length, { length: collections.data.length }) : undefined}
         actions={
           <Button icon="refresh" busy={refreshAll.isPending} onClick={() => refreshAll.mutate(undefined)}>
             {t("Refresh all")}

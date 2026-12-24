@@ -6,7 +6,7 @@ import { moduleOf } from "@/app/media/registry";
 import { apiGet } from "@/lib/api";
 import type { MediaSources, TitleStats } from "@/lib/api-types";
 import { formatBytes, formatRelative } from "@/lib/format";
-import { formatNumber, t } from "@/lib/i18n";
+import { formatNumber, t, tn } from "@/lib/i18n";
 import { dataImages, dataText, pickDataImage, pictureSrc, statsQuery } from "@/lib/library";
 import { metadataMediaTypesQuery, metadataSearchQuery } from "@/lib/metadata";
 import { usePagedRows } from "@/lib/paged";
@@ -113,7 +113,7 @@ function columns(type: MediaTypeDescriptor, stats: Stats): Column<Title>[] {
       width: "10rem",
       cell: (title) => {
         const stat = stats?.get(title.id);
-        if (stat && stat.fileCount > 0) return t("{count} files · {size}", { count: stat.fileCount, size: formatBytes(stat.sizeOnDisk) });
+        if (stat && stat.fileCount > 0) return tn("{count} file · {size}", "{count} files · {size}", stat.fileCount, { size: formatBytes(stat.sizeOnDisk) });
         return isMissing(stats, title.id) ? <Badge tone="warn">{t("Missing")}</Badge> : "";
       },
     },

@@ -10,7 +10,7 @@ import { Dialog } from "@/ui/Dialog";
 import { SelectField, Switch } from "@/ui/form";
 import { qualityProfilesQuery } from "../settings/profiles/common";
 import { metadataProfilesQuery } from "../settings/profiles/MetadataProfiles";
-import { t } from "@/lib/i18n";
+import { t, tn } from "@/lib/i18n";
 
 const KEEP = "";
 
@@ -59,6 +59,8 @@ export function TitleEditor({ type, ids, onClose, onDone }: { type: MediaTypeDes
   const [deleteFiles, setDeleteFiles] = useState(false);
   const [exclude, setExclude] = useState(false);
   const plural = type.titlePlural.toLowerCase();
+  const singular = type.titleLabel.toLowerCase();
+  const one = ids.length === 1;
   const finish = () => {
     onDone();
     onClose();
@@ -80,25 +82,30 @@ export function TitleEditor({ type, ids, onClose, onDone }: { type: MediaTypeDes
       if (metadataProfile !== KEEP) await apiPost("/command", { name: "BulkRefreshArtist", body: { artistIds: ids } });
       return changed;
     },
-    { refresh: ["title", "mediaFile", "command"], done: (list) => t("{length} {plural} were changed", { length: list.length, plural }), failed: t("The {plural} were not changed.", { plural }), onDone: finish },
+    {
+      refresh: ["title", "mediaFile", "command"],
+      done: (list) => tn("{count} {titleLabel} was changed", "{length} {plural} were changed", list.length, { length: list.length, titleLabel: singular, plural }),
+      failed: one ? t("The {titleLabel} was not changed.", { titleLabel: singular }) : t("The {plural} were not changed.", { plural }),
+      onDone: finish,
+    },
   );
   const remove = useAction(() => apiDelete(`/${type.api}/editor`, { titleIds: ids, deleteFiles, addImportExclusion: exclude }), {
     refresh: ["title", "mediaFile"],
-    done: () => t("{length} {plural} were removed", { length: ids.length, plural }),
-    failed: t("The {plural} were not removed.", { plural }),
+    done: () => tn("{count} {titleLabel} was removed", "{length} {plural} were removed", ids.length, { length: ids.length, titleLabel: singular, plural }),
+    failed: one ? t("The {titleLabel} was not removed.", { titleLabel: singular }) : t("The {plural} were not removed.", { plural }),
     onDone: finish,
   });
   if (removing) {
     return (
       <Dialog
         open
-        title={t("Remove {length} {plural}?", { length: ids.length, plural })}
+        title={tn("Remove {count} {titleLabel}?", "Remove {length} {plural}?", ids.length, { length: ids.length, titleLabel: singular, plural })}
         onClose={() => setRemoving(false)}
         footer={
           <>
             <Button onClick={() => setRemoving(false)}>{t("Back")}</Button>
             <Button variant="danger" busy={remove.isPending} onClick={() => remove.mutate(undefined)}>
-              {t("Remove {plural}", { plural })}
+              {one ? t("Remove {titleLabel}", { titleLabel: singular }) : t("Remove {plural}", { plural })}
             </Button>
           </>
         }
@@ -113,7 +120,7 @@ export function TitleEditor({ type, ids, onClose, onDone }: { type: MediaTypeDes
   return (
     <Dialog
       open
-      title={t("Edit {length} {plural}", { length: ids.length, plural })}
+      title={tn("Edit {count} {titleLabel}", "Edit {length} {plural}", ids.length, { length: ids.length, titleLabel: singular, plural })}
       onClose={onClose}
       footer={
         <>
