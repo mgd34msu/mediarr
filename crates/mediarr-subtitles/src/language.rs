@@ -406,7 +406,7 @@ pub const HI_MARKS: &[&str] = &["hi", "sdh", "cc"];
 pub const FORCED_MARKS: &[&str] = &["forced", "foreign"];
 
 /// Words that say which of a video's subtitles a file is, besides its language and marks.
-const FILE_TAGS: &[&str] = &[
+pub(crate) const FILE_TAGS: &[&str] = &[
     "default",
     "full",
     "normal",
@@ -503,7 +503,7 @@ fn is_regional_tag(tag: &str) -> bool {
 
 /// The words of what follows the video's name in a subtitle file name, in lower case. A language
 /// and its region stay one word, however they are joined: `pt-br`, `pt_br` and `pt.br`.
-fn name_words(rest: &str) -> Vec<String> {
+pub(crate) fn name_words(rest: &str) -> Vec<String> {
     let mut words: Vec<String> = Vec::new();
     for chunk in rest.split(['.', ' ', '[', ']', '(', ')']) {
         for (n, word) in chunk.split('_').filter(|w| !w.is_empty()).enumerate() {
