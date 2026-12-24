@@ -7,7 +7,7 @@ use mediarr_core::files::{ExtraKind, MediaFile, NewExtraFile, relative_to};
 
 use crate::local::{LocalFile, SUBTITLE_EXTENSIONS, is_media, is_subtitle, language_of_code};
 use crate::pipeline::{ImportRequest, Pipeline};
-use crate::transfer;
+use crate::transfer::{self, ImportMode};
 
 /// Tags a subtitle name carries besides its language.
 const SUBTITLE_TAGS: &[&str] = &["forced", "sdh", "cc", "hi", "default", "foreign"];
@@ -59,14 +59,14 @@ pub async fn import_extras(
     let wanted = settings.extra_extensions();
     let fs = pipeline.core().fs();
     let Some(folder) = local.path.parent() else { return };
-    let Ok(entries) = fs.read_dir(folder).await else { return };
+    let Ok(entries) = fs.read_dir_through_links(folder).await else { return };
     let kind = local.file_info.kind;
     let media_in_folder = entries.iter().filter(|e| e.is_file && is_media(kind, &e.path)).count();
     let source_stem = stem_of(&local.path);
     let destination = PathBuf::from(&record.path);
     let new_stem = stem_of(&destination);
     let Some(destination_folder) = destination.parent() else { return };
-    for entry in entries.iter().filter(|e| e.is_file && !e.is_symlink) {
+    for entry in entries.iter().filter(|e| e.is_file) {
         let name = entry.file_name.to_string_lossy().into_owned();
         let ext =
             entry.path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
@@ -112,9 +112,15 @@ pub async fn import_extras(
         if fs.exists(&target).await {
             continue;
         }
+        // Of a link, the file it leads to is taken: the link may lead to a place that is gone
+        // once the download is removed, and only from the folder it lies in.
+        let (source, mode) = if entry.is_symlink {
+            (fs.real_path(&entry.path).await, ImportMode::Copy)
+        } else {
+            (entry.path.clone(), request.mode)
+        };
         if let Err(error) =
-            transfer::transfer(fs, &settings, &entry.path, &target, request.mode, request.source_must_stay)
-                .await
+            transfer::transfer(fs, &settings, &source, &target, mode, request.source_must_stay).await
         {
             tracing::warn!(file = %entry.path.display(), %error, "an extra file could not be imported");
             continue;
