@@ -3,18 +3,22 @@
 use std::sync::atomic::Ordering;
 
 use chrono::Duration;
-use mediarr_core::commands::{CommandContext, CommandHandler, Exclusivity, Priority, Trigger};
+use mediarr_core::commands::{CommandContext, CommandHandler, Exclusivity, Priority, Status, Trigger};
 use mediarr_core::housekeeping::HousekeepingJob;
 use mediarr_db::sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
 use crate::entity::grab;
-use crate::service::Downloads;
+use crate::service::{Downloads, Inner};
 
 pub const REFRESH: &str = "RefreshMonitoredDownloads";
 pub const PROCESS: &str = "ProcessMonitoredDownloads";
 
 /// How long after a grab the clients are asked about it. Grabs close together share one check.
 const AFTER_GRAB: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How long after a check another one is asked for, when that one may have come too early for a
+/// grab.
+const AFTER_CHECK: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// How long finished grabs are kept after they ended and were last seen in their client.
 const KEEP_FINISHED_DAYS: i64 = 180;
@@ -80,13 +84,27 @@ impl Downloads {
         }
         let downloads = self.clone();
         tokio::spawn(async move {
+            let Inner { refresh_planned, refreshing, commands, .. } = &*downloads.inner;
             tokio::time::sleep(AFTER_GRAB).await;
-            downloads.inner.refresh_planned.store(false, Ordering::SeqCst);
-            let commands = &downloads.inner.commands;
-            if let Err(error) =
-                commands.push(REFRESH, serde_json::Value::Null, Priority::High, Trigger::System).await
-            {
-                tracing::debug!(%error, "the downloads could not be checked after a grab");
+            loop {
+                refresh_planned.store(false, Ordering::SeqCst);
+                let asked =
+                    commands.push(REFRESH, serde_json::Value::Null, Priority::High, Trigger::System).await;
+                match asked {
+                    // That one was running already and may have asked the client before the grab.
+                    Ok(command) if command.status == Status::Started => {}
+                    Ok(_) => return,
+                    Err(error) => {
+                        tracing::debug!(%error, "the downloads could not be checked after a grab");
+                        return;
+                    }
+                }
+                // A grab since then plans a check of its own.
+                if refresh_planned.swap(true, Ordering::SeqCst) {
+                    return;
+                }
+                drop(refreshing.lock().await);
+                tokio::time::sleep(AFTER_CHECK).await;
             }
         });
     }

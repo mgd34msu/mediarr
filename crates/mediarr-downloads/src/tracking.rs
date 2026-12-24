@@ -558,6 +558,14 @@ async fn locate(client: &dyn DownloadClient, tracked: &mut Tracked) -> bool {
     }
 }
 
+/// When a client was asked for its downloads.
+#[derive(Debug, Clone, Copy)]
+struct Asked {
+    /// The count of [`Tracker::listing`].
+    listing: u64,
+    at: DateTime<Utc>,
+}
+
 /// A download as the set of claimed downloads knows it.
 type Claimed = (i64, String);
 
@@ -627,10 +635,10 @@ impl Downloads {
                     continue;
                 }
             };
-            let listing = {
+            let asked = {
                 let mut tracker = self.inner.tracker.lock().await;
                 tracker.listing += 1;
-                tracker.listing
+                Asked { listing: tracker.listing, at: mediarr_db::now() }
             };
             let items = match client.items().await {
                 Ok(items) => {
@@ -645,7 +653,7 @@ impl Downloads {
                 }
             };
             seen += items.len();
-            if let Err(error) = self.track_client(&stored, &*client, items, listing, &handling).await {
+            if let Err(error) = self.track_client(&stored, &*client, items, asked, &handling).await {
                 tracing::warn!(client = %stored.row.name, %error, "the downloads of a client could not be handled");
             }
         }
@@ -715,7 +723,7 @@ impl Downloads {
         stored: &Stored,
         client: &dyn DownloadClient,
         items: Vec<ClientItem>,
-        listing: u64,
+        asked: Asked,
         handling: &DownloadHandling,
     ) -> Result<()> {
         let id = stored.row.id;
@@ -724,7 +732,7 @@ impl Downloads {
         let grabs = self.grabs_of(stored, &items).await?;
         let (previous, gone) = {
             let mut tracker = self.inner.tracker.lock().await;
-            tracker.gone.retain(|(client, _), at| *client != id || *at >= listing);
+            tracker.gone.retain(|(client, _), at| *client != id || *at >= asked.listing);
             let gone: HashSet<String> =
                 tracker.gone.keys().filter(|(client, _)| *client == id).map(|(_, d)| d.clone()).collect();
             (tracker.clients.get(&id).cloned().unwrap_or_default(), gone)
@@ -811,14 +819,15 @@ impl Downloads {
             }
         }
         let mut tracker = self.inner.tracker.lock().await;
-        let fresh = mediarr_db::now() - Duration::seconds(UNLISTED_SECONDS);
+        let fresh = asked.at - Duration::seconds(UNLISTED_SECONDS);
         for entry in tracker.clients.remove(&id).unwrap_or_default() {
             let key = entry.item.download_id.to_ascii_lowercase();
             if named.contains(&key) {
                 continue;
             }
             // Kept although the client does not name it: what is being worked on, and what was
-            // grabbed so lately that the client may not list it yet.
+            // grabbed so shortly before the client was asked, or since then, that it could not
+            // list it yet.
             let new = !entry.listed && entry.grab.as_ref().is_some_and(|g| g.grabbed_at > fresh);
             if busy.contains(&key) || (new && !gone.contains(&key)) {
                 next.push(entry);
