@@ -173,6 +173,11 @@ impl Indexer for BroadcastheNet {
         false
     }
 
+    /// The site answers 503 when the hour's requests are used up.
+    fn claims_status(&self, status: u16) -> bool {
+        status == 503
+    }
+
     fn requests(&self, query: &SearchQuery) -> Result<RequestTiers, IndexerError> {
         let results = query
             .limit
