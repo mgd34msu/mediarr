@@ -11,6 +11,7 @@ import { Badge, EmptyState } from "@/ui/feedback";
 import { SelectField, Switch, TextField } from "@/ui/form";
 import { LoadedSection } from "./General";
 import { t, tn } from "@/lib/i18n";
+import { maskedBox } from "./inputs";
 
 const REFRESH = ["downloadClient", "health"];
 const card = "rounded-xl border border-line bg-surface";
@@ -57,7 +58,7 @@ function fromForm(field: ClientField, value: FormValue): { value: unknown } | { 
       };
     default: {
       const text = String(value);
-      if (field.required && text.trim() === "") return { error: "Required." };
+      if (field.required && text.trim() === "") return { error: t("Required.") };
       return { value: text };
     }
   }
@@ -133,6 +134,7 @@ function Control({ field, label, value, error, onChange, categories }: { field: 
       inputMode={numeric ? "decimal" : undefined}
       value={String(value)}
       placeholder={field.placeholder ?? undefined}
+      {...(kind.type === "password" ? maskedBox : {})}
       onChange={(event) => onChange(event.target.value)}
       autoComplete={kind.type === "password" ? "new-password" : "off"}
       autoCapitalize="none"
@@ -217,7 +219,7 @@ function ClientForm({ kind, client, tags, onClose }: { kind: DownloadClientKind;
   const { settings, errors } = settingsOf(kind.fields, draft);
   const priorityNumber = Number(priority);
   const priorityError = Number.isInteger(priorityNumber) && priorityNumber >= 1 && priorityNumber <= 50 ? undefined : t("A whole number from 1 to 50.");
-  const nameError = name.trim() === "" ? "Required." : undefined;
+  const nameError = name.trim() === "" ? t("Required.") : undefined;
   const valid = Object.keys(errors).length === 0 && !priorityError && !nameError;
   const input: DownloadClientInput = {
     name: name.trim(),
@@ -249,9 +251,17 @@ function ClientForm({ kind, client, tags, onClose }: { kind: DownloadClientKind;
   });
   const hasCategories = kind.fields.some(isCategory);
 
+  // Shows what is wrong: what is wrong with an advanced setting, the client priority among
+  // them, is only seen with them shown.
+  const showErrors = () => {
+    setTried(true);
+    const hidden = kind.fields.filter((field) => field.advanced).map((field) => field.key);
+    // A setting of several media types has one error for each, under "key.mediaType".
+    if (priorityError || Object.keys(errors).some((key) => hidden.includes(key.split(".")[0] ?? key))) setAdvanced(true);
+  };
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    setTried(true);
+    showErrors();
     if (valid) save.mutate(undefined);
   };
   const shown = kind.fields.filter((field) => advanced || !field.advanced);
@@ -270,9 +280,8 @@ function ClientForm({ kind, client, tags, onClose }: { kind: DownloadClientKind;
           <Button
             icon="play"
             busy={testing.isPending}
-            disabled={!valid}
             onClick={() => {
-              setTried(true);
+              showErrors();
               setTest(null);
               if (valid) testing.mutate(undefined);
             }}

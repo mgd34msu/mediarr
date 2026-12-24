@@ -300,7 +300,7 @@ export function IndexersPage() {
     { id: "protocol", header: t("Protocol"), cell: (indexer) => PROTOCOL_LABEL[indexer.protocol] ?? indexer.protocol },
     { id: "privacy", header: t("Privacy"), cell: (indexer) => PRIVACY_LABEL[indexer.privacy] ?? indexer.privacy, wideOnly: true },
     { id: "priority", header: t("Priority"), align: "end", cell: (indexer) => indexer.priority },
-    { id: "profile", header: t("App profile"), cell: (indexer) => profileNames.get(indexer.appProfileId) ?? `Profile ${indexer.appProfileId}`, wideOnly: true },
+    { id: "profile", header: t("App profile"), cell: (indexer) => profileNames.get(indexer.appProfileId) ?? t("Profile {id}", { id: String(indexer.appProfileId) }), wideOnly: true },
     { id: "tags", header: t("Tags"), cell: (indexer) => <TagLabels ids={indexer.tags} tags={tags.data} />, wideOnly: true },
     { id: "added", header: t("Added"), cell: (indexer) => formatDateTime(indexer.added), wideOnly: true },
   ];
@@ -395,7 +395,7 @@ export function IndexersPage() {
         onConfirm={() => removeAll.mutate(chosen)}
         onClose={() => setBulkRemoving(false)}
       >
-        {t("{map}. Their history goes with them.", { map: chosen.map((id) => names.get(id) ?? `Indexer ${id}`).join(", ") })}
+        {t("{map}. Their history goes with them.", { map: chosen.map((id) => names.get(id) ?? t("Indexer {id}", { id: String(id) })).join(", ") })}
       </ConfirmDialog>
     </>
   );

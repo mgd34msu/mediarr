@@ -2,11 +2,20 @@ import { queryOptions, useQuery } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { apiGet, apiPut } from "@/lib/api";
-import { settingsQuery, settingsSectionsQuery, tagsQuery } from "@/lib/queries";
+import type { SettingsSection } from "@/lib/api-types";
+import {
+  mediaTypesQuery,
+  settingsQuery,
+  settingsSectionsQuery,
+  tagsQuery,
+} from "@/lib/queries";
 import { useAction } from "@/lib/useAction";
 import { Button } from "@/ui/Button";
+import { ConfirmDialog } from "@/ui/Dialog";
 import { SelectField, Switch, TextField } from "@/ui/form";
 import { languageOptions, t } from "@/lib/i18n";
+import { maskedBox } from "./inputs";
+import { useUnsaved } from "./unsaved";
 
 export type Document = Record<string, unknown>;
 
@@ -43,8 +52,7 @@ const LOG_LEVELS: [string, string][] = [
   ["error", t("Error")],
 ];
 
-// What the sections that ship are called. A section not listed here, such as one a media
-// type brings, is shown all the same: its fields are named after their keys.
+// The sections that ship with a form here. Media types describe their own (`specOf`).
 export const SECTIONS: Record<string, SectionSpec> = {
   backup: {
     title: t("Backups"),
@@ -340,13 +348,13 @@ export const SECTIONS: Record<string, SectionSpec> = {
       applicationTitle: {
         label: t("Application title"),
         help: t(
-          "The name on the sign-in page, in the title bar and in notifications. Empty: Mediarr.",
+          "The name on the sign-in page, in notifications and in email. Empty: Mediarr.",
         ),
       },
       applicationUrl: {
         label: t("Application URL"),
         help: t(
-          "The address people reach Mediarr at, such as https://media.example.org, for links in notifications and email.",
+          "The address people reach Mediarr at, such as https://media.example.org, for links in notifications and email. Empty: links in notifications lead to the address Mediarr listens on.",
         ),
       },
     },
@@ -359,12 +367,14 @@ export const SECTIONS: Record<string, SectionSpec> = {
     fields: {
       instanceName: {
         label: t("Instance name"),
-        help: t("Shown in the browser's tab and in notifications."),
+        help: t(
+          "Shown in the browser's tab and at the top of every page. The name in notifications is the application title under Interface.",
+        ),
       },
       applicationUrl: {
         label: t("Application URL"),
         help: t(
-          "The address this installation is reached at from outside, such as https://media.example.org. Links in notifications and webhook addresses are made from it.",
+          "The address this installation is reached at from outside, such as https://media.example.org. The redirect address of single sign-on and the webhook address for Plex are made from it. Links in notifications use the application URL under Interface.",
         ),
       },
       launchBrowser: {
@@ -475,6 +485,21 @@ export const SECTIONS: Record<string, SectionSpec> = {
   },
 };
 
+/** The form of a section a media type brings, as the type describes its settings. */
+function specOf(section: SettingsSection): SectionSpec {
+  const fields: Record<string, FieldSpec> = {};
+  for (const { key, label, help, kind } of section.fields) {
+    fields[key] = { label, help };
+    if (kind.type === "oneOf")
+      fields[key].options = kind.options.map((option) => [
+        option.value,
+        option.label,
+      ]);
+    if (kind.type === "integer") fields[key].whole = true;
+  }
+  return { title: section.label, fields };
+}
+
 /** "checkHistoryDays" → "Check history days". */
 export function wordsOf(key: string): string {
   const spaced = key
@@ -579,13 +604,8 @@ function Field({
       help={spec.help}
       error={error}
       type={spec.secret ? "password" : "text"}
-      value={
-        typeof value === "string"
-          ? value
-          : value === null || value === undefined
-            ? ""
-            : JSON.stringify(value)
-      }
+      value={typeof value === "string" ? value : ""}
+      {...(spec.secret ? maskedBox : {})}
       onChange={(event) => onChange(event.target.value)}
       autoComplete={spec.secret ? "new-password" : "off"}
     />
@@ -641,8 +661,15 @@ export function fromDraft(
   return { document, errors };
 }
 
-function Section({ name, stored }: { name: string; stored: Document }) {
-  const spec = SECTIONS[name];
+function Section({
+  name,
+  spec,
+  stored,
+}: {
+  name: string;
+  spec: SectionSpec | undefined;
+  stored: Document;
+}) {
   const title = spec?.title ?? wordsOf(name);
   // Nothing until something is changed here: until then the form shows what is stored, and
   // follows it when it is saved from somewhere else.
@@ -655,7 +682,8 @@ function Section({ name, stored }: { name: string; stored: Document }) {
   const save = useAction(
     () => apiPut<Document>(`/settings/${encodeURIComponent(name)}`, document),
     {
-      refresh: [`settings/${name}`, "task"],
+      // The sign-in status carries the installation's language and name.
+      refresh: [`settings/${name}`, "task", "authStatus"],
       done: () => t("{title} settings were saved", { title }),
       failed: t("{title} settings were not saved.", { title }),
       onDone: () => setEdited(null),
@@ -665,6 +693,7 @@ function Section({ name, stored }: { name: string; stored: Document }) {
     event.preventDefault();
     if (valid) save.mutate(undefined);
   };
+  const leaving = useUnsaved(touched);
 
   return (
     <section
@@ -682,16 +711,20 @@ function Section({ name, stored }: { name: string; stored: Document }) {
         className="mt-3 flex max-w-xl flex-col gap-4 rounded-xl border border-line bg-surface p-4"
         noValidate
       >
-        {Object.keys(draft).map((key) => (
-          <Field
-            key={key}
-            value={draft[key]}
-            numeric={typeof stored[key] === "number"}
-            spec={spec?.fields[key] ?? { label: wordsOf(key) }}
-            error={touched ? errors[key] : undefined}
-            onChange={(value) => setEdited({ ...draft, [key]: value })}
-          />
-        ))}
+        {Object.keys(draft)
+          // A list or a group of values has no single box to be typed in: it is sent back
+          // as it came.
+          .filter((key) => draft[key] === null || typeof draft[key] !== "object")
+          .map((key) => (
+            <Field
+              key={key}
+              value={draft[key]}
+              numeric={typeof stored[key] === "number"}
+              spec={spec?.fields[key] ?? { label: wordsOf(key) }}
+              error={touched ? errors[key] : undefined}
+              onChange={(value) => setEdited({ ...draft, [key]: value })}
+            />
+          ))}
         <div className="flex justify-end gap-2">
           {touched ? (
             <Button onClick={() => setEdited(null)}>{t("Discard")}</Button>
@@ -706,6 +739,7 @@ function Section({ name, stored }: { name: string; stored: Document }) {
           </Button>
         </div>
       </form>
+      {leaving}
     </section>
   );
 }
@@ -725,6 +759,7 @@ const keyPasswordQuery = () =>
 function KeyPassword() {
   const state = useQuery(keyPasswordQuery());
   const [password, setPassword] = useState("");
+  const [removing, setRemoving] = useState(false);
   const save = useAction(
     (value: string) =>
       apiPut<KeyPasswordState>("/system/tls/password", { password: value }),
@@ -735,13 +770,17 @@ function KeyPassword() {
           ? t("The key password was removed")
           : t("The key password was saved"),
       failed: t("The key password was not saved."),
-      onDone: () => setPassword(""),
+      onDone: () => {
+        setPassword("");
+        setRemoving(false);
+      },
     },
   );
   const submit = (event: FormEvent) => {
     event.preventDefault();
     save.mutate(password);
   };
+  const leaving = useUnsaved(password !== "");
   return (
     <form
       onSubmit={submit}
@@ -767,10 +806,7 @@ function KeyPassword() {
       />
       <div className="flex justify-end gap-2">
         {state.data?.set ? (
-          <Button
-            busy={save.isPending && save.variables === ""}
-            onClick={() => save.mutate("")}
-          >
+          <Button onClick={() => setRemoving(true)}>
             {t("Remove password")}
           </Button>
         ) : null}
@@ -783,14 +819,34 @@ function KeyPassword() {
           {t("Save password")}
         </Button>
       </div>
+      <ConfirmDialog
+        open={removing}
+        title={t("Remove the key password?")}
+        confirmLabel={t("Remove password")}
+        destructive
+        busy={save.isPending}
+        onConfirm={() => save.mutate("")}
+        onClose={() => setRemoving(false)}
+      >
+        {t(
+          "It is never shown again. Without it an encrypted key file cannot be opened, so HTTPS fails at the next restart until it is entered anew.",
+        )}
+      </ConfirmDialog>
+      {leaving}
     </form>
   );
 }
 
 /** One section of settings, loaded by itself: for pages that show a section of their own. */
-export function LoadedSection({ name }: { name: string }) {
+export function LoadedSection({
+  name,
+  spec = SECTIONS[name],
+}: {
+  name: string;
+  spec?: SectionSpec | undefined;
+}) {
   const settings = useQuery(settingsQuery<Document>(name));
-  const title = SECTIONS[name]?.title ?? wordsOf(name);
+  const title = spec?.title ?? wordsOf(name);
   return (
     <QueryView
       query={settings}
@@ -799,7 +855,7 @@ export function LoadedSection({ name }: { name: string }) {
     >
       {(stored) => (
         <>
-          <Section name={name} stored={stored} />
+          <Section name={name} spec={spec} stored={stored} />
           {name === "host" ? <KeyPassword /> : null}
         </>
       )}
@@ -807,23 +863,17 @@ export function LoadedSection({ name }: { name: string }) {
   );
 }
 
-/** Sections shown on a page of their own instead. */
-const ELSEWHERE = new Set([
-  "ui",
-  "downloadHandling",
-  "releases",
-  "auth",
-  "requests",
-  "mediaServerClient",
-  "mediaManagement",
-  "importLists",
-  "metadataCopies",
-  "updates",
-]);
+/** Sections whose form is shown on another page. */
+const ELSEWHERE = new Set(["ui", "downloadHandling", "importLists"]);
 
-/** Every section of settings the server has, the ones media types bring included. */
+/**
+ * The sections of settings without a page of their own, the ones media types bring included.
+ * A section nobody describes is left out: it is set on another page, or it is what the program
+ * keeps for itself, such as a saved secret, and is not to be shown or typed over here.
+ */
 export function GeneralSettingsPage() {
   const sections = useQuery(settingsSectionsQuery());
+  const mediaTypes = useQuery(mediaTypesQuery());
   return (
     <QueryView
       query={sections}
@@ -831,18 +881,29 @@ export function GeneralSettingsPage() {
       failure={t("The settings could not be loaded.")}
     >
       {(names) => (
-        <div className="flex flex-col gap-10">
-          {names
-            .filter((name) => !ELSEWHERE.has(name))
-            .sort((a, b) =>
-              (SECTIONS[a]?.title ?? wordsOf(a)).localeCompare(
-                SECTIONS[b]?.title ?? wordsOf(b),
-              ),
-            )
-            .map((name) => (
-              <LoadedSection key={name} name={name} />
-            ))}
-        </div>
+        <QueryView
+          query={mediaTypes}
+          loading={t("Loading settings")}
+          failure={t("The settings could not be loaded.")}
+        >
+          {(types) => {
+            const specs = new Map(Object.entries(SECTIONS));
+            for (const section of types.flatMap((type) => type.settings))
+              specs.set(section.key, specOf(section));
+            return (
+              <div className="flex flex-col gap-10">
+                {[...specs]
+                  .filter(
+                    ([name]) => names.includes(name) && !ELSEWHERE.has(name),
+                  )
+                  .sort(([, a], [, b]) => a.title.localeCompare(b.title))
+                  .map(([name, spec]) => (
+                    <LoadedSection key={name} name={name} spec={spec} />
+                  ))}
+              </div>
+            );
+          }}
+        </QueryView>
       )}
     </QueryView>
   );

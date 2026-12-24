@@ -1,10 +1,10 @@
-import { useQuery } from "@tanstack/react-query";
+import { queryOptions, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { TagPicker } from "@/app/TagPicker";
 import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
 import { formatRelative } from "@/lib/format";
-import { mediaTypesQuery, rootFoldersQuery, settingsQuery } from "@/lib/queries";
+import { mediaTypesQuery, rootFoldersQuery, settingsQuery, withQuery } from "@/lib/queries";
 import { requestBlocklistQuery, requestRulesQuery, SLIDER_LABEL, slidersQuery } from "@/lib/requests";
 import type {
   AuthSettings,
@@ -16,15 +16,22 @@ import type {
   MediaRequestSettings,
   TautulliSettings,
   TautulliTest,
+  UserPage,
+  UserView,
 } from "@/lib/shapes";
 import { useAction } from "@/lib/useAction";
 import { usePageTitle } from "@/lib/usePageTitle";
 import { Button, IconButton } from "@/ui/Button";
 import { ConfirmDialog, Dialog } from "@/ui/Dialog";
-import { Badge, EmptyState } from "@/ui/feedback";
+import { Badge, EmptyState, Loading } from "@/ui/feedback";
 import { SelectField, Switch, TextField } from "@/ui/form";
 import { PermissionEditor } from "../users/Permissions";
-import { t } from "@/lib/i18n";
+import { t, tn } from "@/lib/i18n";
+import { ChoiceList, type Option } from "./ChoiceList";
+import { maskedBox } from "./inputs";
+import { NumberField } from "./NumberField";
+import { useUnsaved } from "./unsaved";
+import { qualityProfilesQuery } from "./profiles/common";
 
 const card = "rounded-xl border border-line bg-surface p-4";
 
@@ -40,6 +47,29 @@ function list(text: string): string[] {
     .split(",")
     .map((one) => one.trim())
     .filter(Boolean);
+}
+
+/** A quality profile of one media type, chosen by name. A stored one that is not there is listed as that, so that it is seen. */
+function ProfileSelect({ mediaType, label, unset, value, onChange }: { mediaType: string; label: string; unset: string; value: number | null; onChange: (value: number | null) => void }) {
+  const profiles = useQuery(qualityProfilesQuery(mediaType));
+  const known = profiles.data ?? [];
+  const other = value !== null && !known.some((profile) => profile.id === value);
+  return (
+    <SelectField
+      label={label}
+      value={value === null ? "" : String(value)}
+      onChange={(event) => onChange(numberOrNull(event.target.value))}
+      error={profiles.isError ? t("The quality profiles could not be loaded: {message}", { message: profiles.error.message }) : undefined}
+    >
+      <option value="">{unset}</option>
+      {other ? <option value={value}>{profiles.data ? t("Profile {id}, which does not exist", { id: String(value) }) : t("Profile {id}", { id: String(value) })}</option> : null}
+      {known.map((profile) => (
+        <option key={profile.id} value={profile.id}>
+          {profile.name}
+        </option>
+      ))}
+    </SelectField>
+  );
 }
 
 function Section({ title, about, children }: { title: string; about?: string; children: React.ReactNode }) {
@@ -60,7 +90,15 @@ function AuthForm({ stored }: { stored: AuthSettings }) {
   const [networks, setNetworks] = useState(stored.trustedNetworks.join(", "));
   const [allowed, setAllowed] = useState(stored.oidcAllowed.join(", "));
   const set = (change: Partial<AuthSettings>) => setDraft({ ...draft, ...change });
-  const save = useAction(() => apiPut<AuthSettings>("/settings/auth", { ...draft, trustedProxies: list(proxies), trustedNetworks: list(networks), oidcAllowed: list(allowed) }), {
+  const discard = () => {
+    setDraft(stored);
+    setProxies(stored.trustedProxies.join(", "));
+    setNetworks(stored.trustedNetworks.join(", "));
+    setAllowed(stored.oidcAllowed.join(", "));
+  };
+  const input = { ...draft, trustedProxies: list(proxies), trustedNetworks: list(networks), oidcAllowed: list(allowed) };
+  const leaving = useUnsaved(JSON.stringify(input) !== JSON.stringify(stored));
+  const save = useAction(() => apiPut<AuthSettings>("/settings/auth", input), {
     refresh: ["settings/auth", "authStatus"],
     done: () => t("The sign-in settings were saved"),
     failed: t("The sign-in settings were not saved."),
@@ -214,11 +252,12 @@ function AuthForm({ stored }: { stored: AuthSettings }) {
         <PermissionEditor value={draft.defaultPermissions} onChange={(defaultPermissions) => set({ defaultPermissions })} />
       </div>
       <div className="flex justify-end gap-2">
-        <Button onClick={() => setDraft(stored)}>{t("Discard")}</Button>
+        <Button onClick={discard}>{t("Discard")}</Button>
         <Button variant="primary" type="submit" busy={save.isPending}>
           {t("Save")}
         </Button>
       </div>
+      {leaving}
     </form>
   );
 }
@@ -229,14 +268,21 @@ interface SecretState {
 
 /** The OpenID Connect client secret: kept apart from the sign-in settings, never shown. */
 function OidcSecret() {
-  const state = useQuery({ queryKey: ["settings/authSecrets"], queryFn: ({ signal }) => apiGet<SecretState>("/system/oidc/secret", signal) });
+  // The key is one longer than that of the section of settings itself, whose document is
+  // another: a page that showed that one would be given this answer, and could save it.
+  const state = useQuery({ queryKey: ["settings/authSecrets", "state"], queryFn: ({ signal }) => apiGet<SecretState>("/system/oidc/secret", signal) });
   const [secret, setSecret] = useState("");
+  const [removing, setRemoving] = useState(false);
   const save = useAction((value: string) => apiPut<SecretState>("/system/oidc/secret", { password: value }), {
     refresh: ["settings/authSecrets", "authStatus"],
     done: (_, value) => (value === "" ? t("The client secret was removed") : t("The client secret was saved")),
     failed: t("The client secret was not saved."),
-    onDone: () => setSecret(""),
+    onDone: () => {
+      setSecret("");
+      setRemoving(false);
+    },
   });
+  const leaving = useUnsaved(secret !== "");
   return (
     <form
       className={`${card} mt-4 flex flex-col gap-4`}
@@ -256,14 +302,24 @@ function OidcSecret() {
       />
       <div className="flex justify-end gap-2">
         {state.data?.set ? (
-          <Button busy={save.isPending && save.variables === ""} onClick={() => save.mutate("")}>
-            {t("Remove secret")}
-          </Button>
+          <Button onClick={() => setRemoving(true)}>{t("Remove secret")}</Button>
         ) : null}
         <Button variant="primary" type="submit" busy={save.isPending && save.variables !== ""} disabled={secret === ""}>
           {t("Save secret")}
         </Button>
       </div>
+      <ConfirmDialog
+        open={removing}
+        title={t("Remove the client secret?")}
+        confirmLabel={t("Remove secret")}
+        destructive
+        busy={save.isPending}
+        onConfirm={() => save.mutate("")}
+        onClose={() => setRemoving(false)}
+      >
+        {t("It is never shown again. A provider that asks for one refuses single sign-on until it is entered anew.")}
+      </ConfirmDialog>
+      {leaving}
     </form>
   );
 }
@@ -288,6 +344,7 @@ function RequestForm({ stored }: { stored: MediaRequestSettings }) {
   const mediaTypes = useQuery(mediaTypesQuery());
   const folders = useQuery(rootFoldersQuery());
   const set = (change: Partial<MediaRequestSettings>) => setDraft({ ...draft, ...change });
+  const leaving = useUnsaved(JSON.stringify(draft) !== JSON.stringify(stored));
   const save = useAction(() => apiPut<MediaRequestSettings>("/settings/requests", draft), {
     refresh: ["settings/requests", "discover"],
     done: () => t("The request settings were saved"),
@@ -339,12 +396,7 @@ function RequestForm({ stored }: { stored: MediaRequestSettings }) {
             set({ blocklistedKeywords: event.target.value.split(",").map((id) => Number(id.trim())).filter((id) => Number.isInteger(id) && id > 0) });
           }}
         />
-        <TextField
-          label={t("Pages read of each keyword")}
-          inputMode="numeric"
-          value={String(draft.blocklistedKeywordPages)}
-          onChange={(event) => set({ blocklistedKeywordPages: numberOrNull(event.target.value) ?? 1 })}
-        />
+        <NumberField label={t("Pages read of each keyword")} value={draft.blocklistedKeywordPages} empty={1} onChange={(blocklistedKeywordPages) => set({ blocklistedKeywordPages })} />
         <TextField label={t("Region of the keyword lists")} help={t("ISO 3166-1, as US. Independent of Discover.")} value={draft.blocklistRegion} onChange={(event) => set({ blocklistRegion: event.target.value.trim().toUpperCase() })} />
         <TextField label={t("Original language of the keyword lists")} help={t("ISO 639-1, as en. Empty: any.")} value={draft.blocklistLanguage} onChange={(event) => set({ blocklistLanguage: event.target.value.trim().toLowerCase() })} />
         <div className="sm:col-span-2">
@@ -374,7 +426,7 @@ function RequestForm({ stored }: { stored: MediaRequestSettings }) {
             <div className="grid gap-4 sm:grid-cols-2">
               <TextField label={t("Version")} help={t("The version requests go to.")} value={media.versionName} onChange={(event) => change({ versionName: event.target.value })} />
               {folderSelect(t("Root folder"), media.rootFolderId, (rootFolderId) => change({ rootFolderId }))}
-              <TextField label={t("Quality profile id")} inputMode="numeric" value={media.profileId === null ? "" : String(media.profileId)} onChange={(event) => change({ profileId: numberOrNull(event.target.value) })} />
+              <ProfileSelect mediaType={type.id} label={t("Quality profile")} unset={t("The first quality profile")} value={media.profileId} onChange={(profileId) => change({ profileId })} />
               <Switch label={t("Search when approved")} checked={media.searchOnApprove} onChange={(searchOnApprove) => change({ searchOnApprove })} />
               <TextField
                 label={t("Requests each user may make")}
@@ -383,12 +435,7 @@ function RequestForm({ stored }: { stored: MediaRequestSettings }) {
                 value={String(media.quota.limit)}
                 onChange={(event) => change({ quota: { ...media.quota, limit: numberOrNull(event.target.value) ?? 0 } })}
               />
-              <TextField
-                label={t("In this many days")}
-                inputMode="numeric"
-                value={String(media.quota.days)}
-                onChange={(event) => change({ quota: { ...media.quota, days: numberOrNull(event.target.value) ?? 1 } })}
-              />
+              <NumberField label={t("In this many days")} value={media.quota.days} empty={1} onChange={(days) => change({ quota: { ...media.quota, days } })} />
             </div>
             <TagPicker value={media.tags} onChange={(tags) => change({ tags })} />
             {type.id !== "artist" ? (
@@ -398,12 +445,7 @@ function RequestForm({ stored }: { stored: MediaRequestSettings }) {
                   <div className="grid gap-4 sm:grid-cols-2">
                     <TextField label={t("4K version")} value={media.fourKVersionName} onChange={(event) => change({ fourKVersionName: event.target.value })} />
                     {folderSelect(t("4K root folder"), media.fourKRootFolderId, (fourKRootFolderId) => change({ fourKRootFolderId }))}
-                    <TextField
-                      label={t("4K quality profile id")}
-                      inputMode="numeric"
-                      value={media.fourKProfileId === null ? "" : String(media.fourKProfileId)}
-                      onChange={(event) => change({ fourKProfileId: numberOrNull(event.target.value) })}
-                    />
+                    <ProfileSelect mediaType={type.id} label={t("4K quality profile")} unset={t("The first quality profile")} value={media.fourKProfileId} onChange={(fourKProfileId) => change({ fourKProfileId })} />
                     <TagPicker label={t("4K tags")} value={media.fourKTags} onChange={(fourKTags) => change({ fourKTags })} />
                   </div>
                 ) : null}
@@ -413,11 +455,19 @@ function RequestForm({ stored }: { stored: MediaRequestSettings }) {
         );
       })}
       <div className="flex justify-end gap-2">
-        <Button onClick={() => setDraft(stored)}>{t("Discard")}</Button>
+        <Button
+          onClick={() => {
+            setDraft(stored);
+            setKeywords(stored.blocklistedKeywords.join(", "));
+          }}
+        >
+          {t("Discard")}
+        </Button>
         <Button variant="primary" type="submit" busy={save.isPending}>
           {t("Save")}
         </Button>
       </div>
+      {leaving}
     </form>
   );
 }
@@ -439,23 +489,75 @@ const EMPTY_RULE: RuleForm = {
   autoApprove: false,
 };
 
+/** A stored rule as the form holds it. Field by field: the server takes no field it does not name, so not the rule's id. */
+function formOf(rule: MediaRequestRule): RuleForm {
+  return {
+    name: rule.name,
+    mediaType: rule.mediaType,
+    versionName: rule.versionName,
+    users: rule.users,
+    genres: rule.genres,
+    languages: rule.languages,
+    keywords: rule.keywords,
+    profileId: rule.profileId,
+    rootFolderId: rule.rootFolderId,
+    tags: rule.tags,
+    autoApprove: rule.autoApprove,
+  };
+}
+
+/** Every user there is, fetched page by page: a choice among them has to show them all. */
+const everyUserQuery = () =>
+  queryOptions({
+    queryKey: ["user", "list", "every"],
+    queryFn: async ({ signal }) => {
+      const users: UserView[] = [];
+      for (let page = 1; ; page += 1) {
+        const got = await apiGet<UserPage>(withQuery("/user", { page, pageSize: 1000, sort: "name" }), signal);
+        users.push(...got.records);
+        if (got.records.length === 0 || users.length >= got.total) return users;
+      }
+    },
+  });
+
+/**
+ * The users a rule is for. One the rule names who is no longer among the users is listed too,
+ * and stays picked until it is taken out here: a rule that lost its last user unnoticed would
+ * become a rule for everybody.
+ */
+function RuleUsers({ value, onChange }: { value: number[]; onChange: (users: number[]) => void }) {
+  const users = useQuery(everyUserQuery());
+  const [given] = useState(value);
+  if (users.isPending) return <Loading label={t("Loading users")} compact />;
+  if (users.isError)
+    return (
+      <p role="alert" className="text-sm text-danger">
+        {value.length === 0
+          ? t("The users could not be loaded, so none can be picked and the rule is for every user: {message}", { message: users.error.message })
+          : t("The users could not be loaded, so whom the rule is for stays as it is: {message}", { message: users.error.message })}
+      </p>
+    );
+  const known = new Set(users.data.map((user) => user.id));
+  const options: Option[] = [
+    ...given.filter((id) => !known.has(id)).map((id) => ({ value: id, label: t("User {id}, who was removed", { id: String(id) }) })),
+    ...users.data.map((user) => ({ value: user.id, label: user.displayName && user.displayName !== user.username ? `${user.displayName} (${user.username})` : user.username })),
+  ];
+  return <ChoiceList legend={t("Users")} help={t("None picked: every user.")} options={options} selected={value} onChange={(picked) => onChange(picked.map(Number))} />;
+}
+
 function RuleDialog({ rule, onClose }: { rule: MediaRequestRule | null; onClose: () => void }) {
   const mediaTypes = useQuery(mediaTypesQuery());
   const folders = useQuery(rootFoldersQuery());
-  const [draft, setDraft] = useState<RuleForm>(rule ? { ...rule } : EMPTY_RULE);
+  const [draft, setDraft] = useState<RuleForm>(rule ? formOf(rule) : EMPTY_RULE);
   const [genres, setGenres] = useState(draft.genres.join(", "));
   const [languages, setLanguages] = useState(draft.languages.join(", "));
   const [keywords, setKeywords] = useState(draft.keywords.join(", "));
-  const [users, setUsers] = useState(draft.users.join(", "));
   const set = (change: Partial<RuleForm>) => setDraft({ ...draft, ...change });
   const body = (): RuleForm => ({
     ...draft,
     genres: list(genres),
     languages: list(languages),
     keywords: list(keywords),
-    users: list(users)
-      .map(Number)
-      .filter((id) => Number.isSafeInteger(id)),
   });
   const save = useAction(() => (rule ? apiPut(`/request/rule/${rule.id}`, body()) : apiPost("/request/rule", body())), {
     refresh: ["mediaRequestRule"],
@@ -479,7 +581,7 @@ function RuleDialog({ rule, onClose }: { rule: MediaRequestRule | null; onClose:
     >
       <div className="flex flex-col gap-4">
         <TextField label={t("Name")} value={draft.name} onChange={(event) => set({ name: event.target.value })} />
-        <SelectField label={t("For")} value={draft.mediaType} onChange={(event) => set({ mediaType: event.target.value, rootFolderId: null })}>
+        <SelectField label={t("For")} value={draft.mediaType} onChange={(event) => set({ mediaType: event.target.value, rootFolderId: null, profileId: null })}>
           {(mediaTypes.data ?? []).map((type) => (
             <option key={type.id} value={type.id}>
               {type.plural}
@@ -490,9 +592,9 @@ function RuleDialog({ rule, onClose }: { rule: MediaRequestRule | null; onClose:
         <TextField label={t("Genres")} help={t("Separated by commas, as Animation, Documentary.")} value={genres} onChange={(event) => setGenres(event.target.value)} />
         <TextField label={t("Original languages")} help={t("ISO 639-1 codes, separated by commas, as ja.")} value={languages} onChange={(event) => setLanguages(event.target.value)} />
         <TextField label={t("Keywords")} help={t("Separated by commas, as anime.")} value={keywords} onChange={(event) => setKeywords(event.target.value)} />
-        <TextField label={t("User ids")} help={t("Separated by commas. Empty: every user.")} value={users} onChange={(event) => setUsers(event.target.value)} />
+        <TextField label={t("Requests for the version")} help={t("The name of a version, such as 4K. Empty: every version.")} value={draft.versionName ?? ""} onChange={(event) => set({ versionName: event.target.value || null })} />
+        <RuleUsers value={draft.users} onChange={(users) => set({ users })} />
         <h3 className="text-sm font-semibold">{t("Then")}</h3>
-        <TextField label={t("Version")} help={t("Empty: the request's version.")} value={draft.versionName ?? ""} onChange={(event) => set({ versionName: event.target.value || null })} />
         <SelectField label={t("Root folder")} value={draft.rootFolderId === null ? "" : String(draft.rootFolderId)} onChange={(event) => set({ rootFolderId: numberOrNull(event.target.value) })}>
           <option value="">{t("Unchanged")}</option>
           {(folders.data ?? [])
@@ -503,7 +605,7 @@ function RuleDialog({ rule, onClose }: { rule: MediaRequestRule | null; onClose:
               </option>
             ))}
         </SelectField>
-        <TextField label={t("Quality profile id")} inputMode="numeric" value={draft.profileId === null ? "" : String(draft.profileId)} onChange={(event) => set({ profileId: numberOrNull(event.target.value) })} />
+        <ProfileSelect mediaType={draft.mediaType} label={t("Quality profile")} unset={t("Unchanged")} value={draft.profileId} onChange={(profileId) => set({ profileId })} />
         <TagPicker value={draft.tags} onChange={(tags) => set({ tags })} />
         <Switch label={t("Approve by itself")} checked={draft.autoApprove} onChange={(autoApprove) => set({ autoApprove })} />
       </div>
@@ -517,7 +619,7 @@ function Rules() {
   const [deleting, setDeleting] = useState<MediaRequestRule | null>(null);
   const remove = useAction((id: number) => apiDelete(`/request/rule/${id}`), { refresh: ["mediaRequestRule"], done: () => t("The rule was removed"), failed: t("The rule was not removed."), onDone: () => setDeleting(null) });
   return (
-    <Section title={t("Request rules")} about={t("Send requests that match, for example of anime or of one user, to another root folder, profile or version, or approve them by themselves.")}>
+    <Section title={t("Request rules")} about={t("Send requests that match, for example of anime or of one user, to another root folder or profile, or approve them by themselves.")}>
       <div>
         <Button icon="plus" onClick={() => setEditing("new")}>
           {t("Add a rule")}
@@ -534,7 +636,7 @@ function Rules() {
                   <div className="min-w-0 flex-1">
                     <p className="font-medium">{rule.name}</p>
                     <p className="text-xs text-ink-muted">
-                      {[rule.mediaType, ...rule.genres, ...rule.languages, ...rule.keywords, rule.users.length > 0 ? `${rule.users.length} users` : null].filter(Boolean).join(" · ")}
+                      {[rule.mediaType, rule.versionName ? t("version {versionName}", { versionName: rule.versionName }) : null, ...rule.genres, ...rule.languages, ...rule.keywords, rule.users.length > 0 ? tn("one user", "{count} users", rule.users.length) : t("every user")].filter(Boolean).join(" · ")}
                     </p>
                   </div>
                   {rule.autoApprove ? <Badge tone="ok">{t("Approves")}</Badge> : null}
@@ -578,7 +680,7 @@ function Blocklist() {
                   <div className="min-w-0 flex-1">
                     <p className="font-medium">{entry.title}</p>
                     <p className="text-xs text-ink-muted">
-                      {[entry.mediaType, entry.user ? `by ${entry.user.displayName}` : null, formatRelative(entry.createdAt), entry.reason].filter(Boolean).join(" · ")}
+                      {[entry.mediaType, entry.user ? t("by {name}", { name: entry.user.displayName }) : null, formatRelative(entry.createdAt), entry.reason].filter(Boolean).join(" · ")}
                     </p>
                   </div>
                   <Button variant="quiet" onClick={() => unblock.mutate(entry.id)}>
@@ -652,15 +754,18 @@ function Sliders() {
     refresh: ["discoverSlider"],
     failed: t("The rows were not changed."),
   });
-  const remove = useAction((id: number) => apiDelete(`/discover/slider/${id}`), { refresh: ["discoverSlider"], done: () => t("The row was removed"), failed: t("The row was not removed.") });
-  const reset = useAction(() => apiPost("/discover/slider/reset"), { refresh: ["discoverSlider"], done: () => t("The rows are as they were at first"), failed: t("The rows were not reset.") });
+  // Both take rows away that cannot be had back, so each asks first.
+  const [removing, setRemoving] = useState<DiscoverSlider | null>(null);
+  const [resetting, setResetting] = useState(false);
+  const remove = useAction((id: number) => apiDelete(`/discover/slider/${id}`), { refresh: ["discoverSlider"], done: () => t("The row was removed"), failed: t("The row was not removed."), onDone: () => setRemoving(null) });
+  const reset = useAction(() => apiPost("/discover/slider/reset"), { refresh: ["discoverSlider"], done: () => t("The rows are as they were at first"), failed: t("The rows were not reset."), onDone: () => setResetting(false) });
   return (
     <Section title={t("Discover rows")} about={t("The rows of Discover, in their order. Turned off rows are not shown.")}>
       <div className="flex gap-2">
         <Button icon="plus" onClick={() => setEditing("new")}>
           {t("Add a row")}
         </Button>
-        <Button icon="refresh" busy={reset.isPending} onClick={() => reset.mutate(undefined)}>
+        <Button icon="refresh" busy={reset.isPending} onClick={() => setResetting(true)}>
           {t("Reset")}
         </Button>
       </div>
@@ -700,7 +805,7 @@ function Sliders() {
                     {!slider.builtin ? (
                       <>
                         <IconButton icon="edit" label={t("Change")} onClick={() => setEditing(slider)} />
-                        <IconButton icon="trash" label={t("Remove")} onClick={() => remove.mutate(slider.id)} />
+                        <IconButton icon="trash" label={t("Remove")} onClick={() => setRemoving(slider)} />
                       </>
                     ) : null}
                   </li>
@@ -711,6 +816,28 @@ function Sliders() {
         }
       </QueryView>
       {editing ? <SliderDialog slider={editing === "new" ? null : editing} onClose={() => setEditing(null)} /> : null}
+      <ConfirmDialog
+        open={removing !== null}
+        title={t("Remove {value}?", { value: removing?.title ?? "" })}
+        confirmLabel={t("Remove")}
+        destructive
+        busy={remove.isPending}
+        onConfirm={() => removing && remove.mutate(removing.id)}
+        onClose={() => setRemoving(null)}
+      >
+        {t("The row is deleted. To have it again it has to be added anew.")}
+      </ConfirmDialog>
+      <ConfirmDialog
+        open={resetting}
+        title={t("Reset the Discover rows?")}
+        confirmLabel={t("Reset")}
+        destructive
+        busy={reset.isPending}
+        onConfirm={() => reset.mutate(undefined)}
+        onClose={() => setResetting(false)}
+      >
+        {t("The rows go back to how they were at first. Rows that were added are deleted, and the order and which rows are turned off are lost.")}
+      </ConfirmDialog>
     </Section>
   );
 }
@@ -728,10 +855,14 @@ function TautulliForm() {
 function TautulliFields({ stored }: { stored: TautulliSettings }) {
   const [draft, setDraft] = useState<TautulliSettings>(stored);
   const set = (change: Partial<TautulliSettings>) => setDraft({ ...draft, ...change });
-  const save = useAction(() => apiPut<TautulliSettings>("/settings/tautulli", draft), {
+  const leaving = useUnsaved(JSON.stringify(draft) !== JSON.stringify(stored));
+  const save = useAction((sent: TautulliSettings) => apiPut<TautulliSettings>("/settings/tautulli", sent), {
     refresh: ["settings/tautulli"],
     done: () => t("The Tautulli settings were saved"),
     failed: t("The Tautulli settings were not saved."),
+    // A new key comes back as the mask the old one had, so nothing else tells the form that it
+    // is saved. What was typed since it was sent stays.
+    onDone: (saved, sent) => setDraft((current) => (current === sent ? saved : current)),
   });
   const test = useAction(() => apiPost<TautulliTest>("/settings/tautulli/test", draft), {
     refresh: [],
@@ -743,14 +874,14 @@ function TautulliFields({ stored }: { stored: TautulliSettings }) {
       className={`${card} grid gap-4 sm:grid-cols-2`}
       onSubmit={(event) => {
         event.preventDefault();
-        save.mutate(undefined);
+        save.mutate(draft);
       }}
       noValidate
     >
       <TextField label={t("Host")} help={t("Empty turns Tautulli off.")} value={draft.hostname} onChange={(event) => set({ hostname: event.target.value.trim() })} autoComplete="off" />
       <TextField label={t("Port")} inputMode="numeric" value={String(draft.port)} onChange={(event) => set({ port: numberOrNull(event.target.value) ?? 0 })} />
       <TextField label={t("URL base")} help={t("Such as /tautulli, when it is served under a path.")} value={draft.urlBase} onChange={(event) => set({ urlBase: event.target.value.trim() })} autoComplete="off" />
-      <TextField label={t("API key")} type="password" value={draft.apiKey} onFocus={() => draft.apiKey === "********" && set({ apiKey: "" })} onChange={(event) => set({ apiKey: event.target.value.trim() })} autoComplete="new-password" />
+      <TextField label={t("API key")} type="password" value={draft.apiKey} {...maskedBox} onChange={(event) => set({ apiKey: event.target.value.trim() })} autoComplete="new-password" />
       <TextField label={t("Address users open")} help={t("For links to Tautulli.")} value={draft.externalUrl} onChange={(event) => set({ externalUrl: event.target.value.trim() })} autoComplete="off" />
       <Switch label={t("Use SSL")} checked={draft.useSsl} onChange={(useSsl) => set({ useSsl })} />
       <div className="flex justify-end gap-2 sm:col-span-2">
@@ -761,6 +892,7 @@ function TautulliFields({ stored }: { stored: TautulliSettings }) {
           {t("Save")}
         </Button>
       </div>
+      {leaving}
     </form>
   );
 }

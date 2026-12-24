@@ -100,7 +100,7 @@ function readField(field: CustomFormatConditionField, value: FieldValue | undefi
     }
     case "regex": {
       const text = String(value ?? "");
-      if (text.trim() === "") return { error: "Required." };
+      if (text.trim() === "") return { error: t("Required.") };
       return { value: text };
     }
     default:
@@ -115,7 +115,7 @@ export function specificationsOf(drafts: ConditionDraft[], schemas: CustomFormat
   for (const draft of drafts) {
     const schema = schemas.find((one) => one.implementation === draft.implementation);
     const own: Record<string, string> = {};
-    if (draft.name.trim() === "") own[""] = "Required.";
+    if (draft.name.trim() === "") own[""] = t("Required.");
     const fields: Record<string, unknown> = {};
     for (const field of schema?.fields ?? []) {
       const read = readField(field, draft.values[field.name]);

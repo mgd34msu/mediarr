@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { apiPost, urlBase } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
@@ -63,6 +63,20 @@ interface MappingDraft {
   key: number;
   from: string;
   to: string;
+}
+
+/** A row nothing has been typed into. */
+function untouched(draft: SourceDraft): boolean {
+  return (
+    draft.mode === "api" &&
+    [
+      draft.instance,
+      draft.url,
+      draft.apiKey,
+      draft.liveEnv,
+      draft.sqlitePath,
+    ].every((value) => value === "")
+  );
 }
 
 /** The installs and folders typed in, kept in this browser across restarts; never the API keys. */
@@ -534,11 +548,8 @@ function ProgressPanel({ progress }: { progress: MigrationProgress }) {
 
 function CountRow({ count }: { count: MigrationKindCount }) {
   const reasons = [
-    ...count.skippedReasons.map((reason) => ({
-      ...reason,
-      what: t("Skipped"),
-    })),
-    ...count.failedReasons.map((reason) => ({ ...reason, what: t("Failed") })),
+    ...count.skippedReasons.map((reason) => ({ ...reason, failed: false })),
+    ...count.failedReasons.map((reason) => ({ ...reason, failed: true })),
   ];
   return (
     <tr className="align-top">
@@ -552,10 +563,8 @@ function CountRow({ count }: { count: MigrationKindCount }) {
             <ul className="mt-1 flex flex-col gap-1 text-ink-muted">
               {reasons.map((reason, index) => (
                 <li key={index}>
-                  <span
-                    className={reason.what === "Failed" ? "text-danger" : ""}
-                  >
-                    {reason.what}
+                  <span className={reason.failed ? "text-danger" : ""}>
+                    {reason.failed ? t("Failed") : t("Skipped")}
                   </span>{" "}
                   {reason.item}: {reason.reason}
                 </li>
@@ -632,10 +641,10 @@ function ReportView({ detail }: { detail: MigrationRunDetail }) {
             </caption>
             <thead className="text-start text-ink-muted">
               <tr>
-                <th scope="col" className="px-2 py-1.5 font-medium">
+                <th scope="col" className="px-2 py-1.5 font-medium text-start">
                   {t("Install")}
                 </th>
-                <th scope="col" className="px-2 py-1.5 font-medium">
+                <th scope="col" className="px-2 py-1.5 font-medium text-start">
                   {t("Kind")}
                 </th>
                 <th scope="col" className="px-2 py-1.5 text-end font-medium">
@@ -850,7 +859,11 @@ function Wizard({
   const problems = drafts.map(draftProblem);
   const ready =
     drafts.length > 0 && problems.every((problem) => problem === "");
+  // Counts what was changed, so that a test that was under way meanwhile is known to be of
+  // something else than what is typed now.
+  const revision = useRef(0);
   const forget = () => {
+    revision.current += 1;
     setPlan(null);
     setTests(null);
     setDryRunFrom(null);
@@ -866,6 +879,7 @@ function Wizard({
 
   const test = useAction(
     async () => {
+      const asked = revision.current;
       const folderMappings = mappings
         .filter((m) => m.from.trim() !== "" || m.to.trim() !== "")
         .map((m) => ({ from: m.from.trim(), to: m.to.trim() }));
@@ -873,19 +887,23 @@ function Wizard({
         sources: drafts.map(inputOf),
         folderMappings,
       });
+      if (revision.current !== asked) return null;
       setPlan(made);
       setTests(null);
       setDryRunFrom(null);
-      return apiPost<MigrationConnectionTest[]>(
+      const results = await apiPost<MigrationConnectionTest[]>(
         `/migration/plan/${made.id}/test`,
       );
+      return revision.current === asked ? results : null;
     },
     {
       refresh: [],
       done: (results) =>
-        results.every((result) => result.ok)
-          ? t("Every install answered")
-          : t("Not every install answered"),
+        results === null
+          ? t("What is typed changed during the test. Test again.")
+          : results.every((result) => result.ok)
+            ? t("Every install answered")
+            : t("Not every install answered"),
       failed: t("The installs were not tested."),
       onDone: (results) => setTests(results),
     },
@@ -957,7 +975,8 @@ function Wizard({
               icon="key"
               onClick={() =>
                 change([
-                  ...drafts.filter((draft) => draftProblem(draft) === ""),
+                  // What was typed stays, finished or not.
+                  ...drafts.filter((draft) => !untouched(draft)),
                   ...live
                     .filter(
                       (entry) =>

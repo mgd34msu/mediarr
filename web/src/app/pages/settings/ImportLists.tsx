@@ -1,8 +1,8 @@
-import { useQuery } from "@tanstack/react-query";
-import { type FormEvent, useEffect, useState } from "react";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import { QueryView } from "@/app/QueryView";
-import { apiDelete, apiPost, apiPut } from "@/lib/api";
-import { PAGE_SIZE, importListExclusionsQuery, importListSchemaQuery, importListsQuery, mediaTypesQuery, rootFoldersQuery, tagsQuery, tasksQuery } from "@/lib/queries";
+import { apiDelete, ApiError, apiPost, apiPut } from "@/lib/api";
+import { importListExclusionsQuery, importListSchemaQuery, importListsQuery, mediaTypesQuery, rootFoldersQuery, tagsQuery, tasksQuery } from "@/lib/queries";
 import type {
   Command,
   ImportListActionResult,
@@ -28,6 +28,8 @@ import { SelectField, Switch, TextField } from "@/ui/form";
 import { Pagination } from "@/ui/Pagination";
 import { SearchBox } from "@/ui/SearchBox";
 import { LoadedSection } from "./General";
+import { maskedBox } from "./inputs";
+import { useUnsaved } from "./unsaved";
 import { qualityProfilesQuery } from "./profiles/common";
 import { locale, t, tn } from "@/lib/i18n";
 
@@ -89,7 +91,7 @@ function settingsOf(fields: ListField[], draft: Draft): { settings: Record<strin
       else if (number < kind.min || number > kind.max) errors[field.key] = t("From {min} to {max}.", { min: kind.min, max: kind.max });
       else settings[field.key] = number;
     } else {
-      if (field.required && typeof value === "string" && value.trim() === "") errors[field.key] = "Required.";
+      if (field.required && typeof value === "string" && value.trim() === "") errors[field.key] = t("Required.");
       settings[field.key] = value;
     }
   }
@@ -156,49 +158,81 @@ interface ActionRequest {
   query: Record<string, unknown>;
 }
 
+/** Whether asking again could end another way: not after an answer that refuses the sign-in. */
+function mayPass(error: Error): boolean {
+  if (!(error instanceof ApiError)) return true;
+  return error.status < 400 || error.status >= 500 || error.status === 408 || error.status === 429;
+}
+
+interface SignInSession {
+  data: Record<string, unknown>;
+  expiresAt: number;
+}
+
 /** The sign-in of a kind: the service gives a code to enter at its site, and this asks until it is entered. */
 function SignIn({ field, request, signedIn, onSignedIn }: { field: ListField; request: ActionRequest; signedIn: boolean; onSignedIn: (settings: Record<string, unknown>) => void }) {
-  const [session, setSession] = useState<{ data: Record<string, unknown>; expiresAt: number } | null>(null);
+  const [session, setSession] = useState<SignInSession | null>(null);
   const [waiting, setWaiting] = useState<string | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+  // The sign-in being waited for. An answer about one that was cancelled or replaced is dropped.
+  const live = useRef<SignInSession | null>(null);
+  const hold = (next: SignInSession | null) => {
+    live.current = next;
+    setSession(next);
+  };
+  const end = (why: string | null) => {
+    hold(null);
+    setWaiting(null);
+    setFailure(why);
+  };
   const start = useAction(() => apiPost<ImportListActionResult>("/importlist/action/startAuth", request), {
     refresh: [],
     failed: t("The sign-in could not be started."),
     onDone: (result) => {
       const data = result.data as Record<string, unknown>;
-      setSession({ data, expiresAt: Date.now() + Math.max(60, Number(data.expiresIn ?? 600)) * 1000 });
+      hold({ data, expiresAt: Date.now() + Math.max(60, Number(data.expiresIn ?? 600)) * 1000 });
       setWaiting(t("Waiting for you to approve it."));
+      setFailure(null);
     },
   });
-  const finish = useAction((data: Record<string, unknown>) => apiPost<ImportListActionResult>("/importlist/action/finishAuth", { ...request, query: data }), {
-    refresh: [],
-    failed: t("The sign-in could not be finished."),
-    onDone: (result) => {
+  // Asked every few seconds, so what goes wrong is said here, once, and not in a message each time.
+  const finish = useMutation({
+    mutationFn: (asked: SignInSession) => apiPost<ImportListActionResult>("/importlist/action/finishAuth", { ...request, query: asked.data }),
+    onSuccess: (result, asked) => {
+      if (asked !== live.current) return;
       if (result.pending) {
         const message = (result.data as { message?: string }).message;
         setWaiting(message ?? t("Waiting for you to approve it."));
         return;
       }
-      setSession(null);
-      setWaiting(null);
+      end(null);
       onSignedIn(result.settings);
+    },
+    onError: (error, asked) => {
+      if (asked !== live.current) return;
+      if (mayPass(error)) setWaiting(t("The sign-in could not be checked, trying again: {message}", { message: error.message }));
+      else end(error.message);
     },
   });
 
   const started = session?.data ?? null;
   const interval = Math.max(2, Number(started?.interval ?? 5)) * 1000;
   const polling = session !== null && !finish.isPending;
+  const ask = finish.mutate;
   useEffect(() => {
     if (!polling || !session) return;
     const timer = setTimeout(() => {
       if (Date.now() > session.expiresAt) {
+        live.current = null;
         setSession(null);
         setWaiting(null);
+        setFailure(t("The sign-in ran out; start it again."));
       } else {
-        finish.mutate(session.data);
+        ask(session);
       }
     }, interval);
     return () => clearTimeout(timer);
-  }, [polling, session, interval, finish]);
+  }, [polling, session, interval, ask]);
 
   const url = typeof started?.url === "string" ? started.url : null;
   const code = typeof started?.userCode === "string" ? started.userCode : null;
@@ -227,10 +261,16 @@ function SignIn({ field, request, signedIn, onSignedIn }: { field: ListField; re
           {waiting ? <p className="text-ink-muted">{waiting}</p> : null}
         </div>
       ) : null}
-      <div>
+      {failure ? (
+        <p role="alert" className="text-sm text-danger">
+          {failure}
+        </p>
+      ) : null}
+      <div className="flex flex-wrap gap-2">
         <Button icon="play" busy={start.isPending} onClick={() => start.mutate(undefined)}>
           {signedIn ? t("Sign in again") : t("Sign in")}
         </Button>
+        {session ? <Button onClick={() => end(null)}>{t("Cancel the sign-in")}</Button> : null}
       </div>
     </div>
   );
@@ -272,6 +312,7 @@ function SettingControl({ field, value, error, onChange }: { field: ListField; v
           inputMode={kind.type === "number" ? "numeric" : undefined}
           value={String(value ?? "")}
           placeholder={placeholder}
+          {...(kind.type === "password" ? maskedBox : {})}
           onChange={(event) => onChange(event.target.value)}
           autoComplete={kind.type === "password" ? "new-password" : "off"}
           autoCapitalize="none"
@@ -322,7 +363,7 @@ function ListForm({ kind, list, schema, descriptors, tags, onClose }: { kind: Im
   const profiles = useQuery(qualityProfilesQuery(mediaType));
 
   const { settings, errors } = settingsOf(kind.fields, draft);
-  const nameError = name.trim() === "" ? "Required." : undefined;
+  const nameError = name.trim() === "" ? t("Required.") : undefined;
   const rootError = enableAuto && rootFolder === "" ? t("A list that adds titles needs a root folder.") : undefined;
   const valid = Object.keys(errors).length === 0 && !nameError && !rootError;
   const input: ImportListInput = {
@@ -353,9 +394,14 @@ function ListForm({ kind, list, schema, descriptors, tags, onClose }: { kind: Im
     onDone: (result) => setTest(result),
   });
 
+  // Shows what is wrong: what is wrong with an advanced setting is only seen with them shown.
+  const showErrors = () => {
+    setTried(true);
+    if (kind.fields.some((field) => field.advanced && errors[field.key])) setAdvanced(true);
+  };
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    setTried(true);
+    showErrors();
     if (valid) save.mutate(undefined);
   };
   const visible = kind.fields.filter((field) => !field.hidden && (advanced || !field.advanced));
@@ -376,11 +422,10 @@ function ListForm({ kind, list, schema, descriptors, tags, onClose }: { kind: Im
           <Button
             icon="play"
             busy={testing.isPending}
-            disabled={Object.keys(errors).length > 0}
             onClick={() => {
-              setTried(true);
+              showErrors();
               setTest(null);
-              testing.mutate(undefined);
+              if (Object.keys(errors).length === 0) testing.mutate(undefined);
             }}
           >
             {t("Test")}
@@ -573,6 +618,7 @@ function SyncOptions() {
     onDone: () => setHours(null),
   });
   const sync = useAction(() => apiPost<Command>("/importlist/sync", {}), { refresh: ["command", "importList"], done: () => t("Reading the lists"), failed: t("The lists could not be read.") });
+  const leaving = useUnsaved(hours !== null);
   return (
     <section aria-labelledby="sync-heading" className={`${card} flex flex-col gap-3 p-4`}>
       <h2 id="sync-heading" className="text-lg font-semibold">
@@ -595,24 +641,55 @@ function SyncOptions() {
           {t("Read lists now")}
         </Button>
       </div>
+      {leaving}
     </section>
   );
 }
+
+type MediaKind = ImportListSchema["mediaTypes"][number]["kind"];
+
+/** The identifiers by which the titles of each kind are known, and what to say when none is given. */
+const EXCLUSION_IDS: Record<MediaKind, { none: string; fields: { source: string; label: string; placeholder?: string }[] }> = {
+  movie: {
+    none: t("Give the TMDb id or the IMDb id."),
+    fields: [
+      { source: "tmdb", label: t("TMDb id") },
+      { source: "imdb", label: t("IMDb id"), placeholder: "tt0000000" },
+    ],
+  },
+  series: {
+    none: t("Give the TVDB, TMDb or IMDb id."),
+    fields: [
+      { source: "tvdb", label: t("TVDB id") },
+      { source: "tmdb", label: t("TMDb id") },
+      { source: "imdb", label: t("IMDb id"), placeholder: "tt0000000" },
+    ],
+  },
+  music: {
+    none: t("Give the MusicBrainz id of the artist."),
+    fields: [{ source: "musicbrainz", label: t("MusicBrainz artist id"), placeholder: "00000000-0000-0000-0000-000000000000" }],
+  },
+};
 
 function ExclusionForm({ mediaTypes, onClose }: { mediaTypes: ImportListSchema["mediaTypes"]; onClose: () => void }) {
   const [mediaType, setMediaType] = useState(mediaTypes[0]?.id ?? "");
   const [title, setTitle] = useState("");
   const [year, setYear] = useState("");
-  const [tmdb, setTmdb] = useState("");
-  const [imdb, setImdb] = useState("");
+  const [ids, setIds] = useState<Record<string, string>>({});
   const [tried, setTried] = useState(false);
   const yearNumber = year.trim() === "" ? null : Number(year);
   const yearError = yearNumber === null || (Number.isInteger(yearNumber) && yearNumber > 0 && yearNumber < 10000) ? undefined : t("A four digit year.");
-  const linksError = tmdb.trim() === "" && imdb.trim() === "" ? t("Give the TMDb id or the IMDb id.") : undefined;
-  const titleError = title.trim() === "" ? "Required." : undefined;
+  const wanted = EXCLUSION_IDS[mediaTypes.find((one) => one.id === mediaType)?.kind ?? "movie"];
+  const titleError = title.trim() === "" ? t("Required.") : undefined;
   const links: Record<string, string> = {};
-  if (tmdb.trim()) links.tmdb = tmdb.trim();
-  if (imdb.trim()) links.imdb = imdb.trim();
+  for (const { source } of wanted.fields) {
+    const id = (ids[source] ?? "").trim();
+    // Lists name MusicBrainz ids in small letters, and an exclusion matches letter for letter.
+    if (id) links[source] = source === "musicbrainz" ? id.toLowerCase() : id;
+  }
+  // The address of an artist's page, say, would be kept and never match anything.
+  const shapeError = links.musicbrainz && !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(links.musicbrainz) ? t("The id at the end of the artist's address at MusicBrainz.") : undefined;
+  const linksError = Object.keys(links).length === 0 ? wanted.none : shapeError;
   const input: ImportListExclusionInput = { mediaType, links, title: title.trim(), year: yearNumber };
   const save = useAction(() => apiPost<ImportListExclusionResource>("/exclusions", input), {
     refresh: ["importListExclusion"],
@@ -652,8 +729,20 @@ function ExclusionForm({ mediaTypes, onClose }: { mediaTypes: ImportListSchema["
         ) : null}
         <TextField label={t("Title")} value={title} error={tried ? titleError : undefined} onChange={(event) => setTitle(event.target.value)} autoComplete="off" required />
         <TextField label={t("Year")} inputMode="numeric" value={year} error={tried ? yearError : undefined} onChange={(event) => setYear(event.target.value)} autoComplete="off" />
-        <TextField label={t("TMDb id")} inputMode="numeric" value={tmdb} error={tried ? linksError : undefined} onChange={(event) => setTmdb(event.target.value)} autoComplete="off" />
-        <TextField label={t("IMDb id")} placeholder="tt0000000" value={imdb} onChange={(event) => setImdb(event.target.value)} autoComplete="off" />
+        {wanted.fields.map((field, index) => (
+          <TextField
+            key={field.source}
+            label={field.label}
+            placeholder={field.placeholder}
+            inputMode={field.source === "tmdb" || field.source === "tvdb" ? "numeric" : undefined}
+            value={ids[field.source] ?? ""}
+            error={tried && index === 0 ? linksError : undefined}
+            onChange={(event) => setIds({ ...ids, [field.source]: event.target.value })}
+            autoComplete="off"
+            autoCapitalize="none"
+            spellCheck={false}
+          />
+        ))}
       </form>
     </Dialog>
   );
@@ -666,13 +755,18 @@ function Exclusions({ schema }: { schema: ImportListSchema }) {
   const [selected, setSelected] = useState<Set<string | number>>(new Set());
   const [removing, setRemoving] = useState<number[] | null>(null);
   const exclusions = useQuery(importListExclusionsQuery({ page, search }));
+  // A later page whose last entry was removed leads back to the last page there is.
+  const found = exclusions.data;
+  const lastPage = found && found.records.length === 0 ? Math.max(1, Math.ceil(found.total / found.pageSize)) : null;
+  if (lastPage !== null && lastPage < page) setPage(lastPage);
   const remove = useAction((ids: number[]) => (ids.length === 1 ? apiDelete(`/exclusions/${ids[0]}`) : apiDelete("/exclusions/bulk", { ids })), {
     refresh: ["importListExclusion"],
     done: (_, ids) => (ids.length === 1 ? t("The exclusion was removed") : t("{length} exclusions were removed", { length: ids.length })),
     failed: t("The exclusions were not removed."),
-    onDone: () => {
+    onDone: (_, ids) => {
       setRemoving(null);
-      setSelected(new Set());
+      // Only what is gone leaves the ticks.
+      setSelected((current) => new Set([...current].filter((id) => !ids.includes(Number(id)))));
     },
   });
   const columns: Column<ImportListExclusionResource>[] = [
@@ -730,9 +824,17 @@ function Exclusions({ schema }: { schema: ImportListSchema }) {
                 rows={result.records}
                 rowKey={(row) => row.id}
                 actions={(row) => <IconButton icon="trash" label={t("Remove the exclusion of {title}", { title: row.title })} onClick={() => setRemoving([row.id])} />}
-                selection={{ selected, onChange: setSelected, label: (row) => t("Select {title}", { title: row.title }) }}
+                selection={{
+                  selected,
+                  // What is ticked on other pages stays ticked, also when all of this one are chosen or cleared.
+                  onChange: (chosen) => {
+                    const shown = new Set<string | number>(result.records.map((row) => row.id));
+                    setSelected(new Set([...[...selected].filter((id) => !shown.has(id)), ...chosen]));
+                  },
+                  label: (row) => t("Select {title}", { title: row.title }),
+                }}
               />
-              <Pagination page={result.page} pageSize={PAGE_SIZE} total={result.total} onPage={setPage} />
+              <Pagination page={result.page} pageSize={result.pageSize} total={result.total} onPage={setPage} />
             </>
           )
         }

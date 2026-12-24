@@ -19,7 +19,6 @@ import type {
   TrashSyncRecord,
 } from "@/lib/shapes";
 import {
-  HISTORY_PAGE_SIZE,
   KEPT_REASON_LABEL,
   PLAN_ACTION_LABEL,
   PLAN_KIND_LABEL,
@@ -37,6 +36,7 @@ import { Badge, Banner, EmptyState } from "@/ui/feedback";
 import { SelectField, Switch, TextField } from "@/ui/form";
 import { Pagination } from "@/ui/Pagination";
 import { t, tn } from "@/lib/i18n";
+import { useUnsaved, useUnsavedChoice } from "./unsaved";
 
 type Tab = "source" | "picks" | "preview" | "history";
 
@@ -51,8 +51,8 @@ const TABS: { id: Tab; label: string }[] = [
 const PINNABLE = new Set(["upgradeAllowed", "cutoff", "minFormatScore", "cutoffFormatScore", "minUpgradeFormatScore", "language", "qualities"]);
 
 function guideLabel(guide: TrashGuideState): string {
-  const where = guide.origin === "github" ? "GitHub" : "the copy built into Mediarr";
-  return guide.commit ? `${where}, commit ${guide.commit.slice(0, 10)}` : where;
+  const where = guide.origin === "github" ? "GitHub" : t("the copy built into Mediarr");
+  return guide.commit ? t("{where}, commit {commit}", { where, commit: guide.commit.slice(0, 10) }) : where;
 }
 
 function GuideState({ guide }: { guide: TrashGuideState }) {
@@ -90,8 +90,12 @@ function SourceForm({ view }: { view: TrashSettingsView }) {
   const [settings, setSettings] = useState<TrashSettings>(view.settings);
   const [hours, setHours] = useState(String(view.intervalMinutes / 60));
   const minutes = Math.round(Number(hours) * 60);
-  const valid = Number.isFinite(minutes) && minutes >= view.minIntervalMinutes && minutes <= view.maxIntervalMinutes && settings.reference.trim() !== "";
-  const input: TrashSettingsInput = { settings: { ...settings, reference: settings.reference.trim() }, intervalMinutes: minutes };
+  const intervalValid = Number.isFinite(minutes) && minutes >= view.minIntervalMinutes && minutes <= view.maxIntervalMinutes;
+  // The copy built into Mediarr reads no branch and its box is greyed out, so what is stored
+  // stands in for an emptied one.
+  const reference = settings.reference.trim() || (settings.source === "bundled" ? view.settings.reference : "");
+  const valid = intervalValid && reference !== "";
+  const input: TrashSettingsInput = { settings: { ...settings, reference }, intervalMinutes: minutes };
   const save = useAction(() => apiPut<TrashSettingsView>("/trash/settings", input), {
     refresh: ["trashSettings", "task"],
     done: () => t("The guide sync settings were saved"),
@@ -107,6 +111,7 @@ function SourceForm({ view }: { view: TrashSettingsView }) {
     event.preventDefault();
     if (valid) save.mutate(undefined);
   };
+  const leaving = useUnsaved(JSON.stringify(input) !== JSON.stringify({ settings: view.settings, intervalMinutes: view.intervalMinutes }));
   return (
     <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
       <form onSubmit={submit} className="flex flex-col gap-4" aria-labelledby="trash-source-heading">
@@ -123,6 +128,7 @@ function SourceForm({ view }: { view: TrashSettingsView }) {
           value={settings.reference}
           disabled={settings.source === "bundled"}
           onChange={(event) => set("reference", event.target.value)}
+          error={reference === "" ? t("Give a branch, tag or commit.") : undefined}
           autoComplete="off"
           autoCapitalize="none"
           spellCheck={false}
@@ -138,7 +144,7 @@ function SourceForm({ view }: { view: TrashSettingsView }) {
           step="any"
           value={hours}
           onChange={(event) => setHours(event.target.value)}
-          error={valid || hours === "" ? undefined : t("This is not an interval the sync can run at.")}
+          error={intervalValid || hours === "" ? undefined : t("This is not an interval the sync can run at.")}
         />
         <Switch
           label={t("Apply automatically")}
@@ -164,6 +170,7 @@ function SourceForm({ view }: { view: TrashSettingsView }) {
             {t("Save")}
           </Button>
         </div>
+        {leaving}
       </form>
       <section aria-labelledby="trash-guide-heading" className="flex flex-col gap-4">
         <div className="flex items-center justify-between gap-3">
@@ -213,6 +220,17 @@ function draftOf(selection: TrashMediaSelection): SelectionDraft {
   };
 }
 
+/**
+ * What is picked, in the one form the server keeps it in, for comparing. Unticking something
+ * and ticking it again puts it at the end of its list, and a blank after a name is not kept:
+ * neither is a change, and saving it would leave the picks counted as unsaved.
+ */
+function pickedOf(draft: SelectionDraft): string {
+  const picks = draft.profiles.map((pick) => [pick.trashId, pick.name?.trim() || null, pick.scoreSet, [...pick.groups].sort(), [...pick.formats].sort()]);
+  // The id comes first in each and is there once, so that it alone decides the order.
+  return JSON.stringify([picks.sort(), Object.entries(draft.naming).sort(), draft.qualitySizes, draft.rename]);
+}
+
 function groupsOffered(catalog: TrashCatalog, profile: TrashCatalogProfile) {
   return catalog.groups.filter((group) => profile.groups.includes(group.trashId));
 }
@@ -231,6 +249,64 @@ function freshPick(catalog: TrashCatalog, profile: TrashCatalogProfile): PickDra
 
 function toggle(list: string[], value: string, on: boolean): string[] {
   return on ? (list.includes(value) ? list : [...list, value]) : list.filter((item) => item !== value);
+}
+
+/** Something picked that the guide in use does not have, and the picks without it. */
+interface Gone {
+  key: string;
+  label: string;
+  without: (draft: SelectionDraft) => SelectionDraft;
+}
+
+/** What the server would refuse the picks for. None of it has a place in the editor below. */
+function goneFrom(catalog: TrashCatalog, draft: SelectionDraft): Gone[] {
+  const profiles = new Map(catalog.profiles.map((profile) => [profile.trashId, profile.name]));
+  const groups = new Set(catalog.groups.map((group) => group.trashId));
+  const formats = new Set(catalog.formats.map((format) => format.trashId));
+  const changed = (trashId: string, change: (pick: PickDraft) => PickDraft) => (current: SelectionDraft) => ({
+    ...current,
+    profiles: current.profiles.map((pick) => (pick.trashId === trashId ? change(pick) : pick)),
+  });
+  const gone: Gone[] = [];
+  for (const pick of draft.profiles) {
+    const guideName = profiles.get(pick.trashId);
+    if (guideName === undefined) {
+      gone.push({
+        key: pick.trashId,
+        label: t("The quality profile {name}", { name: pick.name ?? pick.trashId }),
+        without: (current) => ({ ...current, profiles: current.profiles.filter((other) => other.trashId !== pick.trashId) }),
+      });
+      continue;
+    }
+    const name = pick.name ?? guideName;
+    for (const id of pick.groups.filter((group) => !groups.has(group))) {
+      gone.push({
+        key: `${pick.trashId}-group-${id}`,
+        label: t("A format group picked for {name} ({id})", { name, id }),
+        without: changed(pick.trashId, (held) => ({ ...held, groups: held.groups.filter((group) => group !== id) })),
+      });
+    }
+    for (const id of pick.formats.filter((format) => !formats.has(format))) {
+      gone.push({
+        key: `${pick.trashId}-format-${id}`,
+        label: t("A custom format picked for {name} ({id})", { name, id }),
+        without: changed(pick.trashId, (held) => ({ ...held, formats: held.formats.filter((format) => format !== id) })),
+      });
+    }
+  }
+  if (draft.qualitySizes !== null && !catalog.qualitySizes.some((sizes) => sizes.trashId === draft.qualitySizes)) {
+    gone.push({ key: "sizes", label: t("The quality size preset {id}", { id: draft.qualitySizes }), without: (current) => ({ ...current, qualitySizes: null }) });
+  }
+  for (const [slot, preset] of Object.entries(draft.naming)) {
+    const offered = catalog.naming.find((entry) => entry.slot === slot);
+    if (offered?.options[preset] !== undefined) continue;
+    gone.push({
+      key: `naming-${slot}`,
+      label: t("The naming preset {preset} for {slot}", { preset, slot: offered?.label ?? slot }),
+      without: (current) => ({ ...current, naming: Object.fromEntries(Object.entries(current.naming).filter(([other]) => other !== slot)) }),
+    });
+  }
+  return gone;
 }
 
 function ProfilePick({
@@ -336,17 +412,34 @@ function SelectionEditor({ catalog, saved: stored }: { catalog: TrashCatalog; sa
     failed: t("The picks were not saved."),
   });
   const profiles = new Map(catalog.profiles.map((profile) => [profile.trashId, profile]));
-  const grouped = catalog.profileGroups.length > 0 ? catalog.profileGroups : [{ name: "Profiles", profiles: catalog.profiles.map((profile) => profile.trashId) }];
+  const grouped = catalog.profileGroups.length > 0 ? catalog.profileGroups : [{ name: t("Profiles"), profiles: catalog.profiles.map((profile) => profile.trashId) }];
   const picked = new Map(draft.profiles.map((pick) => [pick.trashId, pick]));
   const setPick = (trashId: string, pick: PickDraft | null) =>
     setDraft((current) => {
       const rest = current.profiles.filter((item) => item.trashId !== trashId);
       return { ...current, profiles: pick ? [...rest, pick] : rest };
     });
-  const dirty = JSON.stringify(draft) !== JSON.stringify(saved);
+  const dirty = pickedOf(draft) !== pickedOf(saved);
+  const leaving = useUnsaved(dirty);
+  const gone = goneFrom(catalog, draft);
 
   return (
     <div className="flex flex-col gap-6">
+      {gone.length > 0 ? (
+        <Banner tone="warn" title={t("The guide no longer has some of what is picked")}>
+          <p>{t("The picks cannot be saved while they hold any of these. Remove them, then save.")}</p>
+          <ul className="mt-2 flex flex-col gap-2">
+            {gone.map((entry) => (
+              <li key={entry.key} className="flex flex-wrap items-center gap-2">
+                <span className="min-w-0 flex-1 wrap-anywhere">{entry.label}</span>
+                <Button aria-label={t("Remove {name}", { name: entry.label })} onClick={() => setDraft(entry.without)}>
+                  {t("Remove")}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </Banner>
+      ) : null}
       {grouped.map((group) => (
         <section key={group.name} aria-label={group.name} className="flex flex-col gap-2">
           <h3 className="font-semibold">{group.name}</h3>
@@ -431,11 +524,12 @@ function SelectionEditor({ catalog, saved: stored }: { catalog: TrashCatalog; sa
           {t("Undo changes")}
         </Button>
       </div>
+      {leaving}
     </div>
   );
 }
 
-function Picks() {
+function Picks({ choose }: { choose: (change: () => void) => void }) {
   const catalogs = useQuery(trashCatalogQuery());
   const selections = useQuery(trashSelectionsQuery());
   const [mediaType, setMediaType] = useState<string | null>(null);
@@ -456,7 +550,7 @@ function Picks() {
           <div className="flex flex-col gap-6">
             <div className="flex flex-wrap gap-2" role="group" aria-label={t("Media type")}>
               {list.map((catalog) => (
-                <Button key={catalog.mediaType} variant={catalog.mediaType === current.mediaType ? "primary" : "secondary"} aria-pressed={catalog.mediaType === current.mediaType} onClick={() => setMediaType(catalog.mediaType)}>
+                <Button key={catalog.mediaType} variant={catalog.mediaType === current.mediaType ? "primary" : "secondary"} aria-pressed={catalog.mediaType === current.mediaType} onClick={() => catalog.mediaType !== current.mediaType && choose(() => setMediaType(catalog.mediaType))}>
                   {catalog.label}
                 </Button>
               ))}
@@ -519,10 +613,10 @@ function PlanItemRow({
         <table className="w-full text-start text-sm">
           <thead className="text-ink-muted">
             <tr>
-              <th className="py-1 pe-3 font-normal">{t("Value")}</th>
-              <th className="py-1 pe-3 font-normal">{t("Now")}</th>
-              <th className="py-1 pe-3 font-normal">{t("Guide")}</th>
-              {pinnable ? <th className="py-1 font-normal">{t("Keep")}</th> : null}
+              <th className="py-1 pe-3 font-normal text-start">{t("Value")}</th>
+              <th className="py-1 pe-3 font-normal text-start">{t("Now")}</th>
+              <th className="py-1 pe-3 font-normal text-start">{t("Guide")}</th>
+              {pinnable ? <th className="py-1 font-normal text-start">{t("Keep")}</th> : null}
             </tr>
           </thead>
           <tbody>
@@ -777,7 +871,7 @@ function History() {
                 </li>
               ))}
             </ul>
-            <Pagination page={page} pageSize={HISTORY_PAGE_SIZE} total={data.total} onPage={setPage} />
+            <Pagination page={page} pageSize={data.pageSize} total={data.total} onPage={setPage} />
           </>
         )
       }
@@ -788,6 +882,8 @@ function History() {
 export function TrashGuidesPage() {
   const [tab, setTab] = useState<Tab>("source");
   const settings = useQuery(trashSettingsQuery());
+  // Another part of the page, or another media type, takes the form that is shown away.
+  const { choose, under, question } = useUnsavedChoice();
   return (
     <>
       <p className="mb-6 max-w-3xl text-ink-muted">
@@ -795,19 +891,22 @@ export function TrashGuidesPage() {
       </p>
       <div className="mb-6 flex flex-wrap gap-2" role="group" aria-label={t("Part of the guide sync")}>
         {TABS.map((item) => (
-          <Button key={item.id} variant={tab === item.id ? "primary" : "secondary"} aria-pressed={tab === item.id} onClick={() => setTab(item.id)}>
+          <Button key={item.id} variant={tab === item.id ? "primary" : "secondary"} aria-pressed={tab === item.id} onClick={() => item.id !== tab && choose(() => setTab(item.id))}>
             {item.label}
           </Button>
         ))}
       </div>
-      {tab === "source" ? (
-        <QueryView query={settings} loading={t("Loading the guide sync settings")} failure={t("The guide sync settings could not be loaded.")}>
-          {(view) => <SourceForm key={JSON.stringify(view.settings) + view.intervalMinutes} view={view} />}
-        </QueryView>
-      ) : null}
-      {tab === "picks" ? <Picks /> : null}
+      {tab === "source"
+        ? under(
+            <QueryView query={settings} loading={t("Loading the guide sync settings")} failure={t("The guide sync settings could not be loaded.")}>
+              {(view) => <SourceForm key={JSON.stringify(view.settings) + view.intervalMinutes} view={view} />}
+            </QueryView>,
+          )
+        : null}
+      {tab === "picks" ? under(<Picks choose={choose} />) : null}
       {tab === "preview" ? <Preview /> : null}
       {tab === "history" ? <History /> : null}
+      {question}
     </>
   );
 }

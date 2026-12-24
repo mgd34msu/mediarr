@@ -15,7 +15,6 @@ import {
   maintenanceStatusQuery,
   newRule,
   OUTCOME_LABEL,
-  RUN_PAGE_SIZE,
   type RuleDraft,
   type RunView,
 } from "@/lib/maintenance";
@@ -39,11 +38,16 @@ import { Badge, Banner, EmptyState, type Tone } from "@/ui/feedback";
 import { SelectField, Switch, TextField } from "@/ui/form";
 import { Pagination } from "@/ui/Pagination";
 import { t } from "@/lib/i18n";
+import { ChoiceList, type Option } from "./ChoiceList";
+import { NumberField } from "./NumberField";
+import { keepEnter } from "./inputs";
 
-interface Option {
-  value: number | string;
-  label: string;
-}
+/** The sources whose ratings the metadata stores with titles. */
+const RATING_SOURCES = [
+  { value: "tmdb", label: t("TMDb (films and series)") },
+  { value: "tvmaze", label: t("TVmaze (series)") },
+  { value: "musicbrainz", label: t("MusicBrainz (music)") },
+];
 
 const OUTCOME_TONE: Record<MaintenanceOutcome, Tone> = {
   wouldAct: "accent",
@@ -72,30 +76,6 @@ function OptionalNumber({ label, help, value, onChange, min = 0, step = "1" }: {
         onChange(text === "" || !Number.isFinite(number) ? null : number);
       }}
     />
-  );
-}
-
-/** Picks any number of options; none picked usually means "any". */
-function ChoiceList({ legend, help, options, selected, onChange }: { legend: string; help?: string; options: Option[]; selected: (number | string)[]; onChange: (selected: (number | string)[]) => void }) {
-  if (options.length === 0) return null;
-  return (
-    <fieldset className="flex flex-col gap-2">
-      <legend className="text-sm font-medium">{legend}</legend>
-      {help ? <p className="text-sm text-ink-muted">{help}</p> : null}
-      <div className="flex flex-wrap gap-x-4 gap-y-2">
-        {options.map((option) => (
-          <label key={option.value} className="flex items-center gap-2 text-sm">
-            <input
-              type="checkbox"
-              className="size-4 shrink-0 accent-(--color-accent)"
-              checked={selected.includes(option.value)}
-              onChange={(event) => onChange(event.target.checked ? [...selected, option.value] : selected.filter((item) => item !== option.value))}
-            />
-            {option.label}
-          </label>
-        ))}
-      </div>
-    </fieldset>
   );
 }
 
@@ -141,7 +121,7 @@ function TitleExclusions({ mediaTypes, ids, onChange }: { mediaTypes: Option[]; 
             </option>
           ))}
         </SelectField>
-        <TextField label={t("Find a title to exclude")} value={search} onChange={(event) => setSearch(event.target.value)} autoComplete="off" />
+        <TextField label={t("Find a title to exclude")} value={search} onChange={(event) => setSearch(event.target.value)} onKeyDown={keepEnter} autoComplete="off" />
       </div>
       {found.data && search.trim().length >= 2 ? (
         <ul className="flex flex-col gap-1">
@@ -186,7 +166,7 @@ function RuleForm({ rule, kind, status, onClose }: { rule: MaintenanceRule | nul
   });
   const save = useAction(() => (rule ? apiPut<MaintenanceRule>(`/maintenance/rule/${rule.id}`, draft) : apiPost<MaintenanceRule>("/maintenance/rule", draft)), {
     refresh: ["maintenanceRule"],
-    done: (saved) => t("{name} was saved{value}", { name: saved.rule.name, value: saved.rule.dryRun ? "; it only reports what it would do" : "" }),
+    done: (saved) => (saved.rule.dryRun ? t("{name} was saved; it only reports what it would do", { name: saved.rule.name }) : t("{name} was saved", { name: saved.rule.name })),
     failed: t("The rule was not saved."),
     onDone: onClose,
   });
@@ -204,7 +184,16 @@ function RuleForm({ rule, kind, status, onClose }: { rule: MaintenanceRule | nul
   const profileOptions: Option[] = profileQueries.flatMap((query) => (query.data ?? []).map((profile) => ({ value: profile.id, label: `${profile.name} (${profile.mediaType})` })));
   const clientOptions: Option[] = (clients.data ?? []).map((client) => ({ value: client.id, label: client.name }));
   const userOptions: Option[] = (users.data?.records ?? []).map((user) => ({ value: user.id, label: user.displayName || user.username }));
+  // Nothing takes a removed tag, folder or the like out of the rules that name it, and a rule
+  // that filters by one matches nothing: each is listed as removed once all there are is known.
+  const goneTag = tags.data ? (id: number | string) => t("Tag {id}, which was removed", { id: String(id) }) : undefined;
+  const goneRoot = roots.data ? (id: number | string) => t("Root folder {id}, which was removed", { id: String(id) }) : undefined;
+  const goneProfile = profileQueries.length > 0 && profileQueries.every((query) => query.data) ? (id: number | string) => t("Profile {id}, which does not exist", { id: String(id) }) : undefined;
+  const goneClient = clients.data ? (id: number | string) => t("Download client {id}, which was removed", { id: String(id) }) : undefined;
+  const goneUser = users.data && users.data.records.length >= users.data.total ? (id: number | string) => t("User {id}, who was removed", { id: String(id) }) : undefined;
   const deletes = draft.actions.some((action) => DELETING.has(action));
+  const stored = cleanup.rating?.source;
+  const unrated = stored && !RATING_SOURCES.some((source) => source.value === stored) ? stored : null;
   const ready = draft.name.trim() !== "" && draft.actions.length > 0;
   const formId = "maintenance-rule-form";
   const submit = (event: FormEvent) => {
@@ -242,21 +231,23 @@ function RuleForm({ rule, kind, status, onClose }: { rule: MaintenanceRule | nul
             </Banner>
           ) : null}
           <div className="grid gap-4 sm:grid-cols-2">
-            <TextField
+            <NumberField
               label={t("Run every (minutes)")}
-              type="number"
               min={5}
               max={43200}
+              required
+              empty={0}
               value={draft.intervalMinutes}
-              onChange={(event) => set("intervalMinutes", Number(event.target.value) || 0)}
+              onChange={(value) => set("intervalMinutes", value)}
             />
-            <TextField
+            <NumberField
               label={t("Grace period (hours)")}
               help={t("How long something must keep matching before anything is done to it.")}
-              type="number"
               min={0}
+              required
+              empty={0}
               value={draft.graceHours}
-              onChange={(event) => set("graceHours", Number(event.target.value) || 0)}
+              onChange={(value) => set("graceHours", value)}
             />
           </div>
         </section>
@@ -273,13 +264,14 @@ function RuleForm({ rule, kind, status, onClose }: { rule: MaintenanceRule | nul
               <OptionalNumber label={t("No seeds or peers for (minutes)")} value={stalled.noPeersMinutes} onChange={(value) => setStalled({ noPeersMinutes: value })} min={1} />
               <OptionalNumber label={t("Stuck fetching metadata for (minutes)")} value={stalled.metadataMinutes} onChange={(value) => setStalled({ metadataMinutes: value })} min={1} />
               <OptionalNumber label={t("Slower than (KiB/s)")} value={stalled.slowBelowKib} onChange={(value) => setStalled({ slowBelowKib: value })} min={1} />
-              <TextField
+              <NumberField
                 label={t("Speed averaged over (minutes)")}
-                type="number"
                 min={1}
+                required
+                empty={0}
                 value={stalled.slowMinutes}
                 disabled={stalled.slowBelowKib === null}
-                onChange={(event) => setStalled({ slowMinutes: Number(event.target.value) || 0 })}
+                onChange={(value) => setStalled({ slowMinutes: value })}
               />
               <Switch label={t("Import failed")} help={t("Finished, but the import is blocked or failed.")} checked={stalled.failedImport} onChange={(value) => setStalled({ failedImport: value })} />
             </div>
@@ -308,15 +300,18 @@ function RuleForm({ rule, kind, status, onClose }: { rule: MaintenanceRule | nul
               />
               <SelectField
                 label={t("Rating source")}
+                help={t("Rated from 0 to 10. A title without a rating from this source never matches.")}
+                error={unrated ? t("No title has a rating from this source, so this condition never holds. Choose another one.") : undefined}
                 value={cleanup.rating?.source ?? ""}
                 onChange={(event) => setCleanup({ rating: event.target.value === "" ? null : { source: event.target.value, below: cleanup.rating?.below ?? null, above: cleanup.rating?.above ?? null } })}
               >
                 <option value="">{t("Rating does not matter")}</option>
-                <option value="imdb">{t("IMDb")}</option>
-                <option value="tmdb">{t("TMDb")}</option>
-                <option value="trakt">{t("Trakt")}</option>
-                <option value="metacritic">{t("Metacritic")}</option>
-                <option value="rottenTomatoes">{t("Rotten Tomatoes")}</option>
+                {RATING_SOURCES.map((source) => (
+                  <option key={source.value} value={source.value}>
+                    {source.label}
+                  </option>
+                ))}
+                {unrated ? <option value={unrated}>{unrated}</option> : null}
               </SelectField>
               {cleanup.rating ? (
                 <div className="grid grid-cols-2 gap-2">
@@ -325,10 +320,10 @@ function RuleForm({ rule, kind, status, onClose }: { rule: MaintenanceRule | nul
                 </div>
               ) : null}
               <div className="sm:col-span-2">
-                <ChoiceList legend={t("Requested by")} options={userOptions} selected={cleanup.requestedBy} onChange={(selected) => setCleanup({ requestedBy: numbers(selected) })} />
+                <ChoiceList legend={t("Requested by")} options={userOptions} removed={goneUser} selected={cleanup.requestedBy} onChange={(selected) => setCleanup({ requestedBy: numbers(selected) })} />
               </div>
               <div className="sm:col-span-2">
-                <ChoiceList legend={t("Carries one of these tags")} options={tagOptions} selected={cleanup.tags} onChange={(selected) => setCleanup({ tags: numbers(selected) })} />
+                <ChoiceList legend={t("Carries one of these tags")} options={tagOptions} removed={goneTag} selected={cleanup.tags} onChange={(selected) => setCleanup({ tags: numbers(selected) })} />
               </div>
             </div>
           )}
@@ -337,10 +332,10 @@ function RuleForm({ rule, kind, status, onClose }: { rule: MaintenanceRule | nul
         <section className="flex flex-col gap-4" aria-label={t("Filters")}>
           <h3 className="font-semibold">{t("Filters")}</h3>
           <ChoiceList legend={t("Media types")} help={t("None picked: every one.")} options={mediaTypeOptions} selected={draft.filters.mediaTypes} onChange={(selected) => setFilters({ mediaTypes: strings(selected) })} />
-          <ChoiceList legend={t("Only with one of these tags")} help={t("None picked: any.")} options={tagOptions} selected={draft.filters.includeTags} onChange={(selected) => setFilters({ includeTags: numbers(selected) })} />
-          <ChoiceList legend={t("Never with these tags")} options={tagOptions} selected={draft.filters.excludeTags} onChange={(selected) => setFilters({ excludeTags: numbers(selected) })} />
-          <ChoiceList legend={t("Only in these root folders")} options={rootOptions} selected={draft.filters.rootFolders} onChange={(selected) => setFilters({ rootFolders: numbers(selected) })} />
-          <ChoiceList legend={t("Only with these quality profiles")} options={profileOptions} selected={draft.filters.profiles} onChange={(selected) => setFilters({ profiles: numbers(selected) })} />
+          <ChoiceList legend={t("Only with one of these tags")} help={t("None picked: any.")} options={tagOptions} removed={goneTag} selected={draft.filters.includeTags} onChange={(selected) => setFilters({ includeTags: numbers(selected) })} />
+          <ChoiceList legend={t("Never with these tags")} options={tagOptions} removed={goneTag} selected={draft.filters.excludeTags} onChange={(selected) => setFilters({ excludeTags: numbers(selected) })} />
+          <ChoiceList legend={t("Only in these root folders")} options={rootOptions} removed={goneRoot} selected={draft.filters.rootFolders} onChange={(selected) => setFilters({ rootFolders: numbers(selected) })} />
+          <ChoiceList legend={t("Only with these quality profiles")} options={profileOptions} removed={goneProfile} selected={draft.filters.profiles} onChange={(selected) => setFilters({ profiles: numbers(selected) })} />
           <SelectField
             label={t("Monitored")}
             value={draft.filters.monitored === null || draft.filters.monitored === undefined ? "" : String(draft.filters.monitored)}
@@ -351,7 +346,7 @@ function RuleForm({ rule, kind, status, onClose }: { rule: MaintenanceRule | nul
             <option value="false">{t("Only unmonitored titles")}</option>
           </SelectField>
           {draft.kind === "stalled" ? (
-            <ChoiceList legend={t("Only these download clients")} options={clientOptions} selected={draft.filters.downloadClients} onChange={(selected) => setFilters({ downloadClients: numbers(selected) })} />
+            <ChoiceList legend={t("Only these download clients")} options={clientOptions} removed={goneClient} selected={draft.filters.downloadClients} onChange={(selected) => setFilters({ downloadClients: numbers(selected) })} />
           ) : null}
         </section>
 
@@ -364,7 +359,7 @@ function RuleForm({ rule, kind, status, onClose }: { rule: MaintenanceRule | nul
             onChange={(value) => setExclusions({ activeRequests: value })}
           />
           <OptionalNumber label={t("Keep titles requested in the last (days)")} value={draft.exclusions.requestedWithinDays} onChange={(value) => setExclusions({ requestedWithinDays: value })} />
-          <ChoiceList legend={t("Keep titles with these tags")} options={tagOptions} selected={draft.exclusions.tagIds} onChange={(selected) => setExclusions({ tagIds: numbers(selected) })} />
+          <ChoiceList legend={t("Keep titles with these tags")} options={tagOptions} removed={goneTag} selected={draft.exclusions.tagIds} onChange={(selected) => setExclusions({ tagIds: numbers(selected) })} />
           {mediaTypeOptions.length > 0 ? <TitleExclusions mediaTypes={mediaTypeOptions} ids={draft.exclusions.titleIds} onChange={(ids) => setExclusions({ titleIds: ids })} /> : null}
         </section>
 
@@ -450,16 +445,26 @@ function RunRow({ run }: { run: MaintenanceRunSummary }) {
   );
 }
 
-function Runs({ rules, ruleId, onRule }: { rules: MaintenanceRule[]; ruleId: number | undefined; onRule: (id: number | undefined) => void }) {
-  const [view, setView] = useState<RunView>({ page: 1, dryRun: "" });
-  const current: RunView = { ...view, ...(ruleId === undefined ? {} : { ruleId }) };
+/** Whose runs are shown, and which page of them: a page number means nothing for another rule. */
+interface Reports {
+  ruleId: number | undefined;
+  page: number;
+}
+
+function Runs({ rules, shown, onShow }: { rules: MaintenanceRule[]; shown: Reports; onShow: (shown: Reports) => void }) {
+  const { ruleId, page: pageNumber } = shown;
+  const [dryRun, setDryRun] = useState<RunView["dryRun"]>("");
+  const current: RunView = { page: pageNumber, dryRun, ...(ruleId === undefined ? {} : { ruleId }) };
   const runs = useQuery(maintenanceRunsQuery(current));
   const [clearing, setClearing] = useState(false);
   const clear = useAction(() => apiDelete(withQuery("/maintenance/run", { ruleId })), {
     refresh: ["maintenanceRun"],
     done: () => t("The runs were deleted"),
     failed: t("The runs were not deleted."),
-    onDone: () => setClearing(false),
+    onDone: () => {
+      setClearing(false);
+      onShow({ ruleId, page: 1 });
+    },
   });
   return (
     <section aria-labelledby="maintenance-runs-heading" className="flex flex-col gap-3">
@@ -468,7 +473,7 @@ function Runs({ rules, ruleId, onRule }: { rules: MaintenanceRule[]; ruleId: num
           {t("Reports and history")}
         </h2>
         <div className="flex flex-wrap items-end gap-2">
-          <SelectField label={t("Rule")} value={ruleId === undefined ? "" : String(ruleId)} onChange={(event) => onRule(event.target.value === "" ? undefined : Number(event.target.value))}>
+          <SelectField label={t("Rule")} value={ruleId === undefined ? "" : String(ruleId)} onChange={(event) => onShow({ ruleId: event.target.value === "" ? undefined : Number(event.target.value), page: 1 })}>
             <option value="">{t("Every rule")}</option>
             {rules.map((rule) => (
               <option key={rule.id} value={rule.id}>
@@ -478,8 +483,11 @@ function Runs({ rules, ruleId, onRule }: { rules: MaintenanceRule[]; ruleId: num
           </SelectField>
           <SelectField
             label={t("Runs")}
-            value={view.dryRun}
-            onChange={(event) => setView({ page: 1, dryRun: event.target.value === "true" ? "true" : event.target.value === "false" ? "false" : "" })}
+            value={dryRun}
+            onChange={(event) => {
+              setDryRun(event.target.value === "true" ? "true" : event.target.value === "false" ? "false" : "");
+              onShow({ ruleId, page: 1 });
+            }}
           >
             <option value="">{t("Dry runs and real runs")}</option>
             <option value="true">{t("Dry-run reports")}</option>
@@ -503,7 +511,7 @@ function Runs({ rules, ruleId, onRule }: { rules: MaintenanceRule[]; ruleId: num
                   <RunRow key={run.id} run={run} />
                 ))}
               </ul>
-              <Pagination page={view.page} pageSize={RUN_PAGE_SIZE} total={page.total} onPage={(next) => setView({ ...view, page: next })} />
+              <Pagination page={pageNumber} pageSize={page.pageSize} total={page.total} onPage={(next) => onShow({ ruleId, page: next })} />
             </>
           )
         }
@@ -585,7 +593,7 @@ export function MaintenanceRulesPage() {
   const rules = useQuery(maintenanceRulesQuery());
   const [editing, setEditing] = useState<{ rule: MaintenanceRule | null; kind: MaintenanceRuleKind } | null>(null);
   const [removing, setRemoving] = useState<MaintenanceRule | null>(null);
-  const [reportsOf, setReportsOf] = useState<number | undefined>(undefined);
+  const [reports, setReports] = useState<Reports>({ ruleId: undefined, page: 1 });
   const remove = useAction((rule: MaintenanceRule) => apiDelete(`/maintenance/rule/${rule.id}`), {
     refresh: ["maintenanceRule"],
     done: (_, rule) => t("{name} was deleted", { name: rule.rule.name }),
@@ -640,13 +648,13 @@ export function MaintenanceRulesPage() {
                             status={state}
                             onEdit={() => setEditing({ rule, kind: rule.rule.kind })}
                             onRemove={() => setRemoving(rule)}
-                            onReports={() => setReportsOf(rule.id)}
+                            onReports={() => setReports({ ruleId: rule.id, page: 1 })}
                           />
                         ))}
                       </ul>
                     )}
                   </section>
-                  <Runs rules={list} ruleId={reportsOf} onRule={setReportsOf} />
+                  <Runs rules={list} shown={reports} onShow={setReports} />
                 </>
               )}
             </QueryView>

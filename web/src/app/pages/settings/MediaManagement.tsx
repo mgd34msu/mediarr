@@ -6,6 +6,8 @@ import { apiGet, apiPost, apiPut } from "@/lib/api";
 import type { DecisionSettings, MediaReleaseKind, NamingColonReplacement, NamingConfig, NamingExamples, NamingMultiEpisodeStyle, NamingSummary, NamingToken, ReleaseMediaType } from "@/lib/api-types";
 import { settingsQuery } from "@/lib/queries";
 import { FileManagement } from "./FileManagement";
+import { keepEnter } from "./inputs";
+import { useUnsaved, useUnsavedChoice } from "./unsaved";
 import { useAction } from "@/lib/useAction";
 import { Button } from "@/ui/Button";
 import { cn } from "@/ui/cn";
@@ -134,7 +136,7 @@ function TokenPicker({ tokens, open, onPick, onClose, format }: { tokens: Naming
   return (
     <Dialog open={open} title={t("Tokens for the {format}", { format: format.toLowerCase() })} onClose={onClose} footer={<Button onClick={onClose}>{t("Close")}</Button>}>
       <div className="flex flex-col gap-4">
-        <TextField label={t("Find a token")} value={filter} onChange={(event) => setFilter(event.target.value)} autoComplete="off" />
+        <TextField label={t("Find a token")} value={filter} onChange={(event) => setFilter(event.target.value)} onKeyDown={keepEnter} autoComplete="off" />
         {groups.length === 0 ? <p className="text-sm text-ink-muted">{t("No token matches.")}</p> : null}
         {groups.map(([group, list]) => (
           <section key={group} aria-label={group}>
@@ -292,6 +294,7 @@ function NamingForm({ type, stored, tokens }: { type: ReleaseMediaType; stored: 
     event.preventDefault();
     save.mutate(undefined, { onError: (failure) => setError(failure.message) });
   };
+  const leaving = useUnsaved(touched);
 
   return (
     <form onSubmit={submit} className={cn(card, "flex max-w-3xl flex-col gap-4")} noValidate>
@@ -372,6 +375,7 @@ function NamingForm({ type, stored, tokens }: { type: ReleaseMediaType; stored: 
           {t("Save")}
         </Button>
       </div>
+      {leaving}
     </form>
   );
 }
@@ -477,6 +481,7 @@ function ReleasesForm({ stored }: { stored: Required<DecisionSettings> }) {
     event.preventDefault();
     if (valid) save.mutate(undefined);
   };
+  const leaving = useUnsaved(touched);
   return (
     <form onSubmit={submit} className={cn(card, "flex max-w-3xl flex-col gap-4")} noValidate>
       <SelectField
@@ -520,6 +525,7 @@ function ReleasesForm({ stored }: { stored: Required<DecisionSettings> }) {
           {t("Save")}
         </Button>
       </div>
+      {leaving}
     </form>
   );
 }
@@ -543,6 +549,7 @@ function ReleaseSettings() {
 export function MediaManagementPage() {
   const types = useQuery(releaseMediaTypesQuery());
   const [chosen, setChosen] = useState<string | undefined>(undefined);
+  const naming = useUnsavedChoice();
   return (
     <div className="flex flex-col gap-10">
       <QueryView query={types} loading={t("Loading the media types")} failure={t("The media types could not be loaded.")}>
@@ -552,15 +559,16 @@ export function MediaManagementPage() {
           return (
             <div className="flex flex-col gap-6">
               <div className="max-w-xs">
-                <ReleaseMediaTypeSelect types={list} value={type.mediaType} onChange={setChosen} />
+                <ReleaseMediaTypeSelect types={list} value={type.mediaType} onChange={(next) => naming.choose(() => setChosen(next))} />
               </div>
-              <Naming key={type.mediaType} type={type} />
+              {naming.under(<Naming key={type.mediaType} type={type} />)}
             </div>
           );
         }}
       </QueryView>
       <FileManagement />
       <ReleaseSettings />
+      {naming.question}
     </div>
   );
 }

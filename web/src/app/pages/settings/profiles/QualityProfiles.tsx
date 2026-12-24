@@ -26,7 +26,7 @@ function qualityName(catalog: ReleaseCatalog, id: number | null | undefined): st
 }
 
 function itemName(catalog: ReleaseCatalog, item: ProfileItem): string {
-  return isGroup(item) ? (item.name ?? "Group") : qualityName(catalog, item.quality);
+  return isGroup(item) ? (item.name ?? t("Group")) : qualityName(catalog, item.quality);
 }
 
 /** The name of the item a profile stops upgrading at. */
@@ -62,11 +62,23 @@ function draftOf(profile: QualityProfile): Draft {
   };
 }
 
+/**
+ * What the profile stops upgrading at. With upgrades off there is nothing to choose, but the
+ * server still wants an allowed quality or group: the lowest one then stands in for a cutoff
+ * that is not allowed.
+ */
+function cutoffOf(draft: Draft): number {
+  const allowed = draft.items.filter((item) => item.allowed);
+  const lowest = allowed[allowed.length - 1];
+  if (draft.upgradeAllowed || !lowest || allowed.some((item) => cutoffIdOf(item) === draft.cutoff)) return draft.cutoff;
+  return cutoffIdOf(lowest);
+}
+
 function inputOf(draft: Draft, catalog: ReleaseCatalog): QualityProfileInput {
   return {
     name: draft.name.trim(),
     upgradeAllowed: draft.upgradeAllowed,
-    cutoff: draft.cutoff,
+    cutoff: cutoffOf(draft),
     // Qualities in a group share the group's allowance.
     items: [...draft.items].reverse().map((item) =>
       isGroup(item)
@@ -159,7 +171,9 @@ function QualityItems({ catalog, draft, setDraft }: { catalog: ReleaseCatalog; d
     });
 
   return (
-    <fieldset className="flex flex-col gap-2">
+    // A fieldset is as wide as its widest content unless told otherwise, which on a phone put
+    // the buttons of every row off the screen.
+    <fieldset className="flex min-w-0 flex-col gap-2">
       <legend className="text-sm font-medium">{t("Qualities")}</legend>
       <p className="text-sm text-ink-muted">
         {t("Highest first. Releases of a higher quality are preferred; qualities in a group count as equal. Tick qualities on the left to put them in a group.")}
@@ -199,7 +213,7 @@ function QualityItems({ catalog, draft, setDraft }: { catalog: ReleaseCatalog; d
                     <span className={cn("truncate text-sm", !item.allowed && "text-ink-muted")}>{name}</span>
                   )}
                 </label>
-                {cutoffIdOf(item) === draft.cutoff ? <Badge tone="accent">{t("Cutoff")}</Badge> : null}
+                {cutoffIdOf(item) === cutoffOf(draft) ? <Badge tone="accent">{t("Cutoff")}</Badge> : null}
                 <div className="flex shrink-0 gap-1">
                   {isGroup(item) ? <IconButton icon="close" label={t("Break up the group {name}", { name })} onClick={() => ungroup(index)} /> : null}
                   <IconButton icon="chevronDown" className="rotate-180" label={t("Move {name} up", { name })} disabled={index === 0} onClick={() => move(index, -1)} />
@@ -244,7 +258,7 @@ function ProfileForm({ media, catalog, profile, onClose }: { media: ReleaseMedia
     },
   );
   const allowed = draft.items.filter((item) => item.allowed);
-  const cutoffValid = allowed.some((item) => cutoffIdOf(item) === draft.cutoff);
+  const cutoffValid = allowed.some((item) => cutoffIdOf(item) === input.cutoff);
   const problem =
     input.name === ""
       ? t("The profile needs a name.")
@@ -292,7 +306,7 @@ function ProfileForm({ media, catalog, profile, onClose }: { media: ReleaseMedia
         <SelectField
           label={t("Upgrade until")}
           help={t("Once a file of this quality (or better) is there, better qualities are no longer looked for.")}
-          value={cutoffValid ? String(draft.cutoff) : ""}
+          value={cutoffValid ? String(input.cutoff) : ""}
           disabled={!draft.upgradeAllowed}
           onChange={(event) => setDraft((d) => ({ ...d, cutoff: Number(event.target.value) }))}
         >
@@ -322,7 +336,7 @@ function ProfileForm({ media, catalog, profile, onClose }: { media: ReleaseMedia
           </SelectField>
         ) : null}
         <QualityItems catalog={catalog} draft={draft} setDraft={setDraft} />
-        <fieldset className="flex flex-col gap-3">
+        <fieldset className="flex min-w-0 flex-col gap-3">
           <legend className="text-sm font-medium">{t("Custom formats")}</legend>
           <div className="grid gap-4 sm:grid-cols-3">
             <IntegerField
@@ -351,10 +365,10 @@ function ProfileForm({ media, catalog, profile, onClose }: { media: ReleaseMedia
             <table className="w-full text-sm">
               <thead>
                 <tr className="text-start text-ink-muted">
-                  <th scope="col" className="py-1 font-medium">
+                  <th scope="col" className="py-1 font-medium text-start">
                     {t("Custom format")}
                   </th>
-                  <th scope="col" className="w-32 py-1 font-medium">
+                  <th scope="col" className="w-32 py-1 font-medium text-start">
                     {t("Score")}
                   </th>
                 </tr>

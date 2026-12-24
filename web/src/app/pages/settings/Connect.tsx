@@ -11,10 +11,10 @@ import { Badge, EmptyState } from "@/ui/feedback";
 import { SelectField, Switch, TextAreaField, TextField } from "@/ui/form";
 import { NOTIFICATION_LABEL } from "@/lib/requests";
 import { t } from "@/lib/i18n";
+import { keepEnter, maskedBox } from "./inputs";
 
 const REFRESH = ["notification", "health"];
 const card = "rounded-xl border border-line bg-surface";
-const MASK = "********";
 
 const notificationKindsQuery = () =>
   ({
@@ -94,14 +94,14 @@ function AppriseServices() {
     <details className="rounded-lg border border-line p-3">
       <summary className="cursor-pointer text-sm font-medium">{t("Services and their URL schemes ({count})", { count: services.data?.length ?? 0 })}</summary>
       <div className="mt-3 flex flex-col gap-3">
-        <TextField label={t("Find a service")} value={filter} onChange={(event) => setFilter(event.target.value)} autoComplete="off" />
+        <TextField label={t("Find a service")} value={filter} onChange={(event) => setFilter(event.target.value)} onKeyDown={keepEnter} autoComplete="off" />
         <ul className="flex max-h-96 flex-col gap-3 overflow-y-auto">
           {shown.map((service) => (
             <li key={`${service.id}-${service.name}`} className="text-sm">
               <p className="font-medium">
                 {service.name} <span className="text-ink-muted">({service.schemes.map((scheme) => `${scheme}://`).join(", ")})</span>
               </p>
-              <ul className="ml-4 list-disc font-mono text-xs text-ink-muted">
+              <ul className="ms-4 list-disc font-mono text-xs text-ink-muted">
                 {service.templates.slice(0, 4).map((template) => (
                   <li key={template}>{template.replace("{schema}", service.schemes[0] ?? "")}</li>
                 ))}
@@ -176,7 +176,7 @@ function fromDraft(field: NotificationField, draft: Draft): { value: unknown } |
         .split(/[,\n]/)
         .map((item) => item.trim())
         .filter(Boolean);
-      if (field.required && items.length === 0) return { error: "Required." };
+      if (field.required && items.length === 0) return { error: t("Required.") };
       return { value: items };
     }
     case "multiSelect":
@@ -186,7 +186,7 @@ function fromDraft(field: NotificationField, draft: Draft): { value: unknown } |
       return { value: (Array.isArray(draft) ? (draft as Pair[]) : []).filter((p) => p.key.trim() !== "") };
     default: {
       const text = String(draft);
-      if (field.required && text.trim() === "") return { error: "Required." };
+      if (field.required && text.trim() === "") return { error: t("Required.") };
       return { value: text };
     }
   }
@@ -313,7 +313,16 @@ function SignIn({ field, kind, current, id, apply }: { field: NotificationField;
           {pending.needsCode ? (
             <div className="flex items-end gap-2">
               <div className="flex-1">
-                <TextField label={t("Code")} value={pin} onChange={(event) => setPin(event.target.value)} autoComplete="off" />
+                <TextField
+                  label={t("Code")}
+                  value={pin}
+                  onChange={(event) => setPin(event.target.value)}
+                  onKeyDown={(event) => {
+                    keepEnter(event);
+                    if (event.key === "Enter" && pin.trim() !== "" && !busy) void finish();
+                  }}
+                  autoComplete="off"
+                />
               </div>
               <Button variant="primary" busy={busy} disabled={pin.trim() === ""} onClick={() => void finish()}>
                 {t("Finish")}
@@ -495,9 +504,7 @@ function FieldControl({
       inputMode={type === "number" ? "numeric" : undefined}
       value={String(value)}
       placeholder={field.placeholder ?? undefined}
-      onFocus={(event) => {
-        if (secret && event.target.value === MASK) onChange("");
-      }}
+      {...(secret ? maskedBox : {})}
       onChange={(event) => onChange(event.target.value)}
       autoComplete={secret ? "new-password" : "off"}
       autoCapitalize="none"
@@ -534,7 +541,7 @@ function NotificationForm({ kind, notification, tags, onClose }: { kind: Notific
   const [test, setTest] = useState<NotificationTestResult | null>(null);
 
   const { settings, errors } = settingsOf(kind.fields, drafts);
-  const nameError = name.trim() === "" ? "Required." : undefined;
+  const nameError = name.trim() === "" ? t("Required.") : undefined;
   const valid = Object.keys(errors).length === 0 && !nameError;
   const input: NotificationInput = { name: name.trim(), implementation: kind.id, settings, tags: chosenTags, ...triggers, requestTypes };
 
@@ -552,9 +559,14 @@ function NotificationForm({ kind, notification, tags, onClose }: { kind: Notific
 
   const supported = new Set<string>(kind.supports);
   const set = (key: TriggerKey, on: boolean) => setTriggers((now) => ({ ...now, [key]: on }));
+  // Shows what is wrong: what is wrong with an advanced setting is only seen with them shown.
+  const showErrors = () => {
+    setTried(true);
+    if (kind.fields.some((field) => field.advanced && errors[field.key])) setAdvanced(true);
+  };
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    setTried(true);
+    showErrors();
     if (valid) save.mutate(undefined);
   };
   const apply: Applied = (values) => {
@@ -582,9 +594,8 @@ function NotificationForm({ kind, notification, tags, onClose }: { kind: Notific
           <Button
             icon="play"
             busy={testing.isPending}
-            disabled={!valid}
             onClick={() => {
-              setTried(true);
+              showErrors();
               setTest(null);
               if (valid) testing.mutate(undefined);
             }}

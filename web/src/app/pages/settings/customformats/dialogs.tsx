@@ -56,7 +56,7 @@ export function FormatDialog({
   const [tried, setTried] = useState(false);
 
   const { specifications, errors } = specificationsOf(conditions, schemas);
-  const nameError = name.trim() === "" ? "Required." : undefined;
+  const nameError = name.trim() === "" ? t("Required.") : undefined;
   const noConditions = conditions.length === 0;
   const valid = !nameError && Object.keys(errors).length === 0 && !noConditions;
   const input = inputOf(name, includeWhenRenaming, specifications);
@@ -254,10 +254,14 @@ export function ExportDialog({ format, onClose }: { format: CustomFormat; onClos
   const areaId = useId();
   const text = exported.data === undefined ? "" : JSON.stringify(exported.data, null, 2);
   const copy = () => {
-    navigator.clipboard.writeText(text).then(
-      () => toast.show("ok", t("{name} was copied", { name: format.name })),
-      () => toast.show("danger", t("The browser did not allow copying. Select the text and copy it instead.")),
-    );
+    const refused = () => {
+      const box = document.getElementById(areaId);
+      if (box instanceof HTMLTextAreaElement) box.select();
+      toast.show("danger", t("The browser did not allow copying. Select the text and copy it instead."));
+    };
+    // A page read over plain HTTP from another machine is given no clipboard at all.
+    if (!navigator.clipboard) refused();
+    else navigator.clipboard.writeText(text).then(() => toast.show("ok", t("{name} was copied", { name: format.name })), refused);
   };
   return (
     <Dialog

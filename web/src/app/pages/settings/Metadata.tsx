@@ -28,6 +28,7 @@ import { Badge, Banner, EmptyState, type Tone } from "@/ui/feedback";
 import { SelectField, Switch, TextField } from "@/ui/form";
 import { MetadataCopies } from "./MetadataCopies";
 import { MetadataWriters } from "./MetadataWriters";
+import { useUnsaved } from "./unsaved";
 import { locale, t, tn } from "@/lib/i18n";
 
 const card = "rounded-xl border border-line bg-surface p-4";
@@ -65,6 +66,7 @@ function ProviderCard({ provider }: { provider: ProviderStatus }) {
   // What is typed is kept here only: stored values are never sent back by the server.
   const [typed, setTyped] = useState<Record<string, string>>({});
   const [tested, setTested] = useState<TestResult | null>(null);
+  const [clearing, setClearing] = useState(false);
   const state = providerState(provider);
 
   const save = useAction(
@@ -75,11 +77,15 @@ function ProviderCard({ provider }: { provider: ProviderStatus }) {
       ),
     {
       refresh: PROVIDER_KEYS,
-      done: () => t("The keys of {name} were saved", { name: provider.name }),
+      done: (_, credentials) =>
+        Object.values(credentials).every((value) => value === null)
+          ? t("The keys of {name} were removed", { name: provider.name })
+          : t("The keys of {name} were saved", { name: provider.name }),
       failed: t("The keys of {name} were not saved.", { name: provider.name }),
       onDone: () => {
         setTyped({});
         setTested(null);
+        setClearing(false);
       },
     },
   );
@@ -96,6 +102,7 @@ function ProviderCard({ provider }: { provider: ProviderStatus }) {
   );
 
   const changed = Object.values(typed).some((value) => value.trim() !== "");
+  const leaving = useUnsaved(changed);
   const submit = (event: FormEvent) => {
     event.preventDefault();
     const credentials: Record<string, string> = {};
@@ -169,7 +176,11 @@ function ProviderCard({ provider }: { provider: ProviderStatus }) {
           {provider.credentials.map((credential) => (
             <TextField
               key={credential.name}
-              label={`${credential.label}${credential.required ? "" : " (optional)"}`}
+              label={
+                credential.required
+                  ? credential.label
+                  : t("{label} (optional)", { label: credential.label })
+              }
               help={
                 credential.isSet
                   ? t("A value is stored. Type a new one to replace it.")
@@ -187,20 +198,7 @@ function ProviderCard({ provider }: { provider: ProviderStatus }) {
           ))}
           <div className="flex flex-wrap justify-end gap-2">
             {provider.credentials.some((credential) => credential.isSet) ? (
-              <Button
-                variant="quiet"
-                busy={save.isPending}
-                onClick={() =>
-                  save.mutate(
-                    Object.fromEntries(
-                      provider.credentials.map((credential) => [
-                        credential.name,
-                        null,
-                      ]),
-                    ),
-                  )
-                }
-              >
+              <Button variant="quiet" onClick={() => setClearing(true)}>
                 {t("Clear")}
               </Button>
             ) : null}
@@ -213,22 +211,46 @@ function ProviderCard({ provider }: { provider: ProviderStatus }) {
               {t("Save")}
             </Button>
           </div>
+          {leaving}
         </form>
       ) : (
         <p className="mt-4 border-t border-line pt-4 text-sm text-ink-muted">
           {t("Needs no key.")}
         </p>
       )}
+      <ConfirmDialog
+        open={clearing}
+        title={t("Remove the keys of {name}?", { name: provider.name })}
+        confirmLabel={t("Remove the keys")}
+        destructive
+        busy={save.isPending}
+        onConfirm={() =>
+          save.mutate(
+            Object.fromEntries(
+              provider.credentials.map((credential) => [credential.name, null]),
+            ),
+          )
+        }
+        onClose={() => setClearing(false)}
+      >
+        {t(
+          "Stored keys are never shown again. To use this provider afterwards they have to be entered anew.",
+        )}
+      </ConfirmDialog>
       <div className="mt-3 flex flex-wrap items-center gap-3">
         <Button
           icon="refresh"
           busy={test.isPending}
           onClick={() => test.mutate(undefined)}
-          disabled={!provider.configured}
+          disabled={!provider.configured || changed}
         >
           {t("Test")}
         </Button>
-        {tested ? (
+        {changed ? (
+          <p className="text-sm text-ink-muted">
+            {t("Save first: the test is made with the stored keys.")}
+          </p>
+        ) : tested ? (
           <p
             role="status"
             className={tested.ok ? "text-sm text-ok" : "text-sm text-danger"}
@@ -322,7 +344,7 @@ function OrderList({
     onChange(next);
   };
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex min-w-0 flex-col gap-2">
       <h4 className="text-sm font-medium">{title}</h4>
       <p className="text-sm text-ink-muted">{help}</p>
       {names.length === 0 ? (
@@ -333,12 +355,20 @@ function OrderList({
           const provider = providers.get(name);
           const state = provider ? providerState(provider) : undefined;
           return (
-            <li key={name} className="flex min-h-11 items-center gap-2 px-3">
-              <span className="w-5 text-sm text-ink-muted">{index + 1}</span>
-              <span className="min-w-0 flex-1 truncate">{nameOf(name)}</span>
-              {state && state.tone !== "ok" ? (
-                <Badge tone={state.tone}>{state.label}</Badge>
-              ) : null}
+            <li
+              key={name}
+              className="flex min-h-11 items-center gap-1 px-2 sm:gap-2 sm:px-3"
+            >
+              <span className="w-5 shrink-0 text-sm text-ink-muted">
+                {index + 1}
+              </span>
+              {/* The state goes under the name: beside it, a narrow screen has no room. */}
+              <span className="min-w-0 flex-1 py-1">
+                <span className="block wrap-anywhere">{nameOf(name)}</span>
+                {state && state.tone !== "ok" ? (
+                  <Badge tone={state.tone}>{state.label}</Badge>
+                ) : null}
+              </span>
               <IconButton
                 icon="chevronLeft"
                 className="rotate-90"
@@ -415,6 +445,7 @@ function SourceOrders({
       onDone: () => setEdited(null),
     },
   );
+  const leaving = useUnsaved(edited !== null);
 
   if (mediaTypes.length === 0) {
     return (
@@ -449,7 +480,8 @@ function SourceOrders({
                 </Button>
               )}
             </div>
-            <div className="grid gap-4 md:grid-cols-3">
+            {/* As many lists side by side as have room for a row's name and buttons. */}
+            <div className="grid grid-cols-[repeat(auto-fit,minmax(min(18rem,100%),1fr))] gap-4">
               {LISTS.filter(({ name }) => media.choices[name].length > 0).map(
                 ({ name, title, help }) => (
                   <OrderList
@@ -480,6 +512,7 @@ function SourceOrders({
           {t("Save order")}
         </Button>
       </div>
+      {leaving}
     </div>
   );
 }
@@ -611,6 +644,7 @@ function GeneralForm({ view }: { view: SettingsView }) {
     event.preventDefault();
     if (valid) save.mutate(undefined);
   };
+  const leaving = useUnsaved(edited !== null);
   return (
     <form
       onSubmit={submit}
@@ -680,6 +714,7 @@ function GeneralForm({ view }: { view: SettingsView }) {
           {t("Save")}
         </Button>
       </div>
+      {leaving}
     </form>
   );
 }
@@ -774,8 +809,8 @@ function CacheTable({ stats }: { stats: CacheStatistics }) {
           <table className="w-full text-start text-sm">
             <thead className="text-ink-muted">
               <tr>
-                <th className="py-2 pe-3 font-medium">{t("Provider")}</th>
-                <th className="py-2 pe-3 font-medium">{t("Kind")}</th>
+                <th className="py-2 pe-3 font-medium text-start">{t("Provider")}</th>
+                <th className="py-2 pe-3 font-medium text-start">{t("Kind")}</th>
                 <th className="py-2 pe-3 text-end font-medium">
                   {t("Answers")}
                 </th>
@@ -872,9 +907,10 @@ function MissingKeys() {
     <Banner tone="warn" title={t("Some providers cannot be used")}>
       {t("{map}. Other providers are asked in their place.", {
         map: missing
-          .map(
-            (provider) =>
-              `${provider.name} ${provider.keyRejected ? "refused its key" : "needs a key"}`,
+          .map((provider) =>
+            provider.keyRejected
+              ? t("{name} refused its key", { name: provider.name })
+              : t("{name} needs a key", { name: provider.name }),
           )
           .join(". "),
       })}

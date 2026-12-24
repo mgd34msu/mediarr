@@ -6,7 +6,7 @@ import { useMe } from "@/lib/auth";
 import { formatDateTime, formatRelative } from "@/lib/format";
 import { settingsQuery, statusQuery } from "@/lib/queries";
 import { mediaServersQuery, plexDevicesQuery, SERVER_KIND_LABEL } from "@/lib/requests";
-import type { Command, MediaServerInput, MediaServerKind, MediaServerTest, MediaServerView, TokenEncryptionResult, TokenEncryptionSettings } from "@/lib/shapes";
+import type { Command, MediaServerInput, MediaServerKind, MediaServerTest, MediaServerView, PlexConnection, TokenEncryptionResult, TokenEncryptionSettings } from "@/lib/shapes";
 import { useAction } from "@/lib/useAction";
 import { usePageTitle } from "@/lib/usePageTitle";
 import { Button } from "@/ui/Button";
@@ -52,6 +52,20 @@ function inputOf(server: MediaServerView | null, kind: MediaServerKind): ServerF
   };
 }
 
+/**
+ * Where one of Plex's connections is reached. The host comes from its URI: over HTTPS the
+ * certificate is for the name in it, not for the IP address Plex gives beside it.
+ */
+function addressOf(connection: PlexConnection): { host: string; port: number; useSsl: boolean } {
+  const useSsl = connection.protocol === "https";
+  try {
+    const url = new URL(connection.uri);
+    return { host: url.hostname, port: Number(url.port) || (url.protocol === "https:" ? 443 : 80), useSsl };
+  } catch {
+    return { host: connection.address, port: connection.port, useSsl };
+  }
+}
+
 /** The Plex servers of the signed-in Plex account, to fill the address in from. */
 function PlexDevices({ onPick }: { onPick: (host: string, port: number, ssl: boolean, name: string) => void }) {
   const me = useMe();
@@ -60,7 +74,8 @@ function PlexDevices({ onPick }: { onPick: (host: string, port: number, ssl: boo
   if (!plexAccount) return null;
   if (devices.isLoading) return <p className="text-sm text-ink-muted">{t("Asking plex.tv for your servers…")}</p>;
   if (devices.error) return <p className="text-sm text-ink-muted">{t("Your Plex servers could not be listed: {message}", { message: devices.error.message })}</p>;
-  const connections = (devices.data ?? []).flatMap((device) => device.connections.filter((connection) => !connection.relay).map((connection) => ({ device, connection })));
+  // A server only shared with the account does not take its token, and could not be managed.
+  const connections = (devices.data ?? []).filter((device) => device.owned).flatMap((device) => device.connections.filter((connection) => !connection.relay).map((connection) => ({ device, connection })));
   if (connections.length === 0) return null;
   return (
     <SelectField
@@ -69,7 +84,9 @@ function PlexDevices({ onPick }: { onPick: (host: string, port: number, ssl: boo
       value=""
       onChange={(event) => {
         const found = connections[Number(event.target.value)];
-        if (found) onPick(found.connection.address, found.connection.port, found.connection.protocol === "https", found.device.name);
+        if (!found) return;
+        const { host, port, useSsl } = addressOf(found.connection);
+        onPick(host, port, useSsl, found.device.name);
       }}
     >
       <option value="">{t("Choose…")}</option>
@@ -259,7 +276,14 @@ function ServerCard({ server, safeMode }: { server: MediaServerView; safeMode: b
           <Button busy={sync.isPending} onClick={() => sync.mutate(true)}>
             {t("Sync recent")}
           </Button>
-          <Button icon="edit" onClick={() => setEditing(true)}>
+          <Button
+            icon="edit"
+            onClick={() => {
+              // What an earlier try said may not hold for what is saved now.
+              test.reset();
+              setEditing(true);
+            }}
+          >
             {t("Change")}
           </Button>
           <Button variant="quiet" icon="trash" onClick={() => setDeleting(true)}>
@@ -271,6 +295,13 @@ function ServerCard({ server, safeMode }: { server: MediaServerView; safeMode: b
         <div className="mt-3">
           <Banner tone="danger" title={t("The last contact failed.")}>
             {server.lastError}
+          </Banner>
+        </div>
+      ) : null}
+      {test.data && !test.data.ok && !test.isPending ? (
+        <div className="mt-3">
+          <Banner tone="danger" title={t("The try failed.")}>
+            {test.data.message}
           </Banner>
         </div>
       ) : null}

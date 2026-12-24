@@ -8,6 +8,7 @@ import { Button } from "@/ui/Button";
 import { ConfirmDialog } from "@/ui/Dialog";
 import { MediaTypeScope, catalogQuery, qualityDefinitionsQuery, withMediaType } from "./profiles/common";
 import { t } from "@/lib/i18n";
+import { useUnsaved } from "./unsaved";
 
 const REFRESH = ["qualityDefinition"];
 
@@ -44,20 +45,17 @@ function size(value: string): number | null {
 
 /** What is wrong with a row, if anything. */
 function problemOf(row: Row, limit: number): string | null {
-  if (row.title.trim() === "") return "needs a title";
+  if (row.title.trim() === "") return t("needs a title");
   const min = size(row.min);
   const preferred = size(row.preferred);
   const max = size(row.max);
-  for (const [what, value] of [
-    ["minimum", min],
-    ["preferred", preferred],
-    ["maximum", max],
-  ] as const) {
-    if (value !== null && (!Number.isFinite(value) || value < 0 || value > limit)) return `the ${what} size must be between 0 and ${limit}`;
-  }
-  if (min !== null && max !== null && min > max) return "the minimum is above the maximum";
-  if (preferred !== null && max !== null && preferred > max) return "the preferred size is above the maximum";
-  if (preferred !== null && min !== null && preferred < min) return "the preferred size is below the minimum";
+  const outside = (value: number | null) => value !== null && (!Number.isFinite(value) || value < 0 || value > limit);
+  if (outside(min)) return t("the minimum size must be between 0 and {limit}", { limit });
+  if (outside(preferred)) return t("the preferred size must be between 0 and {limit}", { limit });
+  if (outside(max)) return t("the maximum size must be between 0 and {limit}", { limit });
+  if (min !== null && max !== null && min > max) return t("the minimum is above the maximum");
+  if (preferred !== null && max !== null && preferred > max) return t("the preferred size is above the maximum");
+  if (preferred !== null && min !== null && preferred < min) return t("the preferred size is below the minimum");
   return null;
 }
 
@@ -139,6 +137,7 @@ function Definitions({ media, catalog, definitions }: { media: ReleaseMediaType;
     event.preventDefault();
     if (problems.length === 0) save.mutate(undefined);
   };
+  const leaving = useUnsaved(changed);
   return (
     <form onSubmit={submit} className="flex flex-col gap-4">
       <p className="max-w-3xl text-sm text-ink-muted">
@@ -150,19 +149,19 @@ function Definitions({ media, catalog, definitions }: { media: ReleaseMediaType;
         <table className="w-full min-w-[46rem] text-sm">
           <thead>
             <tr className="border-b border-line text-start text-ink-muted">
-              <th scope="col" className="px-3 py-2 font-medium">
+              <th scope="col" className="px-3 py-2 font-medium text-start">
                 {t("Quality")}
               </th>
-              <th scope="col" className="px-3 py-2 font-medium">
+              <th scope="col" className="px-3 py-2 font-medium text-start">
                 {t("Title")}
               </th>
-              <th scope="col" className="w-32 px-3 py-2 font-medium">
+              <th scope="col" className="w-32 px-3 py-2 font-medium text-start">
                 {t("Minimum ({unit})", { unit })}
               </th>
-              <th scope="col" className="w-32 px-3 py-2 font-medium">
+              <th scope="col" className="w-32 px-3 py-2 font-medium text-start">
                 {t("Preferred ({unit})", { unit })}
               </th>
-              <th scope="col" className="w-32 px-3 py-2 font-medium">
+              <th scope="col" className="w-32 px-3 py-2 font-medium text-start">
                 {t("Maximum ({unit})", { unit })}
               </th>
             </tr>
@@ -236,6 +235,7 @@ function Definitions({ media, catalog, definitions }: { media: ReleaseMediaType;
       >
         {t("Every title and size of {label} goes back to its default.", { label: media.label.toLowerCase() })}
       </ConfirmDialog>
+      {leaving}
     </form>
   );
 }

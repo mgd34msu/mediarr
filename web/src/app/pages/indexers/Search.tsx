@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
 import { apiPost, urlBase } from "@/lib/api";
 import { formatBytes } from "@/lib/format";
@@ -19,6 +19,7 @@ import {
   type SearchView,
   searchQuery,
 } from "@/lib/indexers";
+import type { SearchGrabOutcome } from "@/lib/api-types";
 import type { GrabResult } from "@/lib/shapes";
 import { useAction } from "@/lib/useAction";
 import { Button, IconButton } from "@/ui/Button";
@@ -116,6 +117,78 @@ const TYPES: { value: SearchType; label: string }[] = [
   { value: "book", label: t("Books") },
 ];
 
+/**
+ * The ways to a release's file. The server's own address of it stands for the file address the
+ * indexer gave or, without one, for the magnet link. A magnet link is opened directly: a
+ * browser that is asked to download an address does nothing when it leads to one.
+ */
+function linksOf(release: ReleaseResource): {
+  file: string | undefined;
+  magnet: string | undefined;
+} {
+  const isMagnet = (link: string | null | undefined): link is string =>
+    /^magnet:/i.test(link ?? "");
+  const given = release.downloadUrl ?? release.magnetUrl;
+  return {
+    file:
+      release.proxiedDownloadUrl && !isMagnet(given)
+        ? `${urlBase()}/api/v1/${release.proxiedDownloadUrl.replace(/^\/+/, "")}`
+        : undefined,
+    magnet: [release.magnetUrl, release.downloadUrl].find(isMagnet),
+  };
+}
+
+function ReleaseLinks({ release }: { release: ReleaseResource }) {
+  const { file, magnet } = linksOf(release);
+  const look =
+    "inline-flex size-11 items-center justify-center rounded-lg text-ink-muted hover:bg-canvas hover:text-ink";
+  if (!file && !magnet) return <Badge>{t("No link")}</Badge>;
+  return (
+    <>
+      {file ? (
+        // Some sites answer a file's address with a magnet link after all, which only a
+        // plain link hands on. It opens beside this page, so that a refusal does not take the
+        // place of the results; the browser closes the tab again when it gets a file.
+        <a
+          href={file}
+          target="_blank"
+          rel="noreferrer noopener"
+          className={look}
+          aria-label={t("Download {value}", {
+            value: release.title ?? t("the release"),
+          })}
+          title={t("Download")}
+        >
+          <Icon name="download" className="size-5" />
+        </a>
+      ) : null}
+      {magnet ? (
+        <a
+          href={magnet}
+          className={look}
+          aria-label={t("Open the magnet link of {value}", {
+            value: release.title ?? t("the release"),
+          })}
+          title={t("Magnet link")}
+        >
+          <svg
+            viewBox="0 0 24 24"
+            className="size-5"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.75"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M5 4h4v8a3 3 0 0 0 6 0V4h4v8a7 7 0 0 1-14 0zM5 8h4M15 8h4" />
+          </svg>
+        </a>
+      ) : null}
+    </>
+  );
+}
+
 type Sort = "seeders" | "age" | "size" | "title";
 
 function sorted(list: ReleaseResource[], sort: Sort): ReleaseResource[] {
@@ -132,9 +205,50 @@ function sorted(list: ReleaseResource[], sort: Sort): ReleaseResource[] {
   }
 }
 
+const keyOf = (release: ReleaseResource) =>
+  `${release.indexerId}:${release.guid ?? release.title ?? ""}`;
+
+const NONE: ReadonlySet<string | number> = new Set();
+
 function Results({ view }: { view: SearchView }) {
   const results = useQuery(searchQuery(view));
   const [sort, setSort] = useState<Sort>("seeders");
+  // What is ticked belongs to the search it was ticked in.
+  const [ticked, setTicked] = useState({ view, keys: NONE });
+  const selected = ticked.view === view ? ticked.keys : NONE;
+  const grabAll = useAction(
+    ({ releases }: { view: SearchView; releases: ReleaseResource[] }) =>
+      apiPost<SearchGrabOutcome[]>("/search/grab/bulk", { releases }),
+    {
+      refresh: ["queue"],
+      done: (outcomes) => {
+        const sent = outcomes.filter((outcome) => outcome.grab).length;
+        return sent === 0
+          ? undefined
+          : tn(
+              "One release was sent to a download client",
+              "{count} releases were sent to a download client",
+              sent,
+            );
+      },
+      failed: t("The releases were not sent to a download client."),
+      // Only those that were not sent stay ticked, to be tried again. The server answers in
+      // the order it was asked in.
+      onDone: (outcomes, asked) =>
+        setTicked({
+          view: asked.view,
+          keys: new Set(
+            asked.releases
+              .filter((_, index) => !outcomes[index]?.grab)
+              .map(keyOf),
+          ),
+        }),
+    },
+  );
+  const notSent =
+    grabAll.variables?.view === view
+      ? (grabAll.data ?? []).filter((outcome) => outcome.error)
+      : [];
   if (results.isPending) return <Loading label={t("Searching the indexers")} />;
   if (results.isError)
     return (
@@ -145,7 +259,17 @@ function Results({ view }: { view: SearchView }) {
       />
     );
   const failures = results.data.indexers.filter((outcome) => outcome.error);
+  // Left out before anything was asked: turned off, over a limit, or resting after failures.
+  const skipped = results.data.indexers.filter((outcome) => outcome.skipped);
+  const asked = results.data.indexers.length - skipped.length;
   const rows = sorted(results.data.releases, sort);
+  const picked = rows.filter((release) => selected.has(keyOf(release)));
+  const bothLinks = rows.some((release) => {
+    const { file, magnet } = linksOf(release);
+    return file !== undefined && magnet !== undefined;
+  });
+  // The widths leave the buttons at the end of a row in view without scrolling sideways,
+  // where the page has its full width.
   const columns: Column<ReleaseResource>[] = [
     {
       id: "title",
@@ -168,19 +292,19 @@ function Results({ view }: { view: SearchView }) {
     {
       id: "indexer",
       header: t("Indexer"),
-      width: "8rem",
+      width: "7rem",
       cell: (release) => release.indexer,
     },
     {
       id: "age",
       header: t("Age"),
-      width: "6rem",
+      width: "5.5rem",
       cell: (release) => releaseAge(release.ageHours),
     },
     {
       id: "size",
       header: t("Size"),
-      width: "6rem",
+      width: "5.5rem",
       align: "end",
       cell: (release) =>
         release.size ? formatBytes(release.size) : t("unknown"),
@@ -188,7 +312,7 @@ function Results({ view }: { view: SearchView }) {
     {
       id: "peers",
       header: t("Seeders / leechers"),
-      width: "8rem",
+      width: "6.5rem",
       align: "end",
       cell: (release) =>
         release.protocol === "torrent"
@@ -198,7 +322,7 @@ function Results({ view }: { view: SearchView }) {
     {
       id: "grabs",
       header: t("Grabs"),
-      width: "5rem",
+      width: "4.5rem",
       align: "end",
       cell: (release) => release.grabs ?? "",
       wideOnly: true,
@@ -206,12 +330,13 @@ function Results({ view }: { view: SearchView }) {
     {
       id: "flags",
       header: t("Flags"),
-      width: "8rem",
+      width: "7rem",
       cell: (release) => <Flags release={release} />,
     },
     {
       id: "categories",
       header: t("Categories"),
+      width: "6.25rem",
       cell: (release) => categoryNames(release),
       wideOnly: true,
     },
@@ -238,29 +363,85 @@ function Results({ view }: { view: SearchView }) {
           </ul>
         </Banner>
       ) : null}
+      {skipped.length > 0 ? (
+        <Banner
+          tone="warn"
+          title={tn(
+            "One indexer was left out of this search",
+            "{count} indexers were left out of this search",
+            skipped.length,
+          )}
+        >
+          <ul>
+            {skipped.map((outcome) => (
+              <li key={outcome.indexerId}>
+                {outcome.indexer}: {outcome.skipped}
+              </li>
+            ))}
+          </ul>
+        </Banner>
+      ) : null}
+      {notSent.length > 0 ? (
+        <Banner
+          tone="danger"
+          title={tn(
+            "One release was not sent to a download client",
+            "{count} releases were not sent to a download client",
+            notSent.length,
+          )}
+        >
+          <ul>
+            {notSent.map((outcome, index) => (
+              <li key={index} className="wrap-anywhere">
+                {outcome.title}: {outcome.error}
+              </li>
+            ))}
+          </ul>
+        </Banner>
+      ) : null}
       <div className="flex flex-wrap items-end justify-between gap-3">
         <p className="text-sm text-ink-muted" aria-live="polite">
           {tn("One release", "{count} releases", results.data.releases.length)}{" "}
-          {tn(
-            "from one indexer",
-            "from {count} indexers",
-            results.data.indexers.length,
-          )}
+          {tn("from one indexer", "from {count} indexers", asked)}
         </p>
-        <div className="w-48">
-          <SelectField
-            label={t("Sort by")}
-            value={sort}
-            onChange={(event) => setSort(event.target.value as Sort)}
-          >
-            <option value="seeders">{t("Seeders")}</option>
-            <option value="age">{t("Newest")}</option>
-            <option value="size">{t("Largest")}</option>
-            <option value="title">{t("Title")}</option>
-          </SelectField>
+        <div className="flex flex-wrap items-end gap-3">
+          {picked.length > 0 ? (
+            <Button
+              variant="primary"
+              icon="plus"
+              busy={grabAll.isPending}
+              onClick={() => grabAll.mutate({ view, releases: picked })}
+            >
+              {tn(
+                "Send the selected release to a download client",
+                "Send {count} selected releases to a download client",
+                picked.length,
+              )}
+            </Button>
+          ) : null}
+          <div className="w-48">
+            <SelectField
+              label={t("Sort by")}
+              value={sort}
+              onChange={(event) => setSort(event.target.value as Sort)}
+            >
+              <option value="seeders">{t("Seeders")}</option>
+              <option value="age">{t("Newest")}</option>
+              <option value="size">{t("Largest")}</option>
+              <option value="title">{t("Title")}</option>
+            </SelectField>
+          </div>
         </div>
       </div>
-      {results.data.releases.length === 0 ? (
+      {asked === 0 ? (
+        <EmptyState icon="search" title={t("No indexer was searched")}>
+          {skipped.length > 0
+            ? t(
+                "Every indexer of this search was left out, for the reasons above. Releases may exist all the same.",
+              )
+            : t("No enabled indexer takes part in this search.")}
+        </EmptyState>
+      ) : results.data.releases.length === 0 ? (
         <EmptyState icon="search" title={t("Nothing found")}>
           {t("No indexer had a release for this search.")}
         </EmptyState>
@@ -271,39 +452,18 @@ function Results({ view }: { view: SearchView }) {
           count={rows.length}
           rowAt={(index) => rows[index]}
           resetKey={sort}
-          actionsWidth="7rem"
-          rowKey={(release) =>
-            `${release.indexerId}:${release.guid ?? release.title ?? ""}`
-          }
+          actionsWidth={bothLinks ? "9.75rem" : "7rem"}
+          rowKey={keyOf}
+          selection={{
+            selected,
+            onChange: (keys) => setTicked({ view, keys }),
+            label: (release) =>
+              t("Select {title}", { title: release.title ?? "" }),
+          }}
           actions={(release) => (
             <span className="inline-flex items-center">
               <GrabButton release={release} />
-              {release.proxiedDownloadUrl ? (
-                <a
-                  href={`${urlBase()}/api/v1/${release.proxiedDownloadUrl.replace(/^\/+/, "")}`}
-                  className="inline-flex size-11 items-center justify-center rounded-lg text-ink-muted hover:bg-canvas hover:text-ink"
-                  aria-label={t("Download {value}", {
-                    value: release.title ?? t("the release"),
-                  })}
-                  title={t("Download")}
-                  download
-                >
-                  <Icon name="download" className="size-5" />
-                </a>
-              ) : release.magnetUrl ? (
-                <a
-                  href={release.magnetUrl}
-                  className="inline-flex size-11 items-center justify-center rounded-lg text-ink-muted hover:bg-canvas hover:text-ink"
-                  aria-label={t("Open the magnet link of {value}", {
-                    value: release.title ?? t("the release"),
-                  })}
-                  title={t("Magnet link")}
-                >
-                  <Icon name="download" className="size-5" />
-                </a>
-              ) : (
-                <Badge>{t("No link")}</Badge>
-              )}
+              <ReleaseLinks release={release} />
             </span>
           )}
         />
@@ -322,6 +482,7 @@ export function SearchPage() {
   const [indexer, setIndexer] = useState("");
   const [protocol, setProtocol] = useState<"" | "usenet" | "torrent">("");
   const [view, setView] = useState<SearchView | null>(null);
+  const queryClient = useQueryClient();
   const keys = DETAILS_OF[type];
   const problems = new Map(
     keys
@@ -337,14 +498,20 @@ export function SearchPage() {
     // Only what the kind of search takes is sent; what was typed for another kind stays in the form.
     const sent: SearchDetails = { ...NO_DETAILS };
     for (const key of keys) sent[key] = details[key].trim();
-    setView({
+    const next: SearchView = {
       query: text.trim(),
       type,
       details: sent,
       categories: category ? [Number(category)] : [],
       indexers: indexer ? [Number(indexer)] : [],
       protocol: protocol === "" ? null : protocol,
-    });
+    };
+    // Every press asks the indexers: the answer kept from the last time the same was asked
+    // is thrown away, unless it is on its way right now.
+    const { queryKey } = searchQuery(next);
+    if (queryClient.isFetching({ queryKey, exact: true }) === 0)
+      void queryClient.resetQueries({ queryKey, exact: true });
+    setView(next);
   };
   const enabled = (indexers.data ?? []).filter((item) => item.enable);
   const offered = enabled.filter(
