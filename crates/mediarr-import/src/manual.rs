@@ -251,10 +251,13 @@ impl Pipeline {
                 if let Some(file) = &known {
                     local.take_over(file);
                 }
+                // A download grabbed for a title of another media type says nothing here.
+                let grabbed =
+                    grab.as_ref().and_then(|g| g.title_id).filter(|id| titles.iter().any(|t| t.id == *id));
                 let title_id = query
                     .title_id
                     .or_else(|| known.as_ref().map(|file| file.title_id))
-                    .or_else(|| grab.as_ref().and_then(|g| g.title_id))
+                    .or(grabbed)
                     .or_else(|| handler.find_title(&titles, &local.file_info))
                     .or_else(|| local.folder_info.as_ref().and_then(|f| handler.find_title(&titles, f)));
                 let mut item = ManualImportItem {
@@ -440,14 +443,27 @@ impl Pipeline {
     }
 
     /// Imports what lies in a folder: each file to the title its name says, when the
-    /// decisions allow (upstream's `DownloadedMoviesScan`).
+    /// decisions allow.
     pub async fn import_folder(
         &self,
         folder: &str,
         download_id: Option<&str>,
         mode: ImportMode,
     ) -> Result<Vec<ImportResult>> {
+        self.import_folder_of(None, folder, download_id, mode).await
+    }
+
+    /// As [`Pipeline::import_folder`], for the files of one media type only (upstream's
+    /// `DownloadedMoviesScan` takes films and nothing else).
+    pub async fn import_folder_of(
+        &self,
+        media_type: Option<&str>,
+        folder: &str,
+        download_id: Option<&str>,
+        mode: ImportMode,
+    ) -> Result<Vec<ImportResult>> {
         let query = ManualImportQuery {
+            media_type: media_type.map(str::to_string),
             folder: Some(folder.to_string()),
             download_id: download_id.map(str::to_string),
             // Nobody chose these files, and those of the library are where they belong.
