@@ -78,6 +78,14 @@ keys and notification tokens come back masked. Those records are imported withou
 and listed in the report, so that you can fill them in. A download client, import list or indexer
 that does not work without its secret is imported switched off; switch it on after entering it.
 
+The blocklists of Sonarr, Radarr and Lidarr come over an API without the hash, the size and the
+publishing time of a release. Such an entry keeps out every release of its name from the same
+indexer. One from a database copy has them, and keeps out that one release.
+
+Each film and series keeps the subtitle profile it has in Bazarr, or none when it has none there, as
+long as its title is in the library: import the Radarr and Sonarr that Bazarr serves in the same run
+or before it. A profile you have already chosen in Mediarr stays.
+
 The request limits of Jellyseerr and Overseerr become Mediarr's, both the general ones and those of
 a user. Mediarr counts over at most 365 days, so a limit without a period counts over 365 days.
 
@@ -146,6 +154,16 @@ several records:
 
 The report lists every value that was not taken.
 
+Mediarr uses a download client for movies, series and music alike. When Lidarr had only a torrent
+client and Radarr has SABnzbd, music is sent to SABnzbd as well. The report names each such client
+with the category Mediarr uses there. Make that category in SABnzbd, which files a download under its
+default category while it does not know the given one.
+
+A **notification** hears of the kind of media its install is for: a chat channel of Radarr's hears of
+movies. When two installs have one of the same name for the same place, such as Radarr and Sonarr for
+one channel, it becomes one that hears of both. The media types of each can be changed under
+Settings › Connect.
+
 When Prowlarr is among the installs, indexers come from Prowlarr: the copies Prowlarr synced
 into Sonarr, Radarr and Lidarr are matched with Prowlarr's instead of being imported twice.
 Indexers an application has of its own are imported from it. When it is not among them, the
@@ -192,10 +210,11 @@ An install usually runs on another machine or in a container, and names its fold
 them (`/smbshares/movies`, `/data/tv`, `D:\Films`). A folder mapping says where such a folder is
 on this machine, as *their folder* = *folder here*: `/smbshares/movies` = `/mnt/movies`. Every
 path read from the installs (titles, root folders, files, the folders of a blackhole download
-client, the script a notification runs) goes through the mappings before
-anything is imported; the innermost matching folder wins, and a path no mapping covers is kept
-as it is. A mapping of `/` holds for everything. Windows folders are matched without regard to case
-or slash direction.
+client, the script a notification runs, the folder a media server connection maps from) goes through
+the mappings before anything is imported; the innermost matching folder wins, and a path no mapping
+covers is kept as it is. A mapping of `/` holds for everything. Windows folders are matched without
+regard to case or slash direction. A script, or a folder of a blackhole client, that is not on this
+machine is listed in the report.
 
 The mappings of a run hold for all of its installs, and a folder can be mapped only once. Installs
 that use the same name for different folders need
@@ -221,7 +240,8 @@ on the Home page until something has been migrated) takes you through it, while 
    it runs; a database copy is opened and looked at. If the installs sync their indexers from
    a Prowlarr that is not in the list, the page names it and adds it at the address the
    installs use; change the address if this machine reaches it another way, and give its key.
-3. **Dry run.** Reads everything and reports what would be imported, merged and skipped.
+3. **Dry run.** Reads everything and reports what would be imported, merged and skipped. *Import
+   everything again*, for this step and the next, is explained under [Importing](#importing).
 4. **Import.** Asks for confirmation, puts this instance into safe mode once at least one install
    has been read, and imports.
 5. **Reports and history.** Every dry run and import is kept with its report, and can be
@@ -262,13 +282,14 @@ mediarr_cli migrate --dry-run \
 | `--sqlite PATH` or `--sqlite NAME=PATH` | A database copy. Without `NAME`, the application is told from the tables. |
 | `--map-folder THEIRS=HERE` | A [folder mapping](#folder-mappings): where a folder the installs name is on this machine, such as `/smbshares/movies=/mnt/movies`. |
 | `--dry-run` | Read everything and report, import nothing. |
+| `--overwrite` | Import everything again, over what was changed or removed in Mediarr since. See [Importing](#importing). |
 | `--markdown` | Print the whole report as Markdown instead of a summary. |
 
-Each flag can be repeated. The summary lists, per install and kind of record, how many were
-found, imported, merged, skipped and failed, and how many settings had no place in Mediarr and
-how many credentials were not given out. The exit status is 0 when the run completed. A run that
-could read none of its installs fails: it imports nothing and does not turn safe mode on. One that
-could read only some of them completes, and names the others.
+The flags that name something can be repeated. The summary lists, per install and kind of record,
+how many were found, imported, merged, unchanged, left removed, skipped and failed, and how many
+settings had no place in Mediarr and how many credentials were not given out. The exit status is 0
+when the run completed. A run that could read none of its installs fails: it imports nothing and does
+not turn safe mode on. One that could read only some of them completes, and names the others.
 
 **Keys on the command line are recorded**: `sudo` writes the commands it runs to the system log,
 and your shell keeps them in its history. To leave the keys out, use the wizard, or put the
@@ -307,8 +328,10 @@ writing anything. Its report has:
 - **Installs**: whether each was read, and its version.
 - **Counts**: per install and kind of record (titles, versions, files, profiles, custom
   formats, indexers, download clients, history, and so on): found, would import, would merge
-  (already in Mediarr from an earlier run or from another install), skipped and failed, each
-  skipped and failed record with its reason. Common reasons: a title without a TMDB, TVDB or
+  (already in Mediarr from an earlier run or from another install), unchanged and left removed (see
+  [Importing](#importing)), skipped and failed, each skipped and failed record with its reason. The
+  dry run also finds what the import would refuse, such as a root folder inside another one or a
+  download client whose settings do not fit. Common reasons: a title without a TMDB, TVDB or
   MusicBrainz id; a file the install lists that is not at its path from Mediarr's view; a title in
   the same folder as one of another install of the application
   ([how to import both](#installs-that-use-the-same-folder-name)). A title that the install could
@@ -323,7 +346,9 @@ writing anything. Its report has:
 - **Credentials the installs did not give out**: records that will need their secret filled
   in.
 
-When something would keep the import itself from being made, the dry run ends by saying what.
+When something would keep the import from being made at all, such as nobody who could sign in as the
+owner afterwards, the message of the dry run ends with *the import itself will be refused* and the
+reason.
 
 Read the skipped and failed lists. Most issues are fixed on Mediarr's side (a folder mapping,
 a mount) or in the old install (an unmatched title), followed by another dry run.
@@ -334,17 +359,30 @@ The real import runs the same steps and writes. Before it writes anything, Media
 for safe mode: the database and the data directory carry the mark, and from then on Mediarr runs on
 this data only in safe mode, whatever its options say.
 
-The import can be run again at any time. Mediarr remembers what each source record became, so
-a second run updates what it imported before and adds what is new in the installs, without
-making anything twice. A file the old program has replaced or deleted since the last run is taken
-out of the library when it is also gone from the disk; no file is deleted. For Jellyseerr and
-Overseerr, a second run covers requests, issues with their comments, and the permissions and limits
-of the users the import added. What you changed in these since the last run is left as it is and
-listed in the report.
+The import can be run again at any time. Mediarr remembers what each record of an install became and
+what the install said of it, so a later run makes nothing twice:
 
-Run it again just before the cutover to pick up recent changes, and look through the failed titles
-of that last run: what is listed there has not been brought up to date. An import that stops part
-way can simply be started again.
+- **What is new in the installs** is added.
+- **What was changed at an install** since the last run is taken over, and the report names it under
+  *Brought up to date*. When you changed the same record in Mediarr too, the values of the install
+  win; of a title only what was changed there is written (its folder, monitoring, quality profile,
+  settings or tags).
+- **Everything else stays as it is in Mediarr**: what you changed stays changed, and what you removed
+  stays removed (*Left removed* in the report).
+- **Requests, issues with their comments, and the permissions and limits of the users the import
+  added** follow Jellyseerr or Overseerr only where you have not changed them in Mediarr. The report
+  lists those that were left.
+- **A file the old program has replaced or deleted** is taken out of the library when it is also gone
+  from the disk. No file is deleted.
+
+To have the state of the installs back over all of that, turn on *Import everything again* in the
+wizard, or give the command `--overwrite`. What you changed is then written over, and what you removed
+comes back. Users, requests and issues you changed stay as they are even then, and requests, issues,
+history and blocked releases you removed stay removed.
+
+Run the import again just before the cutover to pick up recent changes, and look through the failed
+titles of that last run: what is listed there has not been brought up to date. An import that stops
+part way can simply be started again.
 
 ## Living with both
 
@@ -361,7 +399,8 @@ work and sending theirs. This is the time to:
   Metadata), TheTVDB's above all: series from Sonarr are not brought up to date without it;
 - set up [what is not brought over](#what-is-not-brought-over), above all the notifications that
   Jellyseerr, Overseerr or Bazarr sent;
-- check the root folders, profiles and versions of a few titles of each install;
+- check the root folders, profiles and versions of a few titles of each install, and correct what is
+  wrong in Mediarr: [a later import](#importing) leaves your corrections alone;
 - add users who did not come from Jellyseerr or Overseerr, and set up sign-in.
 
 System › Status shows that safe mode is on.
@@ -370,10 +409,12 @@ System › Status shows that safe mode is on.
 
 When Mediarr shows what you expect, hand the work over to it:
 
-1. **Run the import once more** to bring in what changed since the last run.
+1. **Run the import once more** to bring in what changed since the last run, and look at what the
+   report names under *Brought up to date*.
 2. **Stop the old installs**, or at least turn off their automation (RSS sync, searches,
    completed download handling, import lists). Two programs grabbing and importing for the
-   same library would fight over the same downloads.
+   same library would fight over the same downloads. What they still had on its way is imported by
+   Mediarr, which goes by its name, when it is in a category Mediarr uses in that download client.
 3. **Stop Mediarr.**
 4. **Remove the read-only services file**, the whole of it, and `MEDIARR_LIVE_ENV` if you set
    that. Taking out the entries of the download clients and media servers is not enough: while

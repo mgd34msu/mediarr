@@ -42,7 +42,7 @@ EnvironmentFile=-/etc/mediarr/mediarr.env
 ExecStart=/usr/local/bin/mediarr
 Restart=on-failure
 RestartSec=5
-# Running commands get 20 seconds to end on a stop; the rest is for closing the database.
+# Mediarr lets running commands end and closes the database on a stop, which takes up to 40 seconds.
 TimeoutStopSec=45
 
 # The data directory, made and owned by systemd for the service user.

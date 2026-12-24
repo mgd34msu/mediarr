@@ -69,7 +69,7 @@ The container image also reads `PUID`, `PGID`, `UMASK` and `EXTRA_GIDS`; see
 | Command | Meaning |
 |---|---|
 | `mediarr` | Run the application. |
-| `mediarr migrate --from SOURCE … [--sqlite [NAME=]PATH …] [--map-folder THEIRS=HERE …] [--dry-run] [--markdown]` | Import existing installs while Mediarr is stopped. See [migration.md](migration.md). |
+| `mediarr migrate --from SOURCE … [--sqlite [NAME=]PATH …] [--map-folder THEIRS=HERE …] [--dry-run] [--overwrite] [--markdown]` | Import existing installs while Mediarr is stopped. See [migration.md](migration.md). |
 | `mediarr restore [BACKUP]` | Restore a backup while Mediarr is stopped, by its name in the backup folder or by the path of a backup file. Without one, list the backups. Works on a database that a newer version has upgraded. See [Going back to an older version](install.md#going-back-to-an-older-version). |
 | `mediarr lift-safe-mode --real-data-may-change` | Take the safe-mode mark off the data while Mediarr is stopped. See [Safe mode](#safe-mode). |
 
@@ -447,7 +447,9 @@ In safe mode Mediarr reads but does not change anything outside its own data dir
   deleted, and no folder is made there;
 - no programs are run except the readers `ffprobe`, `mediainfo` and `fpcalc`;
 - no state-changing call goes to download clients or media servers (no grabs, no removals,
-  no library scans);
+  no library scans). Downloads are followed, but a finished one is not imported, and a failed one is
+  not blocklisted, removed or replaced: both happen at the first check of the downloads after safe
+  mode is lifted;
 - indexers are tested, signed in to and searched, but the file of a release is not fetched from
   them, because a site counts that as a grab. The proxy set in Settings › General is used, but none
   of the HTTP and SOCKS proxies under Indexers › Proxies: an indexer that has one is not searched
@@ -457,9 +459,12 @@ In safe mode Mediarr reads but does not change anything outside its own data dir
   failure of the service, and what happens in safe mode is not sent later;
 - no subtitle is searched for, downloaded or translated, because it could not be written;
 - maintenance rules that delete something run as dry runs only;
+- import lists are read, also those whose address you typed in. Those that are signed in at Trakt or
+  Spotify renew their access there, which is the one thing they send. A list is not read when its
+  address leads on to another host, to another port or from https back to http, or has a semicolon
+  after its question mark. The message of the sync then names the list and says *not read because
+  safe mode is on*; it does not count as a failure of the service;
 - everything else works: browsing, metadata, making and approving requests, signing in, reports.
-  Import lists are read; those that are signed in at Trakt or Spotify renew their access there,
-  which is the one thing they send.
 
 Turn it on with `--safe-mode`, `MEDIARR_SAFE_MODE=true` or `safe-mode = true`.
 

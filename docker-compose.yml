@@ -20,8 +20,8 @@ services:
       context: .
     container_name: mediarr
     restart: unless-stopped
-    # On stop, running commands get 20 seconds to end before the database is closed. Docker
-    # kills after 10 seconds unless it is told to wait longer.
+    # Mediarr lets running commands end and closes the database on a stop, which takes up to 40
+    # seconds. Docker kills after 10 seconds unless it is told to wait longer.
     stop_grace_period: 45s
     environment:
       # Who Mediarr runs as and how it creates files: the owner of your media folders.
