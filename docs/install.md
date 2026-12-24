@@ -196,9 +196,9 @@ Behind any proxy, do not leave the port open to your whole network as the exampl
 Release archives (`mediarr-<version>-x86_64-unknown-linux-gnu.tar.gz` and
 `…-aarch64-unknown-linux-gnu.tar.gz`) are attached to each
 [release on GitHub](https://github.com/mgd34msu/mediarr/releases), each with a `.sha256` file;
-[Building from source](#building-from-source) makes the same archives. They hold the binary,
+[Building from source](#linux-release-archives) makes the same archives. They hold the binary,
 this documentation, the service files in `systemd/` and the reverse-proxy examples in
-`packaging/reverse-proxy/`. The binary needs glibc
+`packaging/reverse-proxy/`. The released binaries need glibc
 2.28 or newer (any distribution from 2018 on); the `-musl` builds need nothing.
 
 ```sh
@@ -461,14 +461,17 @@ PROFILE=release scripts/build-release              # quicker build
 ```
 
 It builds the web interface, then each target, and writes
-`target/dist/mediarr-<version>-<target>.tar.gz` with a `.sha256` file beside it. A target of
-this machine's own architecture is built with cargo. Other targets, and the musl targets, are
-cross-compiled with:
+`target/dist/mediarr-<version>-<target>.tar.gz` with a `.sha256` file beside it. With rustup,
+the script adds the Rust target itself. It builds with:
 
 - **cargo-zigbuild** (preferred): `cargo install cargo-zigbuild`, and [zig](https://ziglang.org)
   on the `PATH`. The glibc builds then link against glibc 2.28, so they run on old
-  distributions too. With rustup, the script adds the Rust target itself.
-- **cross**: `cargo install cross`, which builds inside a container (Docker or Podman).
+  distributions too.
+- Without it, **cargo** for the glibc target of this machine's own architecture. That binary
+  needs this machine's glibc or a newer one, so it may not start on another distribution; the
+  script warns about it.
+- Without it, **cross** (`cargo install cross`, which builds inside a container with Docker or
+  Podman) for every other target.
 
 `CROSS=zigbuild`, `CROSS=cross` or `CROSS=cargo` chooses one instead of letting the script
 pick. Without rustup, install the Rust standard library for each target from your

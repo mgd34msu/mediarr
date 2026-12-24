@@ -10,10 +10,11 @@
 #   x86_64-unknown-linux-gnu    aarch64-unknown-linux-gnu    (glibc 2.28 or newer)
 #   x86_64-unknown-linux-musl   aarch64-unknown-linux-musl   (fully static)
 #
-# A target of another architecture than this machine's is cross-compiled with cargo-zigbuild
-# when it is installed (cargo install cargo-zigbuild, plus zig on the PATH), else with cross
-# (cargo install cross, which runs the build in a container). The glibc targets built with
-# cargo-zigbuild link against glibc 2.28, so the binary runs on any distribution from 2018 on.
+# Every target is built with cargo-zigbuild when it is installed (cargo install cargo-zigbuild,
+# plus zig on the PATH). Its glibc targets link against glibc 2.28, so the binary runs on any
+# distribution from 2018 on. Without it, a glibc target of this machine's architecture is built
+# with cargo and needs this machine's glibc or a newer one, and the other targets are
+# cross-compiled with cross (cargo install cross, which runs the build in a container).
 #
 # Environment:
 #   PROFILE   cargo profile (default dist; release builds faster)
@@ -48,10 +49,10 @@ builder_for() {
         return
     fi
     local arch="${target%%-*}"
-    if [ "$arch" = "$host_arch" ] && [[ "$target" == *-linux-gnu ]]; then
-        echo cargo
-    elif command -v cargo-zigbuild > /dev/null 2>&1 && command -v zig > /dev/null 2>&1; then
+    if command -v cargo-zigbuild > /dev/null 2>&1 && command -v zig > /dev/null 2>&1; then
         echo zigbuild
+    elif [ "$arch" = "$host_arch" ] && [[ "$target" == *-linux-gnu ]]; then
+        echo cargo
     elif command -v cross > /dev/null 2>&1; then
         echo cross
     else
@@ -77,6 +78,10 @@ for target in "${targets[@]}"; do
     say "building $target with $builder (profile $profile)"
     case "$builder" in
         cargo)
+            if [[ "$target" == *-linux-gnu ]]; then
+                say "warning: built with cargo, the binary needs this machine's glibc or newer, not $glibc;" \
+                    "install cargo-zigbuild and zig to build for other distributions" >&2
+            fi
             if command -v rustup > /dev/null 2>&1; then rustup target add "$target" > /dev/null; fi
             cargo build --locked --profile "$profile" --target "$target" -p mediarr-server --bin mediarr
             ;;
