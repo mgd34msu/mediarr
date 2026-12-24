@@ -712,8 +712,10 @@ pub async fn clear_media(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Deletes the files of a title from the library and stops tracking it, then marks it
-/// deleted. Refused in safe mode.
+/// Deletes the files of one version of a title and stops tracking that version, then marks it
+/// deleted: the 4K version when `is4k` is set, otherwise the standard one. Answers `404` when
+/// the title has no such version, and `409` when the title has further versions, which are
+/// removed only by deleting the whole title. Refused in safe mode.
 #[utoipa::path(
     delete,
     path = "/media/file",
@@ -727,6 +729,7 @@ pub async fn clear_media(
         Unauthorized,
         Forbidden,
         answers::NotFound,
+        answers::Conflict,
         answers::Internal
     )
 )]
@@ -739,6 +742,29 @@ pub async fn delete_media_files(
     let Some(title_id) = users.library_title_of(&target).await? else {
         return Err(ApiError::not_found("this title is not in the library"));
     };
+    // A delete names one presence of the title: its 4K version, or the standard one. The library
+    // keeps every version of a title together and can only remove them all at once, so work out
+    // which versions the choice names before anything is deleted. When others would be left
+    // behind, refuse rather than take their files along with the chosen version's.
+    let four_k_name = users.request_settings().of(&target.media_type).four_k_version_name;
+    let names: Vec<String> =
+        core.library().get_title(title_id).await?.title.versions.into_iter().map(|v| v.name).collect();
+    match plan_version_deletion(&names, &four_k_name, target.is_4k) {
+        VersionDeletion::None => {
+            return Err(ApiError::not_found(if target.is_4k {
+                "this title has no 4K version"
+            } else {
+                "this title has no standard version"
+            }));
+        }
+        VersionDeletion::BesideOthers => {
+            return Err(ApiError::conflict(
+                "the title has other versions as well; only the whole title can be deleted here, \
+                 which removes every version. Delete the title to remove its files.",
+            ));
+        }
+        VersionDeletion::WholeTitle => {}
+    }
     match target.media_type.as_str() {
         mediarr_movies::MEDIA_TYPE => {
             let options =
@@ -768,6 +794,38 @@ pub async fn delete_media_files(
         )
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// What a file-delete of a title names among its versions. The 4K version is told apart by its
+/// name; `is_4k` names it, and otherwise every version that is not the 4K one is named.
+enum VersionDeletion {
+    /// No version of the title answers the choice.
+    None,
+    /// Every version answers it, so removing the whole title removes exactly those files.
+    WholeTitle,
+    /// The named versions sit beside others that the choice does not name.
+    BesideOthers,
+}
+
+fn plan_version_deletion(version_names: &[String], four_k_name: &str, is_4k: bool) -> VersionDeletion {
+    let four_k_name = four_k_name.trim();
+    let is_four_k = |name: &str| !four_k_name.is_empty() && name.trim().eq_ignore_ascii_case(four_k_name);
+    let mut named = 0usize;
+    let mut kept = 0usize;
+    for name in version_names {
+        if is_four_k(name) == is_4k {
+            named += 1;
+        } else {
+            kept += 1;
+        }
+    }
+    if named == 0 {
+        VersionDeletion::None
+    } else if kept == 0 {
+        VersionDeletion::WholeTitle
+    } else {
+        VersionDeletion::BesideOthers
+    }
 }
 
 // ---- Tautulli ----
