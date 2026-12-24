@@ -39,8 +39,9 @@ use chrono::{DateTime, Duration, Utc};
 use mediarr_core::commands::{Priority, Trigger};
 use mediarr_core::events::Action;
 use mediarr_core::paging::{Page, Paging};
-use mediarr_db::sea_orm::ActiveModelTrait;
 use mediarr_db::sea_orm::ActiveValue::Set;
+use mediarr_db::sea_orm::sea_query::Expr;
+use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter};
 
 use crate::blocklist::{Block, title_names};
 use crate::clients::DownloadClient;
@@ -181,6 +182,12 @@ pub struct GrabInfo {
 }
 
 impl GrabInfo {
+    /// Whether it is known of which media type the release is, but not for which title it is: its
+    /// title was deleted from the library.
+    fn lost_its_title(&self) -> bool {
+        self.media_type.is_some() && self.title_id.is_none()
+    }
+
     fn of(row: &grab::Model) -> Self {
         Self {
             id: row.id,
@@ -985,8 +992,12 @@ impl Downloads {
         let said = tracked.reset();
         let failed = tracked.item.is_encrypted || tracked.item.status == ItemStatus::Failed;
         let grab = match tracked.grab.clone() {
-            Some(grab) => grab,
-            None => match self.identify(stored, client, tracked, handling).await {
+            Some(grab)
+                if failed || !grab.lost_its_title() || tracked.item.status != ItemStatus::Completed =>
+            {
+                grab
+            }
+            known => match self.identify(stored, client, tracked, handling).await {
                 Ok(grab) => {
                     tracked.grab = Some(grab.clone());
                     grab
@@ -995,7 +1006,9 @@ impl Downloads {
                     if tracked.item.status == ItemStatus::Completed {
                         tracked.state = TrackedState::ImportBlocked;
                     }
-                    tracked.warn("Not grabbed by Mediarr", vec![why]);
+                    let about =
+                        if known.is_some() { "Nothing to import into" } else { "Not grabbed by Mediarr" };
+                    tracked.warn(about, vec![why]);
                     return;
                 }
             },
@@ -1048,6 +1061,7 @@ impl Downloads {
     /// Finds out what a finished download without a grab is, and records that as its grab; or
     /// says why it waits for a person. Only what is in a category set for a media type is
     /// looked at: the rest of a client may be anybody's.
+    /// One whose title was deleted is looked for among the titles there are now.
     async fn identify(
         &self,
         stored: &Stored,
@@ -1055,21 +1069,30 @@ impl Downloads {
         tracked: &mut Tracked,
         handling: &DownloadHandling,
     ) -> std::result::Result<GrabInfo, String> {
+        let known = tracked.grab.clone();
         let unknown = || {
-            "This download is in Mediarr's category but Mediarr did not grab it, so it is not known what it is for. Import it by hand, or remove it from the queue.".to_string()
+            if known.is_some() {
+                "What this download was grabbed for is no longer in the library. It is imported when a title its name fits is added. Or import it by hand, or remove it from the queue.".to_string()
+            } else {
+                "This download is in Mediarr's category but Mediarr did not grab it, so it is not known what it is for. Import it by hand, or remove it from the queue.".to_string()
+            }
         };
         if tracked.item.status != ItemStatus::Completed || !handling.enable_completed_download_handling {
             return Err(unknown());
         }
-        let Some(category) = tracked.item.category.clone().filter(|c| !c.is_empty()) else {
-            return Err(unknown());
+        let category = tracked.item.category.as_deref().filter(|c| !c.is_empty());
+        let media_types: Vec<String> = if let Some(grab) = &known {
+            grab.media_type.clone().into_iter().collect()
+        } else {
+            client
+                .configured_categories()
+                .into_iter()
+                .filter(|(scope, configured)| {
+                    scope != OTHER && category.is_some_and(|c| configured.eq_ignore_ascii_case(c))
+                })
+                .map(|(scope, _)| scope)
+                .collect()
         };
-        let media_types: Vec<String> = client
-            .configured_categories()
-            .into_iter()
-            .filter(|(scope, configured)| scope != OTHER && configured.eq_ignore_ascii_case(&category))
-            .map(|(scope, _)| scope)
-            .collect();
         if media_types.is_empty() || !locate(client, tracked).await {
             return Err(unknown());
         }
@@ -1106,8 +1129,8 @@ impl Downloads {
         }
     }
 
-    /// Stores what a download without a grab was found to be, unless somebody got to it
-    /// meanwhile: a person may just have turned it away.
+    /// Stores what a download without a grab, or with one whose title was deleted, was found to
+    /// be, unless somebody got to it meanwhile: a person may just have turned it away.
     async fn record_identified(
         &self,
         stored: &Stored,
@@ -1118,11 +1141,33 @@ impl Downloads {
         if !self.checking().contains(&claim_key(tracked)) {
             return Ok(None);
         }
-        let grab = GrabInfo::of(&self.record_grab(stored, &tracked.item, recorded).await?);
+        let grab = match &tracked.grab {
+            Some(known) => self.record_title(known, recorded).await?,
+            None => GrabInfo::of(&self.record_grab(stored, &tracked.item, recorded).await?),
+        };
         if let Some(entry) = self.inner.tracker.lock().await.entry_mut(tracked) {
             entry.grab = Some(grab.clone());
         }
         Ok(Some(grab))
+    }
+
+    /// Gives a grab whose title was deleted, and those it takes with it, the title its download
+    /// was found to be of.
+    async fn record_title(&self, known: &GrabInfo, recorded: Recorded) -> Result<GrabInfo> {
+        let ids = known.earlier.iter().copied().chain([known.id]);
+        grab::Entity::update_many()
+            .col_expr(grab::Column::TitleId, Expr::value(recorded.title_id))
+            .col_expr(grab::Column::VersionId, Expr::value(recorded.version_id))
+            .col_expr(grab::Column::ItemIds, Expr::value(serde_json::json!(recorded.item_ids)))
+            .filter(grab::Column::Id.is_in(ids))
+            .exec(self.inner.db.conn())
+            .await?;
+        Ok(GrabInfo {
+            title_id: recorded.title_id,
+            version_id: recorded.version_id,
+            item_ids: recorded.item_ids,
+            ..known.clone()
+        })
     }
 
     /// Whether a finished download is where its client says. A disk that does not answer within
@@ -1349,10 +1394,12 @@ impl Downloads {
         }
         if grab.title_id.is_none() || grab.version_id.is_none() {
             tracked.state = TrackedState::ImportBlocked;
-            tracked.warn(
-                "Nothing to import into",
-                vec!["The release was grabbed without a title of the library, so it is not known where to import it. Import it by hand.".into()],
-            );
+            let why = if grab.title_id.is_none() {
+                "The release was grabbed without a title of the library, so it is not known where to import it. Import it by hand."
+            } else {
+                "The title has no version any more that the release was grabbed for, so it is not known where to import it. Import it by hand."
+            };
+            tracked.warn("Nothing to import into", vec![why.into()]);
             return;
         }
         tracked.state = TrackedState::ImportPending;
