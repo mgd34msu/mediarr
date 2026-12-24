@@ -1057,7 +1057,9 @@ impl Pipeline {
     /// The files of a version that give way to another release of their album, once `coming` (the
     /// tracks and the quality of each new file) is there: upstream Lidarr removes an album's files
     /// before it imports a download of it, and both releases side by side would show the album
-    /// twice. Files of a better quality than what comes stay, unless a person chose the import.
+    /// twice. Files of a better quality than what comes stay. When a person chose the files, those of
+    /// songs that are not among them stay too: Lidarr adds to what is there then, and nobody was
+    /// told that anything else would go.
     async fn other_release_files(
         &self,
         detail: &TitleDetail,
@@ -1070,7 +1072,17 @@ impl Pipeline {
         let tracks: Vec<i64> = coming.iter().flat_map(|(tracks, _)| tracks.iter().copied()).collect();
         let superseded = superseded_tracks(&detail.items, &tracks, &filed);
         files.retain(|f| !f.item_ids.is_empty() && f.item_ids.iter().all(|t| superseded.contains(t)));
-        if files.is_empty() || manual {
+        if manual {
+            // Each release has tracks of its own, and the same song is one recording on all of them.
+            let recording = |track: &i64| {
+                let item = detail.items.iter().find(|i| i.id == *track)?;
+                item.data.get("recordingId")?.as_str().filter(|id| !id.is_empty())
+            };
+            let songs: HashSet<&str> = tracks.iter().filter_map(recording).collect();
+            let comes = |track: &i64| recording(track).is_some_and(|song| songs.contains(song));
+            files.retain(|f| f.item_ids.iter().all(comes));
+        }
+        if files.is_empty() {
             return Ok(files);
         }
         let Some(profile) = self.profile_of(&detail.title.media_type, version).await else {
