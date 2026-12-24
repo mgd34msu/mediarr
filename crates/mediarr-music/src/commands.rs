@@ -551,7 +551,8 @@ impl ArtistSearch {
 }
 
 /// Upstream's `AlbumSearch`: each album on its own, for the monitored versions of its artist that
-/// monitor it. When none does, a person who asks gets it for the default version.
+/// monitor it. When none does, a person who asks gets it for every monitored version, and for the
+/// first one of an artist that is not monitored at all.
 struct AlbumSearch(Core);
 
 #[async_trait::async_trait]
@@ -588,35 +589,16 @@ impl CommandHandler for AlbumSearch {
         let mut grabbed = 0;
         let mut searched = 0;
         'titles: for (title_id, items) in by_title {
-            let detail = match self.0.library().get_title(title_id).await {
-                Ok(detail) => detail,
-                Err(error) => {
-                    for item in items {
-                        tally.count::<(), _>("searching for an album", item, Err(&error));
-                    }
-                    continue;
-                }
-            };
-            let versions = &detail.title.versions;
-            let default = versions.iter().min_by_key(|v| v.position).map(|v| v.id);
             for item in items {
                 if ctx.is_cancelled() {
                     break 'titles;
                 }
                 report(ctx, "Searching for albums", searched, wanted.len(), 10).await;
                 searched += 1;
-                let monitored_in = detail.items.iter().find(|i| i.id == item).map(|i| &i.monitored_in);
-                let wanted = versions
-                    .iter()
-                    .any(|v| v.monitored && monitored_in.is_some_and(|versions| versions.contains(&v.id)));
-                // With no version named, the search is for all that monitor the album, and asks
-                // the indexers once.
-                let request = SearchRequest {
-                    title_id,
-                    version_id: if wanted { None } else { default },
-                    item_ids: vec![item],
-                    protocol: None,
-                };
+                // With no version named, the search finds out which it is for, and asks the indexers
+                // once for all of them.
+                let request =
+                    SearchRequest { title_id, version_id: None, item_ids: vec![item], protocol: None };
                 let found = search.automatic(&request, source(ctx)).await;
                 grabbed += found.as_ref().map_or(0, |result| result.grabbed.len());
                 tally.count("searching for an album", item, found);
