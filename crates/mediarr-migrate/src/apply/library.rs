@@ -996,8 +996,13 @@ async fn title(
             ctx.tally.imported(&src.key, "item");
         }
         for f in &source_files {
+            let holds_nothing = v::i(f, "id").is_none_or(|id| !lib.file_items.contains_key(&id));
             match v::source_id(f).and_then(|id| ctx.mapped(src, "mediaFile", &id)) {
                 Some(_) => ctx.tally.merged(&src.key, "mediaFile"),
+                None if lib.kind != ReleaseKind::Movie && holds_nothing => {
+                    let file = v::s(f, "path").or_else(|| v::s(f, "relativePath")).unwrap_or_default();
+                    ctx.tally.skipped(&src.key, "mediaFile", file, belongs_to_nothing(lib.kind));
+                }
                 None => ctx.tally.imported(&src.key, "mediaFile"),
             }
         }
@@ -1151,6 +1156,15 @@ async fn title(
     adopt_files(ctx, src, lib, &detail, &version, &path, &source_files, &item_of).await
 }
 
+/// Why a file that is of no episode or track is left out. Recorded without one, it would count
+/// as a file nothing needs; a rescan finds out by its name what it is.
+fn belongs_to_nothing(kind: ReleaseKind) -> &'static str {
+    match kind {
+        ReleaseKind::Music => "it belongs to no track that is known: rescan the artist here to add it",
+        _ => "it belongs to no episode that is known: rescan the series here to add it",
+    }
+}
+
 fn count_items(item: &NewItem) -> usize {
     1 + item.children.iter().map(count_items).sum::<usize>()
 }
@@ -1275,11 +1289,15 @@ async fn adopt_files(
             .mapped(src, "mediaFile", &file_id)
             .and_then(|id| present.iter().find(|f| f.id == id))
             .or_else(|| present.iter().find(|f| f.relative_path == relative_path));
-        // What is known here of a file is not given up for nothing.
-        if item_ids.is_empty()
-            && let Some(known) = existing
-        {
-            item_ids = known.item_ids.clone();
+        if item_ids.is_empty() && lib.kind != ReleaseKind::Movie {
+            // What is known here of a file is not given up for nothing.
+            match existing.filter(|f| !f.item_ids.is_empty()) {
+                Some(known) => item_ids = known.item_ids.clone(),
+                None => {
+                    ctx.tally.skipped(&src.key, "mediaFile", &absolute, belongs_to_nothing(lib.kind));
+                    continue;
+                }
+            }
         }
         let (quality, quality_name) = file_quality(lib.kind, file);
         let new = NewMediaFile {
