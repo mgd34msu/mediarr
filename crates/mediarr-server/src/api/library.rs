@@ -12,6 +12,7 @@ use mediarr_core::media::library::{
     ListQuery, NewItem, NewTitle, NewVersion, Page, Title, TitleDetail, Version, VersionChange,
 };
 use mediarr_core::paging::Paging;
+use mediarr_core::root_folders::UnmappedFolder;
 use mediarr_metadata::Gateway;
 
 use super::{ApiError, ApiResult, Body, Path, Query, answers};
@@ -215,6 +216,44 @@ pub(crate) async fn titles_to_change(
             None => Err(ApiError::not_found(format!("title {id} was not found"))),
         })
         .collect()
+}
+
+/// Which of the folders that no title uses are asked for, and whether with what they fit.
+#[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
+#[serde(default, rename_all = "camelCase")]
+#[into_params(parameter_in = Query)]
+pub struct ImportFoldersQuery {
+    /// `false` answers every folder at once, with no matches: looking one up at the metadata
+    /// providers takes up to a second, and a root folder can hold thousands. `folder` then
+    /// gives the matches of one after the other.
+    pub look_up: bool,
+    /// Only the folder of this name, looked up whatever `lookUp` says.
+    #[param(value_type = String, required = false)]
+    pub folder: Option<String>,
+}
+
+impl Default for ImportFoldersQuery {
+    fn default() -> Self {
+        Self { look_up: true, folder: None }
+    }
+}
+
+/// The folder of that name in a root folder of the media type.
+pub(crate) async fn folder_in(
+    core: &Core,
+    root_folder_id: i64,
+    media_type: &str,
+    name: &str,
+) -> Result<UnmappedFolder, ApiError> {
+    let root = core.root_folders().get(root_folder_id).await?;
+    if root.media_type != media_type {
+        return Err(ApiError::invalid(format!("that root folder is not for the media type {media_type}")));
+    }
+    if std::path::Path::new(name).file_name() != Some(name.as_ref()) {
+        return Err(ApiError::invalid(format!("{name:?} is not the name of a folder")));
+    }
+    let path = std::path::Path::new(&root.path).join(name);
+    Ok(UnmappedFolder { name: name.to_string(), path: path.display().to_string() })
 }
 
 /// Which titles the figures of a whole media type are asked for.

@@ -21,7 +21,9 @@ use mediarr_music::service::{
 use mediarr_music::stats::ArtistStatistics;
 use mediarr_music::tags::FileTags;
 
-use super::library::{Bulk, LargeBody, StatisticsQuery, statistics_ids, titles_named, titles_to_change};
+use super::library::{
+    Bulk, ImportFoldersQuery, LargeBody, StatisticsQuery, statistics_ids, titles_named, titles_to_change,
+};
 use super::{ApiError, ApiResult, Body, Path, Query, answers};
 
 pub(crate) fn artists(core: &Core) -> Result<Arc<ArtistService>, ApiError> {
@@ -327,7 +329,7 @@ pub async fn delete_many(
     path = "/artist/import/{rootFolderId}",
     operation_id = "artistImportCandidates",
     tag = "Music",
-    params(("rootFolderId", description = "Id of the root folder")),
+    params(("rootFolderId", description = "Id of the root folder"), ImportFoldersQuery),
     responses(
         (status = 200, description = "The folders", body = Vec<ImportCandidate>),
         answers::Invalid,
@@ -338,8 +340,14 @@ pub async fn delete_many(
 pub async fn import_candidates(
     State(core): State<Core>,
     Path(root): Path<i64>,
+    Query(query): Query<ImportFoldersQuery>,
 ) -> ApiResult<Vec<ImportCandidate>> {
-    Ok(Json(artists(&core)?.import_candidates(root).await?))
+    let service = artists(&core)?;
+    Ok(Json(match query.folder {
+        Some(name) => service.look_up_folders(root, &[name]).await?,
+        None if query.look_up => service.import_candidates(root).await?,
+        None => service.unmapped_folders(root).await?,
+    }))
 }
 
 /// Takes in folders already on disk as artists of the library.
