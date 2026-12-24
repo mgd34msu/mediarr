@@ -186,7 +186,12 @@ pub fn detect_language(text: &str) -> Option<Language> {
     if let Some((code, count)) = scripts.iter().max_by_key(|(_, n)| **n)
         && *count > 50
     {
-        let code = if *code == "zh" && scripts.get("ja").copied().unwrap_or(0) > 20 { "ja" } else { code };
+        let code = match *code {
+            "zh" if scripts.get("ja").copied().unwrap_or(0) > 20 => "ja",
+            "ru" => cyrillic_language(text),
+            "ar" => arabic_language(text),
+            other => other,
+        };
         return Language::from_code2(code);
     }
     let words: Vec<String> = text
@@ -203,6 +208,76 @@ pub fn detect_language(text: &str) -> Option<Language> {
         .map(|(code, list)| (code, words.iter().filter(|w| list.contains(&w.as_str())).count()))
         .max_by_key(|(_, n)| *n)?;
     (hits * 100 / words.len() >= 8).then(|| Language::from_code2(best)).flatten()
+}
+
+/// How often each letter of a script occurs in a text, to tell apart the languages that write
+/// it by the letters only some of them have.
+struct Letters {
+    counts: HashMap<char, usize>,
+    all: usize,
+}
+
+impl Letters {
+    fn of(text: &str, script: std::ops::RangeInclusive<char>) -> Self {
+        let mut counts: HashMap<char, usize> = HashMap::new();
+        let mut all = 0;
+        for c in text.chars().take(20_000).filter(|c| script.contains(c)) {
+            *counts.entry(c.to_lowercase().next().unwrap_or(c)).or_default() += 1;
+            all += 1;
+        }
+        Self { counts, all }
+    }
+
+    fn count(&self, letters: &str) -> usize {
+        letters.chars().filter_map(|c| self.counts.get(&c)).sum()
+    }
+
+    /// Whether these letters are at least one in `one_in`: a name or a quoted word of a
+    /// neighbouring language does not make the whole text that language.
+    fn has(&self, letters: &str, one_in: usize) -> bool {
+        let count = self.count(letters);
+        count > 0 && count * one_in >= self.all
+    }
+}
+
+/// The language of Cyrillic text; Russian when no letter says otherwise.
+fn cyrillic_language(text: &str) -> &'static str {
+    let found = Letters::of(text, '\u{400}'..='\u{4ff}');
+    let has = |letters| found.has(letters, 400);
+    if has("ў") {
+        if has("қҳ") { "uz" } else { "be" }
+    } else if has("єїґ") {
+        "uk"
+    } else if has("ј") {
+        if found.count("ѓќѕ") > found.count("ћђ") { "mk" } else { "sr" }
+    } else if has("ұ") {
+        "kk"
+    } else if has("өү") && !has("әҗ") {
+        if has("ң") { "ky" } else { "mn" }
+    } else if !has("ыэ") && found.has("ъ", 100) {
+        // Russian has the hard sign too, a few times in a whole film.
+        "bg"
+    } else {
+        "ru"
+    }
+}
+
+/// The language of text in Arabic script; Arabic when no letter says otherwise.
+fn arabic_language(text: &str) -> &'static str {
+    let found = Letters::of(text, '\u{600}'..='\u{6ff}');
+    // Urdu, Pashto and Sorani Kurdish have letters of their own. Persian adds four to the
+    // Arabic alphabet, which Urdu and Pashto write as well.
+    if found.has("ٹڑںے", 400) {
+        "ur"
+    } else if found.has("ټډړښڼۍ", 400) {
+        "ps"
+    } else if found.has("ڕڵێ", 400) {
+        "ku"
+    } else if found.has("پچژگ", 100) {
+        "fa"
+    } else {
+        "ar"
+    }
 }
 
 /// Runs a step, `None` when it crashed: an odd answer of a provider or an odd subtitle must not
