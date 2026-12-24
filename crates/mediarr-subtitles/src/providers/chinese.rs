@@ -963,7 +963,9 @@ impl Zimuku {
         languages: &[SubLang],
     ) -> PResult<Vec<Found>> {
         let mut term = keyword.to_string();
-        if let Some(s) = video.season.filter(|_| video.is_episode()) {
+        // Specials are not listed as a season of their own: they are searched like a film.
+        let numbered = video.season.filter(|s| video.is_episode() && *s > 0);
+        if let Some(s) = numbered {
             term.push_str(&format!(".S{s:02}"));
         } else if let Some(y) = video.year {
             term.push_str(&format!(" {y:4}"));
@@ -995,7 +997,7 @@ impl Zimuku {
         let mut out = Vec::new();
         for (title, href) in items {
             let mut year = video.year;
-            if let Some(season) = video.season.filter(|_| video.is_episode()) {
+            if let Some(season) = numbered {
                 if let Some(y) =
                     super::util::captured(&re(r"(\d{4})"), &title).and_then(|y| y.parse::<i32>().ok())
                 {
