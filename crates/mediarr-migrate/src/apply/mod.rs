@@ -237,6 +237,7 @@ pub async fn apply(
         step!(ctx, src, "user", seerr::users(ctx, src));
         step!(ctx, src, "request", seerr::requests(ctx, src));
         step!(ctx, src, "issue", seerr::issues(ctx, src));
+        step!(ctx, src, "request", seerr::name_soon(ctx, src));
     }
     // Seerr's come first: it knows which kind of server it signs in to.
     for src in all.iter().filter(|s| is(s, SEERR)).chain(all.iter().filter(|s| is(s, ARR))) {

@@ -3,14 +3,17 @@
 
 use std::collections::{HashMap, HashSet};
 
+use mediarr_core::commands::{Priority, Trigger};
 use mediarr_core::{Core, Error, Result};
 use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter};
 use mediarr_mediaservers::entity::server as server_row;
 use mediarr_releases::profiles::QualityProfile;
 use mediarr_users::entity::{comment, issue, request, request_item, user};
+use mediarr_users::names::by_number;
 use mediarr_users::permissions;
 use mediarr_users::settings::UserQuotaLimit;
+use mediarr_users::tasks::AVAILABILITY_SYNC;
 use serde_json::{Map, Value, json};
 
 use super::basics::{root_at, root_folders_here};
@@ -1103,7 +1106,7 @@ pub async fn requests(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             continue;
         };
         let library = find(&titles, media_type, &media);
-        let label = library.map(|t| t.1.clone()).unwrap_or_else(|| format!("TMDB {tmdb}"));
+        let label = library.map_or_else(|| by_number(tmdb), |t| t.1.clone());
         if let Some(target) = ctx.mapped(src, "request", &id) {
             update_request(ctx, src, &id, target, record, (media_type, tmdb, &label)).await?;
             continue;
@@ -1183,6 +1186,16 @@ pub async fn requests(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
 
 // ----- issues -----------------------------------------------------------------------------------
 
+/// Has the names and pictures of the titles looked up, which Seerr does not hand out.
+pub async fn name_soon(ctx: &Ctx, src: &SourceData) -> Result<()> {
+    if ctx.dry_run || (src.list("request").is_empty() && src.list("issue").is_empty()) {
+        return Ok(());
+    }
+    let commands = ctx.core.commands();
+    commands.push(AVAILABILITY_SYNC, Value::Null, Priority::Normal, Trigger::System).await?;
+    Ok(())
+}
+
 pub async fn issues(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     let records = src.list("issue");
     ctx.tally.found(&src.key, "issue", records.len());
@@ -1204,7 +1217,7 @@ pub async fn issues(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             continue;
         };
         let library = find(&titles, media_type, &media);
-        let label = library.map(|t| t.1.clone()).unwrap_or_else(|| format!("TMDB {tmdb}"));
+        let label = library.map_or_else(|| by_number(tmdb), |t| t.1.clone());
         if let Some(target) = ctx.mapped(src, "issue", &id) {
             update_issue(ctx, src, &id, target, record, (media_type, tmdb, &label)).await?;
             continue;
