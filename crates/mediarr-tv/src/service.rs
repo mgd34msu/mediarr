@@ -1167,6 +1167,21 @@ impl SeriesService {
     /// Deletes a series from the library.
     pub async fn delete(&self, title_id: i64, options: &DeleteOptions) -> Result<()> {
         self.core.events().allow_change()?;
+        let (service, options) = (self.clone(), options.clone());
+        // A task of its own: moving a large folder into the recycle bin takes long, and a
+        // browser that gives up must not leave the series half deleted.
+        let deleted = tokio::spawn(async move {
+            let whole = service.delete_now(title_id, &options);
+            match service.pipeline() {
+                // Nothing is imported into the folder between its removal and the title's.
+                Some(pipeline) => pipeline.for_title(title_id, Work::Deleting, whole).await,
+                None => whole.await,
+            }
+        });
+        deleted.await.map_err(|e| Error::Internal(e.to_string()))?
+    }
+
+    async fn delete_now(&self, title_id: i64, options: &DeleteOptions) -> Result<()> {
         let detail = self.detail(title_id).await?;
         let info =
             mediarr_import::announce::title_info(&self.core, &detail.title, detail.title.versions.first())
