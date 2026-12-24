@@ -352,9 +352,11 @@ fn apply_whole(doc: &mut SubDoc, m: &Mod) {
             }
         }
         ModId::Emoji => {
-            for e in &mut doc.events {
+            let mut events = doc.events.clone();
+            for e in &mut events {
                 e.text = text::remove_emoji(&e.text);
             }
+            text::keep_if_shown(doc, events);
         }
         ModId::Color => {
             if let Some((_, rgb)) =
