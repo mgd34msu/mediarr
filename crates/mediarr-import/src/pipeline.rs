@@ -1368,6 +1368,27 @@ impl Pipeline {
         Ok(deleted)
     }
 
+    /// Whether a person has taken what a download holds into the library: something was imported
+    /// from it since it was grabbed, and nothing is left in it that did not come in from where it
+    /// lies, samples aside (upstream marks a download imported after a manual import).
+    async fn was_taken_in(&self, job: &ImportJob, left: &[PathBuf]) -> bool {
+        // Unread history leaves the download waiting, which the next check looks at again.
+        let Ok(history) = self.core.history().of_download(&job.download_id).await else { return false };
+        let grabbed =
+            history.iter().filter(|h| h.event_type == HistoryEventType::Grabbed).map(|h| h.date).max();
+        let imported: HashSet<&str> = history
+            .iter()
+            .filter(|h| h.event_type == HistoryEventType::DownloadFolderImported)
+            .filter(|h| grabbed.is_none_or(|date| h.date >= date))
+            .filter_map(|h| h.data.get("droppedPath").map(String::as_str))
+            .collect();
+        let sample = |path: &Path| {
+            path.file_name().is_some_and(|n| n.to_string_lossy().to_ascii_lowercase().contains("sample"))
+        };
+        !imported.is_empty()
+            && left.iter().all(|path| sample(path) || imported.contains(&*path.display().to_string()))
+    }
+
     /// Whether every episode a release was grabbed for came into the library from its download,
     /// now or at an earlier check (upstream's `TrackedDownloadAlreadyImported`). What else the
     /// download holds, such as an opening without credits, is no reason to keep it waiting.
@@ -1812,6 +1833,11 @@ impl Importer for DownloadImporter {
             Ok(files) => files,
             Err(error) => return fail(format!("The download could not be read: {error}")),
         };
+        // A person can have imported it by hand, which leaves nothing here to import.
+        if pipeline.was_taken_in(job, &files).await {
+            self.is_news(job.grab_id, &[]);
+            return ImportOutcome { files: Vec::new(), already_imported: true };
+        }
         if files.is_empty() {
             return ImportOutcome::default();
         }

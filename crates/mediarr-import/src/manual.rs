@@ -186,6 +186,23 @@ impl Pipeline {
             .ok_or_else(|| Error::invalid("the download client has not said where that download is"))
     }
 
+    /// The download not yet finished with whose folder a file lies in, for one imported by
+    /// hand from a folder.
+    async fn download_holding(&self, path: &str) -> Option<String> {
+        use mediarr_db::sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
+        use mediarr_downloads::entity::grab;
+        let rows = grab::Entity::find()
+            .filter(grab::Column::State.is_not_in(["imported", "failed", "ignored"]))
+            .filter(grab::Column::OutputPath.is_not_null())
+            .filter(grab::Column::DownloadId.is_not_null())
+            .order_by_desc(grab::Column::Id)
+            .all(self.core().db().conn())
+            .await
+            .ok()?;
+        let holds = |folder: &str| !folder.trim().is_empty() && Path::new(path).starts_with(folder);
+        rows.into_iter().find(|row| row.output_path.as_deref().is_some_and(holds))?.download_id
+    }
+
     /// What a manual import would make of the files in a folder or download.
     pub async fn manual_candidates(&self, query: &ManualImportQuery) -> Result<Vec<ManualImportItem>> {
         let folder = match (&query.folder, &query.download_id) {
@@ -393,7 +410,11 @@ impl Pipeline {
         let mut batches: Vec<(Option<String>, Vec<ImportItem>)> = Vec::new();
         // A file is imported once: a second time it would be gone, or replace itself.
         let mut seen = HashSet::new();
-        for file in request.files.into_iter().filter(|file| seen.insert(file.path.clone())) {
+        for mut file in request.files.into_iter().filter(|file| seen.insert(file.path.clone())) {
+            // The download is finished with once its files were imported, however they were found.
+            if file.download_id.is_none() {
+                file.download_id = self.download_holding(&file.path).await;
+            }
             match batches.iter_mut().find(|(id, _)| *id == file.download_id) {
                 Some((_, files)) => files.push(file),
                 None => batches.push((file.download_id.clone(), vec![file])),
