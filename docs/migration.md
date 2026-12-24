@@ -44,7 +44,9 @@ The usual path is: [prepare](#before-you-start), [dry run](#the-dry-run),
    refuses, for the whole process, anything but reading from those hosts, and the wizard and
    the command line can name an install by its entry (`RADARR`, `RADARR_2`) instead of
    repeating its address and key. In Docker, put the file in `/config` and set
-   `MEDIARR_LIVE_ENV=/config/.env.live`.
+   `MEDIARR_LIVE_ENV=/config/.env.live`. Outside safe mode the file also shuts off every
+   address on your network that it does not list, so it has to go at the
+   [cutover](#cutting-over).
 
 ### What can be read how
 
@@ -283,9 +285,11 @@ When Mediarr shows what you expect, hand the work over to it:
    completed download handling, import lists). Two programs grabbing and importing for the
    same library would fight over the same downloads.
 3. **Stop Mediarr.**
-4. **Remove the read-only services file**, or the entries in it for services Mediarr should
-   now control (download clients, media servers). Hosts listed there stay read-only for
-   Mediarr in every mode.
+4. **Remove the read-only services file**, the whole of it, and `MEDIARR_LIVE_ENV` if you set
+   that. Taking out the entries of the download clients and media servers is not enough: while
+   a file is there, Mediarr refuses every address on this machine and your network that the
+   file does not list, so it could not reach them at all
+   ([read-only services](configuration.md#read-only-services)).
 5. **Lift safe mode** with the same data and database options the application uses:
 
    ```sh

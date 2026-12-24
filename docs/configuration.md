@@ -412,7 +412,15 @@ A read-only services file lists services that Mediarr may only read from: GET re
 the sign-in handshakes needed to read, nothing that changes state. It guards existing
 installs while Mediarr is tried beside them. Mediarr reads every file named `.env.live` in its
 working directory, the directory of its executable, or a directory above either, and the
-file `MEDIARR_LIVE_ENV` names.
+file `MEDIARR_LIVE_ENV` names. It reads them when it starts.
+
+**While such a file is there, what it does not list is refused too.** Outside safe mode Mediarr
+then contacts no address on this machine or on a private network that no file lists: not the
+download clients, media servers, indexers or FlareSolverr you set up in Mediarr itself. A listed
+service can only be read from, whatever Mediarr is set up to do with it, and public addresses
+are not affected. So the file is for trying Mediarr beside existing installs. To let Mediarr
+take over, remove every such file, and `MEDIARR_LIVE_ENV` with it (a variable that names a file
+that is not there stops the start), then restart.
 
 ```sh
 # Address and key of each service; a second install gets _2, _3 ...
