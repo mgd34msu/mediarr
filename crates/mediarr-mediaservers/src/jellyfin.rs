@@ -646,7 +646,9 @@ impl ServerApi for Jellyfin {
                     ..UserWatch::default()
                 });
                 slot.plays += small(data, "PlayCount").unwrap_or(1).max(1);
-                if episode {
+                // An episode that is no longer there is still listed as played when the server
+                // shows missing ones.
+                if episode && text(entry, "LocationType").as_deref() != Some("Virtual") {
                     let episodes = seen.entry(top).or_default();
                     episodes.extend(episodes_of(entry));
                     slot.watched_children = i32::try_from(episodes.len()).unwrap_or(i32::MAX);

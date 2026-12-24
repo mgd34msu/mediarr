@@ -5,7 +5,7 @@
 //! Sections are listed in pages. Plex scans on a GET of `/library/sections/{key}/refresh`,
 //! which is a change: refused in safe mode, and not on the read allowlist either.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -112,6 +112,56 @@ impl Plex {
         let container =
             self.container(self.get(&format!("/library/metadata/{rating_key}/allLeaves"))?).await?;
         Ok(each(&container, "Metadata").cloned().collect())
+    }
+}
+
+/// An episode as the watch history names it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Watched {
+    rating_key: String,
+    season: Option<i32>,
+    number: Option<i32>,
+}
+
+/// The episodes the libraries of series have now.
+#[derive(Debug, Default)]
+struct Episodes {
+    keys: HashSet<String>,
+    /// By series, season and number, for one that was removed and added again.
+    numbered: HashMap<(String, i32, i32), String>,
+}
+
+impl Episodes {
+    /// The key of the episode there is for one of the history.
+    fn find<'a>(&'a self, series: &str, watched: &'a Watched) -> Option<&'a str> {
+        if self.keys.contains(&watched.rating_key) {
+            return Some(&watched.rating_key);
+        }
+        let number = (series.to_string(), watched.season?, watched.number?);
+        self.numbered.get(&number).map(String::as_str)
+    }
+}
+
+impl Plex {
+    async fn episodes_there(&self) -> Result<Episodes> {
+        let mut there = Episodes::default();
+        for library in self.libraries().await? {
+            if library.kind != MediaServerLibraryKind::Show {
+                continue;
+            }
+            for entry in self.listing(&library.key, Some(EPISODE_TYPE)).await? {
+                let Some(key) = text(&entry, "ratingKey") else { continue };
+                if let (Some(series), Some(season), Some(number)) = (
+                    text(&entry, "grandparentRatingKey"),
+                    small(&entry, "parentIndex"),
+                    small(&entry, "index"),
+                ) {
+                    there.numbered.insert((series, season, number), key.clone());
+                }
+                there.keys.insert(key);
+            }
+        }
+        Ok(there)
     }
 }
 
@@ -344,10 +394,7 @@ impl ServerApi for Plex {
             })
             .collect();
         // Everything every account watched, newest first, in pages.
-        let mut seen: std::collections::BTreeMap<
-            (String, String),
-            (UserWatch, std::collections::BTreeSet<String>),
-        > = std::collections::BTreeMap::new();
+        let mut seen: BTreeMap<(String, String), (UserWatch, BTreeSet<Watched>)> = BTreeMap::new();
         let mut start = 0usize;
         loop {
             let request = self.get("/status/sessions/history/all")?.query(&[
@@ -366,7 +413,11 @@ impl ServerApi for Plex {
                             text(entry, "grandparentKey")
                                 .and_then(|k| k.rsplit('/').next().map(str::to_string))
                         }),
-                        text(entry, "ratingKey"),
+                        text(entry, "ratingKey").map(|rating_key| Watched {
+                            rating_key,
+                            season: small(entry, "parentIndex"),
+                            number: small(entry, "index"),
+                        }),
                     ),
                     _ => (None, None),
                 };
@@ -375,7 +426,7 @@ impl ServerApi for Plex {
                 let slot = seen.entry((account.clone(), top.clone())).or_insert_with(|| {
                     (
                         UserWatch { account_id: account, item_external_id: top, ..UserWatch::default() },
-                        std::collections::BTreeSet::new(),
+                        BTreeSet::new(),
                     )
                 });
                 slot.0.plays += 1;
@@ -392,10 +443,19 @@ impl ServerApi for Plex {
                 break;
             }
         }
+        // The history keeps episodes that are gone. Counted, a series whose watched seasons were
+        // removed would look watched to the end with as many new ones.
+        let there = if seen.values().any(|(_, episodes)| !episodes.is_empty()) {
+            self.episodes_there().await?
+        } else {
+            Episodes::default()
+        };
         let watches = seen
             .into_values()
             .map(|(mut watch, episodes)| {
-                watch.watched_children = i32::try_from(episodes.len()).unwrap_or(i32::MAX);
+                let still: BTreeSet<&str> =
+                    episodes.iter().filter_map(|e| there.find(&watch.item_external_id, e)).collect();
+                watch.watched_children = i32::try_from(still.len()).unwrap_or(i32::MAX);
                 watch
             })
             .collect();
