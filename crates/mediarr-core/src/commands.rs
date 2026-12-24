@@ -1226,6 +1226,13 @@ struct Occupied {
     long_running: bool,
 }
 
+impl Occupied {
+    /// Whether it goes on for hours beside whatever else runs; see [`CommandHandler::long_running`].
+    fn beside_others(&self) -> bool {
+        self.long_running && self.exclusivity == Exclusivity::None
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum Decision {
     /// Start it.
@@ -1240,7 +1247,9 @@ enum Decision {
 /// is the one Sonarr and Radarr use (`CommandQueue.TryGet`), with a group where they have
 /// "requires disk access":
 ///
-/// 1. With every worker busy, or a command that runs alone running, nothing starts.
+/// 1. With every worker busy, or a command that runs alone running, nothing starts. A command
+///    that goes on beside all others keeps no worker busy: the first fill of the metadata copies
+///    takes many hours, and with few workers nothing else would run in that time.
 /// 2. A command of a group is passed over while another of its group runs, and a command that
 ///    allows one of its name at a time while one of its name runs. Commands of which any number
 ///    may run, which are queued by the hundred (a subtitle search for each imported file), are
@@ -1251,12 +1260,13 @@ enum Decision {
 /// 4. Otherwise a command that runs alone keeps its place while anything runs: it waits, and
 ///    nothing behind it starts, so that it runs when its turn comes.
 fn judge(running: &[Occupied], workers: usize, name: &str, exclusivity: Exclusivity) -> Decision {
-    if running.len() >= workers || running.iter().any(|r| r.exclusivity == Exclusivity::Global) {
+    let busy = || running.iter().filter(|r| !r.beside_others());
+    if busy().count() >= workers || running.iter().any(|r| r.exclusivity == Exclusivity::Global) {
         return Decision::Hold;
     }
     match exclusivity {
         Exclusivity::None
-            if running.iter().filter(|r| r.exclusivity == Exclusivity::None).count()
+            if busy().filter(|r| r.exclusivity == Exclusivity::None).count()
                 >= workers.saturating_sub(1).max(1) =>
         {
             Decision::Skip
