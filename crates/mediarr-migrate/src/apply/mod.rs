@@ -49,6 +49,18 @@ fn ordered(sources: &[SourceData]) -> Vec<&SourceData> {
     out
 }
 
+/// A name that is not taken: the record's own, else with the install's key added.
+fn free_name(taken: impl Fn(&str) -> bool, name: &str, key: &str) -> String {
+    if !taken(name) {
+        return name.to_string();
+    }
+    let first = format!("{name} ({key})");
+    if !taken(&first) {
+        return first;
+    }
+    (2..).map(|n| format!("{name} ({key} {n})")).find(|name| !taken(name)).unwrap_or(first)
+}
+
 fn is(src: &SourceData, apps: &[SourceApp]) -> bool {
     src.app.is_some_and(|a| apps.contains(&a))
 }

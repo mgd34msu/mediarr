@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use mediarr_core::{Error, Result};
 use mediarr_indexers::service::{
-    AppProfileInput, FieldValue, IndexerInput, IndexerResource, IndexerSchema, Indexers, ProxyInput,
+    AppProfile, AppProfileInput, FieldValue, IndexerInput, IndexerResource, IndexerSchema, Indexers, ProxyInput,
     DOWNLOAD_CLIENT_FIELD, REQUIRED_FLAGS,
 };
 use mediarr_releases::ReleaseKind;
@@ -18,6 +18,7 @@ use mediarr_releases::custom_formats::indexer_flags;
 use serde_json::{Map, Value};
 
 use super::basics::{real, tags_of};
+use super::{free_name, rank};
 use crate::ctx::Ctx;
 use crate::model::SourceApp;
 use crate::source::SourceData;
@@ -331,12 +332,44 @@ impl ProwlarrSeen {
     }
 }
 
-/// The app profile an indexer of Sonarr, Radarr or Lidarr gets from its own switches.
-async fn profile_for(ctx: &mut Ctx, service: &Indexers, record: &Value) -> Result<Option<i64>> {
-    let rss = v::b(record, "enableRss").unwrap_or(true);
-    let automatic = v::b(record, "enableAutomaticSearch").unwrap_or(true);
-    let interactive = v::b(record, "enableInteractiveSearch").unwrap_or(true);
-    if rss && automatic && interactive {
+/// What an indexer is used for: what an app profile switches on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Uses {
+    rss: bool,
+    automatic: bool,
+    interactive: bool,
+}
+
+impl Uses {
+    const ALL: Uses = Uses { rss: true, automatic: true, interactive: true };
+
+    /// The switches of an indexer of Sonarr, Radarr or Lidarr.
+    fn of(record: &Value) -> Uses {
+        Uses {
+            rss: v::b(record, "enableRss").unwrap_or(true),
+            automatic: v::b(record, "enableAutomaticSearch").unwrap_or(true),
+            interactive: v::b(record, "enableInteractiveSearch").unwrap_or(true),
+        }
+    }
+
+    fn any(self) -> bool {
+        self.rss || self.automatic || self.interactive
+    }
+
+    fn or(self, other: Uses) -> Uses {
+        Uses {
+            rss: self.rss || other.rss,
+            automatic: self.automatic || other.automatic,
+            interactive: self.interactive || other.interactive,
+        }
+    }
+}
+
+/// The app profile that switches on what `uses` does; none for the usual one, which switches
+/// on everything.
+async fn profile_for(ctx: &mut Ctx, service: &Indexers, uses: Uses) -> Result<Option<i64>> {
+    let Uses { rss, automatic, interactive } = uses;
+    if uses == Uses::ALL {
         return Ok(None);
     }
     let mut parts = Vec::new();
@@ -373,6 +406,126 @@ async fn profile_for(ctx: &mut Ctx, service: &Indexers, record: &Value) -> Resul
     Ok(Some(created.id))
 }
 
+/// What of an indexer that is here matters for matching and merging another with it.
+#[derive(Debug, Clone)]
+struct Present {
+    id: i64,
+    name: String,
+    implementation: String,
+    definition: Option<String>,
+    enable: bool,
+    redirect: bool,
+    priority: i32,
+    app_profile_id: Option<i64>,
+    uses: Uses,
+    fields: Map<String, Value>,
+    tags: Vec<i64>,
+}
+
+impl Present {
+    fn new(resource: IndexerResource, profiles: &[AppProfile]) -> Self {
+        let uses = profiles
+            .iter()
+            .find(|p| p.id == resource.app_profile_id)
+            .map(|p| Uses {
+                rss: p.enable_rss,
+                automatic: p.enable_automatic_search,
+                interactive: p.enable_interactive_search,
+            })
+            .unwrap_or(Uses::ALL);
+        Present {
+            id: resource.id,
+            name: resource.name,
+            implementation: resource.implementation,
+            definition: resource.definition,
+            enable: resource.enable,
+            redirect: resource.redirect,
+            priority: resource.priority,
+            app_profile_id: Some(resource.app_profile_id),
+            uses,
+            fields: resource.fields.into_iter().map(|f| (f.name, f.value)).collect(),
+            tags: resource.tags,
+        }
+    }
+
+    /// Whether it is the site at `url`; the addresses of a Cardigann definition are all one.
+    fn reaches(&self, url: &str) -> bool {
+        let own = base_url(&self.fields);
+        url.is_empty() || own.is_empty() || own == url || self.definition.is_some()
+    }
+}
+
+/// The category lists; an empty one searches every category.
+const CATEGORY_LISTS: &[&str] = &["movieCategories", "tvCategories", "animeCategories", "musicCategories"];
+
+/// A setting's value in one form, for telling whether two are the same.
+fn comparable(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::String(s) => s.trim().trim_end_matches('/').to_string(),
+        Value::Array(items) => {
+            let mut items: Vec<String> = items.iter().map(comparable).collect();
+            items.sort();
+            items.join(",")
+        }
+        other => other.to_string(),
+    }
+}
+
+/// What joining one install's settings into an indexer goes by.
+struct Joining<'a> {
+    /// The indexer's settings as they are, those nobody set at their default.
+    have: &'a Map<String, Value>,
+    schema: &'a IndexerSchema,
+    /// The record's install goes before every other that has the indexer.
+    leads: bool,
+    /// An install of the same application has it already, so its categories were set.
+    same_application: bool,
+}
+
+/// The settings of a record to write over an indexer that another install, or a person, set
+/// up too. Lists of categories are joined, what nobody had set is filled in, and a setting
+/// both have differently stays, unless the record's install goes first. Those that stay are
+/// returned as their name, the record's value and the one kept.
+fn join_fields(joining: &Joining<'_>, fields: Vec<FieldValue>) -> (Vec<FieldValue>, Vec<(String, Value, Value)>) {
+    let mut out = Vec::new();
+    let mut kept = Vec::new();
+    for field in fields {
+        let Some(current) = joining.have.get(&field.name) else {
+            out.push(field);
+            continue;
+        };
+        if CATEGORY_LISTS.contains(&field.name.as_str())
+            && let (Value::Array(a), Value::Array(b)) = (current, &field.value)
+        {
+            if !a.is_empty() {
+                let mut ids: Vec<i64> = Vec::new();
+                if !b.is_empty() {
+                    ids = a.iter().chain(b).filter_map(v::as_i64).collect();
+                    ids.sort_unstable();
+                    ids.dedup();
+                }
+                out.push(FieldValue { name: field.name, value: Value::from(ids) });
+            } else if !joining.same_application {
+                out.push(field);
+            }
+            continue;
+        }
+        let (old, new) = (comparable(current), comparable(&field.value));
+        if old == new || v::is_masked(current) {
+            continue;
+        }
+        let unset = old.is_empty()
+            || joining.schema.fields.iter().any(|f| f.name == field.name && comparable(&f.value) == old);
+        if unset || joining.leads {
+            out.push(field);
+        } else {
+            kept.push((field.name, field.value, current.clone()));
+        }
+    }
+    (out, kept)
+}
+
 pub async fn indexers_of(ctx: &mut Ctx, src: &SourceData, prowlarr: &ProwlarrSeen) -> Result<()> {
     let records = src.list("indexer");
     ctx.tally.found(&src.key, "indexer", records.len());
@@ -382,7 +535,11 @@ pub async fn indexers_of(ctx: &mut Ctx, src: &SourceData, prowlarr: &ProwlarrSee
     let is_prowlarr = src.app == Some(SourceApp::Prowlarr);
     let service = indexers(ctx)?;
     let schemas = service.schema();
-    let mut existing: Vec<IndexerResource> = service.list().await?;
+    let profiles = service.profiles().await?;
+    let mut existing: Vec<Present> =
+        service.list().await?.into_iter().map(|r| Present::new(r, &profiles)).collect();
+    // The indexers records of this install became in this run.
+    let mut given: HashSet<i64> = HashSet::new();
     for record in records {
         let Some(id) = v::source_id(record) else { continue };
         let name = v::name_of(record);
@@ -449,25 +606,21 @@ pub async fn indexers_of(ctx: &mut Ctx, src: &SourceData, prowlarr: &ProwlarrSee
                 "Mediarr's indexer of this kind has no such setting",
             );
         }
+        let uses = Uses::of(record);
         let app_profile = match v::i(record, "appProfileId") {
             Some(p) if is_prowlarr => ctx.mapped(src, "appProfile", &p.to_string()).filter(|t| *t > 0),
-            _ if !is_prowlarr => profile_for(ctx, &service, record).await?.filter(|t| *t > 0),
+            _ if !is_prowlarr => profile_for(ctx, &service, uses).await?.filter(|t| *t > 0),
             _ => None,
         };
-        let enable = if is_prowlarr {
-            v::b(record, "enable").unwrap_or(true)
-        } else {
-            v::b(record, "enableRss").unwrap_or(true)
-                || v::b(record, "enableAutomaticSearch").unwrap_or(true)
-                || v::b(record, "enableInteractiveSearch").unwrap_or(true)
-        };
+        let enable = if is_prowlarr { v::b(record, "enable").unwrap_or(true) } else { uses.any() };
         let priority = v::i32_of(record, "priority").unwrap_or(25).clamp(1, 50);
         let mut fields = fields.values;
         // Sonarr keeps this beside the indexer's settings.
         if let Some(days) = v::i(record, "seasonSearchMaximumSingleEpisodeAge").filter(|d| *d > 0) {
             fields.push(FieldValue { name: SINGLE_EPISODE_AGE.into(), value: Value::from(days) });
         }
-        let input = IndexerInput {
+        let tags = tags_of(ctx, src, record);
+        let mut input = IndexerInput {
             name: name.clone(),
             implementation: schema.implementation.clone(),
             definition: schema.definition.clone(),
@@ -476,24 +629,117 @@ pub async fn indexers_of(ctx: &mut Ctx, src: &SourceData, prowlarr: &ProwlarrSee
             priority,
             app_profile_id: app_profile,
             fields,
-            tags: real(tags_of(ctx, src, record)),
+            tags: real(tags.clone()),
         };
-        let same_place = |r: &IndexerResource| {
-            r.implementation == input.implementation
-                && r.definition == input.definition
-                && (r.name.eq_ignore_ascii_case(&name)
-                    || (!url.is_empty()
-                        && r.fields.iter().any(|f| {
-                            f.name == "baseUrl"
-                                && f.value.as_str().is_some_and(|s| {
-                                    s.trim().trim_end_matches('/').eq_ignore_ascii_case(&url)
-                                })
-                        })))
+        let same_kind = |p: &Present| {
+            !given.contains(&p.id) && p.implementation == input.implementation && p.definition == input.definition
         };
-        let target = ctx
+        let before = ctx
             .mapped(src, "indexer", &id)
-            .filter(|t| existing.iter().any(|r| r.id == *t))
-            .or_else(|| existing.iter().find(|r| same_place(r)).map(|r| r.id));
+            .filter(|t| !given.contains(t) && existing.iter().any(|p| p.id == *t));
+        // Two entries of one install are two, also when they reach the same address.
+        let others_here: HashSet<i64> = records
+            .iter()
+            .filter_map(v::source_id)
+            .filter(|other| *other != id)
+            .filter_map(|other| ctx.mapped(src, "indexer", &other))
+            .collect();
+        let target = before
+            .or_else(|| {
+                existing
+                    .iter()
+                    .find(|p| same_kind(p) && p.name.eq_ignore_ascii_case(&name) && p.reaches(&url))
+                    .map(|p| p.id)
+            })
+            .or_else(|| {
+                existing
+                    .iter()
+                    .find(|p| {
+                        !url.is_empty()
+                            && same_kind(p)
+                            && !others_here.contains(&p.id)
+                            && base_url(&p.fields) == url
+                    })
+                    .map(|p| p.id)
+            });
+        let area = format!("indexer: {name}");
+        let mut joined_uses = uses;
+        let taken = |wanted: &str, own: Option<i64>| {
+            existing.iter().any(|p| Some(p.id) != own && p.name.eq_ignore_ascii_case(wanted))
+        };
+        match target.and_then(|t| existing.iter().find(|p| p.id == t)) {
+            Some(current) => {
+                let owners = ctx.other_owners(src, "indexer", current.id);
+                if before == Some(current.id) && owners.is_empty() {
+                    // Imported from this record before: it follows the record.
+                    if taken(&name, Some(current.id)) {
+                        input.name = current.name.clone();
+                    }
+                } else {
+                    let leads = before.is_some()
+                        && owners.iter().all(|(a, i)| rank(src.app.unwrap_or(*a), &src.instance) < rank(*a, i));
+                    let joining = Joining {
+                        have: &current.fields,
+                        schema,
+                        leads,
+                        same_application: owners.iter().any(|(a, _)| Some(*a) == src.app),
+                    };
+                    let (fields, mut left) = join_fields(&joining, std::mem::take(&mut input.fields));
+                    input.fields = fields;
+                    if !leads && priority != current.priority {
+                        input.priority = current.priority;
+                        left.push(("priority".into(), Value::from(priority), Value::from(current.priority)));
+                    }
+                    for (key, value, kept) in left {
+                        ctx.tally.unmapped(
+                            &src.key,
+                            area.clone(),
+                            key.clone(),
+                            v::shown(&key, &value),
+                            format!(
+                                "it was merged into {}, which keeps {}",
+                                current.name,
+                                v::shown(&key, &kept).unwrap_or_else(|| "its own".into())
+                            ),
+                        );
+                    }
+                    input.name = current.name.clone();
+                    input.redirect |= current.redirect;
+                    // It stays in use for whatever either of the two was used for.
+                    joined_uses = match (current.enable, enable) {
+                        (true, true) => current.uses.or(uses),
+                        (false, true) => uses,
+                        _ => current.uses,
+                    };
+                    input.enable = current.enable || enable;
+                    input.app_profile_id = if is_prowlarr {
+                        if current.enable { current.app_profile_id } else { input.app_profile_id }
+                    } else if joined_uses == current.uses {
+                        current.app_profile_id
+                    } else {
+                        profile_for(ctx, &service, joined_uses).await?.filter(|t| *t > 0)
+                    };
+                    let (mine, theirs) = (tags, current.tags.clone());
+                    let mut all = if mine.is_empty() || theirs.is_empty() {
+                        Vec::new()
+                    } else {
+                        mine.iter().chain(&theirs).copied().collect()
+                    };
+                    all.sort_unstable();
+                    all.dedup();
+                    if all.len() != mine.len() || all.len() != theirs.len() {
+                        let why = if all.is_empty() {
+                            "it was merged into an indexer of which one has no tags, so it is used for every title"
+                        } else {
+                            "it was merged into another indexer and now has the tags of both"
+                        };
+                        ctx.tally.unmapped(&src.key, area.clone(), "tags", None, why);
+                    }
+                    input.tags = if ctx.dry_run { all } else { real(all) };
+                }
+            }
+            None => input.name = free_name(|wanted| taken(wanted, None), &name, &src.key),
+        }
         if ctx.dry_run {
             let stand_in = match target {
                 Some(t) => {
@@ -505,6 +751,7 @@ pub async fn indexers_of(ctx: &mut Ctx, src: &SourceData, prowlarr: &ProwlarrSee
                     ctx.placeholder()
                 }
             };
+            given.insert(stand_in);
             ctx.remember(src, "indexer", &id, stand_in).await?;
             continue;
         }
@@ -516,11 +763,16 @@ pub async fn indexers_of(ctx: &mut Ctx, src: &SourceData, prowlarr: &ProwlarrSee
             Ok((resource, created)) => {
                 if created {
                     ctx.tally.imported(&src.key, "indexer");
-                    existing.push(resource.clone());
                 } else {
                     ctx.tally.merged(&src.key, "indexer");
                 }
+                given.insert(resource.id);
                 ctx.remember(src, "indexer", &id, resource.id).await?;
+                let mut present = Present::new(resource, &profiles);
+                // A profile made just now is not among those read above.
+                present.uses = joined_uses;
+                existing.retain(|p| p.id != present.id);
+                existing.push(present);
             }
             Err(e) => ctx.tally.failed(&src.key, "indexer", &name, e.to_string()),
         }

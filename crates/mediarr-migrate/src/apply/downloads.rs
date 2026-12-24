@@ -18,7 +18,7 @@ use serde_json::{Map, Value, json};
 
 use super::basics::{real, tags_of};
 use super::fields::{Numbered, numbered};
-use super::rank;
+use super::{free_name, rank};
 use crate::ctx::Ctx;
 use crate::model::SourceApp;
 use crate::source::SourceData;
@@ -165,19 +165,6 @@ fn others_that_became<'a>(
 
 fn priority_of(record: &Value) -> i32 {
     v::i32_of(record, "priority").unwrap_or(1).clamp(1, 50)
-}
-
-/// A name no client has yet.
-fn free_name(existing: &[DownloadClientView], name: &str, key: &str) -> String {
-    let taken = |name: &str| existing.iter().any(|c| c.name.eq_ignore_ascii_case(name));
-    if !taken(name) {
-        return name.to_string();
-    }
-    let first = format!("{name} ({key})");
-    if !taken(&first) {
-        return first;
-    }
-    (2..).map(|n| format!("{name} ({key} {n})")).find(|name| !taken(name)).unwrap_or(first)
 }
 
 /// Which settings of a client that is there already a record may change; the others it only
@@ -463,7 +450,11 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     for_every_media(kind, scope, &mut settings);
                 }
                 DownloadClientInput {
-                    name: free_name(&existing, &name, &src.key),
+                    name: free_name(
+                        |name| existing.iter().any(|c| c.name.eq_ignore_ascii_case(name)),
+                        &name,
+                        &src.key,
+                    ),
                     implementation: kind.id.clone(),
                     enable: v::b(record, "enable").unwrap_or(true),
                     priority: priority_of(record),
