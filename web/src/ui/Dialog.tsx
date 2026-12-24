@@ -78,8 +78,12 @@ export function Dialog({ open, title, onClose, children, footer }: DialogProps) 
       ref={ref}
       aria-labelledby={titleId}
       // Escape and the dialog's own close both end here, so the owner's state stays the truth.
-      onClose={onClose}
+      // React hands both on to the dialogs this one is nested in; they are not theirs.
+      onClose={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
       onCancel={(event) => {
+        if (event.target !== event.currentTarget) return;
         event.preventDefault();
         onClose();
       }}
