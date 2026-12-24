@@ -15,7 +15,7 @@ use mediarr_core::scheduler::TaskDefinition;
 use mediarr_db::sea_orm::{ActiveModelTrait, ActiveValue::Set, EntityTrait};
 
 use crate::http::IndexerHttp;
-use crate::service::{Catalog, IndexerSettings, IndexerUse, Indexers, ProxyTrial};
+use crate::service::{Catalog, IndexerSettings, IndexerUse, Indexers};
 use crate::store::{self, indexer_status};
 
 /// The folder custom definitions are read from, below the application's data.
@@ -413,7 +413,7 @@ impl HealthCheck for ProxyCheck {
             if p.implementation != "FlareSolverr" && self.indexers.safe_mode() {
                 continue;
             }
-            if let Ok(ProxyTrial::Fails(_)) = self.indexers.check_saved_proxy(p.id).await {
+            if let Ok(crate::service::ProxyTrial::Fails(_)) = self.indexers.check_saved_proxy(p.id).await {
                 failing.push(p.name);
             }
         }
@@ -488,7 +488,7 @@ impl HealthCheck for GlobalProxyCheck {
             return Vec::new();
         }
         match self.indexers.check_outbound(&proxy, &[]).await {
-            Ok(ProxyTrial::Fails(why)) => {
+            Ok(crate::service::ProxyTrial::Fails(why)) => {
                 vec![HealthIssue::new(Level::Error, format!("The proxy does not work: {why}"))]
             }
             _ => Vec::new(),
