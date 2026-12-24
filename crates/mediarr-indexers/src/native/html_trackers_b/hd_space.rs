@@ -7,6 +7,7 @@ use chrono::{DateTime, Utc};
 
 use super::common::{self, CookieJar, Credentials, Meta, Page, Params, cat};
 use crate::cardigann::filters::html_decode;
+use crate::cardigann::is_torrent;
 use crate::categories::CategoryMap;
 use crate::dates;
 use crate::http::{HttpRequest, HttpResponse};
@@ -256,7 +257,7 @@ impl Indexer for HdSpace {
     }
 
     fn login_needed(&self, response: &HttpResponse) -> bool {
-        !logged_in(&response.text(encoding_rs::UTF_8))
+        !is_torrent(response) && !logged_in(&response.text(encoding_rs::UTF_8))
     }
 
     async fn login(&self, session: &Session) -> Result<SessionUpdate, IndexerError> {

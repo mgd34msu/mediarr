@@ -10,6 +10,7 @@ use super::common::{
     ACCEPT_HTML, Describe, Modes, Page, Q, Q_IMDB, QueryString, Secret, TV_Q_SEASON_EP_IMDB, category_map,
     imdb_of, page_request, peers, time_ago, torrent_info, tv_search_string, user_pass_fields,
 };
+use crate::cardigann::is_torrent;
 use crate::categories::CategoryMap;
 use crate::http::{HttpRequest, HttpResponse};
 use crate::indexer::{
@@ -251,7 +252,7 @@ impl Indexer for FunFile {
     }
 
     fn login_needed(&self, response: &HttpResponse) -> bool {
-        Self::logged_out(&response.text(ENCODING))
+        !is_torrent(response) && Self::logged_out(&response.text(ENCODING))
     }
 
     async fn login(&self, session: &Session) -> Result<SessionUpdate, IndexerError> {

@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 
 use super::common::{self, CookieJar, Credentials, Meta, Page, Params, cat};
+use crate::cardigann::is_torrent;
 use crate::categories::CategoryMap;
 use crate::dates;
 use crate::http::{HttpRequest, HttpResponse};
@@ -207,7 +208,8 @@ impl Indexer for RevolutionTT {
     }
 
     fn login_needed(&self, response: &HttpResponse) -> bool {
-        response.redirected() || !response.text(encoding_rs::UTF_8).contains("/logout.php")
+        !is_torrent(response)
+            && (response.redirected() || !response.text(encoding_rs::UTF_8).contains("/logout.php"))
     }
 
     async fn login(&self, session: &Session) -> Result<SessionUpdate, IndexerError> {

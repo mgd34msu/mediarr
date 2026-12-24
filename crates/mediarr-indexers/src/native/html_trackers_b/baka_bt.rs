@@ -9,6 +9,7 @@ use mediarr_http::Url;
 use regex::Regex;
 
 use super::common::{self, CookieJar, Credentials, Meta, Page, Params, cat};
+use crate::cardigann::is_torrent;
 use crate::cardigann::template::url_encode;
 use crate::categories::{Category, CategoryMap};
 use crate::dates;
@@ -259,7 +260,7 @@ impl Indexer for BakaBt {
     }
 
     fn login_needed(&self, response: &HttpResponse) -> bool {
-        !logged_in(&response.text(encoding_rs::UTF_8))
+        !is_torrent(response) && !logged_in(&response.text(encoding_rs::UTF_8))
     }
 
     async fn login(&self, session: &Session) -> Result<SessionUpdate, IndexerError> {

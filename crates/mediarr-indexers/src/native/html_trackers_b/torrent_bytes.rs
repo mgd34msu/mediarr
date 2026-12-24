@@ -7,6 +7,7 @@ use chrono::{DateTime, Utc};
 use encoding_rs::Encoding;
 
 use super::common::{self, CookieJar, Credentials, Meta, Page, Params, cat};
+use crate::cardigann::is_torrent;
 use crate::categories::CategoryMap;
 use crate::dates;
 use crate::http::{HttpRequest, HttpResponse};
@@ -226,7 +227,7 @@ impl Indexer for TorrentBytes {
     }
 
     fn login_needed(&self, response: &HttpResponse) -> bool {
-        !logged_in(&response.text(ENCODING))
+        !is_torrent(response) && !logged_in(&response.text(ENCODING))
     }
 
     async fn login(&self, session: &Session) -> Result<SessionUpdate, IndexerError> {

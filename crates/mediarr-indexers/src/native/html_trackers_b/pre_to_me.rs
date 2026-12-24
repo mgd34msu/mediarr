@@ -9,6 +9,7 @@ use encoding_rs::Encoding;
 use serde_json::json;
 
 use super::common::{self, CookieJar, Credentials, Meta, Page, Params, cat};
+use crate::cardigann::is_torrent;
 use crate::categories::CategoryMap;
 use crate::dates;
 use crate::http::{HttpRequest, HttpResponse};
@@ -301,7 +302,7 @@ impl Indexer for PreToMe {
     }
 
     fn login_needed(&self, response: &HttpResponse) -> bool {
-        response.redirected() || !logged_in(&response.text(ENCODING))
+        !is_torrent(response) && (response.redirected() || !logged_in(&response.text(ENCODING)))
     }
 
     async fn login(&self, session: &Session) -> Result<SessionUpdate, IndexerError> {

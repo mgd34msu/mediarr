@@ -16,7 +16,7 @@ use super::dom::{Dom, NodeId};
 use super::encoding::{self, Encoding};
 use super::filters::{self, FilterContext};
 use super::template::{self, TemplateError, Value, Variables};
-use super::{json, selector};
+use super::{is_torrent, json, selector};
 use crate::categories::{self, CategoryMap};
 use crate::http::{HttpRequest, HttpResponse};
 use crate::indexer::{
@@ -1070,6 +1070,9 @@ impl Cardigann {
     /// Whether an answer shows the session is gone.
     pub fn check_login_needed(&self, response: &HttpResponse) -> bool {
         let Some(login) = self.login_block() else { return false };
+        if is_torrent(response) {
+            return false;
+        }
         if response.redirected() && !response.request_url.as_str().eq(response.url.as_str()) {
             return true;
         }

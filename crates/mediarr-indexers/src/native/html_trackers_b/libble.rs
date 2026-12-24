@@ -8,6 +8,7 @@ use regex::Regex;
 use serde_json::json;
 
 use super::common::{self, CookieJar, Credentials, Meta, Page, Params, cat};
+use crate::cardigann::is_torrent;
 use crate::categories::{Category, CategoryMap};
 use crate::dates;
 use crate::http::{HttpRequest, HttpResponse};
@@ -311,7 +312,7 @@ impl Indexer for Libble {
     }
 
     fn login_needed(&self, response: &HttpResponse) -> bool {
-        !logged_in(&response.text(encoding_rs::UTF_8))
+        !is_torrent(response) && !logged_in(&response.text(encoding_rs::UTF_8))
     }
 
     async fn login(&self, session: &Session) -> Result<SessionUpdate, IndexerError> {

@@ -10,6 +10,7 @@ use regex::Regex;
 use serde_json::json;
 
 use crate::cardigann::dom::{Dom, Kind, NodeId};
+use crate::cardigann::is_torrent;
 use crate::cardigann::selector;
 use crate::categories::{self, Category, CategoryMap};
 use crate::http::{HttpRequest, HttpResponse};
@@ -295,6 +296,9 @@ impl Page {
 /// Whether an answer is a page (as opposed to a torrent file), so that its words say whether the
 /// session is logged in.
 pub(super) fn is_page(response: &HttpResponse) -> bool {
+    if is_torrent(response) {
+        return false;
+    }
     if response.content_type().is_some_and(|c| {
         let c = c.to_ascii_lowercase();
         c.contains("html") || c.contains("json") || c.contains("xml") || c.starts_with("text/")

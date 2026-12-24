@@ -19,6 +19,8 @@ use std::sync::{Arc, LazyLock};
 
 pub use definition::{Definition, DefinitionError};
 
+use crate::http::HttpResponse;
+
 #[derive(rust_embed::RustEmbed)]
 #[folder = "definitions/"]
 struct Bundled;
@@ -50,6 +52,12 @@ pub const BLOCKLIST: &[&str] = &[
     "skipthecommercials",
     "tellytorrent",
 ];
+
+/// Whether an answer is a torrent file. Only a page says by its words or its address whether the
+/// session is logged in; judged like a page, every downloaded file would look like a lost session.
+pub(crate) fn is_torrent(response: &HttpResponse) -> bool {
+    matches!(response.body.as_ref(), [b'd', b'0'..=b'9', ..])
+}
 
 /// One definition as listed: where it came from and whether it could be read.
 #[derive(Debug, Clone)]

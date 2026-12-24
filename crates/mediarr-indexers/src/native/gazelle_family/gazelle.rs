@@ -10,6 +10,7 @@ use chrono::{DateTime, Utc};
 use mediarr_http::Url;
 use serde_json::Value as Json;
 
+use crate::cardigann::is_torrent;
 use crate::http::{HttpRequest, HttpResponse};
 use crate::indexer::{
     self, Indexer, IndexerError, IndexerInfo, IndexerRequest, RequestTiers, Session, SessionUpdate,
@@ -345,7 +346,7 @@ impl Indexer for Gazelle {
     }
 
     fn login_needed(&self, response: &HttpResponse) -> bool {
-        if self.cookie.is_some() {
+        if self.cookie.is_some() || is_torrent(response) {
             return false;
         }
         if response.redirected() || (300..400).contains(&response.status) {
