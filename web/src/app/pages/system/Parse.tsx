@@ -212,7 +212,11 @@ function ParseForm({ mediaType, onMediaType, types }: { mediaType: string; onMed
   const submit = (event: FormEvent) => {
     event.preventDefault();
     const trimmed = title.trim();
-    if (trimmed !== "") setAsked({ mediaType, title: trimmed, profileId });
+    if (trimmed === "") return;
+    // The same question again is asked anew: the profile or the custom formats it is scored
+    // with may have changed since.
+    if (asked && asked.mediaType === mediaType && asked.title === trimmed && asked.profileId === profileId) void result.refetch();
+    else setAsked({ mediaType, title: trimmed, profileId });
   };
 
   return (
