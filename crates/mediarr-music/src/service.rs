@@ -7,6 +7,7 @@
 //! `ArtistService`, `ArtistEditorController`, `AlbumController` and the import of existing
 //! artists).
 
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -1081,8 +1082,9 @@ impl ArtistService {
 
     /// Reads an album from MusicBrainz again with its releases and their tracks (upstream's
     /// `RefreshAlbumService` and `RefreshAlbumReleaseService`). Releases the metadata profile
-    /// does not keep are left out; one release of the album stays the wanted one in each
-    /// version: the one that was, else the one with most files, then most tracks.
+    /// does not keep are left out, as are those listed without tracks when others have them.
+    /// One release of the album stays the wanted one in each version: the one that was, else
+    /// the one with most files, then most tracks.
     pub async fn refresh_album(&self, title_id: i64, album_id: i64, _force: bool) -> Result<()> {
         let library = self.core.library();
         let detail = self.detail(title_id).await?;
@@ -1101,6 +1103,11 @@ impl ArtistService {
         if kept.is_empty() && data::flag(&album_item.data, "addedManually") == Some(true) {
             // An album asked for by hand keeps every release.
             kept = album.releases.iter().collect();
+        }
+        // An announced or half entered release has no track list yet.
+        let has_tracks = |release: &&Release| release.media.iter().any(|m| !m.tracks.is_empty());
+        if kept.iter().any(has_tracks) {
+            kept.retain(has_tracks);
         }
         let mut album_data = data::album_data(&album);
         keep_own(&mut album_data, &album_item.data);
@@ -1125,6 +1132,9 @@ impl ArtistService {
             tracks
         };
         let current: Vec<&Item> = data::releases_of(&detail, album_id);
+        // Releases the album gets for the first time have none to stay with: the library has
+        // only taken the first of them.
+        let first_releases = current.is_empty();
         let by_foreign: HashMap<String, &Item> =
             current.iter().filter_map(|r| r.foreign_id.clone().map(|f| (f, *r))).collect();
         let mut seen = HashSet::new();
@@ -1172,7 +1182,7 @@ impl ArtistService {
                 return Ok(());
             }
         }
-        self.settle_release(title_id, album_id).await
+        self.settle(title_id, album_id, first_releases).await
     }
 
     /// A release known to the library brought in line with MusicBrainz, its tracks matched by
@@ -1254,6 +1264,11 @@ impl ArtistService {
     /// Makes one release of an album the wanted one in each version (upstream's
     /// `MonitorSingleRelease`), and has its tracks follow the album's monitoring.
     pub async fn settle_release(&self, title_id: i64, album_id: i64) -> Result<()> {
+        self.settle(title_id, album_id, false).await
+    }
+
+    /// [`Self::settle_release`]; with `anew`, whichever release is wanted now does not count.
+    async fn settle(&self, title_id: i64, album_id: i64, anew: bool) -> Result<()> {
         let library = self.core.library();
         let detail = self.detail(title_id).await?;
         let releases = data::releases_of(&detail, album_id);
@@ -1263,14 +1278,15 @@ impl ArtistService {
         let Some(album) = detail.items.iter().find(|i| i.id == album_id) else { return Ok(()) };
         for version in &detail.title.versions {
             let files = self.with_files(version.id).await?;
-            let current = releases.iter().find(|r| r.monitored_in.contains(&version.id));
+            let current = releases.iter().find(|r| !anew && r.monitored_in.contains(&version.id));
             let chosen = match current {
                 Some(release) => *release,
+                // The first of those with most files, then most tracks.
                 None => releases
                     .iter()
-                    .max_by_key(|r| {
+                    .min_by_key(|r| {
                         let tracks = data::tracks_of(&detail, r.id);
-                        (tracks.iter().filter(|t| files.contains(&t.id)).count(), tracks.len())
+                        Reverse((tracks.iter().filter(|t| files.contains(&t.id)).count(), tracks.len()))
                     })
                     .copied()
                     .unwrap_or(releases[0]),
