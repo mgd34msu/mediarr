@@ -1541,14 +1541,11 @@ impl Target for Synology {
                 self.index(ctx, "-A", title.path.as_deref().unwrap_or("")).await?;
                 self.index(ctx, "-a", &file.path).await
             }
-            Body::ImportComplete { title, files, .. } => {
-                self.index(ctx, "-A", title.path.as_deref().unwrap_or("")).await?;
-                for file in files {
-                    self.index(ctx, "-a", &file.path).await?;
-                }
-                Ok(())
+            // `-R` reads the folder again, which also drops the names that are gone from it;
+            // `-A` only adds.
+            Body::ImportComplete { title, .. } | Body::Rename { title, .. } => {
+                self.index(ctx, "-R", title.path.as_deref().unwrap_or("")).await
             }
-            Body::Rename { title, .. } => self.index(ctx, "-A", title.path.as_deref().unwrap_or("")).await,
             Body::FileDelete { file, .. } => self.index(ctx, "-d", &file.path).await,
             Body::TitleDelete { title, deleted_files, .. } if *deleted_files => {
                 self.index(ctx, "-D", title.path.as_deref().unwrap_or("")).await
