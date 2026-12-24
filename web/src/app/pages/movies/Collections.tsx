@@ -18,7 +18,7 @@ import { PageHeader } from "@/ui/PageHeader";
 import { SearchBox } from "@/ui/SearchBox";
 import { useWindowVirtual } from "@/ui/virtual";
 import { AreaUnknown, useArea } from "../Library";
-import { Artwork } from "../MetadataSearch";
+import { Artwork } from "../../components/Artwork";
 import { NotFound } from "../NotFound";
 import { qualityProfilesQuery } from "../settings/profiles/common";
 import { t, tn } from "@/lib/i18n";

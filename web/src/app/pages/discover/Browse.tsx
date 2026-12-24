@@ -2,6 +2,7 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { type FormEvent, useEffect, useState } from "react";
 import { QueryView } from "@/app/QueryView";
+import { Artwork } from "@/app/components/Artwork";
 import { apiDelete, apiGet, apiPost } from "@/lib/api";
 import { useCan } from "@/lib/auth";
 import { useAction } from "@/lib/useAction";
@@ -199,7 +200,7 @@ export function PersonPage() {
         return (
           <article>
             <header className="flex flex-col gap-6 sm:flex-row">
-              {picture ? <img src={picture} alt="" className="aspect-[2/3] w-40 shrink-0 rounded-2xl object-cover shadow-lg sm:w-56" /> : null}
+              {picture ? <Artwork src={picture} alt="" icon="user" className="aspect-[2/3] w-40 shrink-0 shadow-lg sm:w-56" /> : null}
               <div className="min-w-0">
                 <h1 className="text-3xl font-semibold tracking-tight">{detail.name}</h1>
                 {facts.length > 0 ? <p className="mt-2 text-ink-muted">{facts.join(" · ")}</p> : null}

@@ -28,7 +28,7 @@ import { type Column, DataList } from "@/ui/DataList";
 import { ConfirmDialog, Dialog } from "@/ui/Dialog";
 import { Badge } from "@/ui/feedback";
 import { Switch } from "@/ui/form";
-import { Artwork } from "../MetadataSearch";
+import { Artwork } from "../../components/Artwork";
 import { fieldValueName, statusName } from "./status";
 import { t, tn } from "@/lib/i18n";
 
@@ -62,7 +62,7 @@ export function TitleHero({ title, type, actions, children }: { title: Title; ty
       <div className="relative flex flex-col gap-6 px-4 pt-24 pb-6 sm:flex-row sm:items-end sm:px-6 sm:pt-40">
         <Artwork src={poster ? pictureSrc(poster.url, 500) : undefined} alt="" icon={type.icon} className={cn(moduleOf(type).artwork === "square" ? "aspect-square w-40 sm:w-56" : "aspect-[2/3] w-36 sm:w-48", "shrink-0 shadow-xl")} />
         <div className="min-w-0 flex-1">
-          {logo ? <img src={pictureSrc(logo.url, 70)} alt="" className="mb-3 h-12 w-auto max-w-full object-contain object-left sm:h-16 rtl:object-right" /> : null}
+          {logo ? <img src={pictureSrc(logo.url, 70)} alt="" className="mb-3 h-12 w-auto max-w-full object-contain object-left data-missing:hidden sm:h-16 rtl:object-right" /> : null}
           <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">{title.name}</h1>
           {facts.length > 0 ? <p className="mt-2 text-ink-muted">{facts.join(" · ")}</p> : null}
           {tagline ? <p className="mt-2 text-ink-muted italic">{tagline}</p> : null}

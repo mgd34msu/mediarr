@@ -12,7 +12,7 @@ import { Button } from "@/ui/Button";
 import { type Column } from "@/ui/DataList";
 import { Badge, EmptyState } from "@/ui/feedback";
 import { SelectField } from "@/ui/form";
-import { Artwork } from "../MetadataSearch";
+import { Artwork } from "../../components/Artwork";
 import { t } from "@/lib/i18n";
 import { VirtualDataList } from "@/ui/VirtualDataList";
 import { serverList, usePagedRows } from "@/lib/paged";

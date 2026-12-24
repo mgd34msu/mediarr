@@ -15,7 +15,7 @@ import { Badge } from "@/ui/feedback";
 import { SelectField, Switch } from "@/ui/form";
 import { Icon } from "@/ui/Icon";
 import { MetadataProfileSelect } from "../AddToLibrary";
-import { Artwork } from "../MetadataSearch";
+import { Artwork } from "../../components/Artwork";
 import { ReleaseSearch } from "../ReleaseSearch";
 import { metadataProfilesQuery } from "../settings/profiles/MetadataProfiles";
 import { t, tn } from "@/lib/i18n";

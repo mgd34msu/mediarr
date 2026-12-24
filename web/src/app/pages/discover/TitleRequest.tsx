@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useParams, useSearch } from "@tanstack/react-router";
 import { useState } from "react";
 import { QueryView } from "@/app/QueryView";
+import { Artwork } from "@/app/components/Artwork";
 import { apiDelete, apiGet, apiPost } from "@/lib/api";
 import { authStatusQuery, useCan, useMe } from "@/lib/auth";
 import { mediaTypesQuery } from "@/lib/queries";
@@ -369,8 +370,8 @@ function CastShelf({ credits }: { credits: Credit[] }) {
         const picture = pictureOf(credit.images, 250, "headshot");
         const body = (
           <>
-            <div className="aspect-square overflow-hidden rounded-full bg-surface-raised">
-              {picture ? <img src={picture} alt="" loading="lazy" className="size-full object-cover" /> : <Icon name="user" className="m-auto mt-6 size-10 text-ink-muted" />}
+            <div className="overflow-hidden rounded-full">
+              <Artwork src={picture} alt="" icon="user" className="aspect-square" />
             </div>
             <p className="mt-2 line-clamp-2 text-sm font-medium">{credit.name}</p>
             {credit.character ? <p className="line-clamp-2 text-xs text-ink-muted">{credit.character}</p> : null}
@@ -579,7 +580,7 @@ function TitleView({ title }: { title: DiscoverTitle }) {
         <div className="absolute inset-0 bg-linear-to-t from-canvas via-canvas/80 to-canvas/20" />
         <div className="relative flex flex-col gap-6 px-4 pt-28 pb-6 sm:flex-row sm:items-end sm:px-6 sm:pt-56">
           {poster ? (
-            <img src={poster} alt="" className={`w-36 shrink-0 rounded-xl object-cover shadow-2xl ring-1 ring-line sm:w-52 ${title.artist ? "aspect-square" : "aspect-[2/3]"}`} />
+            <Artwork src={poster} alt="" icon={title.artist ? "music" : "film"} className={cn("w-36 shrink-0 shadow-2xl ring-1 ring-line sm:w-52", title.artist ? "aspect-square" : "aspect-[2/3]")} />
           ) : null}
           <div className="min-w-0 flex-1">
             <div className="mb-2 flex flex-wrap gap-2">
