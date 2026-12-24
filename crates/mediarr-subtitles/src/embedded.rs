@@ -66,6 +66,10 @@ pub struct Probe {
     pub audio: Vec<String>,
     pub duration: Option<f64>,
     pub fps: Option<f64>,
+    /// Whether mediainfo was asked for the languages as well: what was kept with the other
+    /// reader than the settings name is read again.
+    #[serde(default)]
+    pub mediainfo: bool,
 }
 
 /// The codecs that are text and can be taken out as such.

@@ -327,27 +327,36 @@ impl Subtitles {
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
         let size = meta.len() as i64;
-        if let Ok(Some(row)) = probe::Entity::find_by_id(media.file_id).one(self.db().conn()).await
-            && row.size == size
-            && row.modified == modified
-            && row.path == media.path.display().to_string()
-            && let Ok(found) = serde_json::from_value::<Probe>(row.data.clone())
-        {
-            return Some(found);
+        let kept = match probe::Entity::find_by_id(media.file_id).one(self.db().conn()).await {
+            Ok(Some(row))
+                if row.size == size
+                    && row.modified == modified
+                    && row.path == media.path.display().to_string() =>
+            {
+                serde_json::from_value::<Probe>(row.data).ok()
+            }
+            _ => None,
+        };
+        let wants_mediainfo = self.settings().embedded_parser == crate::settings::EmbeddedParser::Mediainfo;
+        if kept.as_ref().is_some_and(|k| k.mediainfo == wants_mediainfo) {
+            return kept;
         }
         let tools = self.tools().await;
-        let ffprobe = tools.ffprobe?;
+        // Without mediainfo there is nothing more to learn than what is kept.
+        if kept.is_some() && wants_mediainfo && tools.mediainfo.is_none() {
+            return kept;
+        }
+        let Some(ffprobe) = tools.ffprobe else { return kept };
         let mut found = match embedded::probe(fs, &ffprobe, &media.path).await {
             Ok(found) => found,
             Err(error) => {
                 tracing::warn!(path = %media.path.display(), %error, "media file not probed");
-                return None;
+                return kept;
             }
         };
-        if self.settings().embedded_parser == crate::settings::EmbeddedParser::Mediainfo
-            && let Some(mediainfo) = &tools.mediainfo
-        {
+        if wants_mediainfo && let Some(mediainfo) = &tools.mediainfo {
             embedded::refine_with_mediainfo(fs, mediainfo, &media.path, &mut found).await;
+            found.mediainfo = true;
         }
         let row = probe::ActiveModel {
             media_file_id: Set(media.file_id),
