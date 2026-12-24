@@ -1605,7 +1605,7 @@ impl MediaServers {
         if ids.is_empty() {
             return Ok(HashMap::new());
         }
-        let enabled: Vec<i64> = self.rows().await?.into_iter().filter(|r| r.enabled).map(|r| r.id).collect();
+        let enabled = self.enabled_ids().await?;
         let found = item::Entity::find()
             .filter(item::Column::Kind.eq(top))
             .filter(column.is_in(ids.to_vec()))
@@ -1628,10 +1628,22 @@ impl MediaServers {
         Ok(out)
     }
 
-    /// What was added to the servers most recently, newest first.
+    async fn enabled_ids(&self) -> Result<Vec<i64>> {
+        Ok(server::Entity::find()
+            .filter(server::Column::Enabled.eq(true))
+            .all(self.inner.db.conn())
+            .await?
+            .into_iter()
+            .map(|row| row.id)
+            .collect())
+    }
+
+    /// What was added to the enabled servers most recently, newest first.
     pub async fn recently_added(&self, limit: u64) -> Result<Vec<item::Model>> {
         use mediarr_db::sea_orm::QuerySelect;
+        let enabled = self.enabled_ids().await?;
         Ok(item::Entity::find()
+            .filter(item::Column::ServerId.is_in(enabled))
             .filter(item::Column::Kind.is_in(["movie", "show"]))
             .filter(item::Column::AddedAt.is_not_null())
             .order_by_desc(item::Column::AddedAt)
