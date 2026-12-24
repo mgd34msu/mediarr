@@ -9,17 +9,21 @@
 # Authelia's access control for API-key addresses is in authelia-access-control.yml.
 
 mediarr.example.com {
-    # A Remote-User header sent by a browser is dropped first; only the one Authelia's answer
-    # carries is passed on.
-    request_header -Remote-User
-    request_header -Remote-Groups
-    request_header -Remote-Name
-    request_header -Remote-Email
+    # route keeps the order written here. Without it Caddy runs forward_auth before
+    # request_header, and the user Authelia named would be dropped again.
+    route {
+        # A Remote-User header sent by a browser is dropped first; only the one Authelia's
+        # answer carries is passed on.
+        request_header -Remote-User
+        request_header -Remote-Groups
+        request_header -Remote-Name
+        request_header -Remote-Email
 
-    forward_auth 127.0.0.1:9091 {
-        uri /api/authz/forward-auth
-        copy_headers Remote-User Remote-Groups Remote-Name Remote-Email
+        forward_auth 127.0.0.1:9091 {
+            uri /api/authz/forward-auth
+            copy_headers Remote-User Remote-Groups Remote-Name Remote-Email
+        }
+
+        reverse_proxy 127.0.0.1:7979
     }
-
-    reverse_proxy 127.0.0.1:7979
 }
