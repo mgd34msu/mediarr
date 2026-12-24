@@ -13,6 +13,10 @@ pub enum Error {
     /// The request itself is wrong; the message says what to change.
     #[error("{0}")]
     Invalid(String),
+    /// A service outside the application cannot be asked right now: it is unreachable, limits
+    /// requests or refuses the key.
+    #[error("{0}")]
+    Unavailable(String),
     #[error(transparent)]
     Database(#[from] mediarr_db::Error),
     #[error("database error: {0}")]
@@ -58,6 +62,10 @@ impl Error {
 
     pub fn conflict(message: impl std::fmt::Display) -> Self {
         Error::Conflict(message.to_string())
+    }
+
+    pub fn unavailable(message: impl std::fmt::Display) -> Self {
+        Error::Unavailable(message.to_string())
     }
 
     /// True when the error is a filesystem or outbound request refused by safe mode or a guard.
