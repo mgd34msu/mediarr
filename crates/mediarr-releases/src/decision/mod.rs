@@ -323,7 +323,7 @@ pub struct Candidate {
 /// The languages of a release or file of a title, with what its name leaves open filled in
 /// (upstream's `AggregateLanguages`): one that names none is taken to be in the title's original
 /// language, and `Original` stands for that language.
-pub(crate) fn settled_languages(mut languages: Vec<Language>, original: Option<Language>) -> Vec<Language> {
+pub fn settled_languages(mut languages: Vec<Language>, original: Option<Language>) -> Vec<Language> {
     let original = original.unwrap_or(Language::UNKNOWN);
     if languages.iter().all(|l| *l == Language::UNKNOWN) {
         return vec![original];
