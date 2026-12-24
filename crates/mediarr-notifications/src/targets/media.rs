@@ -941,7 +941,10 @@ fn matching_paths(answer: &Value, title: &TitleInfo) -> Vec<String> {
         let Some(path) = item["Path"].as_str().filter(|p| !p.is_empty()) else { continue };
         let same_id = item["ProviderIds"].as_object().is_some_and(|ids| {
             ids.iter().any(|(source, id)| {
-                title.links.get(&source.to_ascii_lowercase()).is_some_and(|ours| Some(ours) == text(id).as_ref())
+                title
+                    .links
+                    .get(&source.to_ascii_lowercase())
+                    .is_some_and(|ours| Some(ours) == text(id).as_ref())
             })
         });
         if same_id {
@@ -1042,8 +1045,7 @@ impl MediaBrowser {
         if paths.is_empty() {
             return Ok(());
         }
-        let list: Vec<Value> =
-            paths.iter().map(|path| json!({ "Path": path, "UpdateType": kind })).collect();
+        let list: Vec<Value> = paths.iter().map(|path| json!({ "Path": path, "UpdateType": kind })).collect();
         let request = self.authorised(
             built(Request::post(&self.url("/Library/Media/Updated")))?
                 .json(&json!({ "Updates": list }))
@@ -1408,8 +1410,7 @@ impl Xbmc {
                 })
                 .and_then(|entry| entry["sourceid"][0].as_i64());
             let Some(source) = source else { return Ok(None) };
-            let sources =
-                self.rpc(ctx, "AudioLibrary.GetSources", json!({ "properties": ["file"] })).await?;
+            let sources = self.rpc(ctx, "AudioLibrary.GetSources", json!({ "properties": ["file"] })).await?;
             let file = sources["sources"]
                 .as_array()
                 .into_iter()
