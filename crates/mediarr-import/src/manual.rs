@@ -218,7 +218,11 @@ impl Pipeline {
     }
 
     /// Whether the download client still needs the files of a download: a torrent is seeded.
-    async fn source_must_stay(&self, grab: Option<&crate::local::GrabInfo>, download_id: Option<&str>) -> bool {
+    async fn source_must_stay(
+        &self,
+        grab: Option<&crate::local::GrabInfo>,
+        download_id: Option<&str>,
+    ) -> bool {
         match (grab, download_id) {
             (Some(grab), _) => grab.protocol.as_deref() == Some("torrent"),
             (None, Some(id)) => {

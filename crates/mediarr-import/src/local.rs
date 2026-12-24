@@ -193,7 +193,8 @@ fn aggregate_quality(kind: ReleaseKind, local: &LocalFile) -> QualityModel {
         && !matches!(chosen.resolution_detection, DetectionSource::Name | DetectionSource::MediaInfo)
         && let Some(named) = named_resolution
     {
-        let found = quality_at(kind, chosen.quality.source, named.quality.resolution, chosen.quality.modifier);
+        let found =
+            quality_at(kind, chosen.quality.source, named.quality.resolution, chosen.quality.modifier);
         if found.id != 0 {
             chosen.quality = found;
             chosen.resolution_detection = DetectionSource::Name;
