@@ -43,6 +43,7 @@
 mod copy;
 mod file;
 mod folders;
+mod mounts;
 mod process;
 mod resolve;
 mod sandbox;
@@ -54,7 +55,8 @@ use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
 
 pub use file::{ReadFile, WriteFile};
-pub use folders::{FilesBelow, FolderState};
+pub use folders::{FilesBelow, FolderState, Identity};
+pub use mounts::AlsoAt;
 pub use process::{Program, ProgramOutput, restart_as, restart_current_process};
 pub use resolve::{Last, resolve, resolve_with};
 use sandbox::{Open, Outcome, Stop};

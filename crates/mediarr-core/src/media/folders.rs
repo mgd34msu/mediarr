@@ -226,9 +226,9 @@ fn refusal(path: &str, others: &[FolderOfVersion], title_id: i64) -> Error {
 
 impl Library {
     /// The versions whose folders are `folder`, lie inside it or contain it, leaving out those
-    /// for which `leave_out` (given the title and the version) is true. Links are followed, and
-    /// upper and lower case count only where the disk tells them apart. A version whose own
-    /// folder is a link counts where the link is, not where it leads.
+    /// for which `leave_out` (given the title and the version) is true. The folders are compared
+    /// as they are on disk (see [`Folders::relation`](crate::folders::Folders::relation)). A
+    /// version whose own folder is a link counts where the link is, not where it leads.
     pub(crate) async fn folders_related(
         &self,
         folder: &Path,
@@ -245,18 +245,20 @@ impl Library {
         // Links are followed in the folders that hold the versions' folders, of which there
         // are few, and not in every version's folder.
         let mut real_folders: HashMap<PathBuf, PathBuf> = HashMap::new();
-        let asked = [self.real_entry(folder, &mut real_folders).await, self.folders.real(folder).await];
+        let entry = self.real_entry(folder, &mut real_folders).await;
+        let real = self.folders.real(folder).await;
+        let mut seen = self.folders.seen(&entry).await;
+        if real != entry {
+            seen.extend(self.folders.seen(&real).await);
+        }
         let mut found: BTreeMap<i64, (i64, String, Relation)> = BTreeMap::new();
         for (title_id, version_id, path) in rows {
             if path.is_empty() || leave_out(title_id, version_id) {
                 continue;
             }
             let theirs = self.real_entry(Path::new(&path), &mut real_folders).await;
-            for asked in &asked {
-                if let Some(relation) = self.folders.relation_of_real(asked, &theirs).await {
-                    found.insert(version_id, (title_id, path, relation));
-                    break;
-                }
+            if let Some(relation) = self.folders.relation_of_seen(&seen, &theirs).await {
+                found.insert(version_id, (title_id, path, relation));
             }
         }
         if found.is_empty() {

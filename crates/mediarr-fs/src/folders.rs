@@ -384,6 +384,17 @@ impl Fs {
         tokio::task::spawn_blocking(move || real(&asked)).await.unwrap_or_else(|_| path.to_path_buf())
     }
 
+    /// What tells the file or folder at `path` from every other: equal for two paths exactly
+    /// when they lead to the same one, by a link or through another mount. Has no time limit
+    /// of its own.
+    pub async fn identity(&self, path: &Path) -> Result<Identity> {
+        let asked = path.to_path_buf();
+        tokio::task::spawn_blocking(move || identity(&asked))
+            .await
+            .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())))
+            .map_err(io("stat", path))
+    }
+
     /// Whether two paths are one file or folder on disk. Paths that differ only in upper and
     /// lower case are one where the disk makes no difference between them, whether or not
     /// anything is there yet. Has no time limit of its own.

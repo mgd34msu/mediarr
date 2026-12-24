@@ -103,7 +103,32 @@ impl RecycleBin {
                 other.title
             )));
         }
+        if let Some((folder, what)) = self.kept_place_in(&bin).await? {
+            return Err(Error::conflict(format!(
+                "nothing was removed from the recycle bin {}: {} is {what}",
+                bin.display(),
+                folder.display()
+            )));
+        }
         Ok(Some(bin))
+    }
+
+    /// The first folder in the bin that is really a root folder or the data directory, and
+    /// which. A share can be mounted once as a whole and once in part, and then nothing but a
+    /// look at the folders themselves tells that the one contains the other.
+    async fn kept_place_in(&self, bin: &Path) -> Result<Option<(PathBuf, String)>> {
+        let kept = self.root_folders.kept_places().await?;
+        let mut pending = vec![bin.to_path_buf()];
+        while let Some(folder) = pending.pop() {
+            // What cannot be read cannot be cleared either.
+            let Ok(own) = self.fs.identity(&folder).await else { continue };
+            if let Some((_, what)) = kept.iter().find(|(identity, _)| *identity == own) {
+                return Ok(Some((folder, what.clone())));
+            }
+            let Ok(entries) = self.fs.read_dir(&folder).await else { continue };
+            pending.extend(entries.into_iter().filter(|entry| entry.is_dir).map(|entry| entry.path));
+        }
+        Ok(None)
     }
 
     /// The place for `path`, unless there is something or something is on its way there.
