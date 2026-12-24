@@ -8,6 +8,7 @@ import type { NotificationType, PushSubscriptionView, UserMediaDefaults, UserPre
 import { Button } from "@/ui/Button";
 import { SelectField, Switch, TextAreaField, TextField } from "@/ui/form";
 import { languageOptions, t } from "@/lib/i18n";
+import { ProfileField } from "../requests/ProfileField";
 
 const TYPES = (Object.keys(NOTIFICATION_LABEL) as NotificationType[]).filter((type) => type !== "testNotification");
 
@@ -299,7 +300,7 @@ export function RequestPreferences({
                   </option>
                 ))}
               </SelectField>
-              <TextField label={t("Quality profile id")} inputMode="numeric" value={defaults.profileId === null ? "" : String(defaults.profileId)} onChange={(event) => setDefaults({ profileId: numberOrNull(event.target.value) })} />
+              <ProfileField label={t("Quality profile")} mediaType={type.id} value={defaults.profileId} onChange={(profileId) => setDefaults({ profileId })} />
               <SelectField
                 label={t("4K root folder")}
                 value={defaults.fourKRootFolderId === null ? "" : String(defaults.fourKRootFolderId)}
@@ -312,12 +313,7 @@ export function RequestPreferences({
                   </option>
                 ))}
               </SelectField>
-              <TextField
-                label={t("4K quality profile id")}
-                inputMode="numeric"
-                value={defaults.fourKProfileId === null ? "" : String(defaults.fourKProfileId)}
-                onChange={(event) => setDefaults({ fourKProfileId: numberOrNull(event.target.value) })}
-              />
+              <ProfileField label={t("4K quality profile")} mediaType={type.id} value={defaults.fourKProfileId} onChange={(fourKProfileId) => setDefaults({ fourKProfileId })} />
             </div>
             <div className="mt-4">
               <TagPicker value={defaults.tags} onChange={(tags) => setDefaults({ tags })} />

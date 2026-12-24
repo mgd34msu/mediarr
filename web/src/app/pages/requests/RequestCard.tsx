@@ -15,6 +15,7 @@ import { Badge } from "@/ui/feedback";
 import { SelectField, Switch, TextField } from "@/ui/form";
 import { Icon } from "@/ui/Icon";
 import { t } from "@/lib/i18n";
+import { ProfileField } from "./ProfileField";
 
 const REFRESH = ["mediaRequest", "discover"];
 
@@ -25,7 +26,7 @@ export interface Placement {
   tags: number[];
 }
 
-/** The fields of a placement. The profile is given by its id, as the release settings number them. */
+/** The fields of a placement. */
 export function PlacementFields({ mediaType, value, onChange }: { mediaType: string; value: Placement; onChange: (value: Placement) => void }) {
   const folders = useQuery(rootFoldersQuery());
   const usable = (folders.data ?? []).filter((folder: RootFolder) => folder.mediaType === mediaType);
@@ -44,17 +45,7 @@ export function PlacementFields({ mediaType, value, onChange }: { mediaType: str
           </option>
         ))}
       </SelectField>
-      <TextField
-        label={t("Quality profile id")}
-        help={t("Left empty, the default profile is used.")}
-        inputMode="numeric"
-        value={value.profileId === null ? "" : String(value.profileId)}
-        onChange={(event) => {
-          const textValue = event.target.value.trim();
-          const number = Number(textValue);
-          onChange({ ...value, profileId: textValue === "" || !Number.isSafeInteger(number) ? null : number });
-        }}
-      />
+      <ProfileField label={t("Quality profile")} mediaType={mediaType} value={value.profileId} onChange={(profileId) => onChange({ ...value, profileId })} />
       <TagPicker value={value.tags} onChange={(tags) => onChange({ ...value, tags })} />
     </div>
   );
