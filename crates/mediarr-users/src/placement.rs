@@ -87,12 +87,13 @@ impl Form {
     }
 }
 
-/// How much of a season or album the servers have in a form: fully, partly or not at all.
+/// How much of a season or album the servers have in a form: fully, partly or not at all. An
+/// album is named by all ids a server may know it by.
 pub(crate) fn part_status(
     kind: Kind,
     form: Form,
     number: Option<i32>,
-    foreign_id: Option<&str>,
+    album: &[&str],
     expected: i32,
     presence: &[MediaServerPresence],
 ) -> MediaRequestStatus {
@@ -114,7 +115,8 @@ pub(crate) fn part_status(
             }
         }
         Kind::Music => {
-            if presence.any(|p| p.albums.iter().any(|a| same_album(Some(a), foreign_id))) {
+            let same = |on_server: &String| album.iter().any(|id| same_album(Some(on_server), Some(id)));
+            if presence.any(|p| p.albums.iter().any(same)) {
                 MediaRequestStatus::Available
             } else {
                 MediaRequestStatus::Approved
@@ -164,8 +166,14 @@ impl Holding {
                 .chain(&self.others)
                 .flat_map(|version| version.parts.iter())
                 .any(|part| part.have > 0 && part.is(number, foreign_id))
-            || part_status(self.kind, self.form.kept_by(), number, foreign_id, 1, &self.presence)
-                != MediaRequestStatus::Approved
+            || part_status(
+                self.kind,
+                self.form.kept_by(),
+                number,
+                &album_ids(self.versions.iter().chain(&self.others), foreign_id),
+                1,
+                &self.presence,
+            ) != MediaRequestStatus::Approved
     }
 
     /// Whether the film is there.
@@ -226,7 +234,8 @@ impl Holding {
             // A request brought over from Seerr does not say how many episodes a season it
             // asks for has; the library does, when it has the series.
             let expected = if expected > 0 { expected } else { self.length(number, foreign_id) };
-            part_status(self.kind, self.form, number, foreign_id, expected, &self.presence)
+            let album = album_ids(self.versions.iter().chain(&self.others), foreign_id);
+            part_status(self.kind, self.form, number, &album, expected, &self.presence)
         } else {
             self.library_part(number, foreign_id).map_or(MediaRequestStatus::Approved, |(status, _)| status)
         }
@@ -1073,6 +1082,8 @@ pub(crate) struct HeldPart {
     /// The episodes or tracks that have a file, out of `of`.
     pub have: usize,
     pub of: usize,
+    /// The MusicBrainz ids of the releases of an album.
+    pub releases: Vec<String>,
 }
 
 impl HeldPart {
@@ -1153,6 +1164,20 @@ pub(crate) fn all_there(
         })
 }
 
+/// The ids a media server may know an album by: its own at MusicBrainz, and those of its
+/// releases that the library knows, for a server that names the release of its files.
+pub(crate) fn album_ids<'a>(
+    versions: impl IntoIterator<Item = &'a Held>,
+    foreign_id: Option<&'a str>,
+) -> Vec<&'a str> {
+    let releases = versions
+        .into_iter()
+        .flat_map(|version| version.parts.iter())
+        .filter(|part| part.kind == "album" && same_album(part.foreign_id.as_deref(), foreign_id))
+        .flat_map(|part| part.releases.iter().map(String::as_str));
+    foreign_id.into_iter().chain(releases).collect()
+}
+
 /// What each version of some library titles has and follows, by title.
 pub(crate) async fn held(users: &Users, kind: Kind, title_ids: &[i64]) -> Result<HashMap<i64, Vec<Held>>> {
     let mut out: HashMap<i64, Vec<Held>> = HashMap::new();
@@ -1199,8 +1224,13 @@ pub(crate) async fn held(users: &Users, kind: Kind, title_ids: &[i64]) -> Result
                 .collect();
         }
         let mut below: HashMap<i64, Vec<i64>> = HashMap::new();
+        let mut releases: HashMap<i64, Vec<String>> = HashMap::new();
         let mut parts: HashMap<i64, Vec<&item::Model>> = HashMap::new();
         for item in &items {
+            if let ("release", Some(album), Some(id)) = (item.kind.as_str(), item.parent_id, &item.foreign_id)
+            {
+                releases.entry(album).or_default().push(id.clone());
+            }
             match item.parent_id {
                 Some(parent) => below.entry(parent).or_default().push(item.id),
                 None => parts.entry(item.title_id).or_default().push(item),
@@ -1236,6 +1266,7 @@ pub(crate) async fn held(users: &Users, kind: Kind, title_ids: &[i64]) -> Result
                         followed: version.monitored && followed,
                         have,
                         of,
+                        releases: releases.get(&part.id).cloned().unwrap_or_default(),
                     }
                 })
                 .collect();

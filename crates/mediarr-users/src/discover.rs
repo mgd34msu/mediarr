@@ -26,8 +26,8 @@ use crate::model::{
 };
 use crate::permissions as p;
 use crate::placement::{
-    Form, Held, HeldPart, all_there, held, in_form, library_kind, library_title_by_ids, library_titles,
-    part_status,
+    Form, Held, HeldPart, album_ids, all_there, held, in_form, library_kind, library_title_by_ids,
+    library_titles, part_status,
 };
 use crate::service::{Identity, Users};
 
@@ -668,10 +668,9 @@ impl Users {
                     raise(slot, have);
                 }
             }
+            let album = album_ids(&library, part.foreign_id.as_deref());
             for form in forms {
-                let foreign_id = part.foreign_id.as_deref();
-                let have = match part_status(kind, form, part.number, foreign_id, part.expected, copies(form))
-                {
+                let have = match part_status(kind, form, part.number, &album, part.expected, copies(form)) {
                     MediaRequestStatus::Available => MediaAvailability::Available,
                     MediaRequestStatus::PartiallyAvailable => MediaAvailability::PartiallyAvailable,
                     _ => continue,
