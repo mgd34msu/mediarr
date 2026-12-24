@@ -1075,8 +1075,18 @@ impl Trash {
     /// auto-apply is on. A notification tells about what is waiting or what was done.
     pub async fn scheduled(&self) -> Result<String> {
         let settings = self.settings();
+        let mut picked = false;
+        for (media, _) in self.media_types() {
+            picked |= self.selection_of(&media.media_type).await?.0 != TrashMediaSelection::default();
+        }
+        let links = link::Entity::find().all(self.db().conn()).await?;
+        if !picked && !to_delete(&settings, &links) {
+            return Ok("Nothing is picked from the guide".into());
+        }
         let before = self.last_preview().await?.map(|plan| waiting(&plan));
-        let plan = self.preview(true, "scheduled").await?;
+        // GitHub is asked only while something is picked: what is no longer used is deleted
+        // without a newer guide.
+        let plan = self.preview(picked, "scheduled").await?;
         if plan.pending == 0 {
             return Ok(format!("Nothing to change ({})", guide_label(&plan.guide)));
         }
