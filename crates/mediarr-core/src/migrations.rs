@@ -20,6 +20,7 @@ macro_rules! migration {
 }
 
 mod command_run;
+mod extra_file_indexes;
 mod library_files;
 
 pub fn all() -> Vec<Box<dyn MigrationTrait>> {
@@ -34,6 +35,7 @@ pub fn all() -> Vec<Box<dyn MigrationTrait>> {
         Box::new(library_keys::LibraryKeys),
         Box::new(command_run::CommandRun),
         Box::new(library_files::LibraryFiles),
+        Box::new(extra_file_indexes::ExtraFileIndexes),
     ]
 }
 
