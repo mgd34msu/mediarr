@@ -53,6 +53,8 @@ let current: UiSettings = DEFAULT_UI_SETTINGS;
  * counted by the same number.
  */
 export let pageRows = DEFAULT_UI_SETTINGS.pageSize;
+// Whether the settings were read, or could not be: until then the defaults stand in for them.
+let settled = false;
 let instanceName = "Mediarr";
 const listeners = new Set<() => void>();
 
@@ -80,7 +82,20 @@ export function setUiSettings(settings: Partial<UiSettings>): void {
   current = { ...DEFAULT_UI_SETTINGS, ...settings };
   pageRows = Math.min(1000, Math.max(1, Math.round(current.pageSize) || DEFAULT_UI_SETTINGS.pageSize));
   document.documentElement.dataset.colorImpaired = current.enableColorImpairedMode ? "true" : "false";
+  settled = true;
   notify();
+}
+
+/** The settings could not be read: the defaults are what holds. */
+export function keepDefaultUiSettings(): void {
+  if (settled) return;
+  settled = true;
+  notify();
+}
+
+/** Whether what `uiSettings` and `pageRows` say is final, and no longer a stand-in while the settings are read. */
+export function useUiSettingsSettled(): boolean {
+  return useSyncExternalStore(subscribe, () => settled);
 }
 
 /** The settings, for a component: it is drawn again when they change. */

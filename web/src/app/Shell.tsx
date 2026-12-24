@@ -3,7 +3,7 @@ import { Link, type LinkProps, Outlet, useLocation } from "@tanstack/react-route
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { authStatusQuery, hasAny, useMe } from "@/lib/auth";
 import { healthQuery, mediaTypesQuery, queueStatusQuery, settingsQuery, statusQuery } from "@/lib/queries";
-import { setInstanceName, setUiSettings, type UiSettings, useInstanceName, useUiSettings } from "@/lib/uiSettings";
+import { keepDefaultUiSettings, setInstanceName, setUiSettings, type UiSettings, useInstanceName, useUiSettings } from "@/lib/uiSettings";
 import { applyDefaultTheme } from "@/lib/theme";
 import type { ConnectionState } from "@/lib/realtime";
 import type { HealthIssue, MediaTypeDescriptor } from "@/lib/shapes";
@@ -434,6 +434,9 @@ export function Shell() {
       applyDefaultTheme(ui.data.theme);
     }
   }, [ui.data]);
+  useEffect(() => {
+    if (ui.isError) keepDefaultUiSettings();
+  }, [ui.isError]);
   useEffect(() => {
     if (status.data?.instanceName) setInstanceName(status.data.instanceName);
   }, [status.data?.instanceName]);
