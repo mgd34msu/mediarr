@@ -183,7 +183,8 @@ pub struct CleanupConditions {
     /// Watched whole by every account, or by any, of the media servers that sync watch status.
     #[schema(required = true)]
     pub watched_by: Option<WatchedBy>,
-    /// Nobody played it for this many days (and it has been in the library that long).
+    /// Nobody played it for this many days, and its newest file has been there that long. A
+    /// title without files does not match.
     #[schema(required = true)]
     pub unwatched_days: Option<i64>,
     /// Its files take more than this many GiB.
