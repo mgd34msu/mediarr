@@ -1394,6 +1394,16 @@ async fn rollback(fs: &Fs, config: &Config, pending: Pending, reason: String) {
         ));
     }
     if restored {
+        // How to put the backup back when there is no running Mediarr with a Backups page: the
+        // stopped-mode `restore` command. Named, it restores that backup; with no name it lists
+        // them. It works on a database a newer version has already upgraded.
+        let restore_hint = match pending.backup.as_deref() {
+            Some(name) => format!("put the backup back with the command: mediarr restore {name}"),
+            None => {
+                "put the backup back with the command: mediarr restore (run it with no name to list the backups)"
+                    .to_string()
+            }
+        };
         match &pending.database {
             Some(copy) => {
                 let put_back = async {
@@ -1439,14 +1449,12 @@ async fn rollback(fs: &Fs, config: &Config, pending: Pending, reason: String) {
                         let _ = fs.remove_dir_all(&paths.rollback()).await;
                     }
                     Err(error) => message.push_str(&format!(
-                        " The database could not be put back ({error}). A previous version that does not start has no Backups page to restore from: give it an empty database first and restore the backup {} there. See 'Going back to an older version' in docs/install.md.",
-                        pending.backup.as_deref().unwrap_or("made before the update")
+                        " The database could not be put back ({error}). When the previous version does not start on it, {restore_hint}. See 'Going back to an older version' in docs/install.md."
                     )),
                 }
             }
             None => message.push_str(&format!(
-                " The PostgreSQL database was not put back. A previous version that does not start has no Backups page to restore from: give it an empty database first and restore the backup {} there. See 'Going back to an older version' in docs/install.md.",
-                pending.backup.as_deref().unwrap_or("made before the update")
+                " The PostgreSQL database was not put back. When the previous version does not start on it, {restore_hint}. See 'Going back to an older version' in docs/install.md."
             )),
         }
     }
