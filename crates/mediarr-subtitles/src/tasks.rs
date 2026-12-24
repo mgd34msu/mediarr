@@ -216,9 +216,9 @@ impl CommandHandler for IndexTitle {
         id_of(body, "titleId").map(drop)
     }
 
-    async fn run(&self, _ctx: &CommandContext, body: Value) -> Result<Option<String>, String> {
+    async fn run(&self, ctx: &CommandContext, body: Value) -> Result<Option<String>, String> {
         let id = id_of(&body, "titleId")?;
-        self.0.index_title(id).await.map_err(|e| e.to_string())?;
+        self.0.index_title(ctx, id).await.map_err(|e| e.to_string())?;
         Ok(Some("Subtitles indexed".into()))
     }
 }

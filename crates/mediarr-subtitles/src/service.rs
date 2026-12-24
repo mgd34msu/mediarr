@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use chrono::{Duration as ChronoDuration, Utc};
 use mediarr_core::Core;
@@ -754,8 +754,21 @@ impl Subtitles {
                 .insert(self.db().conn())
                 .await?;
         }
-        self.index_title(title_id).await?;
+        self.index_title_soon(title_id).await;
         self.title_overview(title_id).await
+    }
+
+    /// Has a title's files looked at, and waits a moment for it. Each file not read yet takes a
+    /// run of ffprobe, minutes for a long series, so it is a command: when it takes longer the
+    /// request is answered with what is known, and the page hears of the rest as it is found.
+    async fn index_title_soon(&self, title_id: i64) {
+        let commands = self.inner.core.commands();
+        // A body of its own: one still running for the title has read some files already.
+        let body = serde_json::json!({ "titleId": title_id, "changed": Utc::now().timestamp_micros() });
+        match commands.push(crate::tasks::INDEX_TITLE, body, Priority::High, Trigger::Manual).await {
+            Ok(command) => drop(commands.wait(command.id, Duration::from_secs(5)).await),
+            Err(error) => tracing::warn!(title_id, %error, "subtitle index of a title not queued"),
+        }
     }
 
     // ----- providers --------------------------------------------------------------------------
@@ -1303,7 +1316,7 @@ impl Subtitles {
         let fs = self.inner.core.fs();
         let scratch = fs.app_data().join("cache").join("subtitles");
         let mut dirs = vec![scratch];
-        let day = std::time::Duration::from_secs(86_400);
+        let day = Duration::from_secs(86_400);
         while let Some(dir) = dirs.pop() {
             let Ok(entries) = fs.read_dir(&dir).await else { continue };
             for entry in entries {
