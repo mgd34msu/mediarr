@@ -1,13 +1,14 @@
 //! The music commands, by upstream Lidarr's names and bodies, so scripts and tools that
 //! queue them keep working.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::path::Path;
 use std::sync::Arc;
 
 use mediarr_core::commands::{CommandContext, CommandHandler, Exclusivity, Trigger};
 use mediarr_core::{Core, Error};
-use mediarr_import::Pipeline;
 use mediarr_import::transfer::ImportMode;
+use mediarr_import::{Pipeline, Work};
 use mediarr_releases::decision::DecisionSource;
 use mediarr_releases::search::{ReleaseSearch, SearchRequest};
 use serde_json::Value;
@@ -251,7 +252,7 @@ impl CommandHandler for RescanFolders {
                     || title
                         .versions
                         .iter()
-                        .any(|v| folders.iter().any(|f| std::path::Path::new(&v.path).starts_with(f)));
+                        .any(|v| folders.iter().any(|f| Path::new(&v.path).starts_with(f)));
                 if inside {
                     wanted.push(title.id);
                 }
@@ -381,8 +382,10 @@ impl CommandHandler for BulkMoveArtist {
             .ok_or("BulkMoveArtist needs destinationRootFolder")?;
         let move_files = body.get("moveFiles").and_then(Value::as_bool).unwrap_or(true);
         let pipeline = pipeline(&self.0)?;
+        let folders = self.0.root_folders().list(Some(MEDIA_TYPE)).await.map_err(|e| e.to_string())?;
+        let root_id = folders.iter().find(|f| Path::new(&f.path) == Path::new(root)).map(|f| f.id);
         let artists = body.get("artist").and_then(Value::as_array).cloned().unwrap_or_default();
-        let mut moved = 0;
+        let mut moved = HashSet::new();
         let mut left = Vec::new();
         for (index, entry) in artists.iter().enumerate() {
             if ctx.is_cancelled() {
@@ -400,13 +403,27 @@ impl CommandHandler for BulkMoveArtist {
             let name = &detail.title.name;
             ctx.progress(format!("Moving {name} ({} of {})", index + 1, artists.len())).await;
             for version in detail.title.versions.iter().filter(|v| only.is_none_or(|id| id == v.id)) {
-                let folder = std::path::Path::new(&version.path)
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                let target = std::path::Path::new(root).join(folder).display().to_string();
-                match pipeline.move_version(id, version.id, &target, move_files).await {
-                    Ok(_) => moved += 1,
+                let moving = async {
+                    let library = self.0.library();
+                    let target = match root_id {
+                        // Kept for no longer than it takes to ask: the move keeps it for itself.
+                        Some(_) if move_files => {
+                            library.hold_folder_apart(version.id, root_id, None).await?.path().to_string()
+                        }
+                        // The files are where the person says, so no other folder will do.
+                        Some(_) => library.hold_folder(version.id, root_id, None).await?.path().to_string(),
+                        // A folder inside a root folder.
+                        None => {
+                            let name = Path::new(&version.path).file_name().unwrap_or_default();
+                            Path::new(root).join(name).display().to_string()
+                        }
+                    };
+                    pipeline.move_version(id, version.id, &target, move_files).await
+                };
+                match pipeline.for_title(id, Work::Moving, moving).await {
+                    Ok(_) => {
+                        moved.insert(id);
+                    }
                     // The trouble of this one alone, such as a folder another artist uses.
                     Err(error @ (Error::Invalid(_) | Error::Conflict(_) | Error::NotFound(_))) => {
                         tracing::warn!(artist = %name, %error, "an artist could not be moved");
@@ -415,16 +432,17 @@ impl CommandHandler for BulkMoveArtist {
                     // A disk that is full or gone would stop each of the others half way too.
                     Err(error) => {
                         return Err(format!(
-                            "{name} could not be moved, and nothing after it was tried: {error}. Moved before it: {moved}"
+                            "{name} could not be moved, and nothing after it was tried: {error}. Moved before it: {}",
+                            moved.len()
                         ));
                     }
                 }
             }
         }
         if left.is_empty() {
-            Ok(Some(format!("Moved {moved} artists")))
+            Ok(Some(format!("Moved {} artists", moved.len())))
         } else {
-            Err(format!("Moved {moved} artists. Not moved: {}", left.join("; ")))
+            Err(format!("Moved {} artists. Not moved: {}", moved.len(), left.join("; ")))
         }
     }
 }
@@ -625,7 +643,7 @@ impl CommandHandler for DownloadedAlbumsScan {
 
     fn validate(&self, body: &Value) -> std::result::Result<(), String> {
         match body.get("path").and_then(Value::as_str) {
-            Some(path) if std::path::Path::new(path).is_absolute() => Ok(()),
+            Some(path) if Path::new(path).is_absolute() => Ok(()),
             _ => Err("DownloadedAlbumsScan needs the whole path of a folder or file".into()),
         }
     }
