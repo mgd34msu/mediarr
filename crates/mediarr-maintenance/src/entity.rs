@@ -94,7 +94,8 @@ pub mod run_item {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
-/// Since when something has matched a rule, for its grace period.
+/// Since when something has matched a rule, for its grace period, and whether the rule has
+/// dealt with it.
 pub mod candidate {
     use mediarr_db::sea_orm;
     use mediarr_db::sea_orm::entity::prelude::*;
@@ -108,6 +109,8 @@ pub mod candidate {
         pub subject_key: String,
         pub first_matched_at: DateTimeUtc,
         pub last_matched_at: DateTimeUtc,
+        /// When every action of the rule was done to it. None while that is still to come.
+        pub acted_at: Option<DateTimeUtc>,
     }
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

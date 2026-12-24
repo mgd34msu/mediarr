@@ -18,6 +18,7 @@ use mediarr_core::media::library::{Title, VersionChange};
 use mediarr_core::paging::{Page, Paging};
 use mediarr_core::{Core, Error, Result};
 use mediarr_db::sea_orm::ActiveValue::Set;
+use mediarr_db::sea_orm::sea_query::Expr;
 use mediarr_db::sea_orm::{
     ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect,
 };
@@ -51,7 +52,18 @@ struct Found {
     name: String,
     reasons: Vec<String>,
     excluded: Option<String>,
+    /// When the newest of its files arrived, for a title that has any.
+    newest_file: Option<DateTime<Utc>>,
     target: Target,
+}
+
+/// What a rule remembers about what it matched.
+#[derive(Debug, Default)]
+struct Remembered {
+    /// Still in their grace period, and until when.
+    waiting: HashMap<String, DateTime<Utc>>,
+    /// Dealt with already and with no newer file since: left alone and not counted.
+    handled: HashSet<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -189,6 +201,11 @@ fn days_in(value: Option<i64>, what: &str) -> Result<()> {
         return Err(Error::invalid(format!("{what} is 0 to 36500 days")));
     }
     Ok(())
+}
+
+/// A key as the candidate table holds it.
+fn candidate_key(key: &str) -> String {
+    key.chars().take(300).collect()
 }
 
 fn ids_of(title: &Title) -> TitleIds {
@@ -431,6 +448,7 @@ impl Maintenance {
             return Err(Error::invalid("a rule keeps its kind; make a new rule for the other kind"));
         }
         let next = row.last_run_at.unwrap_or(row.created_at) + Duration::minutes(input.interval_minutes);
+        let other_actions = input_of(&row).actions != input.actions;
         let mut active: rule::ActiveModel = row.into();
         active.name = Set(input.name.clone());
         active.enabled = Set(input.enabled);
@@ -440,6 +458,14 @@ impl Maintenance {
         active.next_run_at = Set(Some(next));
         active.updated_at = Set(mediarr_db::now());
         let saved = active.update(self.core().db().conn()).await?;
+        // With other actions there is something new to do to what was dealt with before.
+        if other_actions {
+            candidate::Entity::delete_many()
+                .filter(candidate::Column::RuleId.eq(id))
+                .filter(candidate::Column::ActedAt.is_not_null())
+                .exec(self.core().db().conn())
+                .await?;
+        }
         let view = self.view(saved).await?;
         self.core().events().publish(RULE_RESOURCE, EventAction::Updated, Some(id), &view);
         Ok(view)
@@ -629,10 +655,16 @@ impl Maintenance {
                 (RunStatus::Failed, Vec::new(), format!("The rule could not look at everything: {error}"))
             }
             Ok(found) => {
-                let waiting = self.grace(row.id, &input, &found, started).await?;
+                let remembered = self.grace(row.id, &input, &found, started).await?;
+                let waiting = &remembered.waiting;
                 let mut done = Vec::with_capacity(found.len());
                 let mut stopped: Option<String> = None;
+                let mut handled = 0;
                 for item in found {
+                    if item.excluded.is_none() && remembered.handled.contains(&item.key) {
+                        handled += 1;
+                        continue;
+                    }
                     let acts = !dry_run
                         && !refused
                         && item.excluded.is_none()
@@ -647,11 +679,18 @@ impl Maintenance {
                             actions: Vec::new(),
                             note: Some(format!("not done: {why}")),
                         },
-                        _ => self.decide(&input, item, &waiting, dry_run, refused).await,
+                        _ => self.decide(&input, item, waiting, dry_run, refused).await,
                     });
+                    // Kept at once, so that a restart in the middle of a run does not forget it.
+                    if let Some(acted) = done.last().filter(|d| d.outcome == Outcome::Acted) {
+                        self.remember_acted(row.id, &acted.found.key).await?;
+                    }
                 }
                 let status = if refused { RunStatus::Refused } else { RunStatus::Completed };
                 let mut message = Self::message(&input, &done, dry_run, refused);
+                if handled > 0 {
+                    message.push_str(&format!(", {handled} dealt with before"));
+                }
                 if let Some(why) = stopped {
                     message.push_str(&format!(", stopped: {why}"));
                 }
@@ -790,19 +829,18 @@ impl Maintenance {
         self.core().events().announce(Body::Maintenance { source: input.name.clone(), subject, lines });
     }
 
-    /// The keys still in their grace period. What matches is remembered from the first time
-    /// it matched; what no longer matches is forgotten, so its grace starts over.
+    /// Which of what was found is still in its grace period, and which the rule has dealt
+    /// with already. What matches is remembered from the first time it matched; what no longer
+    /// matches is forgotten, so its grace starts over. Something dealt with starts over too
+    /// when a newer file arrives.
     async fn grace(
         &self,
         rule_id: i64,
         input: &RuleInput,
         found: &[Found],
         now: DateTime<Utc>,
-    ) -> Result<HashMap<String, DateTime<Utc>>> {
-        let matched: Vec<String> =
-            found.iter().filter(|f| f.excluded.is_none()).map(|f| f.key.clone()).collect();
-        let matched = &matched;
-        let firsts: HashMap<String, DateTime<Utc>> = self
+    ) -> Result<Remembered> {
+        let (firsts, handled) = self
             .core()
             .db()
             .write(|txn| async move {
@@ -810,49 +848,96 @@ impl Maintenance {
                     .filter(candidate::Column::RuleId.eq(rule_id))
                     .all(&*txn)
                     .await?;
-                let wanted: HashSet<&String> = matched.iter().collect();
-                let gone: Vec<i64> =
-                    known.iter().filter(|c| !wanted.contains(&c.subject_key)).map(|c| c.id).collect();
+                let listed: HashMap<String, &Found> =
+                    found.iter().map(|f| (candidate_key(&f.key), f)).collect();
+                // What was dealt with is remembered while an exclusion keeps it, too.
+                let gone: Vec<i64> = known
+                    .iter()
+                    .filter(|c| {
+                        listed
+                            .get(&c.subject_key)
+                            .is_none_or(|f| f.excluded.is_some() && c.acted_at.is_none())
+                    })
+                    .map(|c| c.id)
+                    .collect();
                 for chunk in gone.chunks(500) {
                     candidate::Entity::delete_many()
                         .filter(candidate::Column::Id.is_in(chunk.to_vec()))
                         .exec(&*txn)
                         .await?;
                 }
+                candidate::Entity::update_many()
+                    .col_expr(candidate::Column::LastMatchedAt, Expr::value(now))
+                    .filter(candidate::Column::RuleId.eq(rule_id))
+                    .exec(&*txn)
+                    .await?;
                 let mut firsts = HashMap::new();
-                let known: HashMap<&String, &candidate::Model> =
-                    known.iter().map(|c| (&c.subject_key, c)).collect();
-                for key in matched {
-                    match known.get(key) {
-                        Some(row) => {
-                            firsts.insert(key.clone(), row.first_matched_at);
-                            let mut active: candidate::ActiveModel = (*row).clone().into();
-                            active.last_matched_at = Set(now);
-                            active.update(&*txn).await?;
-                        }
+                let mut handled = HashSet::new();
+                let mut new = Vec::new();
+                let mut again = Vec::new();
+                let known: HashMap<&str, &candidate::Model> =
+                    known.iter().map(|c| (c.subject_key.as_str(), c)).collect();
+                for item in found.iter().filter(|f| f.excluded.is_none()) {
+                    let key = candidate_key(&item.key);
+                    let first = match known.get(key.as_str()) {
+                        Some(row) => match row.acted_at {
+                            None => row.first_matched_at,
+                            Some(acted) if item.newest_file.is_some_and(|added| added > acted) => {
+                                again.push(row.id);
+                                now
+                            }
+                            Some(_) => {
+                                handled.insert(item.key.clone());
+                                continue;
+                            }
+                        },
                         None => {
-                            candidate::ActiveModel {
+                            new.push(candidate::ActiveModel {
                                 rule_id: Set(rule_id),
-                                subject_key: Set(key.chars().take(300).collect()),
+                                subject_key: Set(key),
                                 first_matched_at: Set(now),
                                 last_matched_at: Set(now),
+                                acted_at: Set(None),
                                 ..Default::default()
-                            }
-                            .insert(&*txn)
-                            .await?;
-                            firsts.insert(key.clone(), now);
+                            });
+                            now
                         }
-                    }
+                    };
+                    firsts.insert(item.key.clone(), first);
                 }
-                Ok::<_, Error>(firsts)
+                for chunk in again.chunks(500) {
+                    candidate::Entity::update_many()
+                        .col_expr(candidate::Column::FirstMatchedAt, Expr::value(now))
+                        .col_expr(candidate::Column::ActedAt, Expr::value(Option::<DateTime<Utc>>::None))
+                        .filter(candidate::Column::Id.is_in(chunk.to_vec()))
+                        .exec(&*txn)
+                        .await?;
+                }
+                while !new.is_empty() {
+                    let rest = new.split_off(new.len().min(200));
+                    candidate::Entity::insert_many(new).exec(&*txn).await?;
+                    new = rest;
+                }
+                Ok::<_, Error>((firsts, handled))
             })
             .await?;
         let grace = Duration::hours(input.grace_hours);
-        Ok(firsts
+        let waiting = firsts
             .into_iter()
             .filter(|(_, first)| now - *first < grace)
             .map(|(key, first)| (key, first + grace))
-            .collect())
+            .collect();
+        Ok(Remembered { waiting, handled })
+    }
+
+    async fn remember_acted(&self, rule_id: i64, key: &str) -> Result<()> {
+        candidate::Entity::update_many()
+            .col_expr(candidate::Column::ActedAt, Expr::value(Some(mediarr_db::now())))
+            .filter(candidate::Column::RuleId.eq(rule_id))
+            .filter(candidate::Column::SubjectKey.eq(candidate_key(key)))
+            .exec(self.core().db().conn())
+            .await?;
+        Ok(())
     }
 
     async fn decide(
@@ -1044,6 +1129,7 @@ impl Maintenance {
                 name,
                 reasons,
                 excluded,
+                newest_file: None,
                 target: Target::Download { queue_id: item.id },
             });
         }
@@ -1202,6 +1288,7 @@ impl Maintenance {
                     name: named(title),
                     reasons,
                     excluded,
+                    newest_file: facts.files.iter().map(|f| f.added_at).max(),
                     target: Target::Title { title: Box::new(title.clone()) },
                 });
             }

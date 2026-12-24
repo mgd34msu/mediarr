@@ -6,7 +6,7 @@ use mediarr_db::sea_orm_migration::prelude::*;
 use mediarr_db::sea_orm_migration::schema::*;
 
 pub fn all() -> Vec<Box<dyn MigrationTrait>> {
-    vec![Box::new(Tables)]
+    vec![Box::new(Tables), Box::new(ActedAt)]
 }
 
 #[derive(Debug)]
@@ -149,6 +149,30 @@ impl MigrationTrait for Tables {
                 .col("client_id")
                 .col("download_id")
                 .unique()
+                .to_owned(),
+        )
+        .await
+    }
+}
+
+/// When a rule acted on something that goes on matching it, so that it is not acted on again
+/// at every run.
+#[derive(Debug)]
+pub struct ActedAt;
+
+impl MigrationName for ActedAt {
+    fn name(&self) -> &str {
+        "maintenance_0002_acted_at"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for ActedAt {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.alter_table(
+            Table::alter()
+                .table("maintenance_candidate")
+                .add_column(timestamp_with_time_zone_null("acted_at"))
                 .to_owned(),
         )
         .await
