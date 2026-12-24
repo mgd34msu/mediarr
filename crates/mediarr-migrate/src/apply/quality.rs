@@ -6,7 +6,10 @@
 //! own (one of its defaults) or came from another install with the same content; when it came
 //! from another install with other content, the source's record is imported beside it under
 //! its name with the install's key added, so that each version keeps the profile it had.
+//! Release profiles are kept apart the same way. Of the delay profiles a title has one, so
+//! where two installs differ that of the first stays and the difference is reported.
 
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
 use mediarr_core::{Error, Result};
@@ -15,7 +18,9 @@ use mediarr_releases::ReleaseKind;
 use mediarr_releases::custom_formats::CustomFormat;
 use mediarr_releases::custom_formats::import::import_json;
 use mediarr_releases::language::Language;
-use mediarr_releases::profiles::{FormatScore, PreferredTerm, ProfileItem, QualityProfile};
+use mediarr_releases::profiles::{
+    DelayProfile, FormatScore, PreferredTerm, ProfileItem, QualityProfile, ReleaseProfile,
+};
 use mediarr_releases::service::{
     CustomFormatInput, DelayProfileInput, FormatScoreInput, QualityDefinitionInput, QualityProfileInput,
     ReleaseProfileInput, Releases,
@@ -23,6 +28,7 @@ use mediarr_releases::service::{
 use serde_json::Value;
 
 use super::basics::{real, tags_of};
+use super::{counterpart, name_for, rank};
 use crate::ctx::Ctx;
 use crate::source::SourceData;
 use crate::value as v;
@@ -466,7 +472,13 @@ pub async fn delay_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         return Ok(());
     }
     let releases = releases(ctx)?;
-    let existing = releases.delay_profiles(media_type).await?;
+    let sort = format!("delayProfile:{media_type}");
+    let mut existing: Vec<DelayProfile> = match ctx.planned(&sort) {
+        Some(profiles) => profiles,
+        None => releases.delay_profiles(media_type).await?,
+    };
+    // The profiles records of this install are written to in this run.
+    let mut given: HashSet<i64> = HashSet::new();
     let mut ordered: Vec<&Value> = records.iter().collect();
     ordered.sort_by_key(|r| v::i(r, "order").unwrap_or(i64::MAX));
     for record in ordered {
@@ -491,28 +503,69 @@ pub async fn delay_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             minimum_custom_format_score: v::i32_of(record, "minimumCustomFormatScore").unwrap_or(0),
             tags: real(tags.clone()),
         };
-        let mut wanted = tags.clone();
+        let mut wanted = ctx.kept_tags(tags.clone());
         wanted.sort_unstable();
-        let sort = format!("delayProfile:{media_type}");
-        let tag_list = format!("{wanted:?}");
         let target = ctx
             .mapped(src, "delayProfile", &id)
             .filter(|t| existing.iter().any(|p| p.id == *t))
             .or_else(|| {
-                if source_tags.is_empty() {
-                    existing.iter().find(|p| p.is_default()).map(|p| p.id)
-                } else {
-                    existing
-                        .iter()
-                        .find(|p| {
-                            let mut have = p.tags.clone();
-                            have.sort_unstable();
-                            !p.is_default() && have == wanted
-                        })
-                        .map(|p| p.id)
-                        .or_else(|| ctx.planned_named(&sort, &tag_list))
-                }
+                existing
+                    .iter()
+                    .find(|p| {
+                        let mut have = p.tags.clone();
+                        have.sort_unstable();
+                        !given.contains(&p.id)
+                            && p.is_default() == source_tags.is_empty()
+                            && (source_tags.is_empty() || have == wanted)
+                    })
+                    .map(|p| p.id)
             });
+        let planned = DelayProfile {
+            id: 0,
+            media_type: media_type.to_string(),
+            enable_usenet: input.enable_usenet,
+            enable_torrent: input.enable_torrent,
+            preferred_protocol: input.preferred_protocol,
+            usenet_delay: input.usenet_delay,
+            torrent_delay: input.torrent_delay,
+            order: if source_tags.is_empty() { DelayProfile::DEFAULT_ORDER } else { 0 },
+            bypass_if_highest_quality: input.bypass_if_highest_quality,
+            bypass_if_above_custom_format_score: input.bypass_if_above_custom_format_score,
+            minimum_custom_format_score: input.minimum_custom_format_score,
+            tags: wanted,
+        };
+        // One delay profile applies to a title, so there is no keeping two side by side: the
+        // one of the install that comes first stays.
+        if let Some(current) = existing.iter().find(|p| Some(p.id) == target) {
+            let mine = ctx.mapped(src, "delayProfile", &id) == Some(current.id);
+            let earlier = src.app.map(|app| rank(app, &src.instance));
+            let theirs = ctx
+                .other_owners(src, "delayProfile", current.id)
+                .iter()
+                .any(|(app, instance)| !mine || Some(rank(*app, instance)) < earlier);
+            if theirs {
+                given.insert(current.id);
+                let differences = differences(current, &planned);
+                if differences.is_empty() {
+                    ctx.tally.merged(&src.key, "delayProfile");
+                } else {
+                    ctx.tally.skipped(
+                        &src.key,
+                        "delayProfile",
+                        &name,
+                        "another install of the same media type set this delay profile; its values were kept",
+                    );
+                    ctx.tally.unmapped(
+                        &src.key,
+                        "delay profiles",
+                        name.clone(),
+                        Some(differences.join(", ")),
+                        "a title has one delay profile; that of the install imported first was kept",
+                    );
+                }
+                continue;
+            }
+        }
         if ctx.dry_run {
             let stand_in = match target {
                 Some(t) => {
@@ -524,8 +577,10 @@ pub async fn delay_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     ctx.placeholder()
                 }
             };
+            given.insert(stand_in);
             ctx.remember(src, "delayProfile", &id, stand_in).await?;
-            ctx.plan_name(&sort, &tag_list, stand_in);
+            existing.retain(|p| p.id != stand_in);
+            existing.push(DelayProfile { id: stand_in, ..planned });
             continue;
         }
         let outcome = match target {
@@ -539,12 +594,47 @@ pub async fn delay_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 } else {
                     ctx.tally.merged(&src.key, "delayProfile");
                 }
+                given.insert(profile.id);
                 ctx.remember(src, "delayProfile", &id, profile.id).await?;
+                existing.retain(|p| p.id != profile.id);
+                existing.push(profile);
             }
             Err(e) => ctx.tally.failed(&src.key, "delayProfile", &name, e.to_string()),
         }
     }
+    ctx.plan(sort, existing);
     Ok(())
+}
+
+/// What `new` says otherwise than the delay profile `kept`, as its settings and values.
+fn differences(kept: &DelayProfile, new: &DelayProfile) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut say = |differs: bool, what: String| {
+        if differs {
+            out.push(what);
+        }
+    };
+    say(kept.enable_usenet != new.enable_usenet, format!("usenet allowed: {}", new.enable_usenet));
+    say(kept.enable_torrent != new.enable_torrent, format!("torrents allowed: {}", new.enable_torrent));
+    say(
+        kept.preferred_protocol != new.preferred_protocol,
+        format!("preferred protocol: {:?}", new.preferred_protocol),
+    );
+    say(kept.usenet_delay != new.usenet_delay, format!("usenet delay: {}", new.usenet_delay));
+    say(kept.torrent_delay != new.torrent_delay, format!("torrent delay: {}", new.torrent_delay));
+    say(
+        kept.bypass_if_highest_quality != new.bypass_if_highest_quality,
+        format!("bypass if highest quality: {}", new.bypass_if_highest_quality),
+    );
+    say(
+        kept.bypass_if_above_custom_format_score != new.bypass_if_above_custom_format_score
+            || kept.minimum_custom_format_score != new.minimum_custom_format_score,
+        format!(
+            "bypass above a custom format score: {} ({})",
+            new.bypass_if_above_custom_format_score, new.minimum_custom_format_score
+        ),
+    );
+    out
 }
 
 /// Terms of a release profile: a list, or text separated by commas.
@@ -570,7 +660,12 @@ pub async fn release_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         return Ok(());
     }
     let releases = releases(ctx)?;
-    let existing = releases.release_profiles(media_type).await?;
+    let sort = format!("releaseProfile:{media_type}");
+    let mut existing: Vec<ReleaseProfile> = match ctx.planned(&sort) {
+        Some(profiles) => profiles,
+        None => releases.release_profiles(media_type).await?,
+    };
+    let mut given: HashSet<i64> = HashSet::new();
     for (n, record) in records.iter().enumerate() {
         let id = v::source_id(record).unwrap_or_else(|| format!("n{n}"));
         let name = v::s(record, "name").unwrap_or_else(|| format!("Release profile {}", n + 1));
@@ -586,8 +681,7 @@ pub async fn release_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             .collect();
         let indexer = match v::i(record, "indexerId").filter(|i| *i > 0) {
             Some(source_indexer) => match ctx.mapped(src, "indexer", &source_indexer.to_string()) {
-                Some(target) if target > 0 => Some(target),
-                Some(_) => None,
+                Some(target) => Some(target),
                 None => {
                     ctx.tally.unmapped(
                         &src.key,
@@ -601,7 +695,7 @@ pub async fn release_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             },
             None => None,
         };
-        let input = ReleaseProfileInput {
+        let mut input = ReleaseProfileInput {
             name: name.clone(),
             enabled: v::b(record, "enabled").unwrap_or(true),
             required: terms(record, "required"),
@@ -609,23 +703,51 @@ pub async fn release_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             preferred,
             include_preferred_when_renaming: v::flag(record, "includePreferredWhenRenaming"),
             indexer_id: indexer,
-            tags: real(tags_of(ctx, src, record)),
+            tags: ctx.kept_tags(tags_of(ctx, src, record)),
         };
         if input.required.is_empty() && input.ignored.is_empty() && input.preferred.is_empty() {
             ctx.tally.skipped(&src.key, "releaseProfile", &name, "it has no terms");
             continue;
         }
-        let sort = format!("releaseProfile:{media_type}");
-        let target = ctx
-            .mapped(src, "releaseProfile", &id)
-            .filter(|t| existing.iter().any(|p| p.id == *t))
-            .or_else(|| {
-                existing
-                    .iter()
-                    .find(|p| !p.name.is_empty() && p.name.eq_ignore_ascii_case(&name))
-                    .map(|p| p.id)
-            })
-            .or_else(|| ctx.planned_named(&sort, &name));
+        let current = counterpart(
+            ctx,
+            src,
+            ("releaseProfile", &id),
+            &name,
+            &existing,
+            |p| (p.id, p.name.as_str()),
+            |p| says_the_same(p, &input),
+        )
+        .filter(|p| !given.contains(&p.id));
+        let target = current.map(|p| p.id);
+        // One without a name at the source keeps the one it was given here.
+        input.name = match current {
+            Some(current) if v::s(record, "name").is_none() => current.name.clone(),
+            _ => name_for(current.map(|p| p.name.as_str()), &name, &src.key, |wanted| {
+                existing.iter().any(|p| p.name.eq_ignore_ascii_case(wanted))
+            }),
+        };
+        if current.is_none() && input.name != name {
+            ctx.tally.unmapped(
+                &src.key,
+                format!("release profile: {name}"),
+                "name",
+                Some(input.name.clone()),
+                "there is another release profile of that name, so this one was added under this name",
+            );
+        }
+        let planned = ReleaseProfile {
+            id: 0,
+            media_type: media_type.to_string(),
+            name: input.name.clone(),
+            enabled: input.enabled,
+            required: input.required.clone(),
+            ignored: input.ignored.clone(),
+            preferred: input.preferred.clone(),
+            include_preferred_when_renaming: input.include_preferred_when_renaming,
+            indexer_id: input.indexer_id,
+            tags: input.tags.clone(),
+        };
         if ctx.dry_run {
             let stand_in = match target {
                 Some(t) => {
@@ -637,8 +759,10 @@ pub async fn release_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     ctx.placeholder()
                 }
             };
+            given.insert(stand_in);
             ctx.remember(src, "releaseProfile", &id, stand_in).await?;
-            ctx.plan_name(&sort, &name, stand_in);
+            existing.retain(|p| p.id != stand_in);
+            existing.push(ReleaseProfile { id: stand_in, ..planned });
             continue;
         }
         let outcome = match target {
@@ -652,12 +776,32 @@ pub async fn release_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 } else {
                     ctx.tally.merged(&src.key, "releaseProfile");
                 }
+                given.insert(profile.id);
                 ctx.remember(src, "releaseProfile", &id, profile.id).await?;
+                existing.retain(|p| p.id != profile.id);
+                existing.push(profile);
             }
             Err(e) => ctx.tally.failed(&src.key, "releaseProfile", &name, e.to_string()),
         }
     }
+    ctx.plan(sort, existing);
     Ok(())
+}
+
+/// Whether a release profile here and one to be written do the same.
+fn says_the_same(here: &ReleaseProfile, input: &ReleaseProfileInput) -> bool {
+    let terms = |list: &[String]| -> BTreeSet<String> { list.iter().map(|t| t.trim().to_string()).collect() };
+    let preferred = |list: &[PreferredTerm]| -> BTreeSet<(String, i32)> {
+        list.iter().map(|p| (p.term.trim().to_string(), p.score)).collect()
+    };
+    let tags = |list: &[i64]| -> BTreeSet<i64> { list.iter().copied().collect() };
+    here.enabled == input.enabled
+        && terms(&here.required) == terms(&input.required)
+        && terms(&here.ignored) == terms(&input.ignored)
+        && preferred(&here.preferred) == preferred(&input.preferred)
+        && here.include_preferred_when_renaming == input.include_preferred_when_renaming
+        && here.indexer_id == input.indexer_id
+        && tags(&here.tags) == tags(&input.tags)
 }
 
 /// Sonarr 3's language profiles: Mediarr has none; languages are custom formats and the

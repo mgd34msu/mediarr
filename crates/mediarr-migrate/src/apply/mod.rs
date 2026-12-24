@@ -88,6 +88,41 @@ fn one_by_one<T>(
     }
 }
 
+/// The record already here that one of `src` is written to: the one it became before, else
+/// one of its name, else the copy made under its name with the install's key added. One that
+/// another install became too is written to only when both say the same, so that neither
+/// overwrites the other's.
+fn counterpart<'a, T>(
+    ctx: &Ctx,
+    src: &SourceData,
+    (kind, source_id): (&str, &str),
+    name: &str,
+    existing: &'a [T],
+    of: impl Fn(&T) -> (i64, &str),
+    same: impl Fn(&T) -> bool,
+) -> Option<&'a T> {
+    let fits = |t: &T| same(t) || ctx.other_owners(src, kind, of(t).0).is_empty();
+    let copy = format!("{name} ({}", src.key).to_lowercase();
+    ctx.mapped(src, kind, source_id)
+        .and_then(|b| existing.iter().find(|t| of(t).0 == b && fits(t)))
+        .or_else(|| existing.iter().find(|t| of(t).1.eq_ignore_ascii_case(name) && fits(t)))
+        .or_else(|| existing.iter().find(|t| of(t).1.to_lowercase().starts_with(&copy) && same(t)))
+}
+
+/// The name a record is written under: the one its counterpart has when that is this name or a
+/// copy of it, else the record's own, made free when another has it.
+fn name_for(current: Option<&str>, name: &str, key: &str, taken: impl Fn(&str) -> bool) -> String {
+    match current {
+        Some(current)
+            if current.eq_ignore_ascii_case(name)
+                || current.to_lowercase().starts_with(&format!("{name} (").to_lowercase()) =>
+        {
+            current.to_string()
+        }
+        _ => free_name(taken, name, key),
+    }
+}
+
 fn is(src: &SourceData, apps: &[SourceApp]) -> bool {
     src.app.is_some_and(|a| apps.contains(&a))
 }

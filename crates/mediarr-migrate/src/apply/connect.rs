@@ -1,6 +1,6 @@
 //! Notifications, import lists and import list exclusions.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use mediarr_core::events::Action;
@@ -13,9 +13,9 @@ use mediarr_notifications::store::{Checked, Stored};
 use mediarr_notifications::types::{Input, Triggers, View};
 use serde_json::{Map, Value, json};
 
-use super::basics::{real, root_at, root_folders_here, tags_of};
+use super::basics::{root_at, root_folders_here, tags_of};
 use super::fields::{Filled, described, fill};
-use super::free_name;
+use super::{counterpart, free_name, name_for};
 use crate::ctx::Ctx;
 use crate::model::SourceApp;
 use crate::source::SourceData;
@@ -528,6 +528,64 @@ async fn save_unfinished_list(
     Ok(view)
 }
 
+/// An import list that is there, or that a dry run would have stored.
+#[derive(Debug, Clone)]
+struct HereList {
+    id: i64,
+    name: String,
+    media_type: String,
+    implementation: String,
+    monitor: String,
+    search_on_add: bool,
+    root_folder_id: Option<i64>,
+    profile_id: Option<i64>,
+    version_data: Value,
+    settings: Value,
+    tags: Vec<i64>,
+    /// The list as it is stored; none for one only planned.
+    stored: Option<ListView>,
+}
+
+impl From<ListView> for HereList {
+    fn from(view: ListView) -> Self {
+        HereList {
+            id: view.id,
+            name: view.name.clone(),
+            media_type: view.media_type.clone(),
+            implementation: view.implementation.clone(),
+            monitor: view.monitor.clone(),
+            search_on_add: view.search_on_add,
+            root_folder_id: view.root_folder_id,
+            profile_id: view.profile_id,
+            version_data: view.version_data.clone(),
+            settings: view.settings.clone(),
+            tags: view.tags.clone(),
+            stored: Some(view),
+        }
+    }
+}
+
+/// Whether a list here lists the same and adds it the same way. Whether it is switched on is
+/// not looked at, and neither is a secret, which is only shown masked.
+fn says_the_same(here: &HereList, input: &ListInput) -> bool {
+    let holds = |stored: &Value, given: &Value| {
+        given.as_object().is_none_or(|given| {
+            given.iter().all(|(key, value)| {
+                let old = stored.get(key).cloned().unwrap_or(Value::Null);
+                v::is_masked(&old) || v::comparable(&old) == v::comparable(value)
+            })
+        })
+    };
+    let tags = |list: &[i64]| -> BTreeSet<i64> { list.iter().copied().collect() };
+    input.monitor.as_ref().is_none_or(|m| *m == here.monitor)
+        && here.search_on_add == input.search_on_add
+        && input.root_folder_id.is_none_or(|root| here.root_folder_id == Some(root))
+        && input.profile_id.is_none_or(|profile| here.profile_id == Some(profile))
+        && holds(&here.version_data, &input.version_data)
+        && holds(&here.settings, &input.settings)
+        && tags(&here.tags) == tags(&input.tags)
+}
+
 pub async fn import_lists(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     let (Some(app), Some(media_type)) = (src.app, src.app.and_then(|a| a.media_type())) else {
         return Ok(());
@@ -546,7 +604,12 @@ pub async fn import_lists(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         .map(|m| m.monitor_options.iter().map(|o| o.value.clone()).collect())
         .unwrap_or_default();
     let roots = root_folders_here(ctx).await?;
-    let mut existing = service.lists().await?;
+    let mut existing: Vec<HereList> = match ctx.planned("importList") {
+        Some(here) => here,
+        None => service.lists().await?.into_iter().map(HereList::from).collect(),
+    };
+    // The lists records of this install became in this run.
+    let mut given: HashSet<i64> = HashSet::new();
     for record in records {
         let Some(id) = v::source_id(record) else { continue };
         let name = v::name_of(record);
@@ -613,8 +676,7 @@ pub async fn import_lists(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         }
         let profile = v::i(record, "qualityProfileId")
             .or_else(|| v::i(record, "profileId"))
-            .and_then(|p| ctx.mapped(src, "qualityProfile", &p.to_string()))
-            .filter(|p| *p > 0);
+            .and_then(|p| ctx.mapped(src, "qualityProfile", &p.to_string()));
         let mut version_data = Map::new();
         if let Some(a) = v::get(record, "minimumAvailability").and_then(availability) {
             version_data.insert("minimumAvailability".into(), json!(a));
@@ -631,7 +693,7 @@ pub async fn import_lists(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 "series a list adds take their type from their metadata in Mediarr",
             );
         }
-        let input = ListInput {
+        let mut input = ListInput {
             name: name.clone(),
             implementation: kind.id.clone(),
             media_type: media_type.to_string(),
@@ -647,23 +709,43 @@ pub async fn import_lists(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             profile_id: profile,
             version_data: Value::Object(version_data),
             settings: Value::Object(filled.settings.clone()),
-            tags: real(tags_of(ctx, src, record)),
+            tags: ctx.kept_tags(tags_of(ctx, src, record)),
         };
-        let sort = format!("importList:{media_type}:{}", kind.id);
-        let target = ctx
-            .mapped(src, "importList", &id)
-            .filter(|t| existing.iter().any(|l| l.id == *t))
-            .or_else(|| {
-                existing
-                    .iter()
-                    .find(|l| {
-                        l.media_type == media_type
-                            && l.implementation == kind.id
-                            && l.name.eq_ignore_ascii_case(&name)
-                    })
-                    .map(|l| l.id)
-            })
-            .or_else(|| ctx.planned_named(&sort, &name));
+        let alike: Vec<HereList> = existing
+            .iter()
+            .filter(|l| l.media_type == media_type && l.implementation == kind.id && !given.contains(&l.id))
+            .cloned()
+            .collect();
+        let current = counterpart(
+            ctx,
+            src,
+            ("importList", &id),
+            &name,
+            &alike,
+            |l| (l.id, l.name.as_str()),
+            |l| says_the_same(l, &input),
+        );
+        let target = current.map(|l| l.id);
+        // Lists of one name are told apart by it, whatever their media type.
+        input.name = name_for(current.map(|l| l.name.as_str()), &name, &src.key, |wanted| {
+            existing.iter().any(|l| l.name.eq_ignore_ascii_case(wanted))
+        });
+        if current.is_none() && input.name != name {
+            ctx.tally.unmapped(
+                &src.key,
+                format!("import list: {name}"),
+                "name",
+                Some(input.name.clone()),
+                "there is another import list of that name, so this one was added under this name",
+            );
+        }
+        // One another install set up the same way stays as that one has it.
+        if let Some(shared) = target.filter(|t| !ctx.other_owners(src, "importList", *t).is_empty()) {
+            ctx.tally.merged(&src.key, "importList");
+            given.insert(shared);
+            ctx.remember(src, "importList", &id, shared).await?;
+            continue;
+        }
         if ctx.dry_run {
             let stand_in = match target {
                 Some(t) => {
@@ -675,11 +757,26 @@ pub async fn import_lists(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     ctx.placeholder()
                 }
             };
+            given.insert(stand_in);
             ctx.remember(src, "importList", &id, stand_in).await?;
-            ctx.plan_name(&sort, &name, stand_in);
+            existing.retain(|l| l.id != stand_in);
+            existing.push(HereList {
+                id: stand_in,
+                name: input.name,
+                media_type: input.media_type,
+                implementation: input.implementation,
+                monitor: input.monitor.unwrap_or_default(),
+                search_on_add: input.search_on_add,
+                root_folder_id: input.root_folder_id,
+                profile_id: input.profile_id,
+                version_data: input.version_data,
+                settings: input.settings,
+                tags: input.tags,
+                stored: None,
+            });
             continue;
         }
-        let current = target.and_then(|t| existing.iter().find(|l| l.id == t)).cloned();
+        let current = current.and_then(|l| l.stored.clone());
         // What the list has already counts: a change keeps the settings it is not sent.
         let mut settings = current.as_ref().and_then(|l| l.settings.as_object().cloned()).unwrap_or_default();
         if let Value::Object(given) = &input.settings {
@@ -699,7 +796,6 @@ pub async fn import_lists(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             Ok(view) => {
                 if target.is_none() {
                     ctx.tally.imported(&src.key, "importList");
-                    existing.push(view.clone());
                 } else {
                     ctx.tally.merged(&src.key, "importList");
                 }
@@ -715,11 +811,15 @@ pub async fn import_lists(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                         );
                     }
                 }
+                given.insert(view.id);
                 ctx.remember(src, "importList", &id, view.id).await?;
+                existing.retain(|l| l.id != view.id);
+                existing.push(view.into());
             }
             Err(e) => ctx.tally.failed(&src.key, "importList", &name, e.to_string()),
         }
     }
+    ctx.plan("importList", existing);
     Ok(())
 }
 
