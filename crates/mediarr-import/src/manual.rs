@@ -1,13 +1,14 @@
 //! Importing by hand (upstream's `ManualImportService`) and importing what lies in a folder
 //! (upstream's `DownloadedMovieImportService`, behind `DownloadedMoviesScan`).
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use mediarr_core::{Error, Result};
 use mediarr_releases::quality::StoredQuality;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::group::source_folder_name;
 use crate::local::Rejection;
 use crate::pipeline::{ImportItem, ImportRequest, ImportResult, Pipeline, pick_version};
 use crate::transfer::ImportMode;
@@ -141,11 +142,7 @@ impl Pipeline {
                 if known_paths.contains(&path.display().to_string()) {
                     continue;
                 }
-                let folder_name = path
-                    .parent()
-                    .filter(|p| *p != Path::new("/"))
-                    .and_then(|p| p.file_name())
-                    .map(|n| n.to_string_lossy().into_owned());
+                let folder_name = source_folder_name(kind, &path, None);
                 let mut local =
                     self.local_file(kind, &path, folder_name.clone(), grab.clone(), false).await?;
                 let title_id = query

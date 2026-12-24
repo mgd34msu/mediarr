@@ -4,16 +4,20 @@
 //!
 //! A media type that works this way registers a [`GroupImport`] beside its
 //! [`crate::MediaImport`]. Before files are imported, scanned or offered for a manual import,
-//! the pipeline hands each group of them (the files of one title that lie in one folder) to
-//! it, and takes the items it says each file holds and the decisions it made.
+//! the pipeline hands each group of them (the files of one title that lie in one folder, or in
+//! the folders of one album's discs) to it, and takes the items it says each file holds and the
+//! decisions it made.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use mediarr_core::files::MediaFile;
 use mediarr_core::media::library::{TitleDetail, Version};
 use mediarr_core::media_info::MediaInfo;
+use mediarr_releases::ReleaseKind;
 use mediarr_releases::quality::QualityModel;
+use regex::Regex;
 
 use crate::local::{LocalFile, Rejection};
 
@@ -67,15 +71,54 @@ pub trait GroupImport: Send + Sync + 'static {
     async fn imported(&self, _file: &MediaFile, _new: bool) {}
 }
 
+/// The name of a folder with one disc of an album, such as `CD1`, `Disc 02` or
+/// `Album (Disc 2)`, up to its number (upstream's `TrackGroupingService`). More than three
+/// digits are a year or a catalogue number.
+static DISC_FOLDER: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"(?i)^(?P<text>.*(?:dis[ck]|cd))[\W_]*\d{1,3}[)\]}\s]*$").ok());
+
+/// What the name of a disc's folder says before the number: the same for all discs of an album.
+fn before_disc_number(folder: &str) -> Option<String> {
+    let found = DISC_FOLDER.as_ref()?.captures(folder)?;
+    Some(found.name("text")?.as_str().to_lowercase())
+}
+
+/// The folder a file is grouped by: its own, or one name for the folders of all discs that lie
+/// side by side.
+fn group_folder(path: &Path) -> PathBuf {
+    let Some(folder) = path.parent() else { return PathBuf::new() };
+    let disc = folder.file_name().and_then(|name| before_disc_number(&name.to_string_lossy()));
+    match (folder.parent(), disc) {
+        (Some(above), Some(text)) => above.join(text),
+        _ => folder.to_path_buf(),
+    }
+}
+
+/// The name of the folder a file came in, which often says what it is. A folder of music that is
+/// named for its disc and nothing else says neither the artist nor the album, so the one above
+/// it counts. With `below`, only folders inside that one do.
+pub fn source_folder_name(kind: ReleaseKind, path: &Path, below: Option<&Path>) -> Option<String> {
+    let name = |folder: &Path| {
+        let inside = below.is_none_or(|top| folder != top && folder.starts_with(top));
+        folder.file_name().filter(|_| inside).map(|n| n.to_string_lossy().into_owned())
+    };
+    let folder = path.parent()?;
+    let own = name(folder)?;
+    let only_disc = kind == ReleaseKind::Music
+        && before_disc_number(&own).is_some_and(|text| {
+            matches!(text.trim_start_matches(|c: char| !c.is_alphanumeric()), "cd" | "disc" | "disk")
+        });
+    if only_disc { folder.parent().and_then(name) } else { Some(own) }
+}
+
 /// Files grouped by title, version and the folder they lie in, keeping their order inside a
-/// group.
+/// group. The folders of the discs of one album count as one.
 pub fn groups<T>(
     entries: Vec<(i64, Option<i64>, PathBuf, T)>,
 ) -> BTreeMap<(i64, Option<i64>, PathBuf), Vec<T>> {
     let mut out: BTreeMap<(i64, Option<i64>, PathBuf), Vec<T>> = BTreeMap::new();
     for (title, version, path, value) in entries {
-        let folder = path.parent().map(Path::to_path_buf).unwrap_or_default();
-        out.entry((title, version, folder)).or_default().push(value);
+        out.entry((title, version, group_folder(&path))).or_default().push(value);
     }
     out
 }
