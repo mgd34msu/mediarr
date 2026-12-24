@@ -527,8 +527,10 @@ impl Library {
         wanted: &str,
         distinction: Option<&str>,
     ) -> Result<HeldFolder> {
-        // As a name that is given for a new version is stored.
-        let wanted = &composed(wanted.trim());
+        // As a name that is given for a new version is stored. One made from a long title is cut
+        // to what file systems take, where one that a person gives is refused.
+        let wanted = composed(wanted.trim());
+        let wanted = &wanted.split('/').map(|part| fitting(part, "")).collect::<Vec<_>>().join("/");
         check_folder_below(wanted)?;
         let root = root_folder::Entity::find_by_id(root_folder_id)
             .one(self.db.conn())
