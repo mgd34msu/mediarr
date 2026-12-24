@@ -19,7 +19,7 @@ use utoipa::ToSchema;
 
 use crate::announce::{file_info, item_infos, title_info};
 use crate::local::LocalFile;
-use crate::moving::FolderMove;
+use crate::moving::{self, FolderMove};
 use crate::pipeline::{Pipeline, pick_version};
 use crate::scan::is_gone;
 use crate::transfer;
@@ -162,7 +162,8 @@ impl Pipeline {
             let profile = self.profile_of(&detail.title.media_type, version).await;
             let (file, names) = with_formats_now(file, &detail.title, &formats, profile.as_ref());
             let target = PathBuf::from(mediarr_core::files::join_path(&version.path, &preview.new_path));
-            if fs.symlink_metadata(&target).await.is_ok() {
+            let from = Path::new(&file.path);
+            if fs.symlink_metadata(&target).await.is_ok() && !moving::is_respelling(fs, from, &target).await {
                 tracing::warn!(file = %file.path, to = %target.display(), "a file was not renamed: the new name is taken");
                 continue;
             }
@@ -172,7 +173,7 @@ impl Pipeline {
                 tracing::warn!(%error, "the folder of a renamed file could not be created");
                 continue;
             }
-            if let Err(error) = fs.rename(Path::new(&file.path), &target).await {
+            if let Err(error) = moving::rename(fs, from, &target).await {
                 tracing::warn!(file = %file.path, %error, "a file could not be renamed");
                 if error.is_safe_mode() {
                     return Err(error.into());

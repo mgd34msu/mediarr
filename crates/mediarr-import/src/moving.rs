@@ -30,6 +30,53 @@ const ROUNDS: usize = 3;
 /// imported into a title while it is moved, so this can be short.
 const UNFINISHED_FOR: Duration = Duration::from_secs(600);
 
+/// Whether `to` is another spelling of `from`: the same path in other upper and lower case, which a
+/// disk that takes both for one finds already.
+pub(crate) async fn is_respelling(fs: &Fs, from: &Path, to: &Path) -> bool {
+    from != to
+        && from.to_string_lossy().to_lowercase() == to.to_string_lossy().to_lowercase()
+        && fs.is_one_place(from, to).await
+}
+
+/// Renames a file or folder, also to another spelling of its own name. Some disks that ignore upper
+/// and lower case, and shares of them, take such a rename for nothing to do, so every name on the
+/// way that changes its case goes by way of a third one.
+pub(crate) async fn rename(fs: &Fs, from: &Path, to: &Path) -> std::result::Result<(), FsError> {
+    if !is_respelling(fs, from, to).await {
+        return fs.rename(from, to).await;
+    }
+    let mut folder = PathBuf::new();
+    for (old, new) in from.components().zip(to.components()) {
+        // A folder that lists the new spelling has it already, or has two files that differ in
+        // case only, which is not to be touched.
+        if old != new && !fs.read_dir(&folder).await?.iter().any(|entry| entry.file_name == new.as_os_str()) {
+            respell(fs, &folder.join(old), &folder.join(new)).await?;
+        }
+        folder.push(new);
+    }
+    Ok(())
+}
+
+async fn respell(fs: &Fs, from: &Path, to: &Path) -> std::result::Result<(), FsError> {
+    // The ending stays, so that a file is still known for what it is if the program stops in between.
+    let stem = to.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let ending = to.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    let mut between = to.with_file_name(format!("{stem} (renaming){ending}"));
+    let mut number = 1;
+    while fs.symlink_metadata(&between).await.is_ok() {
+        number += 1;
+        between = to.with_file_name(format!("{stem} (renaming {number}){ending}"));
+    }
+    fs.rename(from, &between).await?;
+    if let Err(error) = fs.rename(&between, to).await {
+        if let Err(back) = fs.rename(&between, from).await {
+            tracing::error!(file = %between.display(), error = %back, "a file could not get its name back");
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
 /// The size and the time of the last change of a file, by which a changed one is noticed.
 type Look = (u64, Option<SystemTime>);
 
@@ -125,7 +172,7 @@ impl<'a> FolderMove<'a> {
             self.way = Way::SamePlace;
             // Another spelling of the same name, on a disk that takes both for one. When one of
             // them is a link to the other instead, this fails, and nothing is to be done.
-            match self.fs.rename(self.from, self.to).await {
+            match rename(self.fs, self.from, self.to).await {
                 Ok(()) => self.way = Way::Renamed,
                 Err(error) if error.is_safe_mode() => return Err(error.into()),
                 Err(error) => {
@@ -402,7 +449,7 @@ impl<'a> FolderMove<'a> {
         match self.way {
             Way::SamePlace => return,
             Way::Renamed => {
-                if let Err(error) = self.fs.rename(self.to, self.from).await {
+                if let Err(error) = rename(self.fs, self.to, self.from).await {
                     tracing::error!(folder = %self.to.display(), %error, "a folder could not be put back where it was");
                 }
             }

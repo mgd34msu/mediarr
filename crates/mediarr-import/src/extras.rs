@@ -8,6 +8,7 @@ use mediarr_core::files::{ExtraKind, MediaFile, NewExtraFile, relative_to};
 use mediarr_fs::{Entry, Fs};
 use mediarr_releases::ReleaseKind;
 
+use crate::moving;
 use crate::local::{LocalFile, SUBTITLE_EXTENSIONS, is_media, is_subtitle, language_of_code};
 use crate::pipeline::{ImportRequest, Pipeline};
 use crate::scan::is_extra_video;
@@ -356,14 +357,17 @@ pub async fn rename_extras(pipeline: &Pipeline, old: &MediaFile, new_path: &Path
         let mut target = folder.join(format!("{new_stem}{suffix}.{}", extra.extension));
         // A file that has the name already is another one, which a rename would replace.
         let mut copy = 1;
-        while target != Path::new(&extra.path) && fs.symlink_metadata(&target).await.is_ok() {
+        while target != Path::new(&extra.path)
+            && fs.symlink_metadata(&target).await.is_ok()
+            && !moving::is_respelling(fs, Path::new(&extra.path), &target).await
+        {
             copy += 1;
             target = folder.join(format!("{new_stem}{suffix}.{copy}.{}", extra.extension));
         }
         if target == Path::new(&extra.path) {
             continue;
         }
-        if let Err(error) = fs.rename(Path::new(&extra.path), &target).await {
+        if let Err(error) = moving::rename(fs, Path::new(&extra.path), &target).await {
             tracing::warn!(file = %extra.path, %error, "an extra file could not be renamed");
             continue;
         }
