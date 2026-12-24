@@ -173,7 +173,16 @@ pub fn clean_xml(text: &str) -> String {
         .collect()
 }
 
+/// Whether an XML document declares entities of its own. Every use of one is written out in
+/// full, so a small answer can grow to gigabytes; no feed needs them.
+fn declares_entities(xml: &str) -> bool {
+    xml.contains("<!DOCTYPE") && xml.contains("<!ENTITY")
+}
+
 fn parse_document(text: &str) -> Result<Document<'_>, IndexerError> {
+    if declares_entities(text) {
+        return Err(IndexerError::Parse("the answer declares XML entities, which are not read".into()));
+    }
     let options = ParsingOptions { allow_dtd: true, ..ParsingOptions::default() };
     Document::parse_with_options(text, options)
         .map_err(|e| IndexerError::Parse(format!("the answer is not XML: {e}")))
@@ -898,6 +907,9 @@ fn set(params: &mut Vec<(String, String)>, key: &str, value: String) {
 /// Checks that a file is an NZB with files in it.
 pub fn validate_nzb(data: &[u8]) -> Result<(), IndexerError> {
     let text = String::from_utf8_lossy(data);
+    if declares_entities(&text) {
+        return Err(IndexerError::Download("the NZB declares XML entities, which are not read".into()));
+    }
     let doc =
         Document::parse_with_options(&text, ParsingOptions { allow_dtd: true, ..ParsingOptions::default() })
             .map_err(|e| IndexerError::Download(format!("the NZB is not valid XML: {e}")))?;
