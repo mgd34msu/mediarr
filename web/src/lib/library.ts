@@ -4,6 +4,7 @@
 import { keepPreviousData, queryOptions } from "@tanstack/react-query";
 import { apiGet, urlBase } from "./api";
 import type {
+  ArtistImportCandidate,
   CalendarEntry,
   ManualImportCandidate,
   MediaFile,
@@ -91,13 +92,22 @@ export const manualImportQuery = (view: ManualImportView) =>
 export const collectionsQuery = () => queryOptions({ queryKey: ["collection", "list"], queryFn: ({ signal }) => apiGet<MovieCollection[]>("/collection", signal) });
 
 /** A folder of a root folder no title uses, as every media type that imports existing folders describes it. */
-export type ImportCandidate = MovieImportCandidate | SeriesImportCandidate;
+export type ImportCandidate = ArtistImportCandidate | MovieImportCandidate | SeriesImportCandidate;
 
-export const importCandidatesQuery = (api: string, rootFolderId: number) =>
+/** The folders alone, which are there at once: what each fits is asked for one by one. */
+export const importFoldersQuery = (api: string, rootFolderId: number) =>
   queryOptions({
     queryKey: ["rootFolder", "import", api, rootFolderId],
-    queryFn: ({ signal }) => apiGet<ImportCandidate[]>(`/${api}/import/${rootFolderId}`, signal),
-    staleTime: 60_000,
+    queryFn: ({ signal }) => apiGet<ImportCandidate[]>(withQuery(`/${api}/import/${rootFolderId}`, { lookUp: false }), signal),
+  });
+
+/** What one folder fits, asked of the metadata providers: up to a second or more for each. */
+export const importMatchQuery = (api: string, rootFolderId: number, folder: string) =>
+  queryOptions({
+    queryKey: ["importMatch", api, rootFolderId, folder],
+    queryFn: async ({ signal }) => (await apiGet<ImportCandidate[]>(withQuery(`/${api}/import/${rootFolderId}`, { folder }), signal))[0] ?? null,
+    staleTime: 15 * 60_000,
+    gcTime: 15 * 60_000,
   });
 
 // ----- what titles carry in their data --------------------------------------------------------
