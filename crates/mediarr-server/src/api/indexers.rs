@@ -566,8 +566,15 @@ pub async fn newznab(
         return Ok(xml(StatusCode::OK, feed::error(900, e)));
     }
     // The guid of a release can be its address, key and all.
+    let magnets_first =
+        indexer.fields.iter().any(|f| f.name == "preferMagnetUrl" && f.value.as_bool() == Some(true));
     for found in &mut results.releases {
         indexers.conceal(found.indexer_id, &mut found.release);
+        let magnet = found.release.magnet_url.as_deref().filter(|m| m.starts_with("magnet:"));
+        if let Some(magnet) = magnet.filter(|_| magnets_first) {
+            let title = found.release.title.as_deref().unwrap_or("release");
+            found.proxied_download_url = Some(indexers.proxied_link(found.indexer_id, magnet, title));
+        }
     }
     Ok(xml(
         StatusCode::OK,
