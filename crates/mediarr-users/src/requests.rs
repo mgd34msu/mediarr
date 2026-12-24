@@ -33,6 +33,20 @@ struct Target {
     parts: Vec<crate::media::Part>,
 }
 
+/// The only hand on one request while it lasts. Deciding one reads its status, works for
+/// seconds and writes: two at once would leave whatever the slower one found, such as an
+/// added title marked as failed.
+pub(crate) struct Deciding<'a> {
+    users: &'a Users,
+    id: i64,
+}
+
+impl Drop for Deciding<'_> {
+    fn drop(&mut self) {
+        self.users.inner.deciding.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.id);
+    }
+}
+
 /// The settings a request ends up with.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Placement {
@@ -196,6 +210,17 @@ impl Users {
     pub(crate) async fn request_view(&self, id: i64) -> Result<MediaRequestView> {
         let row = self.request_row(id).await?;
         Ok(self.request_views(vec![row]).await?.remove(0))
+    }
+
+    /// Claims a request for a decision. A second one is turned away rather than made to
+    /// wait: what it was about to decide may no longer be there to decide.
+    fn deciding(&self, id: i64) -> Result<Deciding<'_>> {
+        if !self.inner.deciding.lock().unwrap_or_else(|e| e.into_inner()).insert(id) {
+            return Err(Error::conflict(
+                "this request is being approved or changed right now; look at it again in a moment",
+            ));
+        }
+        Ok(Deciding { users: self, id })
     }
 
     /// Whether `who` may see the requests of everyone.
@@ -806,13 +831,15 @@ impl Users {
                 }
             })
             .await?;
+        // Claimed before anyone hears of it, so that nobody decides what is about to be.
+        let claim = if approve { self.deciding(id).ok() } else { None };
         drop(one_at_a_time);
         let view = self.request_view(id).await?;
         self.core().events().publish("mediaRequest", Action::Created, Some(id), &view);
         if view.auto_requested {
             self.notify_request(NotificationType::RequestAutoRequested, &view).await;
         }
-        if approve {
+        if claim.is_some() {
             // What a manager asked for on behalf of someone else was approved by them, and
             // the requester is told as for any other approval.
             let by = (manager && who.id() != requester.id).then(|| who.id());
@@ -835,6 +862,7 @@ impl Users {
     ) -> Result<MediaRequestView> {
         self.core().events().allow_change()?;
         who.require(p::MANAGE_REQUESTS, "approve requests")?;
+        let _claim = self.deciding(id)?;
         let row = self.request_row(id).await?;
         if !matches!(
             MediaRequestStatus::parse(&row.status),
@@ -877,7 +905,11 @@ impl Users {
         active.decline_reason = Set(None);
         active.updated_at = Set(mediarr_db::now());
         let row = active.update(self.conn()).await?;
-        match self.place(&row, summary).await {
+        let placed = {
+            let _one_at_a_time = self.inner.placing.lock().await;
+            self.place(&row, summary).await
+        };
+        match placed {
             Ok((title_id, version_id, note)) => {
                 let mut active: request::ActiveModel = row.into();
                 active.status = Set(MediaRequestStatus::Approved.as_str().into());
@@ -930,6 +962,7 @@ impl Users {
     ) -> Result<MediaRequestView> {
         self.core().events().allow_change()?;
         who.require(p::MANAGE_REQUESTS, "decline requests")?;
+        let _claim = self.deciding(id)?;
         let row = self.request_row(id).await?;
         if MediaRequestStatus::parse(&row.status) != MediaRequestStatus::Pending {
             return Err(Error::conflict("only a pending request can be declined"));
@@ -953,6 +986,7 @@ impl Users {
     pub async fn retry_request(&self, id: i64, who: &Identity) -> Result<MediaRequestView> {
         self.core().events().allow_change()?;
         who.require(p::MANAGE_REQUESTS, "retry requests")?;
+        let _claim = self.deciding(id)?;
         let row = self.request_row(id).await?;
         if MediaRequestStatus::parse(&row.status) != MediaRequestStatus::Failed {
             return Err(Error::conflict("only a failed request is retried"));
@@ -970,6 +1004,7 @@ impl Users {
         who: &Identity,
     ) -> Result<MediaRequestView> {
         self.core().events().allow_change()?;
+        let _claim = self.deciding(id)?;
         let row = self.request_row(id).await?;
         let manager = who.has(p::MANAGE_REQUESTS);
         if !manager && row.requested_by != who.id() {
@@ -1111,6 +1146,7 @@ impl Users {
     /// time. What was put into the library stays there.
     pub async fn delete_request(&self, id: i64, who: &Identity) -> Result<()> {
         self.core().events().allow_change()?;
+        let _claim = self.deciding(id)?;
         let row = self.request_row(id).await?;
         let own_pending = row.requested_by == who.id()
             && MediaRequestStatus::parse(&row.status) == MediaRequestStatus::Pending;

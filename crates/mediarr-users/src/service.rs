@@ -1,7 +1,7 @@
 //! The users service: one handle to everything of this crate, put into the core under its
 //! type. Its parts are in the modules beside this one, each adding methods.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -67,6 +67,11 @@ pub(crate) struct Inner {
     /// Held while a request is checked against the others and the quota and then written, so
     /// that two at the same moment are not both let through.
     pub requesting: tokio::sync::Mutex<()>,
+    /// The requests being approved, declined, changed or removed at this moment.
+    pub deciding: Mutex<HashSet<i64>>,
+    /// Held while a request is put into the library: two requests for one title would
+    /// otherwise both find it missing and both add it.
+    pub placing: tokio::sync::Mutex<()>,
 }
 
 #[derive(Debug, Clone)]
@@ -84,6 +89,8 @@ impl Users {
                 failures: Mutex::new(HashMap::new()),
                 oidc: crate::oidc::OidcState::default(),
                 requesting: tokio::sync::Mutex::new(()),
+                deciding: Mutex::new(HashSet::new()),
+                placing: tokio::sync::Mutex::new(()),
             }),
         }
     }
