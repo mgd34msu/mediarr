@@ -471,7 +471,7 @@ impl Users {
         }
         // The lists one browses keep to the original languages chosen. A search, a list of
         // one language, what goes with one title and what is trending show what there is.
-        let mut languages = match query.list {
+        let languages = match query.list {
             DiscoverList::Popular
             | DiscoverList::TopRated
             | DiscoverList::Upcoming
@@ -483,13 +483,10 @@ impl Users {
             | DiscoverList::WatchProvider { .. } => self.original_languages(who),
             _ => Vec::new(),
         };
-        // The popular titles of one language the provider lists itself, in full pages.
-        if query.list == DiscoverList::Popular
-            && let [code] = languages.as_slice()
-            && code.len() == 2
-        {
-            query.list = DiscoverList::Language { code: code.clone() };
-            languages.clear();
+        // The provider keeps to them itself, in full pages. Of the titles that are rated best
+        // and those in cinemas it only has whole lists, from which the others are left out here.
+        if !languages.is_empty() && !matches!(query.list, DiscoverList::TopRated | DiscoverList::NowPlaying) {
+            query.original_language = Some(languages.join("|"));
         }
         let (mut page, freshness) = self.gateway()?.discover(&query).await?;
         if !languages.is_empty() {

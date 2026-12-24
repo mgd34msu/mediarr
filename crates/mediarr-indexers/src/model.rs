@@ -161,6 +161,8 @@ pub struct Release {
     pub categories: Vec<Category>,
     pub indexer_flags: Vec<IndexerFlag>,
     pub scene: Option<bool>,
+    /// The container of the video, when the indexer names it: `MKV`, `VOB`, `ISO`, `M2TS`.
+    pub container: Option<String>,
 }
 
 impl Release {

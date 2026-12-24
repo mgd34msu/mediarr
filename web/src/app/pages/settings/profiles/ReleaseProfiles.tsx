@@ -157,11 +157,12 @@ function TermList({ label, terms }: { label: string; terms: string[] }) {
   return (
     <>
       <dt className="text-ink-muted">{label}</dt>
-      <dd className="flex flex-wrap gap-1">
+      <dd className="flex min-w-0 flex-wrap gap-1">
         {terms.map((term) => (
-          <Badge key={term}>
-            <span className="font-mono">{term}</span>
-          </Badge>
+          // Not a Badge, which cuts its text short: where two long terms differ may be at the end.
+          <span key={term} className="min-w-0 rounded-xl border border-line px-2 py-0.5 font-mono text-xs wrap-anywhere text-ink-muted">
+            {term}
+          </span>
         ))}
       </dd>
     </>
@@ -203,14 +204,15 @@ export function ReleaseProfiles({ media }: { media: ReleaseMediaType }) {
           ) : (
             <ul className="divide-y divide-line rounded-xl border border-line bg-surface">
               {list.map((profile) => (
-                <li key={profile.id} className="flex items-start justify-between gap-3 px-4 py-3">
-                  <div className="flex min-w-0 flex-1 flex-col gap-2">
+                // The buttons go below the text where the two do not fit side by side.
+                <li key={profile.id} className="flex flex-wrap items-start justify-end gap-3 px-4 py-3">
+                  <div className="flex min-w-0 grow basis-48 flex-col gap-2">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-medium wrap-anywhere">{profile.name || t("Without a name")}</span>
                       {profile.enabled ? null : <Badge tone="warn">{t("Disabled")}</Badge>}
                       {profile.indexerId ? <Badge>{indexerName(profile.indexerId)}</Badge> : null}
                     </div>
-                    <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
+                    <dl className="grid grid-cols-[fit-content(50%)_minmax(0,1fr)] gap-x-3 gap-y-1 text-sm">
                       <TermList label={t("Must contain")} terms={profile.required} />
                       <TermList label={t("Must not contain")} terms={profile.ignored} />
                       <TermList label={t("Preferred")} terms={profile.preferred.map((term) => `${term.term} (${term.score > 0 ? "+" : ""}${term.score})`)} />
@@ -220,7 +222,7 @@ export function ReleaseProfiles({ media }: { media: ReleaseMediaType }) {
                       </dd>
                     </dl>
                   </div>
-                  <div className="flex shrink-0 gap-1">
+                  <div className="flex flex-wrap justify-end gap-1">
                     <IconButton icon="edit" label={t("Edit {value}", { value: profile.name || t("the release profile") })} onClick={() => setEditing(profile)} />
                     <IconButton icon="trash" label={t("Remove {value}", { value: profile.name || t("the release profile") })} onClick={() => setRemoving(profile)} />
                   </div>

@@ -5,6 +5,7 @@ use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, Utc};
 use serde_json::Value as Json;
 use serde_json::json;
 
+use crate::cardigann::is_torrent;
 use crate::categories::{self, Category, CategoryMap};
 use crate::http::{HttpRequest, HttpResponse};
 use crate::indexer::{IndexerError, IndexerInfo, Session};
@@ -343,30 +344,23 @@ fn without_token(link: &str) -> String {
     url.to_string()
 }
 
-/// With the token preferred, a download that asks for a token is tried first; when the site
-/// refuses the token, the request without it is the one to make.
-pub(super) async fn prefer_token(
+/// Fetches a torrent. With the token preferred its link asks for one, and when the site refuses
+/// that, the torrent is fetched without.
+pub(super) async fn send_with_token(
     session: &Session,
-    request: HttpRequest,
+    request: &HttpRequest,
     token: TokenUse,
-    rate_limit: std::time::Duration,
-) -> Result<HttpRequest, IndexerError> {
-    if token != TokenUse::Preferred
-        || !request.url.split_once('?').is_some_and(|(_, q)| q.contains("usetoken=1"))
-    {
-        return Ok(request);
+) -> Result<HttpResponse, IndexerError> {
+    let answer = session.http.send(request).await?;
+    let asks_for_token = token == TokenUse::Preferred
+        && request.url.split_once('?').is_some_and(|(_, q)| q.contains("usetoken=1"));
+    if !asks_for_token || is_torrent(&answer) {
+        return Ok(answer);
     }
-    let mut probe = request.clone();
-    probe.rate_limit = probe.rate_limit.max(rate_limit);
-    probe.timeout = probe.timeout.or(Some(session.timeout));
-    let answer = session.http.send(&probe).await?;
-    if answer.body.first().is_some_and(|b| *b != b'd') {
-        let html = String::from_utf8_lossy(&answer.body);
-        if TOKEN_REFUSALS.iter().any(|m| html.contains(m)) {
-            let mut plain = request;
-            plain.url = without_token(&plain.url);
-            return Ok(plain);
-        }
+    let page = String::from_utf8_lossy(&answer.body);
+    if !TOKEN_REFUSALS.iter().any(|m| page.contains(m)) {
+        return Ok(answer);
     }
-    Ok(request)
+    let plain = HttpRequest { url: without_token(&request.url), ..request.clone() };
+    Ok(session.http.send(&plain).await?)
 }

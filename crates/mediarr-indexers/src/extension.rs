@@ -412,7 +412,7 @@ impl HealthCheck for ProxyCheck {
     }
 
     fn triggers(&self) -> Vec<&'static str> {
-        vec!["indexerProxy"]
+        vec!["indexerProxy", "indexer"]
     }
 
     async fn check(&self) -> Vec<HealthIssue> {
@@ -423,9 +423,7 @@ impl HealthCheck for ProxyCheck {
             if p.implementation != "FlareSolverr" && self.indexers.safe_mode() {
                 continue;
             }
-            if let Ok(Some(result)) = self.indexers.check_saved_proxy(p.id).await
-                && !result.ok
-            {
+            if let Ok(crate::service::ProxyTrial::Fails(_)) = self.indexers.check_saved_proxy(p.id).await {
                 failing.push(p.name);
             }
         }
@@ -482,16 +480,12 @@ impl HealthCheck for GlobalProxyCheck {
     }
 
     fn triggers(&self) -> Vec<&'static str> {
-        vec!["settings"]
+        vec!["settings", "indexer"]
     }
 
     async fn check(&self) -> Vec<HealthIssue> {
         let settings = self.core.settings().get::<mediarr_core::proxy::ProxySettings>();
         let Some(proxy) = settings.outbound() else { return Vec::new() };
-        // Safe mode looks up no name that is not registered and tries no indexer's site.
-        if self.indexers.safe_mode() {
-            return Vec::new();
-        }
         let address = proxy.host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_ok();
         if !address && self.core.http().policy().connect_addresses(&proxy.host).await.is_err() {
             return vec![HealthIssue::new(
@@ -499,9 +493,13 @@ impl HealthCheck for GlobalProxyCheck {
                 format!("The address of the proxy host {} could not be resolved", proxy.host),
             )];
         }
+        // The proxy carries what safe mode allows as well, but no indexer's site is tried there.
+        if self.indexers.safe_mode() {
+            return Vec::new();
+        }
         match self.indexers.check_outbound(&proxy, &[]).await {
-            Ok(Some(result)) if !result.ok => {
-                vec![HealthIssue::new(Level::Error, format!("The proxy does not work: {}", result.message))]
+            Ok(crate::service::ProxyTrial::Fails(why)) => {
+                vec![HealthIssue::new(Level::Error, format!("The proxy does not work: {why}"))]
             }
             _ => Vec::new(),
         }

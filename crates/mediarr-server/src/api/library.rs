@@ -189,27 +189,13 @@ pub(crate) async fn titles_named(
     Ok(out)
 }
 
-/// The titles an editor is to change, which all have to be there: nothing is changed when one
-/// of them is not, when a tag is not, or when it is not said how tags are applied.
+/// The titles that are asked for, which all have to be there: nothing is changed when one of
+/// them is not.
 pub(crate) async fn titles_to_change(
     core: &Core,
     media_type: &str,
     ids: &[i64],
-    tags: Option<&[i64]>,
-    apply_tags: Option<&str>,
 ) -> Result<Vec<(i64, String)>, ApiError> {
-    if let Some(tags) = tags {
-        let way = apply_tags.unwrap_or("replace");
-        if !matches!(way, "add" | "remove" | "replace") {
-            return Err(ApiError::invalid(format!(
-                "{way:?} is not a way to apply tags (add, remove, replace)"
-            )));
-        }
-        let known: HashSet<i64> = core.tags().list().await?.into_iter().map(|tag| tag.id).collect();
-        if let Some(unknown) = tags.iter().find(|tag| !known.contains(tag)) {
-            return Err(ApiError::invalid(format!("tag {unknown} does not exist")));
-        }
-    }
     titles_named(core, media_type, ids)
         .await?
         .into_iter()
@@ -490,7 +476,8 @@ pub async fn set_tags(
 /// Adds another tracked version to a title.
 ///
 /// Every item starts in the version's monitored state, except items of an exclusive kind: of
-/// those the version starts with the same ones monitored as the title's first version.
+/// those the version starts with the same ones monitored as the title's first version. The files
+/// its folder holds already are taken in a little later.
 #[utoipa::path(
     post,
     path = "/title/{id}/version",
@@ -515,7 +502,16 @@ pub async fn add_version(
     Path(id): Path<i64>,
     Body(new): Body<NewVersion>,
 ) -> Result<(StatusCode, Json<Version>), ApiError> {
-    Ok((StatusCode::CREATED, Json(core.library().add_version(id, new).await?)))
+    let version = core.library().add_version(id, new).await?;
+    // Its folder may hold files already. Reading them can take minutes, which nobody waits for.
+    if let Some(pipeline) = core.service::<Pipeline>() {
+        tokio::spawn(async move {
+            if let Err(error) = pipeline.rescan_title(id).await {
+                tracing::warn!(%error, title_id = id, "the folder of a new version could not be scanned");
+            }
+        });
+    }
+    Ok((StatusCode::CREATED, Json(version)))
 }
 
 #[derive(Debug, serde::Deserialize, utoipa::ToSchema)]

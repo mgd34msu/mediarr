@@ -54,6 +54,12 @@ async fn held(ctx: &Ctx, announcement: &Announcement) -> Option<TitleDetail> {
     (detail.title.foreign_id == title.foreign_id).then_some(detail)
 }
 
+/// What the library keeps of a title beyond what the announcement says; of one that was just
+/// removed, what it kept.
+fn data_of<'a>(title: &'a TitleInfo, detail: Option<&'a TitleDetail>) -> &'a Value {
+    detail.map_or(&title.data, |detail| &detail.title.data)
+}
+
 fn text_of(data: &Value, key: &str) -> String {
     data.get(key).and_then(Value::as_str).unwrap_or_default().to_string()
 }
@@ -98,7 +104,12 @@ fn albums_of(usage: &NotificationUse, detail: Option<&TitleDetail>, items: &[Ite
                 id: info.id,
                 title: info.name.clone(),
                 date: info.date.clone().unwrap_or_default(),
-                ..Album::default()
+                mbid: Some(text_of(&info.data, "mbId"))
+                    .filter(|id| !id.is_empty())
+                    .or_else(|| info.foreign_id.clone())
+                    .unwrap_or_default(),
+                release_mbid: String::new(),
+                data: info.data.clone(),
             },
             None => continue,
         };
@@ -211,7 +222,7 @@ impl Env {
         self.title_var("Id", &title.id.to_string());
         self.title_var("Title", &title.name);
         self.title_var("Year", &title.year.map(|y| y.to_string()).unwrap_or_default());
-        self.title_var("OriginalLanguage", title.original_language.as_deref().unwrap_or(""));
+        self.title_var("OriginalLanguage", title.original_language_code.as_deref().unwrap_or(""));
         self.title_var("Genres", &title.genres.join("|"));
         let mut tags = title.tags.clone();
         tags.sort();
@@ -222,10 +233,19 @@ impl Env {
         for (source, id) in &title.links {
             self.title_var(&format!("{}Id", capitalised(source)), id);
         }
+        if usage.items.is_some() && !usage.by_album() {
+            self.title_var("TitleSlug", &text_of(&title.data, "titleSlug"));
+            self.title_var("Type", &capitalised(&text_of(&title.data, "seriesType")));
+            self.title_var("OriginalCountry", &text_of(&title.data, "originalCountry"));
+        }
         if dates {
-            for (index, name) in usage.date_variables.iter().enumerate() {
-                let value =
-                    if index == 0 { title.release_date.clone().unwrap_or_default() } else { String::new() };
+            for name in usage.date_variables {
+                let value = match *name {
+                    "In_Cinemas_Date" => text_of(&title.data, "inCinemas"),
+                    "Physical_Release_Date" => text_of(&title.data, "physicalRelease"),
+                    "First_Aired" => text_of(&title.data, "firstAired"),
+                    _ => title.release_date.clone().unwrap_or_default(),
+                };
                 self.title_var(name, &value);
             }
         }
@@ -238,6 +258,14 @@ impl Env {
         self.put("Release_Title", &release.title);
         self.put("Release_Indexer", release.indexer.as_deref().unwrap_or(""));
         self.put("Release_Size", &release.size.map(|s| s.to_string()).unwrap_or_default());
+        self.release_type(release);
+    }
+
+    /// Known of releases of episodes alone.
+    fn release_type(&mut self, release: &ReleaseInfo) {
+        if let Some(name) = &release.release_type {
+            self.put("Release_ReleaseType", &capitalised(name));
+        }
     }
 
     /// The items a release or file holds: `sonarr_release_episodecount`,
@@ -266,8 +294,17 @@ impl Env {
         self.put(&format!("{group}_{}Number", names.parent_env), &parent);
         self.put(&key("Numbers"), &joined(&|i| i.number.map(|n| n.to_string()).unwrap_or_default()));
         self.put(&key("AirDates"), &joined(&|i| i.date.clone().unwrap_or_default()));
-        self.put(&key("AirDatesUtc"), &joined(&|i| i.date.clone().unwrap_or_default()));
-        self.put(&key("Titles"), &items.iter().map(|i| i.name.clone()).collect::<Vec<_>>().join("|"));
+        self.put(&key("AirDatesUtc"), &joined(&|i| text_of(&i.data, "airDateUtc")));
+        self.put(&key("Titles"), &joined_by(items, "|", |i| i.name.clone()));
+        self.put(&key("Overviews"), &joined_by(items, "|", |i| text_of(&i.data, "overview")));
+        self.put(&format!("{group}_FinaleTypes"), &joined_by(items, "|", |i| text_of(&i.data, "finaleType")));
+        if group == "Release" {
+            let absolute = |i: &ItemInfo| i.data["absoluteNumber"].as_i64().map(|n| n.to_string());
+            self.put(
+                &format!("{group}_Absolute{item}Numbers"),
+                &joined(&|i| absolute(i).unwrap_or_default()),
+            );
+        }
     }
 
     /// The albums, under the names Lidarr gives them: of a release, or of the files.
@@ -304,13 +341,12 @@ fn environment(ctx: &Ctx, announcement: &Announcement, detail: Option<&TitleDeta
     let usages = ctx.usages(media_type_of(announcement));
     let usage = &usages[0];
     let mut env = variables(ctx, announcement, &usages);
-    if let Some(data) = detail.map(|d| &d.title.data).filter(|_| usage.by_album()) {
-        env.title_var("Type", &text_of(data, "artistType"));
+    if let Some(title) = announcement.title().filter(|_| usage.by_album()) {
+        env.title_var("Type", &text_of(data_of(title, detail), "artistType"));
     }
     match &announcement.body {
-        Body::Grab { items, release, .. } if usage.by_album() => {
+        Body::Grab { items, .. } if usage.by_album() => {
             env.albums(&albums_of(usage, detail, items), true);
-            env.put("Release_IndexerFlags", &release.indexer_flags.join(", "));
         }
         Body::ImportFailure { items, .. } if usage.by_album() => {
             env.albums(&albums_of(usage, detail, items), true);
@@ -340,7 +376,7 @@ fn variables(ctx: &Ctx, announcement: &Announcement, usages: &[NotificationUse])
     match &announcement.body {
         Body::Grab { title, items, release } => {
             let mut env = Env::new(usages, ctx, "Grab");
-            env.title(usage, title, false, true, true);
+            env.title(usage, title, true, true, true);
             env.items(usage, "Release", items, false);
             env.put("Release_Title", &release.title);
             env.put("Release_Indexer", release.indexer.as_deref().unwrap_or(""));
@@ -349,6 +385,10 @@ fn variables(ctx: &Ctx, announcement: &Announcement, usages: &[NotificationUse])
             env.put("Release_Quality", release.quality.as_deref().unwrap_or(""));
             env.put("Release_QualityVersion", &release.quality_version.to_string());
             env.put("IndexerFlags", &release.indexer_flags.join(", "));
+            if usage.items.is_some() {
+                env.put("Release_IndexerFlags", &release.indexer_flags.join(", "));
+            }
+            env.release_type(release);
             env.client(Some(release));
             env.put("Release_CustomFormat", &release.custom_formats.join("|"));
             env.put("Release_CustomFormatScore", &release.custom_format_score.to_string());
@@ -480,7 +520,7 @@ fn variables(ctx: &Ctx, announcement: &Announcement, usages: &[NotificationUse])
                 );
                 env.put(
                     "DeletedRecycleBinPaths",
-                    &deleted_files.iter().map(|_| String::new()).collect::<Vec<_>>().join("|"),
+                    &joined_by(deleted_files, "|", |f| f.recycle_bin_path.clone().unwrap_or_default()),
                 );
             }
             env
@@ -752,7 +792,11 @@ fn item_list(title: &TitleInfo, items: &[ItemInfo]) -> Value {
                 "episodeNumber": i.number,
                 "seasonNumber": i.parent_number,
                 "title": i.name,
+                "overview": text_of(&i.data, "overview"),
                 "airDate": i.date,
+                "airDateUtc": i.data["airDateUtc"],
+                "finaleType": i.data["finaleType"],
+                "tvdbId": i.data["tvdbId"].as_i64().unwrap_or(0),
                 "seriesId": title.id,
             })
         })
@@ -761,11 +805,11 @@ fn item_list(title: &TitleInfo, items: &[ItemInfo]) -> Value {
 }
 
 fn image_list(title: &TitleInfo) -> Vec<Value> {
-    title
-        .images
-        .iter()
-        .map(|i| json!({ "coverType": capitalised(&i.kind), "url": i.url, "remoteUrl": i.url }))
-        .collect()
+    title.images.iter().map(|i| image_object(&i.kind, &i.url)).collect()
+}
+
+fn image_object(kind: &str, url: &str) -> Value {
+    json!({ "coverType": camel_case(kind), "url": url, "remoteUrl": url })
 }
 
 fn language(name: &str) -> Value {
@@ -794,20 +838,17 @@ fn title_object(title: &TitleInfo, usage: &NotificationUse, detail: Option<&Titl
     let folder = if usage.items.is_some() { "path" } else { "folderPath" };
     object.insert(folder.into(), title.path.clone().unwrap_or_default().into());
     insert_ids(&mut object, title);
-    let data = detail.map(|d| &d.title.data);
+    let data = data_of(title, detail);
     if usage.by_album() {
         object.insert("name".into(), title.name.clone().into());
         let mbid = title.links.get("musicbrainz").cloned().unwrap_or_default();
         object.insert("mbId".into(), mbid.into());
-        if let Some(data) = data {
-            object.insert("type".into(), text_of(data, "artistType").into());
-            object.insert("disambiguation".into(), text_of(data, "disambiguation").into());
-        }
-    } else if usage.items.is_some()
-        && let Some(data) = data
-    {
+        object.insert("type".into(), text_of(data, "artistType").into());
+        object.insert("disambiguation".into(), text_of(data, "disambiguation").into());
+    } else if usage.items.is_some() {
         object.insert("titleSlug".into(), text_of(data, "titleSlug").into());
         object.insert("type".into(), text_of(data, "seriesType").into());
+        object.insert("originalCountry".into(), text_of(data, "originalCountry").into());
     }
     object.insert("overview".into(), title.overview.clone().unwrap_or_default().into());
     object.insert("genres".into(), title.genres.clone().into());
@@ -821,6 +862,9 @@ fn title_object(title: &TitleInfo, usage: &NotificationUse, detail: Option<&Titl
 
 fn album_object(album: &Album) -> Value {
     let of = |key: &str| album.data.get(key).cloned().unwrap_or(Value::Null);
+    let kept = album.data.get("images").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    let images: Vec<Value> =
+        kept.iter().map(|image| image_object(&text_of(image, "kind"), &text_of(image, "url"))).collect();
     json!({
         "id": album.id,
         "mbId": album.mbid,
@@ -831,7 +875,7 @@ fn album_object(album: &Album) -> Value {
         "secondaryAlbumTypes": of("secondaryTypes"),
         "releaseDate": (!album.date.is_empty()).then_some(&album.date),
         "genres": of("genres"),
-        "images": of("images"),
+        "images": images,
     })
 }
 
@@ -906,7 +950,16 @@ fn grab_release(release: &ReleaseInfo) -> Value {
 fn grabbed_release(release: Option<&ReleaseInfo>) -> Value {
     match release {
         Some(r) => {
-            json!({ "releaseTitle": r.title, "indexer": r.indexer, "size": r.size.unwrap_or(0), "indexerFlags": r.indexer_flags })
+            let mut value = json!({
+                "releaseTitle": r.title,
+                "indexer": r.indexer,
+                "size": r.size.unwrap_or(0),
+                "indexerFlags": r.indexer_flags,
+            });
+            if let Some(name) = &r.release_type {
+                value["releaseType"] = name.clone().into();
+            }
+            value
         }
         None => json!({ "releaseTitle": null, "indexer": null, "size": 0, "indexerFlags": [] }),
     }
@@ -1013,7 +1066,12 @@ pub fn payload(ctx: &Ctx, announcement: &Announcement, detail: Option<&TitleDeta
             put("downloadClientType", release.as_ref().and_then(|r| r.download_client_type.clone()).into());
             put("downloadId", release.as_ref().and_then(|r| r.download_id.clone()).into());
             if !deleted_files.is_empty() {
-                put("deletedFiles", deleted_files.iter().map(file_object).collect::<Vec<_>>().into());
+                let gone = |file: &FileInfo| {
+                    let mut value = file_object(file);
+                    value["recycleBinPath"] = file.recycle_bin_path.clone().into();
+                    value
+                };
+                put("deletedFiles", deleted_files.iter().map(gone).collect::<Vec<_>>().into());
             }
             put("customFormatInfo", format_info(&file.custom_formats, file.custom_format_score));
         }

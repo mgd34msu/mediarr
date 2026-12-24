@@ -495,7 +495,7 @@ impl Updater {
         Ok(dir.join("upload"))
     }
 
-    /// Throws the staged program away.
+    /// Throws the staged program away, with anything that points at it.
     pub async fn discard(&self) -> Result<(), String> {
         if self.preparing.load(Ordering::Relaxed) {
             return Err("an update is being prepared".into());
@@ -506,6 +506,16 @@ impl Updater {
         }
         if fs.exists(&self.paths.staged_file()).await {
             fs.remove_file(&self.paths.staged_file()).await.map_err(|e| e.to_string())?;
+        }
+        // A plan or a start record left behind would act on the program that is now gone: a plan
+        // would make the next restart try to install an update that is no longer there and record
+        // a failure, and a start record would make the next start count attempts against, and roll
+        // back, a version that is already running. Clear both so discarding leaves nothing behind.
+        if fs.exists(&self.paths.plan()).await {
+            fs.remove_file(&self.paths.plan()).await.map_err(|e| e.to_string())?;
+        }
+        if fs.exists(&self.paths.pending()).await {
+            fs.remove_file(&self.paths.pending()).await.map_err(|e| e.to_string())?;
         }
         Ok(())
     }
@@ -1172,6 +1182,18 @@ pub fn attach(core: &Core) -> Result<(), mediarr_core::Error> {
 pub async fn on_start(fs: &Fs, config: &Config) {
     let _ = install_path();
     let paths = Paths::new(&config.data_dir);
+    // A plan is written just before a restart and taken up by `on_restart` as that restart
+    // happens. One still here at a normal start means the restart never came: the process was
+    // stopped between writing the plan and restarting, for instance a power loss in the shutdown
+    // grace. Left in place it would be applied at some later, unrelated restart, exchanging the
+    // program with nobody having just asked for it. The prepared update stays staged, so the plan
+    // is dropped and the update can be installed again from the update page.
+    if fs.exists(&paths.plan()).await {
+        tracing::warn!(
+            "an update that was about to be installed was interrupted; its plan is dropped and the prepared update can be installed again"
+        );
+        let _ = fs.remove_file(&paths.plan()).await;
+    }
     let Some(mut pending) = read_json::<Pending>(fs, &paths.pending()).await else { return };
     if !is_new_program(fs, &pending).await {
         // Another program runs than the one that was installed: somebody put one in place

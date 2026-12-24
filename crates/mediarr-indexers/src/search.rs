@@ -100,6 +100,10 @@ pub struct SearchQuery {
     /// A search for an anime series: it goes to the indexers' anime categories.
     #[serde(default)]
     pub anime: bool,
+    /// A search for a daily series, whose episodes are named by their date: its season is the
+    /// year of the dates, which releases write as `2024` and not as `S2024`.
+    #[serde(default)]
+    pub daily: bool,
     /// Only indexers of this kind are asked: Usenet or torrent. Both when left out.
     #[serde(default)]
     pub protocol: Option<Protocol>,
@@ -154,8 +158,19 @@ impl SearchQuery {
         crate::parse_util::full_imdb_id(self.imdb_id.as_deref())
     }
 
-    /// The season and episode as releases name them: `S01E02`, `S01`, or `2024.01.31` for a
-    /// show that numbers its episodes by date.
+    /// Whether the season asked for is a year, without a day of it. A daily series is asked for
+    /// that way, and some other series number their seasons by the year.
+    pub fn season_is_year(&self) -> bool {
+        self.season.is_some_and(|s| s > 999) && !present(&self.episode)
+    }
+
+    /// Whether a whole year of a daily series is asked for.
+    fn is_daily_year(&self) -> bool {
+        self.daily && self.season_is_year()
+    }
+
+    /// The season and episode as releases name them: `S01E02`, `S01`, or for a daily series
+    /// `2024.01.31`, and `2024` for a whole year.
     pub fn episode_search_string(&self) -> String {
         let Some(season) = self.season.filter(|s| *s != 0) else { return String::new() };
         let episode = self.episode.as_deref().unwrap_or("").trim();
@@ -167,6 +182,9 @@ impl SearchQuery {
             && day.len() == 2
         {
             return format!("{season:04}.{m:02}.{d:02}");
+        }
+        if self.is_daily_year() {
+            return season.to_string();
         }
         if episode.is_empty() {
             return format!("S{season:02}");
@@ -207,13 +225,34 @@ impl SearchQuery {
     /// in the order they are tried: by the best id the indexer knows, then by the title's name.
     /// The library fills in all it knows about a title, and few indexers take all of it, so each
     /// search holds only what the indexer takes. None when there is nothing it can be asked.
-    /// `sends` says whether a search by an id or by artist and album reaches the site with
-    /// these in it: some indexers list an id that they do not send.
-    pub fn for_indexer(&self, caps: &Capabilities, sends: impl Fn(&SearchQuery) -> bool) -> Vec<SearchQuery> {
+    /// `differ` says whether two searches reach the site as different ones. Some indexers list
+    /// an id that they do not send. Many send the id without the season and episode, and get
+    /// the first page of the whole series, where an older episode is not found: these are asked
+    /// by name first.
+    pub fn for_indexer(
+        &self,
+        caps: &Capabilities,
+        differ: impl Fn(&SearchQuery, &SearchQuery) -> bool,
+    ) -> Vec<SearchQuery> {
         if self.is_rss() || matches!(self.kind, SearchType::Search | SearchType::Book) {
             return if self.supported_by(caps) { vec![self.clone()] } else { Vec::new() };
         }
-        self.by_id(caps).into_iter().find(sends).into_iter().chain(self.by_name(caps)).collect()
+        let mut by_id = self.by_id(caps);
+        by_id.retain(|search| differ(search, &search.for_another_title()));
+        let exact = by_id
+            .iter()
+            .position(|search| search.for_other_episodes().iter().all(|other| differ(search, other)));
+        let (first, last) = match exact {
+            Some(n) => (Some(by_id.swap_remove(n)), None),
+            None => (None, by_id.into_iter().next()),
+        };
+        let mut out: Vec<SearchQuery> = Vec::new();
+        for search in first.into_iter().chain(self.by_name(caps)).chain(last) {
+            if out.iter().all(|asked| differ(asked, &search)) {
+                out.push(search);
+            }
+        }
+        out
     }
 
     /// The same search by id for another title, or by artist for another album. An indexer that
@@ -241,6 +280,23 @@ impl SearchQuery {
         out
     }
 
+    /// The same search for another season, and for another episode when it is for one.
+    fn for_other_episodes(&self) -> Vec<SearchQuery> {
+        let mut out = Vec::new();
+        if let Some(season) = self.season {
+            out.push(SearchQuery { season: Some(season.saturating_add(1)), ..self.clone() });
+        }
+        if let Some(episode) = self.episode.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
+            let other = match episode {
+                "01/01" => "01/02".to_string(),
+                day if day.contains('/') => "01/01".to_string(),
+                number => crate::parse_util::coerce_int(number).unwrap_or(0).saturating_add(1).to_string(),
+            };
+            out.push(SearchQuery { episode: Some(other), ..self.clone() });
+        }
+        out
+    }
+
     /// What the search is, without anything it could be found by.
     fn bare(&self) -> SearchQuery {
         SearchQuery {
@@ -250,6 +306,7 @@ impl SearchQuery {
             offset: self.offset,
             interactive: self.interactive,
             anime: self.anime,
+            daily: self.daily,
             protocol: self.protocol,
             ..SearchQuery::default()
         }
@@ -302,31 +359,38 @@ impl SearchQuery {
             .collect()
     }
 
-    /// The search by the title's name: a movie's with its year, a series' with the season and
-    /// episode.
-    fn by_name(&self, caps: &Capabilities) -> Option<SearchQuery> {
+    /// The searches by the title's name: a movie's with its year, a series' with the season and
+    /// episode. A year of a daily series is looked for both as the season's number and as a word:
+    /// indexers know the one or the other.
+    fn by_name(&self, caps: &Capabilities) -> Vec<SearchQuery> {
         let takes_words = |list: &[SearchParam]| list.contains(&SearchParam::Q);
         let name = self.term().trim();
         if name.is_empty() {
-            return None;
+            return Vec::new();
         }
+        let mut searches = Vec::new();
         let mut out = self.bare();
         let own_kind = match self.kind {
             SearchType::Movie => &caps.movie_search,
             SearchType::Tv => &caps.tv_search,
             SearchType::Music => &caps.music_search,
-            SearchType::Search | SearchType::Book => return None,
+            SearchType::Search | SearchType::Book => return Vec::new(),
         };
         if self.kind == SearchType::Tv && self.season.is_some() && takes_words(own_kind) {
-            out.term = Some(name.to_string());
-            out.season = self.season;
-            out.episode = self.episode.clone();
-            return Some(out);
+            searches.push(SearchQuery {
+                term: Some(name.to_string()),
+                season: self.season,
+                episode: self.episode.clone(),
+                ..out.clone()
+            });
+            if !self.is_daily_year() {
+                return searches;
+            }
         }
         if takes_words(&caps.search) {
             out.kind = SearchType::Search;
         } else if !takes_words(own_kind) {
-            return None;
+            return searches;
         }
         let mut words = name.to_string();
         let addition = match self.kind {
@@ -341,7 +405,8 @@ impl SearchQuery {
             words.push_str(&addition);
         }
         out.term = Some(words);
-        Some(out)
+        searches.push(out);
+        searches
     }
 
     /// Whether the indexer can answer the search at all: a search by an id or a field the

@@ -439,14 +439,14 @@ export function QualityProfiles({ media }: { media: ReleaseMediaType }) {
                   {t("Add one: titles cannot be added without a profile.")}
                 </EmptyState>
               ) : (
-                <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
                   {list.map((profile) => {
                     const allowed = [...profile.items].reverse().filter((item) => item.allowed);
                     return (
                       <li key={profile.id} className="flex flex-col gap-2 rounded-xl border border-line bg-surface p-4">
-                        <div className="flex items-start justify-between gap-2">
-                          <h3 className="min-w-0 font-medium wrap-anywhere">{profile.name}</h3>
-                          <div className="flex shrink-0 gap-1">
+                        <div className="flex flex-wrap items-start justify-end gap-2">
+                          <h3 className="min-w-0 grow basis-24 font-medium wrap-anywhere">{profile.name}</h3>
+                          <div className="flex flex-wrap justify-end gap-1">
                             <IconButton icon="edit" label={t("Edit {name}", { name: profile.name })} onClick={() => setEditing(profile)} />
                             <IconButton icon="trash" label={t("Remove {name}", { name: profile.name })} onClick={() => setRemoving(profile)} />
                           </div>

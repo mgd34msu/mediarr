@@ -138,6 +138,7 @@ impl Users {
             if let Some(row) = existing {
                 media_status::Entity::delete_by_id(row.id).exec(self.conn()).await?;
                 self.core().events().deleted("mediaStatusMark", row.id);
+                self.marked(&input.media_type, &source, &foreign_id).await;
             }
             return Ok(None);
         }
@@ -182,6 +183,7 @@ impl Users {
             .find(|m| m.id == saved.id)
             .ok_or_else(|| Error::not_found("the status set"))?;
         self.core().events().publish("mediaStatusMark", mediarr_core::Action::Updated, Some(view.id), &view);
+        self.marked(&view.media_type, &view.source, &view.foreign_id).await;
         Ok(Some(view))
     }
 

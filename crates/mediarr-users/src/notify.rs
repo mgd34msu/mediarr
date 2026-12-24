@@ -2,12 +2,15 @@
 //! with whom they are for, and announced as a [`RequestNotice`] for the notification services
 //! to deliver: to the installation's channels, and to each user the way they chose.
 
+use std::collections::BTreeMap;
+
 use mediarr_core::Action;
 use mediarr_core::announce::{
     Body, NoticeComment, NoticeField, NoticeIssue, NoticeMedia, NoticeRecipient, NoticeRequest, NoticeUser,
     RecipientRole, RequestNotice,
 };
 use mediarr_db::sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
+use mediarr_mediaservers::model::{MediaServerKind, MediaServerPresence};
 
 use crate::entity::{request as media_request, user};
 use crate::model::{
@@ -60,7 +63,20 @@ fn filled(value: &Option<String>) -> Option<String> {
     value.as_deref().map(str::trim).filter(|v| !v.is_empty()).map(str::to_string)
 }
 
+/// The Discord ids of a user, each once.
+fn discord_ids(settings: &UserNotificationSettings) -> Vec<String> {
+    let mut ids: Vec<String> = filled(&settings.discord_id).into_iter().collect();
+    for id in &settings.discord_ids {
+        let id = id.trim();
+        if !id.is_empty() && !ids.iter().any(|d| d == id) {
+            ids.push(id.to_string());
+        }
+    }
+    ids
+}
+
 fn notice_user(row: &user::Model) -> NoticeUser {
+    let settings = Users::preferences_of(row).notifications;
     NoticeUser {
         username: row.username.clone(),
         display_name: row
@@ -70,6 +86,9 @@ fn notice_user(row: &user::Model) -> NoticeUser {
             .unwrap_or_else(|| row.username.clone()),
         email: row.email.clone(),
         avatar: row.avatar.clone(),
+        discord_ids: discord_ids(&settings),
+        telegram_chat_id: filled(&settings.telegram_chat_id),
+        media_server_user_id: row.media_server_user_id.clone(),
         ..brief_user(&Users::brief_of(row))
     }
 }
@@ -93,20 +112,13 @@ pub fn recipient(row: &user::Model, role: RecipientRole, kind: NotificationType)
     if agents.is_empty() {
         return None;
     }
-    let mut discord_ids: Vec<String> = filled(&settings.discord_id).into_iter().collect();
-    for id in &settings.discord_ids {
-        let id = id.trim();
-        if !id.is_empty() && !discord_ids.iter().any(|d| d == id) {
-            discord_ids.push(id.to_string());
-        }
-    }
     Some(NoticeRecipient {
         user: notice_user(row),
         role,
         agents,
         email: filled(&settings.email).or_else(|| filled(&row.email)),
         pgp_key: filled(&settings.pgp_key),
-        discord_ids,
+        discord_ids: discord_ids(&settings),
         telegram_chat_id: filled(&settings.telegram_chat_id),
         telegram_thread_id: filled(&settings.telegram_thread_id),
         telegram_silent: settings.telegram_silent,
@@ -129,7 +141,7 @@ fn media_status(status: MediaRequestStatus) -> &'static str {
     }
 }
 
-fn id_of(ids: &std::collections::BTreeMap<String, String>, key: &str) -> Option<i64> {
+fn id_of(ids: &BTreeMap<String, String>, key: &str) -> Option<i64> {
     ids.get(key).and_then(|v| v.parse().ok())
 }
 
@@ -146,6 +158,7 @@ fn request_media(request: &MediaRequestView) -> NoticeMedia {
         overview: None,
         status: if request.is_4k { "unknown".into() } else { status.clone() },
         status_4k: if request.is_4k { status } else { "unknown".into() },
+        ..NoticeMedia::default()
     }
 }
 
@@ -187,6 +200,30 @@ impl Users {
         match user::Entity::find_by_id(brief.id).one(self.conn()).await {
             Ok(Some(row)) => notice_user(&row),
             _ => brief_user(brief),
+        }
+    }
+
+    /// `media` with what the media servers know the title of `ids` by.
+    async fn as_on_servers(&self, media: NoticeMedia, ids: &BTreeMap<String, String>) -> NoticeMedia {
+        let Ok(kind) = self.kind_of(&media.media_type) else { return media };
+        let presence = match self.presence_of(kind, ids).await {
+            Ok(presence) => presence,
+            Err(error) => {
+                tracing::debug!(%error, "what the media servers have is not known");
+                return media;
+            }
+        };
+        let find = |plex: bool, form: fn(&MediaServerPresence) -> bool| {
+            presence
+                .iter()
+                .find(|p| (p.kind == MediaServerKind::Plex) == plex && form(p))
+                .map(|p| p.external_id.clone())
+        };
+        NoticeMedia {
+            plex_rating_key: find(true, |p| p.has_standard),
+            plex_rating_key_4k: find(true, |p| p.is_4k),
+            jellyfin_media_id: find(false, |p| p.has_standard).or_else(|| find(false, |p| p.is_4k)),
+            ..media
         }
     }
 
@@ -314,7 +351,7 @@ impl Users {
             message: message.clone(),
             image: request.poster.clone(),
             link: Some(title_link(&request.media_type, &request.source, &request.foreign_id)),
-            media: Some(request_media(request)),
+            media: Some(self.as_on_servers(request_media(request), &request.ids).await),
             request: Some(NoticeRequest {
                 id: request.id,
                 requested_by,
@@ -420,24 +457,25 @@ impl Users {
             }
             None => None,
         };
+        let ids = BTreeMap::from([(issue.source.clone(), issue.foreign_id.clone())]);
+        let media = NoticeMedia {
+            media_type: issue.media_type.clone(),
+            foreign_id: issue.foreign_id.clone(),
+            tmdb_id: id_of(&ids, "tmdb"),
+            tvdb_id: id_of(&ids, "tvdb"),
+            title: issue.title.clone(),
+            status: if issue.is_4k { "unknown".into() } else { "available".into() },
+            status_4k: if issue.is_4k { "available".into() } else { "unknown".into() },
+            ..NoticeMedia::default()
+        };
+        let media = self.as_on_servers(media, &ids).await;
         let notice = RequestNotice {
             event: kind,
             subject: subject.clone(),
             message: message.clone(),
             image: issue.poster.clone(),
             link: Some(format!("/issues/{}", issue.id)),
-            media: Some(NoticeMedia {
-                media_type: issue.media_type.clone(),
-                foreign_id: issue.foreign_id.clone(),
-                tmdb_id: (issue.source == "tmdb").then(|| issue.foreign_id.parse().ok()).flatten(),
-                tvdb_id: (issue.source == "tvdb").then(|| issue.foreign_id.parse().ok()).flatten(),
-                imdb_id: None,
-                title: issue.title.clone(),
-                year: None,
-                overview: None,
-                status: if issue.is_4k { "unknown".into() } else { "available".into() },
-                status_4k: if issue.is_4k { "available".into() } else { "unknown".into() },
-            }),
+            media: Some(media),
             request: None,
             issue: Some(NoticeIssue {
                 id: issue.id,

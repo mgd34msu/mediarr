@@ -16,6 +16,7 @@ cookie_store = { version = "0.22", default-features = false }
 encoding_rs.workspace = true
 fancy-regex.workspace = true
 futures-util.workspace = true
+md-5 = "0.11"
 mediarr-core.workspace = true
 mediarr-db.workspace = true
 mediarr-http.workspace = true

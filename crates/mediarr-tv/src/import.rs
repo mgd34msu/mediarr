@@ -78,13 +78,17 @@ impl MediaImport for SeriesImport {
     }
 
     /// Upstream's `AggregateEpisodes`: the file's own name first, then its folder's and the
-    /// grabbed release's, and a file numbered on its own inside a season's folder.
+    /// grabbed release's, and a file numbered on its own inside a season's folder. The episodes
+    /// of the folder and of the release are the file's only when no other video came with it:
+    /// the extras in the folder of a batch would each be taken for all of its episodes.
     fn items_of(&self, detail: &TitleDetail, local: &LocalFile) -> Result<Vec<i64>, String> {
         let file = local.file_info.episode.as_ref();
         let folder = local.folder_info.as_ref().and_then(|f| f.episode.as_ref());
         let grab = local.grab_info.as_ref().and_then(|g| g.episode.as_ref());
         let mut last_error = None;
-        for info in [file, folder, grab].into_iter().flatten().filter(|e| names_episodes(e)) {
+        let alone = |info: &&ParsedEpisode| !local.other_videos && names_episodes(info);
+        let named = file.filter(|e| names_episodes(e)).into_iter();
+        for info in named.chain([folder, grab].into_iter().flatten().filter(alone)) {
             match episodes_of(detail, info) {
                 Ok((items, _)) if !items.is_empty() => return Ok(items),
                 Ok(_) => {}

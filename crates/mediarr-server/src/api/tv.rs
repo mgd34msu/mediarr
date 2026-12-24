@@ -44,6 +44,7 @@ pub(crate) fn series(core: &Core) -> Result<Arc<SeriesService>, ApiError> {
         answers::OtherSite,
         answers::NotFound,
         answers::Conflict,
+        super::metadata::Unavailable,
         answers::Internal
     )
 )]
@@ -297,17 +298,14 @@ pub async fn set_scene(
         answers::OtherSite,
         answers::NotFound,
         answers::Conflict,
+        super::metadata::Unavailable,
         answers::Internal
     )
 )]
 pub async fn refresh_episodes(State(core): State<Core>, Path(id): Path<i64>) -> ApiResult<EpisodeRefresh> {
     let service = series(&core)?;
     let detail = service.detail(id).await?;
-    let (source, key) = ["tvdb", "tmdb", "tvmaze"]
-        .iter()
-        .find_map(|s| detail.title.links.get(*s).map(|v| (*s, v.clone())))
-        .ok_or_else(|| ApiError::invalid("the series has no id at a provider"))?;
-    let fetched = service.fetch(source, &key, mediarr_metadata::fetch::Mode::Refresh).await?;
+    let (fetched, _) = service.fetch_again(&detail).await?;
     let kind = SeriesType::of(&detail.title);
     Ok(Json(service.refresh_episodes(id, &fetched, kind).await?))
 }
@@ -348,29 +346,19 @@ pub struct EditorDelete {
         answers::Internal
     )
 )]
-pub async fn edit(State(core): State<Core>, Body(mut change): Body<EditorChange>) -> ApiResult<Vec<Title>> {
+pub async fn edit(State(core): State<Core>, Body(change): Body<EditorChange>) -> ApiResult<Vec<Title>> {
     let service = series(&core)?;
-    let ids = std::mem::take(&mut change.title_ids);
-    let titles = titles_to_change(
-        &core,
-        mediarr_tv::MEDIA_TYPE,
-        &ids,
-        change.tags.as_deref(),
-        change.apply_tags.as_deref(),
-    )
-    .await?;
-    let total = titles.len();
+    let edited = service.edit_many(change).await?;
+    let total = edited.titles.len() + edited.failed.len();
     let mut changes = Bulk::new(&core);
-    let mut changed = Vec::new();
-    for (id, name) in titles {
-        if changes.give_up() {
-            break;
-        }
-        let one = EditorChange { title_ids: vec![id], ..change.clone() };
-        changed.extend(changes.keep(name, service.edit(one).await).into_iter().flatten());
+    for title in &edited.titles {
+        changes.keep(title.name.clone(), Ok::<_, mediarr_core::Error>(()));
+    }
+    for (name, error) in edited.failed {
+        changes.keep(name, Err::<(), _>(error));
     }
     changes.finish("Changed", total)?;
-    Ok(Json(changed))
+    Ok(Json(edited.titles))
 }
 
 /// Deletes many series at once.
@@ -446,7 +434,7 @@ pub async fn season_pass(
     let entries = std::mem::take(&mut pass.series);
     let ids: Vec<i64> = entries.iter().map(|entry| entry.title_id).collect();
     let names: HashMap<i64, String> =
-        titles_to_change(&core, mediarr_tv::MEDIA_TYPE, &ids, None, None).await?.into_iter().collect();
+        titles_to_change(&core, mediarr_tv::MEDIA_TYPE, &ids).await?.into_iter().collect();
     let total = entries.len();
     let mut changes = Bulk::new(&core);
     let mut changed = Vec::new();

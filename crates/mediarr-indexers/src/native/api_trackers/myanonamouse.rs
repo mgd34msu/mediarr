@@ -521,17 +521,23 @@ impl Indexer for MyAnonamouse {
     /// Whether the site may have refused a renewed session, which the configured one can take the
     /// place of.
     fn login_needed(&self, response: &HttpResponse) -> bool {
-        if is_torrent(response) {
-            // The only look the indexer gets at a download, which renews the session as well.
-            self.renew_from(response);
-            return false;
-        }
-        self.renewed().is_some() && search_answer(response).is_err_and(|e| may_be_refusal(&e))
+        !is_torrent(response)
+            && self.renewed().is_some()
+            && search_answer(response).is_err_and(|e| may_be_refusal(&e))
     }
 
     async fn login(&self, session: &Session) -> Result<SessionUpdate, IndexerError> {
         self.fetch_user_class(session).await?;
         Ok(SessionUpdate { cookies: Some(self.renewed()) })
+    }
+
+    /// Searches and downloads renew the session alike. A page for guests can set a `mam_id` of
+    /// its own, which must not take the place of the member's.
+    fn renewed_session(&self, response: &HttpResponse) -> Option<String> {
+        if is_torrent(response) || search_answer(response).is_ok() {
+            self.renew_from(response);
+        }
+        self.renewed()
     }
 
     async fn prepare(&self, session: &Session) -> Result<(), IndexerError> {
@@ -613,7 +619,6 @@ impl Indexer for MyAnonamouse {
         _now: DateTime<Utc>,
     ) -> Result<Vec<Release>, IndexerError> {
         let json = search_answer(response)?;
-        self.renew_from(response);
         if text(&json, "error").is_some_and(|e| e.to_lowercase().starts_with("nothing returned, out of")) {
             return Ok(Vec::new());
         }

@@ -97,6 +97,7 @@ pub mod network;
 pub mod ntp;
 pub mod policy;
 
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -171,7 +172,34 @@ impl Error {
     pub fn is_refused(&self) -> bool {
         matches!(self, Error::Refused { .. })
     }
+
+    /// Whether the proxy on the way did not take the user name and password it was given, or
+    /// wants some. For a site without HTTPS an HTTP proxy says so with the status 407 instead.
+    pub fn is_proxy_sign_in(&self) -> bool {
+        let Error::Transport(error) = self else { return false };
+        let mut cause = std::error::Error::source(error);
+        while let Some(error) = cause {
+            let text = error.to_string();
+            if PROXY_SIGN_IN.iter().any(|said| text.ends_with(said)) {
+                return true;
+            }
+            cause = error.source();
+        }
+        false
+    }
 }
+
+/// What the transport says when a proxy does not take its user, of an HTTP proxy and of a SOCKS
+/// one. It has no kind of its own for that.
+const PROXY_SIGN_IN: [&str; 4] = [
+    "proxy authorization required",
+    "credentials not accepted",
+    "server does not support user/pass authentication",
+    "server implements authentication incorrectly",
+];
+
+/// How long a proxy may take to accept a connection.
+const PROXY_CONNECT: Duration = Duration::from_secs(10);
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -453,6 +481,35 @@ impl OutboundProxy {
         });
         !bypassed && !self.keeps_local_name(url)
     }
+
+    /// Whether a request for `url` goes through the proxy, and not directly past it.
+    pub fn carries(&self, url: &Url) -> bool {
+        let address = match url.host() {
+            Some(url::Host::Domain(_)) => return self.carries_name(url),
+            Some(url::Host::Ipv4(ip)) => IpAddr::V4(ip),
+            Some(url::Host::Ipv6(ip)) => IpAddr::V6(ip),
+            None => return false,
+        };
+        let listed = self.bypass.iter().any(|entry| in_network(address, entry.trim()));
+        !listed && !(self.bypass_local && cert::is_local(address))
+    }
+}
+
+/// Whether an address is the one written, or in the network written in CIDR notation.
+fn in_network(address: IpAddr, written: &str) -> bool {
+    let (network, length) = match written.split_once('/') {
+        Some((network, length)) => (network, Some(length)),
+        None => (written, None),
+    };
+    let Ok(network) = network.trim_matches(['[', ']']).parse::<IpAddr>() else { return false };
+    let bits = |ip: IpAddr| match ip {
+        IpAddr::V4(ip) => (u128::from(ip.to_bits()) << 96, 32),
+        IpAddr::V6(ip) => (ip.to_bits(), 128),
+    };
+    let ((address, width), (network, other)) = (bits(address), bits(network));
+    let length = length.map_or(Some(width), |l| l.parse::<u32>().ok()).filter(|l| *l <= width);
+    // The first bits are the network's; none at all is every address.
+    width == other && length.is_some_and(|l| l == 0 || (address ^ network) >> (128 - l) == 0)
 }
 
 /// Whether a host name is one of the local network by how it is written: a name without a dot,
@@ -776,13 +833,39 @@ impl HttpClient {
     /// own; give it those of this client with [`HttpClient::with_cookies`] to go on with its
     /// sessions.
     pub fn via_proxy(&self, proxy: &OutboundProxy) -> Result<HttpClient> {
+        self.check_proxy(proxy)?;
+        self.sibling(self.policy.clone(), self.transport.clone(), Some(proxy.clone()), Cookies::new())
+    }
+
+    fn check_proxy(&self, proxy: &OutboundProxy) -> Result<()> {
         if self.policy.safe_mode() && general_proxy().as_ref() != Some(proxy) {
             return Err(Error::ProxyRefused("in safe mode only the general proxy is used".into()));
         }
         if proxy.host.trim().is_empty() || proxy.port == 0 {
             return Err(Error::ProxyRefused("a proxy needs a host and a port".into()));
         }
-        self.sibling(self.policy.clone(), self.transport.clone(), Some(proxy.clone()), Cookies::new())
+        Ok(())
+    }
+
+    /// Whether a proxy accepts connections, which tells a proxy that is down from a site that
+    /// is. Nothing is sent to it. The error says why it does not.
+    pub async fn reach_proxy(&self, proxy: &OutboundProxy) -> std::result::Result<(), String> {
+        self.check_proxy(proxy).map_err(|e| e.to_string())?;
+        let host = proxy.host.trim().trim_matches(['[', ']']);
+        let addresses: Vec<IpAddr> = match host.parse() {
+            Ok(ip) => vec![ip],
+            Err(_) => self.policy.connect_addresses(host).await?.iter().map(|a| a.ip()).collect(),
+        };
+        let mut why = "it has no address".to_string();
+        for ip in addresses {
+            let connection = tokio::net::TcpStream::connect((ip, proxy.port));
+            match tokio::time::timeout(PROXY_CONNECT, connection).await {
+                Ok(Ok(_)) => return Ok(()),
+                Ok(Err(error)) => why = error.to_string(),
+                Err(_) => why = "timed out".into(),
+            }
+        }
+        Err(why)
     }
 
     /// A client for one service the user set up, such as a download client. It guards and

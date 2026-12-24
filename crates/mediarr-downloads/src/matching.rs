@@ -9,14 +9,14 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Duration, Utc};
 use mediarr_core::entity::{history, item};
-use mediarr_core::history::HistoryEventType;
+use mediarr_core::history::{HistoryEventType, HistoryRecord};
 use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::sea_query::Expr;
 use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 
 use crate::entity::grab;
 use crate::error::{Error, Result};
-use crate::model::{ClientItem, Release, ReleaseSource};
+use crate::model::{ClientItem, Protocol, Release, ReleaseSource};
 use crate::service::Downloads;
 use crate::store::Stored;
 use crate::tracking::TrackedState;
@@ -38,6 +38,11 @@ const MUSIC: &str = "artist";
 fn names_one_download(stored: &Stored, download_id: &str) -> bool {
     !matches!(stored.row.implementation.as_str(), "torrentBlackhole" | "usenetBlackhole" | "pneumatic")
         && !download_id.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Whether an id is the info hash of a torrent.
+fn is_hash(download_id: &str) -> bool {
+    download_id.len() == 40 && download_id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// The ids as they may have been stored: clients do not agree on the case of a torrent's hash.
@@ -153,15 +158,7 @@ impl Downloads {
         for item in items {
             let key = item.download_id.to_ascii_lowercase();
             let Some(records) = records.get(&key) else { continue };
-            // One grab for each version something was grabbed for.
-            let mut versions: Vec<(i64, Option<i64>)> = records
-                .iter()
-                .filter(|r| r.event_type == HistoryEventType::Grabbed.as_str())
-                .filter_map(|r| Some((r.title_id?, r.version_id)))
-                .collect();
-            versions.sort_unstable();
-            versions.dedup();
-            for (title_id, version_id) in versions {
+            for (title_id, version_id) in versions_in(records) {
                 let Some(mut recorded) = Recorded::of(records, title_id, version_id, &albums) else {
                     continue;
                 };
@@ -171,6 +168,56 @@ impl Downloads {
             }
         }
         Ok(())
+    }
+
+    /// The grabs of a download that is no longer followed, by the record of one in the history,
+    /// the newest first. Grabs that are not kept any more, and those of another application, are
+    /// stored anew from the history, as failed ones.
+    pub(crate) async fn grabs_recorded(&self, record: &HistoryRecord) -> Result<Vec<grab::Model>> {
+        let Some(download_id) = record.download_id.as_deref().filter(|id| !id.is_empty()) else {
+            return Ok(Vec::new());
+        };
+        // A torrent's hash names one download. Of other ids a client can give one out again.
+        let hash = is_hash(download_id);
+        let same = |title_id: Option<i64>, name: &str| {
+            title_id == record.title_id && (hash || name == record.source_title)
+        };
+        let ids = spellings(std::iter::once(download_id));
+        let mut rows = grab::Entity::find()
+            .filter(grab::Column::DownloadId.is_in(ids.iter().cloned()))
+            .order_by_desc(grab::Column::Id)
+            .all(self.inner.db.conn())
+            .await?;
+        rows.retain(|row| same(row.title_id, &row.source_title));
+        if !rows.is_empty() {
+            return Ok(rows);
+        }
+        let mut records = history::Entity::find()
+            .filter(history::Column::DownloadId.is_in(ids))
+            .filter(history::Column::EventType.eq(HistoryEventType::Grabbed.as_str()))
+            .order_by_asc(history::Column::Date)
+            .order_by_asc(history::Column::Id)
+            .all(self.inner.db.conn())
+            .await?;
+        records.retain(|r| same(r.title_id, &r.source_title));
+        for (title_id, version_id) in versions_in(&records) {
+            let Some(mut recorded) = Recorded::of(&records, title_id, version_id, &Albums::new()) else {
+                continue;
+            };
+            recorded.state = TrackedState::Failed;
+            recorded.release.protocol = match record.data.get("protocol").map(|p| p.to_ascii_lowercase()) {
+                // The other applications write its number.
+                Some(name) if name == "2" || name.starts_with("torrent") => Protocol::Torrent,
+                Some(name) if name == "1" || name.starts_with("usenet") => Protocol::Usenet,
+                _ if hash => Protocol::Torrent,
+                _ => Protocol::Usenet,
+            };
+            let client = record.data.get("downloadClientName").or_else(|| record.data.get("downloadClient"));
+            rows.push(
+                self.insert_grab(None, client.cloned().unwrap_or_default(), download_id, recorded).await?,
+            );
+        }
+        Ok(rows)
     }
 
     /// The tracks of each release of the albums.
@@ -212,13 +259,23 @@ impl Downloads {
         item: &ClientItem,
         recorded: Recorded,
     ) -> Result<grab::Model> {
+        self.insert_grab(Some(stored.row.id), stored.row.name.clone(), &item.download_id, recorded).await
+    }
+
+    async fn insert_grab(
+        &self,
+        client_id: Option<i64>,
+        client_name: String,
+        download_id: &str,
+        recorded: Recorded,
+    ) -> Result<grab::Model> {
         let now = mediarr_db::now();
         let release = serde_json::to_value(&recorded.release).map_err(|e| Error::Internal(e.to_string()))?;
         Ok(grab::ActiveModel {
-            client_id: Set(Some(stored.row.id)),
-            client_name: Set(stored.row.name.clone()),
-            download_id: Set(Some(item.download_id.clone())),
-            protocol: Set(stored.protocol().as_str().into()),
+            client_id: Set(client_id),
+            client_name: Set(client_name),
+            download_id: Set(Some(download_id.to_string())),
+            protocol: Set(recorded.release.protocol.as_str().into()),
             media_type: Set(recorded.media_type),
             title_id: Set(recorded.title_id),
             version_id: Set(recorded.version_id),
@@ -245,6 +302,18 @@ type Albums = HashMap<i64, Vec<HashSet<i64>>>;
 
 fn items_of(record: &history::Model) -> Vec<i64> {
     serde_json::from_value(record.item_ids.clone()).unwrap_or_default()
+}
+
+/// The titles and versions something was grabbed for: each of them gets a grab.
+fn versions_in(records: &[history::Model]) -> Vec<(i64, Option<i64>)> {
+    let mut versions: Vec<(i64, Option<i64>)> = records
+        .iter()
+        .filter(|r| r.event_type == HistoryEventType::Grabbed.as_str())
+        .filter_map(|r| Some((r.title_id?, r.version_id)))
+        .collect();
+    versions.sort_unstable();
+    versions.dedup();
+    versions
 }
 
 /// What is to be stored as the grab of a download.
@@ -325,6 +394,7 @@ impl Recorded {
         });
         let mut release: Release = serde_json::from_value(release).ok()?;
         release.source = source;
+        release.published_at = data("publishedDate").and_then(|date| date.parse().ok());
         Some(Self {
             media_type: Some(grabbed.media_type.clone()),
             title_id: Some(title_id),

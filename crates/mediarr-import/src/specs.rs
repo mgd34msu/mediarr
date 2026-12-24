@@ -53,7 +53,7 @@ static MULTI_PART: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     .collect()
 });
 
-fn stored_quality(kind: ReleaseKind, file: &MediaFile) -> QualityModel {
+pub(crate) fn stored_quality(kind: ReleaseKind, file: &MediaFile) -> QualityModel {
     serde_json::from_value::<StoredQuality>(file.quality.clone())
         .map(|q| q.resolve(kind))
         .unwrap_or_else(|_| QualityModel::unknown(kind))

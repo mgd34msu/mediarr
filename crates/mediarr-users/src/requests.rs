@@ -17,13 +17,13 @@ use mediarr_metadata::Kind;
 
 use crate::entity::{blocklist, request, request_item, rule, user};
 use crate::error::{Error, Result};
-use crate::marks::over;
+use crate::marks::{deleted_at, over};
 use crate::media::{Summary, default_source, kept_id};
 use crate::model::{
-    MediaAvailability, MediaRequestApproval, MediaRequestBlock, MediaRequestBlockInput, MediaRequestChange,
-    MediaRequestCounts, MediaRequestDecline, MediaRequestInput, MediaRequestItemView, MediaRequestPage,
-    MediaRequestQuery, MediaRequestRule, MediaRequestRuleInput, MediaRequestSeriesType, MediaRequestStatus,
-    MediaRequestView, NotificationType,
+    MediaRequestApproval, MediaRequestBlock, MediaRequestBlockInput, MediaRequestChange, MediaRequestCounts,
+    MediaRequestDecline, MediaRequestInput, MediaRequestItemView, MediaRequestPage, MediaRequestQuery,
+    MediaRequestRule, MediaRequestRuleInput, MediaRequestSeriesType, MediaRequestStatus, MediaRequestView,
+    NotificationType,
 };
 use crate::permissions::{self as p};
 use crate::service::{Identity, Users};
@@ -468,19 +468,11 @@ impl Users {
         Ok(Vec::new())
     }
 
-    async fn marked_deleted(
-        &self,
-        media_type: &str,
-        ids: &BTreeMap<String, String>,
-        four_k: bool,
-    ) -> Result<bool> {
-        let set = self.hand_set(media_type, ids).await?;
-        let deleted = MediaAvailability::Deleted.as_str();
-        Ok(set.iter().any(|mark| mark.is_4k == four_k && mark.status == deleted))
-    }
-
     /// Drops the seasons or albums that are there already in the form asked for, and refuses
-    /// a film that is; fails when nothing is left.
+    /// a film that is; fails when nothing is left. What was marked deleted can be asked for
+    /// although a server may still list it, until a file of it was added since; a watchlist
+    /// (`by_itself`) would fetch again what was just deleted.
+    #[allow(clippy::too_many_arguments)]
     async fn not_there_yet(
         &self,
         media_type: &str,
@@ -489,8 +481,13 @@ impl Users {
         four_k: bool,
         version: &str,
         mut target: Target,
+        by_itself: bool,
     ) -> Result<Target> {
         let holding = self.holding(media_type, summary.kind, ids, four_k, version).await?;
+        let deleted = deleted_at(&self.hand_set(media_type, ids).await?, four_k);
+        if !by_itself && deleted.is_some_and(|deleted| !holding.added_since(deleted)) {
+            return Ok(target);
+        }
         if summary.kind == Kind::Movie {
             if holding.film() {
                 return Err(Error::conflict(format!("{} is already available", summary.title)));
@@ -793,12 +790,9 @@ impl Users {
         if summary.kind != Kind::Movie && target.parts.is_empty() {
             return Err(Error::invalid(format!("{} has nothing that can be requested yet", summary.title)));
         }
-        // What was marked deleted can be asked for, although a server may still list it.
-        let target = if !ask.auto_requested && self.marked_deleted(media_type, &ids, ask.four_k).await? {
-            target
-        } else {
-            self.not_there_yet(media_type, &summary, &ids, ask.four_k, &version, target).await?
-        };
+        let target = self
+            .not_there_yet(media_type, &summary, &ids, ask.four_k, &version, target, ask.auto_requested)
+            .await?;
         let target =
             self.not_requested_yet(media_type, &summary, &version, target, None, ask.auto_requested).await?;
         let unrestricted = who.has(p::MANAGE_REQUESTS) && who.id() != requester.id;
@@ -1103,14 +1097,12 @@ impl Users {
                 None => asked_seasons,
             };
             let albums = albums.unwrap_or(if row.whole { Vec::new() } else { asked_albums });
-            let mut wanted = self.target(&summary, &seasons, &albums)?;
+            let wanted = self.target(&summary, &seasons, &albums)?;
             let mut ids: BTreeMap<String, String> =
                 serde_json::from_value(row.ids.clone()).unwrap_or_default();
             ids.extend(summary.ids.clone());
-            if !self.marked_deleted(&row.media_type, &ids, four_k).await? {
-                wanted =
-                    self.not_there_yet(&row.media_type, &summary, &ids, four_k, &version, wanted).await?;
-            }
+            let wanted =
+                self.not_there_yet(&row.media_type, &summary, &ids, four_k, &version, wanted, false).await?;
             target = Some(
                 self.not_requested_yet(&row.media_type, &summary, &version, wanted, Some(id), false).await?,
             );

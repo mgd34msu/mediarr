@@ -45,6 +45,7 @@ pub(crate) fn artists(core: &Core) -> Result<Arc<ArtistService>, ApiError> {
         answers::OtherSite,
         answers::NotFound,
         answers::Conflict,
+        super::metadata::Unavailable,
         answers::Internal
     )
 )]
@@ -194,7 +195,7 @@ pub async fn album_studio(
     let entries = std::mem::take(&mut studio.artists);
     let ids: Vec<i64> = entries.iter().map(|entry| entry.title_id).collect();
     let names: HashMap<i64, String> =
-        titles_to_change(&core, mediarr_music::MEDIA_TYPE, &ids, None, None).await?.into_iter().collect();
+        titles_to_change(&core, mediarr_music::MEDIA_TYPE, &ids).await?.into_iter().collect();
     let total = entries.len();
     let mut changes = Bulk::new(&core);
     let mut changed = Vec::new();
@@ -246,29 +247,9 @@ pub struct ArtistEditorDelete {
         answers::Internal
     )
 )]
-pub async fn edit(State(core): State<Core>, Body(mut change): Body<EditorChange>) -> ApiResult<Vec<Title>> {
+pub async fn edit(State(core): State<Core>, Body(change): Body<EditorChange>) -> ApiResult<Vec<Title>> {
     let service = artists(&core)?;
-    let ids = std::mem::take(&mut change.title_ids);
-    let titles = titles_to_change(
-        &core,
-        mediarr_music::MEDIA_TYPE,
-        &ids,
-        change.tags.as_deref(),
-        change.apply_tags.as_deref(),
-    )
-    .await?;
-    let total = titles.len();
-    let mut changes = Bulk::new(&core);
-    let mut changed = Vec::new();
-    for (id, name) in titles {
-        if changes.give_up() {
-            break;
-        }
-        let one = EditorChange { title_ids: vec![id], ..change.clone() };
-        changed.extend(changes.keep(name, service.edit(one).await).into_iter().flatten());
-    }
-    changes.finish("Changed", total)?;
-    Ok(Json(changed))
+    Ok(Json(service.edit(change).await?))
 }
 
 /// Deletes many artists at once.
@@ -404,6 +385,7 @@ pub async fn import_existing(
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
         answers::BodyTooLarge,
+        super::metadata::Unavailable,
         answers::Internal
     )
 )]
@@ -480,6 +462,7 @@ pub async fn delete_album(
         answers::OtherSite,
         answers::NotFound,
         answers::Conflict,
+        super::metadata::Unavailable,
         answers::Internal
     )
 )]

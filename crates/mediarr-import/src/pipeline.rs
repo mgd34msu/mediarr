@@ -32,7 +32,7 @@ use mediarr_releases::service::Releases;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::announce::{file_info, item_infos, release_info, title_info};
+use crate::announce::{client_type, file_info, item_infos, release_info, title_info};
 use crate::group::{ByAlbum, GroupContext, GroupImport, Identified};
 use crate::kind::MediaImport;
 use crate::local::{GrabInfo, LocalFile, Rejection, is_media, three_letter_code};
@@ -888,6 +888,12 @@ impl Pipeline {
             tracing::debug!(file = %local.path.display(), "the quality of the grabbed release differs from the file's");
         }
         let mut rejections = specs::evaluate(local, &ctx).await;
+        if !rejections.iter().any(|r| r.reason == "alreadyImported") {
+            rejections.extend(
+                self.refusal_of_leftover(local, version, items, &ctx.existing, &history, profile.as_ref())
+                    .await,
+            );
+        }
         if !local.existing_file {
             match self.folder_refusal(version).await {
                 Ok(refused) => rejections.extend(refused),
@@ -1414,6 +1420,10 @@ impl Pipeline {
         let said = version_said(detail, item.version_id, grab.as_ref())?;
         let identified = in_group.map(|g| &g.found);
         let mut local = self.local_file(kind, &source, item.folder_name.clone(), grab, false).await?;
+        // For a download of the queue the decisions ask by its id what came in from it before.
+        if request.manual || local.grab.is_none() {
+            self.recall_other_videos(detail, &mut local).await?;
+        }
         if let Some(quality) = item.quality {
             local.quality = quality.resolve(kind);
         }
@@ -1653,18 +1663,19 @@ impl Pipeline {
                 data,
             })
             .await?;
+        let release = match &local.grab {
+            Some(grab) => {
+                let quality = Some(record.quality_name.clone());
+                let (formats, score) = (&local.custom_format_names, local.custom_format_score);
+                Some(release_info(&self.core, Some(handler.kind()), grab, quality, formats, score).await)
+            }
+            None => None,
+        };
         self.core.events().announce(Body::Download {
             title,
             items: item_infos(&detail.items, &items),
             file: file_info(&record, &local.custom_format_names, Some(source.display().to_string())),
-            release: local.grab.as_ref().map(|g| {
-                release_info(
-                    g,
-                    Some(record.quality_name.clone()),
-                    &local.custom_format_names,
-                    local.custom_format_score,
-                )
-            }),
+            release,
             is_upgrade: !deleted.is_empty(),
             deleted_files: deleted,
         });
@@ -1756,12 +1767,15 @@ impl Pipeline {
         for old in replaced {
             let names = format_names(formats, &old.custom_formats);
             // The file before its subtitles: when it cannot be deleted, it keeps them.
-            if self.core.fs().exists(Path::new(&old.path)).await {
-                self.core.recycle_bin().delete_file(Path::new(&old.path), title_folder.as_deref()).await?;
-            }
+            let recycled = if self.core.fs().exists(Path::new(&old.path)).await {
+                self.core.recycle_bin().delete_file(Path::new(&old.path), title_folder.as_deref()).await?
+            } else {
+                None
+            };
             crate::extras::delete_extras_of(self, old).await;
             self.core.files().remove(old.id).await?;
-            let info = file_info(old, &names, None);
+            let mut info = file_info(old, &names, None);
+            info.recycle_bin_path = recycled.map(|path| path.display().to_string());
             self.core
                 .history()
                 .record(NewHistory {
@@ -1899,7 +1913,14 @@ impl Pipeline {
             })
             .collect();
         let title = title_info(&self.core, &detail.title, version.as_ref()).await;
-        let release = grab.map(|g| release_info(g, Some(first.quality_name.clone()), &[], 0));
+        let kind = self.releases.kind_of(&detail.title.media_type).ok();
+        let release = match grab {
+            Some(grab) => {
+                let quality = Some(first.quality_name.clone());
+                Some(release_info(&self.core, kind, grab, quality, &[], 0).await)
+            }
+            None => None,
+        };
         self.core.events().announce(Body::ImportComplete {
             title,
             items: item_infos(&detail.items, &item_ids),
@@ -1932,10 +1953,15 @@ impl Pipeline {
             (Some(detail), Some(grab)) => item_infos(&detail.items, &grab.item_ids),
             _ => Vec::new(),
         };
+        let kind = detail.as_ref().and_then(|d| self.releases.kind_of(&d.title.media_type).ok());
+        let release = match grab {
+            Some(grab) => Some(release_info(&self.core, kind, grab, grab.quality.clone(), &[], 0).await),
+            None => None,
+        };
         self.core.events().announce(Body::ImportFailure {
             title,
             items,
-            release: grab.map(|g| release_info(g, g.quality.clone(), &[], 0)),
+            release,
             messages,
             source_path: job.output_path.clone(),
         });
@@ -2061,16 +2087,9 @@ impl Pipeline {
         }
         let grab = local.grab.as_ref();
         let client = grab.and_then(|g| g.client.clone()).unwrap_or_default();
-        let mut client_type = String::new();
-        if !client.is_empty()
-            && let Some(downloads) = self.core.service::<Downloads>()
-            && let Ok(clients) = downloads.clients().await
-            && let Some(found) = clients.into_iter().find(|c| c.name == client)
-        {
-            client_type = found.implementation_name;
-        }
+        let client_type = client_type(&self.core, Some(&client)).await;
         out.push(("Download_Client".into(), client));
-        out.push(("Download_Client_Type".into(), client_type));
+        out.push(("Download_Client_Type".into(), client_type.unwrap_or_default()));
         out.push(("Download_Id".into(), grab.and_then(|g| g.download_id.clone()).unwrap_or_default()));
         if !replaced.is_empty() {
             let each =
@@ -2244,7 +2263,7 @@ fn is_pack(kind: ReleaseKind, name: &str) -> bool {
 
 /// The folder of the download or release a file came in: the nearest one above it with the name
 /// given for it, else its own.
-fn download_folder<'a>(path: &'a Path, folder_name: Option<&str>) -> &'a Path {
+pub(crate) fn download_folder<'a>(path: &'a Path, folder_name: Option<&str>) -> &'a Path {
     let named =
         |folder: &&Path| folder.file_name().is_some_and(|n| Some(&*n.to_string_lossy()) == folder_name);
     path.ancestors().skip(1).find(named).or_else(|| path.parent()).unwrap_or(path)
@@ -2517,7 +2536,8 @@ impl Importer for DownloadImporter {
                 Err(_) => None,
             };
             if let Some(grab) = &announced_grab {
-                let release = crate::announce::release_info(grab, job.release.quality.clone(), &[], 0);
+                let quality = job.release.quality.clone();
+                let release = release_info(pipeline.core(), Some(kind), grab, quality, &[], 0).await;
                 pipeline.core().events().announce(mediarr_core::announce::Body::ManualInteractionRequired {
                     title,
                     release,

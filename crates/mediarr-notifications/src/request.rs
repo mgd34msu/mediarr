@@ -137,6 +137,10 @@ pub fn absolute(ctx: &Ctx, path: &str) -> String {
     if path.starts_with('/') { format!("{base}{path}") } else { format!("{base}/{path}") }
 }
 
+/// Where TMDB serves posters as they were uploaded, and in the size a message has use for.
+const TMDB_ORIGINAL: &str = "https://image.tmdb.org/t/p/original/";
+const TMDB_POSTER: &str = "https://image.tmdb.org/t/p/w600_and_h900_bestv2/";
+
 /// The poster of the notice, at an address a service can fetch.
 pub fn image(ctx: &Ctx, notice: &RequestNotice) -> Option<String> {
     let image = notice.image.as_deref().filter(|i| !i.is_empty())?;
@@ -151,6 +155,10 @@ pub fn image(ctx: &Ctx, notice: &RequestNotice) -> Option<String> {
             .filter(|url| url.starts_with("http://") || url.starts_with("https://")),
         None => Some(absolute(ctx, image)),
     }
+    .map(|url| match url.strip_prefix(TMDB_ORIGINAL) {
+        Some(file) => format!("{TMDB_POSTER}{file}"),
+        None => url,
+    })
 }
 
 /// The page of the notice in the interface.
@@ -407,7 +415,11 @@ pub const WEBHOOK_VARIABLES: &[&str] = &[
     "media_imdbid",
     "media_status",
     "media_status4k",
+    "media_plexRatingKey",
+    "media_plexRatingKey4k",
+    "media_jellyfinMediaId",
     "request_id",
+    "requestedBy_jellyfinUserId",
     "requestedBy_username",
     "requestedBy_email",
     "requestedBy_avatar",
@@ -443,14 +455,12 @@ fn upper_status(status: &str) -> String {
 /// The value of a template variable for a notice.
 pub fn variable(ctx: &Ctx, notice: &RequestNotice, name: &str) -> String {
     let person = |user: Option<&NoticeUser>| user.cloned().unwrap_or_default();
-    let reached = |user: &NoticeUser| notice.recipients.iter().find(|r| r.user.id == user.id && user.id != 0);
     // `_discordIds` stands for every id of the user, `_discordId` for the first.
     let discord = |user: &NoticeUser| {
-        let ids = reached(user).map(|r| r.discord_ids.as_slice()).unwrap_or_default();
+        let ids = &user.discord_ids;
         if name.ends_with("_discordIds") { ids.join(",") } else { ids.first().cloned().unwrap_or_default() }
     };
-    let telegram =
-        |user: &NoticeUser| reached(user).and_then(|r| r.telegram_chat_id.clone()).unwrap_or_default();
+    let telegram = |user: &NoticeUser| user.telegram_chat_id.clone().unwrap_or_default();
     let notify = person(notice.recipients.iter().find(|r| r.role == RecipientRole::User).map(|r| &r.user));
     let requested = person(notice.request.as_ref().map(|r| &r.requested_by));
     let reporter = person(notice.issue.as_ref().map(|i| &i.reported_by));
@@ -497,7 +507,11 @@ pub fn variable(ctx: &Ctx, notice: &RequestNotice, name: &str) -> String {
                 String::new()
             }
         }
+        "media_plexRatingKey" => media.plex_rating_key.clone().unwrap_or_default(),
+        "media_plexRatingKey4k" => media.plex_rating_key_4k.clone().unwrap_or_default(),
+        "media_jellyfinMediaId" => media.jellyfin_media_id.clone().unwrap_or_default(),
         "request_id" => notice.request.as_ref().map(|r| r.id.to_string()).unwrap_or_default(),
+        "requestedBy_jellyfinUserId" => requested.media_server_user_id.clone().unwrap_or_default(),
         "requestedBy_username" => requested.display_name.clone(),
         "requestedBy_email" => requested.email.clone().unwrap_or_default(),
         "requestedBy_avatar" => avatar(&requested),

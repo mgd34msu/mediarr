@@ -578,9 +578,10 @@ fn uuid_like(item: Node<'_, '_>) -> String {
 pub struct Newznab {
     settings: NewznabSettings,
     info: IndexerInfo,
+    /// The capabilities, and until when they are taken as they are.
     caps: Mutex<Option<(std::time::Instant, NewznabCaps)>>,
-    /// The capabilities document last read, to keep with the indexer's record.
-    caps_xml: Mutex<Option<String>>,
+    /// The capabilities document last read and when that was, to keep with the indexer's record.
+    caps_xml: Mutex<Option<(String, DateTime<Utc>)>>,
 }
 
 impl std::fmt::Debug for Newznab {
@@ -593,7 +594,12 @@ impl std::fmt::Debug for Newznab {
 }
 
 impl Newznab {
-    pub fn new(protocol: Protocol, settings: NewznabSettings, known: Option<NewznabCaps>) -> Self {
+    /// `known` is what the indexer said it can do, and when it said so.
+    pub fn new(
+        protocol: Protocol,
+        settings: NewznabSettings,
+        known: Option<(NewznabCaps, DateTime<Utc>)>,
+    ) -> Self {
         let name = if protocol == Protocol::Usenet { "Newznab" } else { "Torznab" };
         let info = IndexerInfo {
             name: name.into(),
@@ -607,14 +613,17 @@ impl Newznab {
             privacy: Privacy::Private,
             links: vec![settings.base_url.clone()],
             legacy_links: Vec::new(),
-            capabilities: known.as_ref().map(|k| k.capabilities.clone()).unwrap_or_default(),
-            categories: known.as_ref().map(|k| k.categories.clone()).unwrap_or_default(),
+            capabilities: known.as_ref().map(|(k, _)| k.capabilities.clone()).unwrap_or_default(),
+            categories: known.as_ref().map(|(k, _)| k.categories.clone()).unwrap_or_default(),
             supports_rss: true,
             supports_search: true,
             supports_pagination: true,
             supports_redirect: true,
         };
-        let caps = known.map(|k| (std::time::Instant::now(), k));
+        let caps = known.map(|(caps, read_at)| {
+            let age = (Utc::now() - read_at).to_std().unwrap_or_default();
+            (std::time::Instant::now() + CAPS_TTL.saturating_sub(age), caps)
+        });
         Self { settings, info, caps: Mutex::new(caps), caps_xml: Mutex::new(None) }
     }
 
@@ -623,7 +632,7 @@ impl Newznab {
     }
 
     /// The capabilities document the indexer sent last.
-    pub fn caps_xml(&self) -> Option<String> {
+    pub fn caps_xml(&self) -> Option<(String, DateTime<Utc>)> {
         self.caps_xml.lock().ok().and_then(|c| c.clone())
     }
 
@@ -659,10 +668,10 @@ impl Newznab {
         let text = response.text(encoding_rs::UTF_8);
         let caps = parse_caps(&text, &req.url)?;
         if let Ok(mut slot) = self.caps_xml.lock() {
-            *slot = Some(text);
+            *slot = Some((text, Utc::now()));
         }
         if let Ok(mut slot) = self.caps.lock() {
-            *slot = Some((std::time::Instant::now(), caps.clone()));
+            *slot = Some((std::time::Instant::now() + CAPS_TTL, caps.clone()));
         }
         Ok(caps)
     }
@@ -871,15 +880,19 @@ impl Indexer for Newznab {
         let fresh = self
             .caps
             .lock()
-            .ok()
-            .and_then(|c| c.as_ref().map(|(at, _)| at.elapsed() < CAPS_TTL))
-            .unwrap_or(false);
+            .is_ok_and(|c| c.as_ref().is_some_and(|(until, _)| *until > std::time::Instant::now()));
         if !fresh {
             match self.fetch_caps(session).await {
                 Ok(_) => {}
                 Err(e @ (IndexerError::Auth(_) | IndexerError::Http(_))) => return Err(e),
                 Err(e) => {
-                    tracing::warn!(url = %self.settings.base_url, error = %e, "capabilities could not be read; using the defaults")
+                    tracing::warn!(url = %self.settings.base_url, error = %e, "capabilities could not be read; using those known, or the defaults");
+                    // Those known go on for an hour before the indexer is asked again.
+                    if let Ok(mut slot) = self.caps.lock()
+                        && let Some((until, _)) = slot.as_mut()
+                    {
+                        *until = std::time::Instant::now() + Duration::from_secs(3600);
+                    }
                 }
             }
         }

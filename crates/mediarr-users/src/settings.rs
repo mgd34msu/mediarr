@@ -347,15 +347,43 @@ impl Section for AuthSettings {
 }
 
 /// How many requests a user may make in a number of days. A limit of 0 is no limit.
-#[derive(
-    Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema,
-)]
-#[serde(rename_all = "camelCase", default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", default, from = "GivenQuota")]
 pub struct UserQuotaLimit {
     /// Requests (films, seasons or albums) allowed in the period; 0 for no limit.
     pub limit: u32,
     /// The period, in days.
     pub days: u32,
+}
+
+impl Default for UserQuotaLimit {
+    fn default() -> Self {
+        Self { limit: 0, days: 7 }
+    }
+}
+
+/// A quota as it is stored or sent.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct GivenQuota {
+    limit: u32,
+    days: u32,
+}
+
+impl Default for GivenQuota {
+    fn default() -> Self {
+        let UserQuotaLimit { limit, days } = UserQuotaLimit::default();
+        Self { limit, days }
+    }
+}
+
+impl From<GivenQuota> for UserQuotaLimit {
+    /// A period of no days is accepted only without a limit. It is given the usual length, so
+    /// that a limit set later has a period to count over.
+    fn from(given: GivenQuota) -> Self {
+        let GivenQuota { limit, days } = given;
+        if limit == 0 && days == 0 { Self::default() } else { Self { limit, days } }
+    }
 }
 
 impl UserQuotaLimit {

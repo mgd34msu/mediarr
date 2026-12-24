@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use mediarr_http::Url;
 use serde_json::Value as Json;
 
 use crate::cardigann::is_torrent;
@@ -22,7 +21,7 @@ use crate::service::SchemaField;
 
 use super::util::{
     Params, TokenUse, browse_results, checkbox, credential_fields, flag, gazelle_categories, html_decode,
-    int, json_answer, long, member, newest_first, poster_url, prefer_token, present, site_time, site_url,
+    int, json_answer, long, member, newest_first, poster_url, present, send_with_token, site_time, site_url,
     text, text_or_empty, token_field, torrent_page, tv_search_string,
 };
 use super::{great_poster_wall, secret_cinema, sites};
@@ -378,10 +377,12 @@ impl Indexer for Gazelle {
         Ok(SessionUpdate { cookies: Some(None) })
     }
 
-    async fn download_request(&self, session: &Session, link: &Url) -> Result<HttpRequest, IndexerError> {
-        let mut request = HttpRequest::get(link.as_str());
-        request.cookies = self.cookies().or_else(|| session.cookies.clone());
-        prefer_token(session, request, self.token, self.rate_limit()).await
+    async fn send_download(
+        &self,
+        session: &Session,
+        request: &HttpRequest,
+    ) -> Result<HttpResponse, IndexerError> {
+        send_with_token(session, request, self.token).await
     }
 
     fn cleanup(&self, releases: Vec<Release>, query: &SearchQuery) -> Vec<Release> {

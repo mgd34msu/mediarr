@@ -27,7 +27,7 @@ use crate::cardigann::definition::Definition;
 use crate::cardigann::engine::{Cardigann, CardigannSettings, SettingValue, definition_info};
 use crate::cardigann::{self, Entry};
 use crate::categories::{self, Category};
-use crate::http::{FlareSolverr, HttpError, HttpRequest, HttpResponse, IndexerHttp};
+use crate::http::{FlareSolverr, HttpError, HttpRequest, HttpResponse, IndexerHttp, PROXY_SIGN_IN};
 use crate::indexer::{
     self, FeedPosition, FetchResult, Indexer, IndexerError, IndexerInfo, LibrarySearch, Session,
 };
@@ -588,7 +588,7 @@ fn common_fields(protocol: Protocol) -> Vec<SchemaField> {
             SchemaField::new("seedRatio", "Seed ratio", "number", Json::Null).help("The ratio a torrent should reach before it is stopped; empty uses the download client's").advanced(),
             SchemaField::new("seedTime", "Seed time", "number", Json::Null).help("Minutes a torrent should be seeded before it is stopped; empty uses the download client's").advanced(),
             SchemaField::new("packSeedTime", "Season pack seed time", "number", Json::Null).help("Minutes a season pack should be seeded; empty uses the seed time").advanced(),
-            SchemaField::new("preferMagnetUrl", "Prefer magnet links", "checkbox", json!(false)).help("The indexer's feed links to the magnet link where a release has both; Mediarr's own grabs take the magnet unless the download client prefers torrent files").advanced(),
+            SchemaField::new("preferMagnetUrl", "Prefer magnet links", "checkbox", json!(false)).help("Take the magnet link where a release has both: in the indexer's feed, and in Mediarr's own grabs even when the download client prefers torrent files").advanced(),
             SchemaField::new("rejectBlocklistedTorrentHashesWhileGrabbing", "Reject blocklisted torrent hashes while grabbing", "checkbox", json!(true))
                 .help("A torrent whose info hash is on the blocklist is refused when it is grabbed, even when the indexer gave it another name")
                 .advanced(),
@@ -689,6 +689,9 @@ pub const MULTI_LANGUAGES: &[&str] = &[
     "Mongolian",
     "Georgian",
     "Irish",
+    "Azerbaijani",
+    "Uzbek",
+    "Malay",
     "Original",
 ];
 
@@ -716,7 +719,7 @@ fn media_fields() -> Vec<SchemaField> {
             .advanced(),
         SchemaField::new("animeCategories", "Anime categories", "multiselect", json!([]))
             .options(family(5000, 6000))
-            .help("The categories anime series are searched in on this indexer; none chosen uses the series categories")
+            .help("The categories anime series are searched in on this indexer; none chosen uses the series categories. The regular check for new releases asks for both")
             .advanced(),
         SchemaField::new("animeStandardFormatSearch", "Anime standard format search", "checkbox", json!(true))
             .help("Search anime by season and episode number as well as by absolute number")
@@ -1156,8 +1159,9 @@ impl Indexers {
         if let Ok(mut c) = self.catalog.write() {
             *c = catalog;
         }
+        // The other indexers are not built from definitions, and go on with the session they have.
         if let Ok(mut live) = self.live.lock() {
-            live.clear();
+            live.retain(|_, (row, _)| row.implementation != "Cardigann");
         }
     }
 
@@ -1290,12 +1294,8 @@ impl Indexers {
             "Newznab" | "Torznab" => {
                 let protocol = protocol_of(&row.implementation);
                 let settings = newznab_settings(&fields);
-                let known = row
-                    .capabilities
-                    .as_ref()
-                    .and_then(|c| c.get("xml"))
-                    .and_then(Json::as_str)
-                    .and_then(|xml| newznab::parse_caps(xml, "").ok());
+                let known = stored_caps(row)
+                    .and_then(|(xml, read_at)| Some((newznab::parse_caps(xml, "").ok()?, read_at)));
                 Ok(Arc::new(Newznab::new(protocol, settings, known)))
             }
             other => match native::find(other) {
@@ -2083,6 +2083,11 @@ impl Indexers {
         let outcome = test_indexer(built.as_ref(), &mut session).await;
         if saved.is_some() {
             self.keep_session(&row, &session, &outcome).await?;
+            // The site may have renewed the session for this test, and take the earlier one no
+            // more: the next request starts from what was just stored.
+            if let Ok(mut live) = self.live.lock() {
+                live.remove(&row.id);
+            }
         }
         Ok(outcome)
     }
@@ -2219,6 +2224,35 @@ impl Indexers {
         Ok(test_result(outcome.map_err(|e| e.to_string())))
     }
 
+    /// Asks a Newznab or Torznab indexer what it can do when it has not said so yet, as after it
+    /// was added. The inner error is why that is not known.
+    pub async fn learn_caps(
+        &self,
+        indexer: IndexerResource,
+    ) -> Result<std::result::Result<IndexerResource, String>> {
+        if !indexer.enable || !capabilities_unknown(&indexer) {
+            return Ok(Ok(indexer));
+        }
+        let paused = indexer.status.as_ref().and_then(|s| s.disabled_till).is_some_and(|t| t > Utc::now());
+        if paused {
+            return Ok(Err(PAUSED.into()));
+        }
+        let row = self.row(indexer.id).await?;
+        let built = self.live(&row)?;
+        let Some(newznab) = built.as_any().downcast_ref::<Newznab>() else { return Ok(Ok(indexer)) };
+        let session = match self.session(&row).await {
+            Ok(session) => session,
+            Err(e) => return Ok(Err(e.to_string())),
+        };
+        if let Err(e) = newznab.fetch_caps(&session).await {
+            return Ok(Err(indexer_error(&e)));
+        }
+        if let Some(caps) = known_caps(built.as_ref()) {
+            self.store_caps(&row, &caps).await?;
+        }
+        Ok(Ok(self.get(indexer.id).await?))
+    }
+
     /// Tests every enabled indexer.
     pub async fn test_all(&self) -> Result<Vec<(i64, TestResult)>> {
         let rows = indexer_row::Entity::find()
@@ -2316,9 +2350,13 @@ impl Indexers {
     /// Keeps what the indexer said it can do. When that is new or changed, the history gets an
     /// information event (upstream's `IndexerInfo`), so a change of an indexer's categories or
     /// search modes can be traced.
-    async fn store_caps(&self, row: &indexer_row::Model, xml: &str) -> Result<()> {
-        let value = json!({ "xml": xml });
-        if row.capabilities.as_ref() == Some(&value) {
+    async fn store_caps(
+        &self,
+        row: &indexer_row::Model,
+        (xml, read_at): &(String, DateTime<Utc>),
+    ) -> Result<()> {
+        let is_news = |row: &indexer_row::Model| stored_caps(row).is_none_or(|(_, at)| at < *read_at);
+        if !is_news(row) {
             return Ok(());
         }
         // While it was asked, the indexer may have been deleted or given another address, or
@@ -2327,14 +2365,18 @@ impl Indexers {
             .one(self.db.conn())
             .await?
             .filter(|now| same_service(&now.settings, &row.settings))
-            .filter(|now| now.capabilities.as_ref() != Some(&value))
+            .filter(is_news)
         else {
             return Ok(());
         };
         let first = current.capabilities.is_none();
+        let unchanged = stored_caps(&current).is_some_and(|(kept, _)| kept == xml);
         let mut active: indexer_row::ActiveModel = current.into();
-        active.capabilities = Set(Some(value));
+        active.capabilities = Set(Some(json!({ "xml": xml, "readAt": read_at })));
         active.update(self.db.conn()).await?;
+        if unchanged {
+            return Ok(());
+        }
         self.add_history(indexer_history::ActiveModel {
             indexer_id: Set(row.id),
             date: Set(mediarr_db::now()),
@@ -2493,7 +2535,7 @@ impl Indexers {
                 }
             }
             if statuses.get(&row.id).is_some_and(|s| s.disabled_till.is_some_and(|d| d > now)) {
-                skipped.push(skip("disabled for a while after failing"));
+                skipped.push(skip(PAUSED));
                 continue;
             }
             if self.limit_reached(&row, false).await? {
@@ -3548,11 +3590,11 @@ impl Indexers {
 
     /// Tests a saved proxy with its stored settings.
     pub async fn test_saved_proxy(&self, id: i64) -> Result<TestResult> {
-        Ok(self.check_saved_proxy(id).await?.unwrap_or_else(nothing_to_test))
+        Ok(self.check_saved_proxy(id).await?.into())
     }
 
-    /// [`Self::test_saved_proxy`], with `None` when there is nothing to test the proxy against.
-    pub(crate) async fn check_saved_proxy(&self, id: i64) -> Result<Option<TestResult>> {
+    /// [`Self::test_saved_proxy`], telling a proxy that fails from one that could not be tried.
+    pub(crate) async fn check_saved_proxy(&self, id: i64) -> Result<ProxyTrial> {
         let row = indexer_proxy::Entity::find_by_id(id)
             .one(self.db.conn())
             .await?
@@ -3569,56 +3611,52 @@ impl Indexers {
 
     /// Tests a proxy given as input, over stored settings when it has them.
     pub async fn test_proxy_with(&self, input: ProxyInput, stored: Option<&Json>) -> Result<TestResult> {
-        Ok(self.try_proxy(input, stored).await?.unwrap_or_else(nothing_to_test))
+        Ok(self.try_proxy(input, stored).await?.into())
     }
 
-    /// Tries a proxy; `None` when there is nothing to try it against.
-    async fn try_proxy(&self, input: ProxyInput, stored: Option<&Json>) -> Result<Option<TestResult>> {
+    async fn try_proxy(&self, input: ProxyInput, stored: Option<&Json>) -> Result<ProxyTrial> {
         let (_, settings) = match Self::checked_proxy(&input, stored) {
             Ok(v) => v,
-            Err(Error::Invalid(m)) => {
-                return Ok(Some(TestResult { ok: false, message: m, problems: Vec::new() }));
-            }
+            Err(Error::Invalid(m)) => return Ok(ProxyTrial::Fails(m)),
             Err(e) => return Err(e),
         };
         let fields = fields_from_json(&settings);
-        let fail = |message: String| TestResult { ok: false, message, problems: Vec::new() };
         match proxy_choice(&input.implementation, &fields) {
             Some(ProxyChoice::FlareSolverr(proxy)) => {
                 let mut req = HttpRequest::get(proxy.host.trim());
                 req.timeout = Some(Duration::from_secs(15));
-                Ok(Some(match self.http.send(&req).await {
+                Ok(match self.http.send(&req).await {
                     Ok(r) if r.is_success() && String::from_utf8_lossy(&r.body).contains("FlareSolverr") => {
-                        TestResult { ok: true, message: "FlareSolverr answered".into(), problems: Vec::new() }
+                        ProxyTrial::Works("FlareSolverr answered".into())
                     }
-                    Ok(r) => {
-                        fail(format!("the address answered with status {}, not as FlareSolverr", r.status))
-                    }
-                    Err(e) => fail(e.to_string()),
-                }))
+                    Ok(r) => ProxyTrial::Fails(format!(
+                        "the address answered with status {}, not as FlareSolverr",
+                        r.status
+                    )),
+                    Err(e) => ProxyTrial::Fails(e.to_string()),
+                })
             }
             Some(ProxyChoice::Outbound(proxy)) => self.check_outbound(&proxy, &input.tags).await,
-            None => Ok(Some(fail("the proxy's settings are incomplete".into()))),
+            None => Ok(ProxyTrial::Fails("the proxy's settings are incomplete".into())),
         }
     }
 
     /// Tries an HTTP or SOCKS proxy against the sites of enabled indexers, those sharing a tag
-    /// with it first. The proxy works when one of them answers through it: a site that is down
-    /// says nothing about it. `None` when no indexer is enabled.
-    pub(crate) async fn check_outbound(
-        &self,
-        proxy: &OutboundProxy,
-        tags: &[i64],
-    ) -> Result<Option<TestResult>> {
-        let fail = |message: String| TestResult { ok: false, message, problems: Vec::new() };
-        let sites = self.proxy_test_sites(tags).await?;
+    /// with it first. The proxy works when one of them answers through it. When none does, it
+    /// fails only if it takes no connection or refuses its user: a site that is down says
+    /// nothing about it.
+    pub(crate) async fn check_outbound(&self, proxy: &OutboundProxy, tags: &[i64]) -> Result<ProxyTrial> {
+        let sites = self.proxy_test_sites(proxy, tags).await?;
         if sites.is_empty() {
-            return Ok(None);
+            return Ok(ProxyTrial::Unknown(
+                "there is no indexer to test the proxy against; add one first".into(),
+            ));
         }
         let http = match self.http.client().via_proxy(proxy) {
             Ok(c) => self.http.with_client(c),
-            Err(e) => return Ok(Some(fail(e.to_string()))),
+            Err(e) => return Ok(ProxyTrial::Fails(e.to_string())),
         };
+        let refused = |e: &HttpError| matches!(e, HttpError::Connect(why) if why == PROXY_SIGN_IN);
         let mut tries = tokio::task::JoinSet::new();
         for (order, site) in sites.into_iter().enumerate() {
             let http = http.clone();
@@ -3633,34 +3671,40 @@ impl Indexers {
         while let Some(done) = tries.join_next().await {
             let Ok((order, site, answer)) = done else { continue };
             match answer {
-                Ok(r) if r.status == 407 => {
-                    return Ok(Some(fail("the proxy refused the username and password".into())));
-                }
+                Ok(r) if r.status == 407 => return Ok(ProxyTrial::Fails(PROXY_SIGN_IN.into())),
                 Ok(r) => {
-                    return Ok(Some(TestResult {
-                        ok: true,
-                        message: format!("{site} answered through the proxy with status {}", r.status),
-                        problems: Vec::new(),
-                    }));
+                    return Ok(ProxyTrial::Works(format!(
+                        "{site} answered through the proxy with status {}",
+                        r.status
+                    )));
                 }
-                Err(e) => {
-                    failures.push((order, format!("{site} could not be reached through the proxy: {e}")))
-                }
+                Err(e) if refused(&e) => return Ok(ProxyTrial::Fails(PROXY_SIGN_IN.into())),
+                Err(e) => failures.push((order, format!("{site}: {e}"))),
             }
         }
+        if let Err(why) = self.http.client().reach_proxy(proxy).await {
+            return Ok(ProxyTrial::Fails(format!(
+                "{} takes no connection on port {}: {why}",
+                proxy.host, proxy.port
+            )));
+        }
         failures.sort();
-        Ok(failures.into_iter().next().map(|(_, message)| fail(message)))
+        let first = failures.into_iter().next().map(|(_, message)| message).unwrap_or_default();
+        Ok(ProxyTrial::Unknown(format!("no indexer's site answered through the proxy; {first}")))
     }
 
-    /// The sites to try a proxy against: of up to three enabled indexers.
-    async fn proxy_test_sites(&self, proxy_tags: &[i64]) -> Result<Vec<String>> {
+    /// The sites to try a proxy against: of up to three enabled indexers whose requests go
+    /// through it.
+    async fn proxy_test_sites(&self, proxy: &OutboundProxy, proxy_tags: &[i64]) -> Result<Vec<String>> {
         let list = self.list().await?;
         let tagged = list.iter().filter(|i| i.enable && i.tags.iter().any(|t| proxy_tags.contains(t)));
         let any = list.iter().filter(|i| i.enable);
         let mut sites: Vec<String> = Vec::new();
         for indexer in tagged.chain(any) {
             let site = &indexer.site_link;
-            if (site.starts_with("http://") || site.starts_with("https://")) && !sites.contains(site) {
+            let carried = Url::parse(site)
+                .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && proxy.carries(&url));
+            if carried && !sites.contains(site) {
                 sites.push(site.clone());
                 if sites.len() == 3 {
                     break;
@@ -3753,6 +3797,14 @@ impl Indexers {
             let mut categories = if query.anime { chosen("animeCategories") } else { Vec::new() };
             if categories.is_empty() {
                 categories = chosen(usage.setting);
+                // The check for new releases is one for all series, anime among them.
+                if mode == SearchMode::Rss && usage.setting == "tvCategories" && !categories.is_empty() {
+                    for category in chosen("animeCategories") {
+                        if !categories.contains(&category) {
+                            categories.push(category);
+                        }
+                    }
+                }
             }
             if categories.is_empty() {
                 categories = if query.categories.is_empty() {
@@ -3794,12 +3846,20 @@ const FAILURE_COLUMNS: [indexer_status::Column; 5] = [
     indexer_status::Column::LastFailureMessage,
 ];
 
-/// The answer of a proxy test that could not try anything.
-fn nothing_to_test() -> TestResult {
-    TestResult {
-        ok: false,
-        message: "there is no indexer to test the proxy against; add one first".into(),
-        problems: Vec::new(),
+/// What trying a proxy showed, in words for a person.
+#[derive(Debug)]
+pub(crate) enum ProxyTrial {
+    Works(String),
+    Fails(String),
+    /// No site answered through it, or there was none to ask, and neither is its fault.
+    Unknown(String),
+}
+
+impl From<ProxyTrial> for TestResult {
+    fn from(trial: ProxyTrial) -> Self {
+        let ok = matches!(trial, ProxyTrial::Works(_));
+        let (ProxyTrial::Works(message) | ProxyTrial::Fails(message) | ProxyTrial::Unknown(message)) = trial;
+        Self { ok, message, problems: Vec::new() }
     }
 }
 
@@ -4005,10 +4065,23 @@ fn capabilities_unknown(indexer: &IndexerResource) -> bool {
         && indexer.capabilities.limits_max.is_none()
 }
 
-fn known_caps(indexer: &dyn Indexer) -> Option<String> {
+/// What an indexer's record holds of what it said it can do, and when it said so: at the
+/// beginning of time where that was not written down.
+fn stored_caps(row: &indexer_row::Model) -> Option<(&str, DateTime<Utc>)> {
+    let kept = row.capabilities.as_ref()?;
+    let read_at = kept.get("readAt").and_then(Json::as_str).and_then(|t| t.parse::<DateTime<Utc>>().ok());
+    // A time still to come was written while the clock was wrong.
+    let read_at = read_at.filter(|at| *at <= Utc::now()).unwrap_or(DateTime::UNIX_EPOCH);
+    Some((kept.get("xml")?.as_str()?, read_at))
+}
+
+fn known_caps(indexer: &dyn Indexer) -> Option<(String, DateTime<Utc>)> {
     let any: &dyn std::any::Any = indexer.as_any();
     any.downcast_ref::<Newznab>().and_then(Newznab::caps_document)
 }
+
+/// Why an indexer is not asked that failed a short time ago.
+const PAUSED: &str = "disabled for a while after failing";
 
 /// The outcome of an indexer that could not be asked at all.
 fn not_searched(row: &indexer_row::Model, why: String) -> IndexerOutcome {
@@ -4125,7 +4198,7 @@ pub async fn fetch_file(
     if request.timeout.is_none() {
         request.timeout = Some(session.timeout);
     }
-    let mut response = session.http.send(&request).await?;
+    let mut response = built.send_download(session, &request).await?;
     let torrent = built.info().protocol == Protocol::Torrent;
     // A torrent is the file asked for, whatever its label says: no login is missing.
     let is_file = |r: &HttpResponse| torrent && r.is_success() && r.body.first() == Some(&b'd');
@@ -4135,8 +4208,9 @@ pub async fn fetch_file(
             session.cookies = c;
         }
         let mut again = built.download_request(session, &url).await?;
+        again.rate_limit = again.rate_limit.max(built.rate_limit());
         again.timeout = again.timeout.or(Some(session.timeout));
-        response = session.http.send(&again).await?;
+        response = built.send_download(session, &again).await?;
     }
     if let Some(cookies) = built.renewed_session(&response) {
         session.cookies = Some(cookies);
@@ -4147,7 +4221,7 @@ pub async fn fetch_file(
         return Ok(Download::Magnet(location.to_string()));
     }
     match response.status {
-        404 => return Err(IndexerError::ReleaseUnavailable),
+        404 | 410 => return Err(IndexerError::ReleaseUnavailable),
         429 => {
             let retry =
                 response.header("retry-after").and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(3600);
@@ -4282,7 +4356,7 @@ pub fn aggregate(rows: &[indexer_history::Model], names: &HashMap<i64, String>) 
 
 /// Caps from a Newznab indexer, kept with its record.
 impl Newznab {
-    pub fn caps_document(&self) -> Option<String> {
+    pub fn caps_document(&self) -> Option<(String, DateTime<Utc>)> {
         self.caps_xml()
     }
 }
