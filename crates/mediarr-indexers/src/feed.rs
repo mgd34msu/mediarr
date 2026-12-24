@@ -4,7 +4,6 @@
 use std::collections::HashMap;
 
 use crate::categories::Category;
-use crate::dates;
 use crate::model::{Capabilities, IndexerFlag, Privacy, Protocol, SearchParam};
 use crate::newznab::{NEWZNAB_NS, TORZNAB_NS};
 use crate::search::{SearchQuery, SearchType};
@@ -145,7 +144,8 @@ pub fn results(
             out.push_str(&format!("      <comments>{}</comments>\n", escape(c)));
         }
         if let Some(d) = rel.publish_date {
-            out.push_str(&format!("      <pubDate>{}</pubDate>\n", dates::rfc1123z(d)));
+            // The offset has four digits: strict RSS readers take no shorter one.
+            out.push_str(&format!("      <pubDate>{}</pubDate>\n", d.format("%a, %d %b %Y %H:%M:%S +0000")));
         }
         if let Some(s) = rel.size {
             out.push_str(&format!("      <size>{s}</size>\n"));
