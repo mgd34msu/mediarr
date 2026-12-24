@@ -170,11 +170,6 @@ impl QualityProfile {
         self.index_of(self.cutoff, false)
     }
 
-    /// Whether a quality is at or past the cutoff.
-    pub fn meets_cutoff(&self, id: i32) -> bool {
-        self.index_of(id, false).compare(&self.cutoff_index(), false) != Ordering::Less
-    }
-
     /// The score of a set of matched custom formats (upstream's `CalculateCustomFormatScore`).
     pub fn format_score(&self, formats: &[i64]) -> i32 {
         self.format_items.iter().filter(|f| formats.contains(&f.format)).map(|f| f.score).sum()
