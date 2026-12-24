@@ -44,8 +44,9 @@ pub(crate) fn identity(path: &Path) -> std::io::Result<Identity> {
 }
 
 /// Whether names in `folder` that differ only in upper and lower case are one name. Asks for
-/// something that is in the folder by its name with the case turned around. When there is
-/// nothing to ask for, the answer is what is usual on the system.
+/// something that is in the folder by its name with the case turned around, or for the folder
+/// itself when it is empty. When there is nothing to ask for, the answer is what is usual on
+/// the system.
 fn ignores_case(folder: &Path) -> bool {
     let turned = |name: &str| -> String {
         name.chars()
@@ -58,15 +59,24 @@ fn ignores_case(folder: &Path) -> bool {
             })
             .collect()
     };
-    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten().take(100);
-    for name in entries.filter_map(|entry| entry.file_name().into_string().ok()) {
-        let other = turned(&name);
+    let inside =
+        std::fs::read_dir(folder).into_iter().flatten().flatten().take(100).map(|entry| entry.path());
+    // The folder above speaks for this one only when it is on the same disk.
+    let on_the_disk_above = |folder: &Path| {
+        folder.parent().is_some_and(|above| {
+            crate::volume_of(above).is_ok_and(|disk| crate::volume_of(folder).is_ok_and(|own| own == disk))
+        })
+    };
+    let itself = on_the_disk_above(folder).then(|| folder.to_path_buf());
+    for path in inside.chain(itself) {
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else { continue };
+        let other = turned(name);
         if other == name {
             continue;
         }
         // Links that lead nowhere have no identity; the next entry is asked instead.
-        if let Ok(own) = identity(&folder.join(&name)) {
-            return identity(&folder.join(&other)).is_ok_and(|found| found == own);
+        if let Ok(own) = identity(&path) {
+            return identity(&path.with_file_name(other)).is_ok_and(|found| found == own);
         }
     }
     cfg!(any(windows, target_os = "macos"))

@@ -140,6 +140,27 @@ impl Folders {
         self.ask(path, async move { fs.real_path(&asked).await }).await.unwrap_or_else(|| path.to_path_buf())
     }
 
+    /// Whether no other path leads to the folder at `path`, whether or not it is there yet: it
+    /// is no link, it is mounted once, and the disk tells its name from the same one in other
+    /// letters. Then only the same path is the same folder.
+    pub async fn has_one_path(&self, path: &Path) -> bool {
+        let Some(name) = path.file_name().map(|name| name.to_string_lossy()) else { return false };
+        if self.real(path).await != path || self.seen(path).await.len() > 1 {
+            return false;
+        }
+        let lower = name.to_lowercase();
+        let other_case = if lower == name { name.to_uppercase() } else { lower };
+        for other in [other_case, name.nfc().collect(), name.nfd().collect()] {
+            let (fs, one, two) = (self.fs.clone(), path.to_path_buf(), path.with_file_name(&other));
+            if other != name
+                && self.ask(path, async move { fs.is_one_place(&one, &two).await }).await != Some(false)
+            {
+                return false;
+            }
+        }
+        true
+    }
+
     /// How two folders lie to each other on disk: links are followed, a folder that is mounted
     /// in several places is one folder, and upper and lower case count only where the disk
     /// tells them apart. A folder in which a part of the other one is mounted contains it.

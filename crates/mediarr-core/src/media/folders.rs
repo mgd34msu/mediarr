@@ -246,7 +246,7 @@ fn name_below(path: &Path, root: &Path) -> Option<String> {
 }
 
 /// Why a folder cannot be used, going by who is in the way.
-fn refusal(path: &str, others: &[FolderOfVersion], title_id: i64) -> Error {
+pub(super) fn refusal(path: &str, others: &[FolderOfVersion], title_id: i64) -> Error {
     let Some(other) = others.iter().find(|o| o.title_id != title_id).or_else(|| others.first()) else {
         return Error::conflict(format!("{path} is kept for a title that is being added"));
     };
