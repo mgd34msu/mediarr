@@ -289,6 +289,15 @@ impl Tracked {
         std::mem::take(&mut self.messages)
     }
 
+    /// Takes back that its client would not give it up. The rest that was said stays.
+    fn forget_refusal(&mut self) {
+        let said = self.messages.len();
+        self.messages.retain(|m| m.title != NOT_REMOVED);
+        if self.messages.is_empty() && said > 0 {
+            self.status = TrackedStatus::Ok;
+        }
+    }
+
     /// The title and version it was grabbed for.
     fn target(&self) -> Option<Target> {
         self.grab.as_ref().map(|g| (g.title_id, g.version_id))
@@ -863,13 +872,14 @@ impl Downloads {
     ) {
         tracked.due = None;
         if tracked.state.is_finished() {
-            // An imported torrent that has now reached its seeding goals.
-            if tracked.state == TrackedState::Imported
-                && stored.row.remove_completed_downloads
-                && tracked.item.can_be_removed
-                && tracked.item.status != ItemStatus::Downloading
-            {
-                tracked.due = Some(Work::Remove);
+            if tracked.state == TrackedState::Imported {
+                // An imported torrent that has now reached its seeding goals.
+                if self.may_leave(stored, &tracked.item) {
+                    tracked.due = Some(Work::Remove);
+                } else {
+                    // It is to stay now, so a removal that did not work is no longer a problem.
+                    tracked.forget_refusal();
+                }
             }
             return;
         }
@@ -925,6 +935,15 @@ impl Downloads {
                 tracked.messages = said;
             }
         }
+    }
+
+    /// Whether an imported download is to be removed from its client now. In safe mode the client
+    /// is not even asked.
+    fn may_leave(&self, stored: &Stored, item: &ClientItem) -> bool {
+        stored.row.remove_completed_downloads
+            && item.can_be_removed
+            && item.status != ItemStatus::Downloading
+            && !self.safe_mode()
     }
 
     /// Finds out what a finished download without a grab is, and records that as its grab; or
@@ -1119,7 +1138,11 @@ impl Downloads {
             (Work::Remove, _) => {
                 // It is tried at every check: what the last one said is not news.
                 tracked.reset();
-                self.remove_from_client(&*client, &mut tracked, "it was imported and is done seeding").await;
+                // The person may have changed the client's settings since the check.
+                if self.may_leave(&stored, &tracked.item) {
+                    let why = "it was imported and is done seeding";
+                    self.remove_from_client(&*client, &mut tracked, why).await;
+                }
             }
             (Work::Import | Work::Fail, None) => return Ok(()),
         }
@@ -1313,10 +1336,7 @@ impl Downloads {
             Ok(()) | Err(Error::Unsupported(_)) => {}
             Err(error) => tracked.warn("The post-import category could not be set", vec![error.to_string()]),
         }
-        if stored.row.remove_completed_downloads
-            && tracked.item.can_be_removed
-            && tracked.item.status != ItemStatus::Downloading
-        {
+        if self.may_leave(stored, &tracked.item) {
             self.remove_from_client(client, tracked, "it was imported").await;
         }
     }
