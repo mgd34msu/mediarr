@@ -761,7 +761,8 @@ impl MetadataFiles {
         if let Some(parent) = Path::new(&target).parent() {
             inner.fs.create_dir_all(parent).await?;
         }
-        if !moved_here {
+        // A file without a hash was found there and not written by a writer.
+        if !moved_here || existing.is_some_and(|e| e.hash.is_none()) {
             self.keep_what_is_there(version.id, &target, &rendered).await?;
         }
         tracing::debug!(path = %target, "writing a metadata file");
@@ -832,6 +833,7 @@ impl MetadataFiles {
         let recorded = || extras.iter().filter(|e| e.relative_path == rendered.relative_path);
         let written_here = recorded().any(|e| {
             e.kind == ExtraKind::Metadata
+                && e.hash.is_some()
                 && e.consumer.as_deref().is_some_and(|c| Consumer::from_implementation(c).is_some())
         });
         let path = Path::new(target);
