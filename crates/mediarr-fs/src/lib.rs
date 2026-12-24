@@ -40,10 +40,13 @@
 
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)] // This crate is the gate the lints point everyone else to.
 
+mod copy;
 mod file;
+mod folders;
 mod process;
 mod resolve;
 mod sandbox;
+mod temporary;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -51,9 +54,15 @@ use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
 
 pub use file::{ReadFile, WriteFile};
+pub use folders::{FilesBelow, FolderState};
 pub use process::{Program, ProgramOutput, restart_as, restart_current_process};
 pub use resolve::{Last, resolve, resolve_with};
 use sandbox::{Open, Outcome, Stop};
+pub use temporary::{is_temporary, temporary_beside};
+
+/// How far the clock of a file server may differ from this machine's before a date is taken
+/// for that of another file (see [`Fs::remove_leftover`]).
+const LEFTOVER_CLOCK_DIFFERENCE: std::time::Duration = std::time::Duration::from_secs(12 * 3600);
 
 /// Configuration for the filesystem gate.
 #[derive(Debug, Clone)]
@@ -244,7 +253,7 @@ pub struct Fs {
     inner: Arc<Inner>,
 }
 
-/// One entry of a directory listing.
+/// The space of one filesystem.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DiskSpace {
     /// Bytes available to the user the application runs as.
@@ -272,6 +281,7 @@ fn volume_of(path: &Path) -> std::io::Result<u64> {
     Ok(hasher.finish())
 }
 
+/// One entry of a directory listing.
 #[derive(Debug, Clone)]
 pub struct Entry {
     pub path: PathBuf,
@@ -541,23 +551,40 @@ impl Fs {
     /// name, through which writing them would change a file somewhere else.
     pub fn database_file(&self, path: &Path) -> Result<PathBuf> {
         let real = resolve_with(path, Last::Follow).map_err(io("resolve", path))?;
-        let Some(rule) = self.held() else {
-            return Ok(real);
-        };
-        let rel = match Self::locate(rule, &real, Last::Keep) {
+        if let Some(rule) = self.held()
+            && let Some(op) = self.database_refusal(rule, &real)?
+        {
+            return Err(self.refuse(op, path));
+        }
+        Ok(real)
+    }
+
+    /// Whether [`Fs::database_file`] would let the database at `path` be opened in safe mode.
+    /// The answer is the same before safe mode is on, so that whoever is about to turn it on
+    /// can ask first: a process whose database lies outside the data directory could not start
+    /// again afterwards.
+    pub fn database_fits_safe_mode(&self, path: &Path) -> Result<bool> {
+        let real = resolve_with(path, Last::Follow).map_err(io("resolve", path))?;
+        Ok(self.database_refusal(self.held().unwrap_or(&self.inner), &real)?.is_none())
+    }
+
+    /// What safe mode refuses about opening the database whose real location is `real`, if it
+    /// refuses anything.
+    fn database_refusal(&self, rule: &Inner, real: &Path) -> Result<Option<Mutation>> {
+        let rel = match Self::locate(rule, real, Last::Keep) {
             Some(rel) if !rel.as_os_str().is_empty() && !is_marker(&rel) => rel,
-            _ => return Err(self.refuse(Mutation::CreateFile, path)),
+            _ => return Ok(Some(Mutation::CreateFile)),
         };
         let root = Self::root_of(rule)
             .map_err(|stop| self.stopped(stop, Mutation::CreateFile, "open", &rule.app_data))?;
         for suffix in ["", "-wal", "-shm", "-journal"] {
             let mut name = rel.as_os_str().to_owned();
             name.push(suffix);
-            if !sandbox::plain_file_or_nothing(&root, Path::new(&name)).map_err(io("stat", path))? {
-                return Err(self.refuse(Mutation::Write, path));
+            if !sandbox::plain_file_or_nothing(&root, Path::new(&name)).map_err(io("stat", real))? {
+                return Ok(Some(Mutation::Write));
             }
         }
-        Ok(real)
+        Ok(None)
     }
 
     /// Carries out a safe-mode mutation through the handle on the data directory.
@@ -716,7 +743,7 @@ impl Fs {
                 use std::io::Write as _;
                 // A file of this call's own making: one that is already there is not written
                 // through, whatever it is.
-                let (tmp, mut file) = sandbox::new_beside(&target, |tmp| {
+                let (tmp, mut file) = temporary::new_beside(&target, |tmp| {
                     std::fs::OpenOptions::new().write(true).create_new(true).open(tmp)
                 })?;
                 let written = file.write_all(&contents).and_then(|()| file.flush());
@@ -910,13 +937,86 @@ impl Fs {
             .await
     }
 
-    /// Copies file contents. Returns the number of bytes copied.
+    /// Copies a file: its contents and its permissions. Says how many bytes it has.
+    ///
+    /// When this succeeds, the whole copy is on the disk under the name `to`, as large as the
+    /// original, and the original may be deleted. The copy is made beside the target under a
+    /// temporary name (see [`temporary_beside`]) and gets its own name as the last step, so
+    /// that nobody finds half a file at `to`. Data is shared instead of copied where the file
+    /// system can do that.
+    ///
+    /// An existing file at `to` is replaced; until then it stays as it is. When `to` is a
+    /// link, the file it leads to is replaced, or made, and the link stays. A target that is a
+    /// hard link to the original becomes a file of its own. When `from` and `to` are the same
+    /// file under the same name, nothing is done and the call fails: a caller who then deleted
+    /// the original would delete the only one.
+    ///
+    /// When it fails, the temporary file is removed and whatever was at `to` is as before. The
+    /// one exception is a disk that reports an error after the copy has got its name: then the
+    /// whole copy is there, but it is not known to survive a power cut.
+    ///
+    /// When the caller is dropped before the end, the copy stops within one part of 16 MB and
+    /// removes the temporary file; nothing appears at `to` later. Only a copy that was
+    /// already being given its name at that moment is finished. A process that is killed
+    /// leaves the temporary file, which [`Fs::remove_leftover`] recognises.
     pub async fn copy(&self, from: &Path, to: &Path) -> Result<u64> {
-        let Some(rel) = self.target(Mutation::Copy, to, Last::Follow)? else {
-            return tokio::fs::copy(from, to).await.map_err(io("copy", from));
-        };
+        // Held to the end of this call: when it goes, so does the copy.
+        let caller = copy::Caller::new();
+        let turn = caller.turn();
         let source = from.to_path_buf();
-        self.sandboxed(Mutation::Copy, "copy", from, move |dir| sandbox::copy(dir, &source, &at(&rel))).await
+        let Some(rel) = self.target(Mutation::Copy, to, Last::Follow)? else {
+            let target = to.to_path_buf();
+            return tokio::task::spawn_blocking(move || {
+                copy::copy(&copy::Anywhere, &source, &copy::behind_links(&target)?, &turn)
+            })
+            .await
+            .unwrap_or_else(|e| Err(Stop::Io(std::io::Error::other(e.to_string()))))
+            .map_err(|stop| self.stopped(stop, Mutation::Copy, "copy", from));
+        };
+        self.sandboxed(Mutation::Copy, "copy", from, move |dir| {
+            copy::copy(&copy::Inside(dir), &source, &at(&rel), &turn)
+        })
+        .await
+    }
+
+    /// Deletes the file at `path` if it was left behind under a temporary name (see
+    /// [`temporary_beside`]) by a process that was stopped, and says whether it did.
+    ///
+    /// It is left behind when the name is older than `older_than` and nothing was written to
+    /// it for as long; a day is long enough for any copy that is still under way. A file that
+    /// was not written under that name but moved there is never deleted, because it may be the
+    /// only one: this is reported in the log instead. Everything with another name is left
+    /// alone, so this can be asked for any file.
+    pub async fn remove_leftover(&self, path: &Path, older_than: std::time::Duration) -> Result<bool> {
+        let Some(made) = temporary::made_at(path) else { return Ok(false) };
+        let meta = match self.symlink_metadata(path).await {
+            Ok(meta) => meta,
+            Err(e) if e.io_kind() == Some(std::io::ErrorKind::NotFound) => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        let written = meta.modified().map_err(io("stat", path))?;
+        let now = SystemTime::now();
+        let old = |time: SystemTime| now.duration_since(time).is_ok_and(|age| age > older_than);
+        if !meta.is_file() || !old(made) || !old(written) {
+            return Ok(false);
+        }
+        #[cfg(unix)]
+        let other_names = std::os::unix::fs::MetadataExt::nlink(&meta) > 1;
+        #[cfg(not(unix))]
+        let other_names = false;
+        // Written before the name was made: it was moved there. The clocks of a file server
+        // and of this machine may differ, by less than this.
+        let moved = made.duration_since(written).is_ok_and(|before| before > LEFTOVER_CLOCK_DIFFERENCE);
+        if moved && !other_names {
+            tracing::warn!(
+                file = %path.display(),
+                "a file was left under a temporary name and may be the only copy; it is kept"
+            );
+            return Ok(false);
+        }
+        self.remove_file(path).await?;
+        tracing::info!(file = %path.display(), "removed an unfinished file that was left behind");
+        Ok(true)
     }
 
     /// Creates a hard link. Both ends are checked: linking changes the link count of the
