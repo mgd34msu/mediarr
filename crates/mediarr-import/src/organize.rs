@@ -483,11 +483,17 @@ impl Pipeline {
         let (title, version) = self.core().library().version(file.version_id).await?;
         let detail = self.core().library().get_title(title.id).await?;
         let subfolder = Path::new(&version.path).file_name().map(|n| n.to_string_lossy().into_owned());
-        crate::extras::delete_extras_of(self, &file).await;
         let path = Path::new(&file.path);
-        if self.core().fs().exists(path).await {
+        let fs = self.core().fs();
+        if fs.exists(path).await {
             self.core().recycle_bin().delete_file(path, subfolder.as_deref()).await?;
+        } else if fs.symlink_metadata(path).await.is_ok_and(|meta| meta.file_type().is_symlink()) {
+            // A link that leads nowhere is all there is of the file.
+            fs.remove_file(path).await?;
+        } else {
+            self.refuse_when_away(&version).await?;
         }
+        crate::extras::delete_extras_of(self, &file).await;
         self.core().files().remove(file.id).await?;
         self.remove_empty_parents(path, &version.path).await;
         if self.settings().delete_empty_folders

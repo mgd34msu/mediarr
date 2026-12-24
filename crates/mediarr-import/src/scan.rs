@@ -118,28 +118,7 @@ impl Pipeline {
         let recorded = self.core().files().of_version(version.id).await?;
         if version.path.is_empty() || !fs.exists(&folder).await {
             result.folder_missing = true;
-            // A version without a root folder may name a folder of another machine.
-            if settings.create_empty_folders
-                && version.root_folder_id.is_some()
-                && !version.path.is_empty()
-                && let Err(error) = crate::transfer::ensure_folder(fs, &settings, &folder).await
-            {
-                tracing::warn!(folder = %folder.display(), %error, "an empty folder could not be created");
-            }
-            // A root folder that is not there (an unmounted disk) says nothing about the files.
-            let root_there = match version.root_folder_id {
-                Some(id) => match self.core().root_folders().get(id).await {
-                    Ok(root) => fs.exists(Path::new(&root.path)).await,
-                    Err(_) => false,
-                },
-                None => false,
-            };
-            if root_there {
-                for file in &recorded {
-                    self.forget_missing(detail, version, file).await?;
-                    result.missing.push(file.relative_path.clone());
-                }
-            }
+            self.scan_missing_folder(detail, version, recorded, &mut result).await?;
             return Ok(result);
         }
         let found = files_below(self, &folder).await?;
@@ -208,6 +187,45 @@ impl Pipeline {
             );
         }
         Ok(result)
+    }
+
+    /// What a scan does when the folder of a version is not there: it forgets the recorded
+    /// files and makes the folder anew when the settings say so, but only when the disk is
+    /// there to say that they are gone.
+    async fn scan_missing_folder(
+        &self,
+        detail: &TitleDetail,
+        version: &Version,
+        recorded: Vec<MediaFile>,
+        result: &mut ScanResult,
+    ) -> Result<()> {
+        let settings = self.settings();
+        let nothing_to_do = recorded.is_empty() && !settings.create_empty_folders;
+        // A version without a root folder may name a folder of another machine.
+        if version.path.is_empty() || version.root_folder_id.is_none() || nothing_to_do {
+            return Ok(());
+        }
+        let folder = Path::new(&version.path);
+        let why = match self.core().root_folders().refusal(version.root_folder_id, &version.path).await? {
+            Some(why) => Some(why),
+            None if is_gone(self.core().fs(), folder).await => None,
+            None => Some(format!("{} cannot be read or is a link that leads nowhere", version.path)),
+        };
+        if let Some(why) = why {
+            tracing::warn!(title = %detail.title.name, why, "the folder of a title was not scanned");
+            result.skipped.push(why);
+            return Ok(());
+        }
+        if settings.create_empty_folders
+            && let Err(error) = crate::transfer::ensure_folder(self.core().fs(), &settings, folder).await
+        {
+            tracing::warn!(folder = %folder.display(), %error, "an empty folder could not be created");
+        }
+        for file in &recorded {
+            self.forget_missing(detail, version, file).await?;
+            result.missing.push(file.relative_path.clone());
+        }
+        Ok(())
     }
 
     /// What the files of a version's folder that are not recorded hold, for a media type that
