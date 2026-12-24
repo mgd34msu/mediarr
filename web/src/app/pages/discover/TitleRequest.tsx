@@ -335,7 +335,7 @@ function RequestDialog({ title, shown, fourK, onClose }: { title: DiscoverTitle;
             </p>
             {overQuota ? (
               <p className="mt-1 text-danger" role="alert">
-                {left === 0 ? t("The limit is reached: nothing more can be requested for now.") : t("{adding} are chosen, and only {left} are left.", { adding, left })}
+                {left === 0 ? t("The limit is reached: nothing more can be requested for now.") : t("Too many are chosen: {adding} chosen, {left} left.", { adding, left })}
               </p>
             ) : null}
           </div>
