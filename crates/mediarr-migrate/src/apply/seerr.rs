@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use mediarr_core::{Error, Result};
+use mediarr_core::{Core, Error, Result};
 use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter};
 use mediarr_mediaservers::entity::server as server_row;
@@ -542,6 +542,43 @@ impl From<user::Model> for Account {
             server_user: row.media_server_user_id,
         }
     }
+}
+
+/// Why nobody could sign in as the owner of a Mediarr nobody has set up yet once the users of
+/// Seerr are in it, if so. The first user of Seerr becomes the owner, and with any user there
+/// the page that creates the owner is no longer offered.
+pub async fn nobody_can_sign_in(core: &Core, sources: &[SourceData]) -> Result<Option<String>> {
+    let mut installs = super::ordered(sources);
+    installs.retain(|s| super::is(s, super::SEERR) && !s.list("user").is_empty());
+    let Some(first) = installs.first() else { return Ok(None) };
+    let owner = user::Entity::find().filter(user::Column::IsOwner.eq(true)).one(core.db().conn()).await?;
+    if owner.is_some() {
+        return Ok(None);
+    }
+    let found =
+        installs.iter().find_map(|s| Some((s, s.list("user").iter().find(|u| v::i(u, "id") == Some(1))?)));
+    let why = match found {
+        None => format!("{} did not say who its owner is", first.key),
+        Some((src, owner)) => match user_type_of(owner).0 {
+            "plex" if v::get(owner, "plexId").is_some_and(|id| !id.is_null()) => return Ok(None),
+            // They sign in at the media server, which is known from the settings of Seerr alone.
+            "jellyfin" | "emby"
+                if v::s(owner, "jellyfinUserId").is_some()
+                    && src.object("settingsJellyfin").is_some_and(|server| {
+                        (v::s(server, "ip").is_some() || v::s(server, "hostname").is_some())
+                            && v::s(server, "apiKey").is_some_and(|key| !v::is_masked(&json!(key)))
+                    }) =>
+            {
+                return Ok(None);
+            }
+            "local" => format!("the owner of {} has a password there, which cannot be read", src.key),
+            _ => format!("nothing here lets the owner of {} sign in", src.key),
+        },
+    };
+    Ok(Some(format!(
+        "Mediarr has no owner account yet, and {why}, so nobody could sign in as the owner afterwards; start \
+         Mediarr once, create the owner account, and import again"
+    )))
 }
 
 /// Whether both say something, and not the same.

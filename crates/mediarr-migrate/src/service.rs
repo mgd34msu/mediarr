@@ -501,6 +501,20 @@ impl Migrator {
             report.message = format!("no install could be read, so nothing was imported: {unread}");
             return self.finish(run_id, report, tally).await;
         }
+        match apply::seerr::nobody_can_sign_in(&self.core, &data).await {
+            Ok(None) => {}
+            Ok(Some(why)) if dry_run => hindrances.push(why),
+            Ok(Some(why)) => {
+                report.status = "refused".into();
+                report.message = format!("the import was refused, and nothing was changed: {why}");
+                return self.finish(run_id, report, tally).await;
+            }
+            Err(e) => {
+                report.status = "failed".into();
+                report.message = e.to_string();
+                return self.finish(run_id, report, tally).await;
+            }
+        }
         if !dry_run && let Err(e) = self.hold_in_safe_mode().await {
             refused(&mut report, &e, live);
             return self.finish(run_id, report, tally).await;
