@@ -659,7 +659,12 @@ pub struct Body<T>(pub T);
 impl From<JsonRejection> for ApiError {
     fn from(rejection: JsonRejection) -> Self {
         let status = rejection.status();
-        Self { status, code: "invalid", message: rejection.body_text() }
+        let message = if status == StatusCode::PAYLOAD_TOO_LARGE {
+            "what was sent is larger than the 2 MB taken here".to_string()
+        } else {
+            rejection.body_text()
+        };
+        Self { status, code: "invalid", message }
     }
 }
 
@@ -712,7 +717,8 @@ pub mod answers {
     #[response(status = 409)]
     pub struct Conflict(pub ErrorBody);
 
-    /// `invalid`: the body is larger than the server reads (2 MiB).
+    /// `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+    /// imports of existing folders and manual imports).
     #[derive(Debug, utoipa::IntoResponses)]
     #[response(status = 413)]
     pub struct BodyTooLarge(pub ErrorBody);
