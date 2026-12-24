@@ -82,6 +82,30 @@ impl HistoryAction {
 /// The actions that change the text of a subtitle, but not whose it is.
 const SAME_SUBTITLE: [&str; 2] = ["synced", "modified"];
 
+/// How far a search for a media file's subtitles got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reached {
+    /// The file is missing nothing.
+    NothingMissing,
+    /// A provider was asked.
+    Asked,
+    /// No enabled provider has subtitles of these languages for this kind of video.
+    Nobody,
+    /// Every provider that could be asked is paused after errors.
+    AllPaused,
+}
+
+/// What the providers answered.
+#[derive(Debug)]
+pub(crate) struct Answers {
+    pub found: Vec<Found>,
+    /// The providers that failed, with why.
+    pub failures: Vec<String>,
+    /// The providers left out as paused, with until when.
+    pub paused: Vec<String>,
+    pub reached: Reached,
+}
+
 /// A record for the history.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Record {
@@ -710,14 +734,17 @@ impl Subtitles {
     }
 
     /// Asks the providers for a video in some languages. Failures are recorded (and throttle
-    /// the provider) and named in the second list.
-    pub(crate) async fn search_providers(
-        &self,
-        video: &Video,
-        languages: &[SubLang],
-    ) -> Result<(Vec<Found>, Vec<String>, Vec<String>)> {
+    /// the provider) and named in the answers.
+    pub(crate) async fn search_providers(&self, video: &Video, languages: &[SubLang]) -> Result<Answers> {
         let settings = self.settings();
-        let (usable, throttled) = self.usable(video.kind).await?;
+        let (usable, paused) = self.usable(video.kind).await?;
+        let reached = if usable.is_empty() && !paused.is_empty() {
+            Reached::AllPaused
+        } else if usable.iter().any(|(p, _)| languages.iter().any(|l| p.info().has_language(&l.language))) {
+            Reached::Asked
+        } else {
+            Reached::Nobody
+        };
         let mut video = video.clone();
         let strm = video.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("strm"));
         if settings.anidb.enabled
@@ -791,7 +818,7 @@ impl Subtitles {
                 }
             }
         }
-        Ok((found, failures, throttled))
+        Ok(Answers { found, failures, paused, reached })
     }
 
     /// Downloads a find through its provider.
@@ -894,16 +921,30 @@ impl Subtitles {
     /// Searches for the subtitles a media file is missing and downloads the best of each.
     /// Returns what was downloaded.
     pub async fn search_media(&self, media: &SubtitleMedia, on_import: bool) -> Result<Vec<String>> {
+        Ok(self.search_missing(media, on_import).await?.0)
+    }
+
+    /// [`Self::search_media`], saying how far the search got. It only counts as a search of the
+    /// wanted entries when a provider was asked.
+    async fn search_missing(
+        &self,
+        media: &SubtitleMedia,
+        on_import: bool,
+    ) -> Result<(Vec<String>, Reached)> {
         let _permit = self.inner.jobs.acquire().await.map_err(|e| Error::internal(e.to_string()))?;
         let missing = self.index_media(media).await?;
         if missing.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Reached::NothingMissing));
         }
         let (profile, _) = self.profile_of(media).await?;
-        let Some(profile) = profile else { return Ok(Vec::new()) };
+        let Some(profile) = profile else { return Ok((Vec::new(), Reached::NothingMissing)) };
         let settings = self.settings();
         let video = Video::from_media(media, settings.use_scene_name);
-        let downloaded = self.search_entries(media, &video, &profile, &missing, None, on_import).await?;
+        let (downloaded, reached) =
+            self.search_entries(media, &video, &profile, &missing, None, on_import).await?;
+        if reached != Reached::Asked {
+            return Ok((downloaded, reached));
+        }
         let now = mediarr_db::now();
         for row in wanted::Entity::find()
             .filter(wanted::Column::MediaFileId.eq(media.file_id))
@@ -916,7 +957,7 @@ impl Subtitles {
             active.searches = Set(row.searches + 1);
             active.update(self.db().conn()).await?;
         }
-        Ok(downloaded)
+        Ok((downloaded, reached))
     }
 
     /// Searches for some entries and downloads the best find of each that scores at least
@@ -930,13 +971,17 @@ impl Subtitles {
         entries: &[Entry],
         upgrade: Option<(i32, &history::Model)>,
         on_import: bool,
-    ) -> Result<Vec<String>> {
+    ) -> Result<(Vec<String>, Reached)> {
         let settings = self.settings();
         let languages: Vec<SubLang> = entries.iter().filter_map(Entry::search_lang).collect();
         if languages.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Reached::NothingMissing));
         }
-        let (found, failures, _) = self.search_providers(video, &languages).await?;
+        let Answers { found, failures, reached, .. } = self.search_providers(video, &languages).await?;
+        // Nobody looked, so there is nothing to translate in a provider's place either.
+        if reached == Reached::AllPaused {
+            return Ok((Vec::new(), reached));
+        }
         for failure in &failures {
             tracing::info!(file = %media.label(), "subtitle search: {failure}");
         }
@@ -1081,7 +1126,7 @@ impl Subtitles {
                 downloaded.push(message);
             }
         }
-        Ok(downloaded)
+        Ok((downloaded, reached))
     }
 
     /// Translates a subtitle the media file has in the fallback language into a language no
@@ -1123,7 +1168,10 @@ impl Subtitles {
     /// Searches for every missing subtitle of media files (of monitored ones only, unless the
     /// settings say otherwise: Bazarr's wanted search),
     /// leaving those not found for long to be searched less often (adaptive searching).
-    pub async fn search_wanted(&self, kind: Option<MediaKind>) -> Result<(usize, usize)> {
+    ///
+    /// Returns how many files the providers were asked about, how many subtitles were
+    /// downloaded, and why files were left out, when the providers were the reason.
+    pub async fn search_wanted(&self, kind: Option<MediaKind>) -> Result<(usize, usize, Option<&'static str>)> {
         let settings = self.settings();
         let mut select = wanted::Entity::find().order_by_asc(wanted::Column::MediaFileId);
         if let Some(kind) = kind {
@@ -1149,22 +1197,46 @@ impl Subtitles {
         }
         let mut searched = 0;
         let mut downloaded = 0;
+        let mut paused: Vec<MediaKind> = Vec::new();
+        let mut unasked = false;
         for id in files {
             let Ok(media) = self.media(id).await else { continue };
-            if (settings.only_monitored && !media.monitored) || Self::excluded(&settings, &media) {
+            if (settings.only_monitored && !media.monitored)
+                || Self::excluded(&settings, &media)
+                || paused.contains(&media.kind)
+            {
                 continue;
             }
-            searched += 1;
-            match guarded(self.search_media(&media, false)).await {
-                Some(Ok(found)) => downloaded += found.len(),
+            match guarded(self.search_missing(&media, false)).await {
+                Some(Ok((found, reached))) => {
+                    downloaded += found.len();
+                    match reached {
+                        Reached::Asked => searched += 1,
+                        // The other files of this kind would find the same providers paused.
+                        Reached::AllPaused => paused.push(media.kind),
+                        Reached::Nobody => unasked = true,
+                        Reached::NothingMissing => {}
+                    }
+                }
                 Some(Err(error)) if error.is_safe_mode() => return Err(error),
                 Some(Err(error)) => {
+                    searched += 1;
                     tracing::warn!(file = %media.label(), %error, "wanted subtitle search failed");
                 }
-                None => tracing::error!(file = %media.label(), "wanted subtitle search stopped unexpectedly"),
+                None => {
+                    searched += 1;
+                    tracing::error!(file = %media.label(), "wanted subtitle search stopped unexpectedly");
+                }
             }
         }
-        Ok((searched, downloaded))
+        let why = if !paused.is_empty() {
+            Some("Subtitle providers are paused after errors, so not every file was searched")
+        } else if unasked && searched == 0 {
+            Some("No enabled subtitle provider has the missing languages")
+        } else {
+            None
+        };
+        Ok((searched, downloaded, why))
     }
 
     /// Looks for better subtitles than those downloaded lately (Bazarr's upgrade task).
@@ -1237,7 +1309,7 @@ impl Subtitles {
             let video = Video::from_media(&media, settings.use_scene_name);
             let search = self.search_entries(&media, &video, &profile, &entries, Some((floor, &row)), false);
             match guarded(search).await {
-                Some(Ok(done)) => upgraded += done.len(),
+                Some(Ok((done, _))) => upgraded += done.len(),
                 Some(Err(error)) if error.is_safe_mode() => return Err(error),
                 Some(Err(error)) => {
                     tracing::warn!(file = %media.label(), %error, "subtitle upgrade failed");
@@ -1282,7 +1354,8 @@ impl Subtitles {
             }
         }
         let video = Video::from_media(&media, settings.use_scene_name);
-        let (found, failures, throttled) = self.search_providers(&video, &asked).await?;
+        let Answers { found, failures, paused: throttled, .. } =
+            self.search_providers(&video, &asked).await?;
         let movie = video.is_movie();
         let without_hash_max = settings.scores.max_score(movie);
         let names: HashMap<&'static str, &'static str> =
@@ -2248,9 +2321,11 @@ impl Subtitles {
             if kept {
                 return Ok(SubtitleActionResult { message, subtitle: None });
             }
-            let found = self.search_media(&media, false).await?;
+            let (found, reached) = self.search_missing(&media, false).await?;
             message.push(' ');
-            message.push_str(&if found.is_empty() {
+            message.push_str(&if reached == Reached::AllPaused {
+                "The providers are paused after errors; a later search looks for another one.".to_string()
+            } else if found.is_empty() {
                 "No other subtitle was found.".to_string()
             } else {
                 found.join(" ")

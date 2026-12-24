@@ -63,8 +63,14 @@ impl CommandHandler for SearchWanted {
 
     async fn run(&self, ctx: &CommandContext, body: Value) -> Result<Option<String>, String> {
         ctx.progress("Searching for missing subtitles").await;
-        let (searched, downloaded) = self.0.search_wanted(kind_of(&body)).await.map_err(|e| e.to_string())?;
-        Ok(Some(format!("{searched} media file(s) searched, {downloaded} subtitle(s) downloaded")))
+        let (searched, downloaded, why) =
+            self.0.search_wanted(kind_of(&body)).await.map_err(|e| e.to_string())?;
+        let mut done = format!("{searched} media file(s) searched, {downloaded} subtitle(s) downloaded");
+        if let Some(why) = why {
+            done.push_str(". ");
+            done.push_str(why);
+        }
+        Ok(Some(done))
     }
 }
 
