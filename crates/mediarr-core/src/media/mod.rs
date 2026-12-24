@@ -2,7 +2,7 @@
 //!
 //! Movies, series and music are modules that implement [`MediaModule`]. The core knows them
 //! only through that trait: it asks each module what it is called, how its titles break down
-//! into items, and what it contributes (schema, commands, scheduled tasks, health checks).
+//! into items, and what it contributes (schema, settings, what it needs from extensions).
 //! Adding a media type means writing a module; nothing in the core changes.
 
 pub mod fields;
@@ -390,29 +390,6 @@ pub trait MediaModule: Send + Sync + 'static {
     /// each value has already been checked against its declared field.
     fn check_version_data(&self, _data: &serde_json::Value) -> std::result::Result<(), String> {
         Ok(())
-    }
-
-    /// Commands the module can run.
-    ///
-    /// The hooks that receive the core take from it the services they need. They must not
-    /// keep the core itself: it owns what they return, and would never be released.
-    fn commands(&self, _core: &crate::Core) -> Vec<Arc<dyn crate::commands::CommandHandler>> {
-        Vec::new()
-    }
-
-    /// Work the module wants done on a schedule, by the name of one of its commands.
-    fn scheduled_tasks(&self) -> Vec<crate::scheduler::TaskDefinition> {
-        Vec::new()
-    }
-
-    /// Conditions the module wants reported on the health page.
-    fn health_checks(&self, _core: &crate::Core) -> Vec<Arc<dyn crate::health::HealthCheck>> {
-        Vec::new()
-    }
-
-    /// History the module keeps and wants trimmed by the daily housekeeping.
-    fn housekeeping(&self, _core: &crate::Core) -> Vec<Arc<dyn crate::housekeeping::HousekeepingJob>> {
-        Vec::new()
     }
 
     /// What the module needs from the extensions of the application, each need as a value of

@@ -494,18 +494,6 @@ impl Core {
         };
         for module in core.inner.registry.modules() {
             module.register_settings(&core.inner.settings);
-            for handler in module.commands(&core) {
-                core.inner.commands.register(handler)?;
-            }
-            for task in module.scheduled_tasks() {
-                core.inner.scheduler.register(task)?;
-            }
-            for check in module.health_checks(&core) {
-                core.inner.health.register(check);
-            }
-            for job in module.housekeeping(&core) {
-                core.inner.housekeeping.register(job);
-            }
         }
         // What a module says about its settings is what the interface offers; it has to be
         // what the module really registered.
