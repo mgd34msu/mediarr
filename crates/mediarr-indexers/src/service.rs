@@ -4100,7 +4100,7 @@ pub async fn fetch_file(
         return Ok(Download::Magnet(location.to_string()));
     }
     match response.status {
-        404 => return Err(IndexerError::ReleaseUnavailable),
+        404 | 410 => return Err(IndexerError::ReleaseUnavailable),
         429 => {
             let retry =
                 response.header("retry-after").and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(3600);
