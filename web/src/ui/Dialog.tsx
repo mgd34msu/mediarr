@@ -48,14 +48,29 @@ export function Dialog({ open, title, onClose, children, footer }: DialogProps) 
 
   // A press outside the panel closes the dialog; it lands on the dialog element itself, whose
   // backdrop it is. The keyboard's way to do the same is Escape, which the browser provides.
+  // It has to begin and end out there: a drag that selects a field's text and ends beyond the
+  // panel is also a click on the dialog element, the nearest one holding both its ends.
+  const pressed = useRef<{ down: EventTarget | null; up: EventTarget | null }>({ down: null, up: null });
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
-    const onPress = (event: MouseEvent) => {
-      if (event.target === dialog) onClose();
+    const onDown = (event: MouseEvent) => {
+      pressed.current = { down: event.target, up: null };
     };
+    const onUp = (event: MouseEvent) => {
+      pressed.current.up = event.target;
+    };
+    const onPress = (event: MouseEvent) => {
+      if (event.target === dialog && pressed.current.down === dialog && pressed.current.up === dialog) onClose();
+    };
+    dialog.addEventListener("mousedown", onDown);
+    dialog.addEventListener("mouseup", onUp);
     dialog.addEventListener("click", onPress);
-    return () => dialog.removeEventListener("click", onPress);
+    return () => {
+      dialog.removeEventListener("mousedown", onDown);
+      dialog.removeEventListener("mouseup", onUp);
+      dialog.removeEventListener("click", onPress);
+    };
   }, [onClose]);
 
   return (
