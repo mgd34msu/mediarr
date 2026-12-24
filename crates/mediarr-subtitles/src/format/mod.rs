@@ -171,6 +171,11 @@ static FONT_COLOR: LazyLock<Regex> = LazyLock::new(|| {
 /// The switch into ASS drawing mode (`\p1`) and out of it (`\p0`).
 static DRAWING_TAG: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\\p([0-9]+)").unwrap_or_else(|e| panic!("{e}")));
+/// Where a subtitle stands on the screen.
+static POSITION_TAG: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\\(?:an?[0-9]{1,2}|pos\([^)]*\))").unwrap_or_else(|e| panic!("{e}"))
+});
+
 /// `text` without the shapes an ASS event draws: what stands between a `\p1` block and the
 /// next `\p0` is a list of coordinates, not words.
 fn without_drawings(text: &str) -> Cow<'_, str> {
@@ -287,10 +292,31 @@ static ASS_TAG_SPLIT: LazyLock<Regex> = LazyLock::new(|| {
         .unwrap_or_else(|e| panic!("{e}"))
 });
 
+/// What of the override blocks goes into SubRip or WebVTT besides italic, bold, underline,
+/// strike-out and colour.
+#[derive(Debug, Clone, Copy)]
+struct Kept {
+    /// Text in braces that is no tag: words in a SubRip or WebVTT file, a comment in ASS.
+    braces: bool,
+    /// The placement tags, which SubRip players read.
+    placement: Placement,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Placement {
+    None,
+    /// The alignment only: ASS coordinates mean nothing outside their script.
+    Alignment,
+    All,
+}
+
 /// ASS override tags to SubRip markup. Tags left open are closed, and lines without anything
 /// are left out, as an empty line ends a cue.
-fn ass_to_html(text: &str) -> String {
+fn ass_to_html(text: &str, kept: Kept) -> String {
     let text = without_drawings(text);
+    // An alignment beside `\pos` or `\move` says which corner of the text stands there, not
+    // where on the screen the text goes.
+    let alignment_places = !(text.contains("\\pos(") || text.contains("\\move("));
     let mut out = String::with_capacity(text.len());
     let mut rest = &*text;
     let mut color_open = false;
@@ -304,6 +330,22 @@ fn ass_to_html(text: &str) -> String {
         };
         let block = &rest[start + 1..start + end];
         rest = &rest[start + end + 1..];
+        if kept.braces && !block.contains('\\') {
+            let _ = write!(out, "{{{block}}}");
+            continue;
+        }
+        let placed: String = POSITION_TAG
+            .find_iter(block)
+            .map(|m| m.as_str())
+            .filter(|tag| match kept.placement {
+                Placement::None => false,
+                Placement::Alignment => alignment_places && tag.starts_with("\\an"),
+                Placement::All => true,
+            })
+            .collect();
+        if !placed.is_empty() {
+            let _ = write!(out, "{{{placed}}}");
+        }
         for c in ASS_TAG_SPLIT.captures_iter(block) {
             if let (Some(tag), Some(on)) = (c.get(1), c.get(2)) {
                 let tag = tag.as_str();
@@ -346,7 +388,12 @@ fn ass_to_html(text: &str) -> String {
 
 /// Whether a written cue has anything to read: markup alone shows nothing.
 fn has_words(cue: &str) -> bool {
-    !HTML_TAG.replace_all(cue, "").trim().is_empty()
+    let without_html = HTML_TAG.replace_all(cue, "");
+    let without_tags =
+        ASS_BLOCK.replace_all(&without_html, |c: &regex::Captures<'_>| {
+            if c[0].contains('\\') { String::new() } else { c[0].to_string() }
+        });
+    !without_tags.trim().is_empty()
 }
 
 impl SubDoc {
@@ -642,12 +689,22 @@ impl SubDoc {
 
     /// The events a SubRip or WebVTT file shows, each with its text as written there, in the
     /// order they start.
-    fn cues(&self) -> Vec<(&Event, String)> {
+    fn cues(&self, vtt: bool) -> Vec<(&Event, String)> {
+        let ass = matches!(self.format, SubFormat::Ass | SubFormat::Ssa);
+        let kept = Kept {
+            braces: matches!(self.format, SubFormat::Srt | SubFormat::Vtt),
+            placement: match self.format {
+                _ if vtt => Placement::None,
+                _ if ass => Placement::Alignment,
+                SubFormat::Srt => Placement::All,
+                _ => Placement::None,
+            },
+        };
         let mut cues: Vec<(&Event, String)> = self
             .events
             .iter()
             .filter(|e| !e.comment)
-            .map(|e| (e, ass_to_html(&e.text)))
+            .map(|e| (e, ass_to_html(&e.text, kept)))
             .filter(|(_, text)| has_words(text))
             .collect();
         cues.sort_by_key(|(e, _)| e.start);
@@ -656,7 +713,7 @@ impl SubDoc {
 
     fn write_srt(&self) -> String {
         let mut out = String::new();
-        for (i, (event, text)) in self.cues().into_iter().enumerate() {
+        for (i, (event, text)) in self.cues(false).into_iter().enumerate() {
             let _ = write!(
                 out,
                 "{}\n{} --> {}\n{text}\n\n",
@@ -670,7 +727,7 @@ impl SubDoc {
 
     fn write_vtt(&self) -> String {
         let mut out = String::from("WEBVTT\n\n");
-        for (event, text) in self.cues() {
+        for (event, text) in self.cues(true) {
             let _ = write!(
                 out,
                 "{} --> {}\n{}\n\n",
