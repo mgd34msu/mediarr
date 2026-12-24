@@ -998,7 +998,9 @@ impl Pipeline {
     }
 
     /// Upstream's `ImportScriptService`: the script does the transfer, or says to go on
-    /// with the usual one (`[MoveStatus] DeferMove`).
+    /// with the usual one (`[MoveStatus] DeferMove`). It runs in the turn of the title, so it
+    /// cannot have Mediarr scan, rename, move or delete files of the same title and wait for
+    /// that: such a request is turned down while it runs, and a command cannot begin.
     #[allow(clippy::too_many_arguments)]
     async fn script_import(
         &self,
@@ -1068,7 +1070,10 @@ impl Pipeline {
                 .env(format!("{prefix}_Download_Id"), grab.download_id.clone().unwrap_or_default());
         }
         let script = PathBuf::from(settings.script_import_path.trim());
-        let output = self.core.fs().run_program(&script, program).await?;
+        let output = {
+            let _runs = self.turns.script_runs(title.id);
+            self.core.fs().run_program(&script, program).await?
+        };
         let text = output.stdout_text();
         if !output.success() {
             return Err(Error::invalid(format!(

@@ -30,6 +30,10 @@
 //! import is refused for the time being (see [`BUSY`]). Whoever goes through many titles goes
 //! on with the others.
 //!
+//! An import script runs inside the turn of its title. When it asks Mediarr to change the same
+//! title and waits for the answer, it waits for itself, so requests are turned down at once
+//! while it runs.
+//!
 //! Titles are always taken in the order of their ids. Somebody who has one and wants another
 //! with a lower id could be waiting for one who waits for him; the limits end that too.
 
@@ -61,7 +65,8 @@ tokio::task_local! {
 
 /// Runs work a person is waiting for, such as the handler of a request of the interface: when
 /// a title it needs is being worked on, it fails with [`Error::Conflict`] after
-/// [`PERSON_WAITS`]. Work it hands to `tokio::spawn`, a command for one, waits as usual.
+/// [`PERSON_WAITS`], or at once while an import script runs for the title, which may be the
+/// one that asks. Work it hands to `tokio::spawn`, a command for one, waits as usual.
 pub async fn answering_a_person<F: Future>(work: F) -> F::Output {
     PERSON.scope((), work).await
 }
@@ -74,6 +79,8 @@ pub enum Work {
     Deleting,
     Scanning,
     Importing,
+    /// Being imported, by the import script at this moment.
+    ImportScript,
     /// Anything else that changes them, or needs them to stay as they are.
     Changing,
 }
@@ -87,6 +94,7 @@ impl Work {
             Work::Deleting => "being deleted",
             Work::Scanning => "being scanned",
             Work::Importing => "being imported",
+            Work::ImportScript => "being imported by the import script",
             Work::Changing => "being changed",
         }
     }
@@ -136,7 +144,7 @@ impl Waiting {
     /// Whether there is no point in waiting for what is being done.
     fn in_vain(self, now: Now) -> bool {
         match self {
-            Waiting::Person => false,
+            Waiting::Person => now.work == Work::ImportScript,
             Waiting::Work => now.waited_for,
         }
     }
@@ -159,6 +167,13 @@ struct Turn {
     place: Place,
 }
 
+/// The import script runs for a title, until dropped.
+#[derive(Debug)]
+pub(crate) struct ScriptRuns {
+    turns: Arc<Turns>,
+    title_id: i64,
+}
+
 impl Turns {
     fn slots(&self) -> MutexGuard<'_, HashMap<i64, Slot>> {
         self.titles.lock().unwrap_or_else(|e| e.into_inner())
@@ -172,6 +187,17 @@ impl Turns {
         if let Some(slot) = self.slots().get_mut(&title_id) {
             change(&mut slot.now);
         }
+    }
+
+    /// Says that the import script runs for a title, for as long as the answer is kept. The
+    /// caller has the title's turn, to import.
+    pub(crate) fn script_runs(self: &Arc<Self>, title_id: i64) -> ScriptRuns {
+        self.change_now(title_id, |now| {
+            if let Some(now) = now {
+                now.work = Work::ImportScript;
+            }
+        });
+        ScriptRuns { turns: self.clone(), title_id }
     }
 
     fn line_up(self: &Arc<Self>, title_id: i64) -> Place {
@@ -216,6 +242,16 @@ impl Drop for Place {
 impl Drop for Turn {
     fn drop(&mut self) {
         self.place.turns.change_now(self.place.title_id, |now| *now = None);
+    }
+}
+
+impl Drop for ScriptRuns {
+    fn drop(&mut self) {
+        self.turns.change_now(self.title_id, |now| {
+            if let Some(now) = now {
+                now.work = Work::Importing;
+            }
+        });
     }
 }
 
