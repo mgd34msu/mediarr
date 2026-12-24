@@ -8,11 +8,11 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Duration, Utc};
-use mediarr_core::entity::history;
+use mediarr_core::entity::{history, item};
 use mediarr_core::history::HistoryEventType;
 use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::sea_query::Expr;
-use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
+use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 
 use crate::entity::grab;
 use crate::error::{Error, Result};
@@ -27,6 +27,10 @@ const GRAB_MEMORY_DAYS: i64 = 180;
 
 /// Ids asked for in one query.
 const BATCH: usize = 300;
+
+/// The media types whose history reads differently from that of series.
+const FILM: &str = "movie";
+const MUSIC: &str = "artist";
 
 /// Whether an id names one download for good. A watch folder knows a download by its name
 /// only, and some clients count from one: there a later download can come with the id of an
@@ -139,6 +143,13 @@ impl Downloads {
                 records.entry(key).or_default().push(row);
             }
         }
+        let albums: HashSet<i64> = records
+            .values()
+            .flatten()
+            .filter(|r| r.media_type == MUSIC && r.event_type == HistoryEventType::Grabbed.as_str())
+            .flat_map(items_of)
+            .collect();
+        let albums = self.tracks_of(albums.into_iter().collect()).await?;
         for item in items {
             let key = item.download_id.to_ascii_lowercase();
             let Some(records) = records.get(&key) else { continue };
@@ -151,13 +162,47 @@ impl Downloads {
             versions.sort_unstable();
             versions.dedup();
             for (title_id, version_id) in versions {
-                let Some(mut recorded) = Recorded::of(records, title_id, version_id) else { continue };
+                let Some(mut recorded) = Recorded::of(records, title_id, version_id, &albums) else {
+                    continue;
+                };
                 recorded.release.protocol = stored.protocol();
                 let row = self.record_grab(stored, item, recorded).await?;
                 found.entry(key.clone()).or_default().push(row);
             }
         }
         Ok(())
+    }
+
+    /// The tracks of each release of the albums.
+    async fn tracks_of(&self, albums: Vec<i64>) -> Result<Albums> {
+        let conn = self.inner.db.conn();
+        // The items below others, each with the one it is below.
+        let below = |parents: Vec<i64>| async move {
+            let mut found: HashMap<i64, i64> = HashMap::new();
+            for chunk in parents.chunks(BATCH) {
+                let rows = item::Entity::find()
+                    .select_only()
+                    .columns([item::Column::Id, item::Column::ParentId])
+                    .filter(item::Column::ParentId.is_in(chunk.iter().copied()))
+                    .into_tuple::<(i64, Option<i64>)>()
+                    .all(conn)
+                    .await?;
+                found.extend(rows.into_iter().filter_map(|(id, parent)| Some((id, parent?))));
+            }
+            Ok::<_, Error>(found)
+        };
+        let releases = below(albums).await?;
+        let mut tracks: HashMap<i64, HashSet<i64>> = HashMap::new();
+        for (track, release) in below(releases.keys().copied().collect()).await? {
+            tracks.entry(release).or_default().insert(track);
+        }
+        let mut found = Albums::new();
+        for (release, tracks) in tracks {
+            if let Some(album) = releases.get(&release) {
+                found.entry(*album).or_default().push(tracks);
+            }
+        }
+        Ok(found)
     }
 
     /// Stores the grab of a download that was not sent to its client by this application.
@@ -195,6 +240,13 @@ impl Downloads {
     }
 }
 
+/// The tracks of each release that has any, by album.
+type Albums = HashMap<i64, Vec<HashSet<i64>>>;
+
+fn items_of(record: &history::Model) -> Vec<i64> {
+    serde_json::from_value(record.item_ids.clone()).unwrap_or_default()
+}
+
 /// What is to be stored as the grab of a download.
 pub(crate) struct Recorded {
     pub media_type: Option<String>,
@@ -209,14 +261,17 @@ pub(crate) struct Recorded {
 impl Recorded {
     /// The grab of one version as the history tells it, `records` being those of one download
     /// with the oldest first.
-    fn of(records: &[history::Model], title_id: i64, version_id: Option<i64>) -> Option<Self> {
+    fn of(
+        records: &[history::Model],
+        title_id: i64,
+        version_id: Option<i64>,
+        albums: &Albums,
+    ) -> Option<Self> {
         let of_version: Vec<&history::Model> =
             records.iter().filter(|r| r.title_id == Some(title_id) && r.version_id == version_id).collect();
         let is = |r: &&history::Model, event: HistoryEventType| r.event_type == event.as_str();
         let grabs = || of_version.iter().filter(|r| is(r, HistoryEventType::Grabbed));
         let grabbed = grabs().next_back()?;
-        let items_of =
-            |r: &history::Model| serde_json::from_value::<Vec<i64>>(r.item_ids.clone()).unwrap_or_default();
         // A season is recorded episode by episode.
         let mut item_ids: Vec<i64> = grabs().flat_map(|r| items_of(r)).collect();
         item_ids.sort_unstable();
@@ -227,6 +282,15 @@ impl Recorded {
             .filter(|r| is(r, HistoryEventType::DownloadFolderImported))
             .flat_map(|r| items_of(r))
             .collect();
+        // Music is grabbed by the album and imported by the track, and the record of a track can
+        // name its album as well. An album is there once all tracks of one of its releases are.
+        let is_imported = |id: &i64| match grabbed.media_type.as_str() {
+            MUSIC => albums.get(id).is_some_and(|releases| releases.iter().any(|t| t.is_subset(&imported))),
+            _ => imported.contains(id),
+        };
+        // Only a film is grabbed without saying which items of it. Elsewhere the library did
+        // not know what the release was for, so nothing says that all of it arrived.
+        let all_known = grabbed.media_type == FILM || grabs().all(|r| !items_of(r).is_empty());
         let ended = since.iter().rev().find(|r| {
             is(r, HistoryEventType::DownloadFolderImported)
                 || is(r, HistoryEventType::DownloadFailed)
@@ -236,7 +300,7 @@ impl Recorded {
             Some(r) if is(r, HistoryEventType::DownloadFailed) => TrackedState::Failed,
             Some(r) if is(r, HistoryEventType::DownloadIgnored) => TrackedState::Ignored,
             // Not everything of it in the library: the import is tried for the rest.
-            Some(_) if item_ids.iter().all(|i| imported.contains(i)) => TrackedState::Imported,
+            Some(_) if all_known && item_ids.iter().all(is_imported) => TrackedState::Imported,
             _ => TrackedState::Downloading,
         };
         let data = |name: &str| grabbed.data.get(name).and_then(serde_json::Value::as_str);
