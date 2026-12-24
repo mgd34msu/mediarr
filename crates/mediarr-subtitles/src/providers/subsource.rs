@@ -8,7 +8,7 @@ use serde_json::Value;
 use super::names::{from_subsource, to_subsource};
 use super::util::{asked_as, jarr, jint, jstr};
 use super::{BOTH, Cx, Found, PResult, Provider, ProviderInfo, Req, SubtitleProviderField as F};
-use crate::error::ProviderErrorKind;
+use crate::error::{ProviderError, ProviderErrorKind};
 use crate::language::{Language, SubLang};
 use crate::video::{Guess, Video};
 use mediarr_releases::ReleaseKind;
@@ -343,9 +343,13 @@ impl Provider for SubSource {
 
     async fn download(&self, cx: &Cx, found: &Found) -> PResult<Vec<u8>> {
         let url = format!("{SERVER}subtitles/{}/download", found.id);
-        let bytes = self.checked(cx, || cx.get(&url)).await?;
+        // What is left of "other" is a refusal of this one file, such as one that is gone.
+        let bytes = self.checked(cx, || cx.get(&url)).await.map_err(|e| match e.kind {
+            ProviderErrorKind::Other => ProviderError { kind: ProviderErrorKind::SubtitleUnavailable, ..e },
+            _ => e,
+        })?;
         if crate::archive::kind(&bytes).is_none() {
-            return Err(cx.parse_error("the download is not an archive"));
+            return Err(cx.err(ProviderErrorKind::SubtitleUnavailable, "the download is not an archive"));
         }
         Ok(bytes)
     }

@@ -304,11 +304,14 @@ impl Pool {
         self.save(row, existed).await
     }
 
-    /// Records a failure and leaves the provider alone for as long as the failure calls for.
-    /// Returns until when, when it is left alone.
+    /// Records a failure and leaves the provider alone for as long as the failure calls for;
+    /// not at all when only one subtitle could not be had. Returns until when, when it is left
+    /// alone.
     pub async fn failed(&self, error: &ProviderError) -> crate::Result<Option<DateTime<Utc>>> {
         let now = Utc::now();
-        let throttle = if counted(error.kind) {
+        let throttle = if error.kind == ProviderErrorKind::SubtitleUnavailable {
+            false
+        } else if counted(error.kind) {
             let mut windows = self.windows.lock().unwrap_or_else(|e| e.into_inner());
             let window = windows.entry(error.provider.clone()).or_default();
             if window.until.is_none_or(|u| u <= now) {

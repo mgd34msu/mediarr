@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::util::{asked_as, fix_line_ending, jarr, jbool, jint, jstr, re, release_matches};
 use super::{BOTH, Cx, Found, PResult, Provider, ProviderInfo, Req, SubtitleProviderField as F};
-use crate::error::ProviderErrorKind;
+use crate::error::{ProviderError, ProviderErrorKind};
 use crate::language::{Language, SubLang};
 use crate::video::{Guess, Video};
 use mediarr_releases::ReleaseKind;
@@ -821,7 +821,11 @@ impl Provider for SubDl {
 
     async fn download(&self, cx: &Cx, found: &Found) -> PResult<Vec<u8>> {
         if found.data.get("ai").and_then(|v| v.as_bool()).unwrap_or(false) {
-            return self.translate(cx, found).await;
+            // A translation that did not come about says nothing about the downloads.
+            return self
+                .translate(cx, found)
+                .await
+                .map_err(|e| ProviderError { kind: ProviderErrorKind::SubtitleUnavailable, ..e });
         }
         let key = self.key(cx)?;
         let url = super::util::absolute("https://dl.subdl.com", &found.data_str("url"));
@@ -836,15 +840,17 @@ impl Provider for SubDl {
             .await?;
         let bytes = match answer {
             Checked::Ok(bytes) if !bytes.is_empty() => bytes,
-            Checked::Ok(_) => return Err(cx.err(ProviderErrorKind::Other, "the download was empty")),
-            Checked::Rejected(m) => return Err(cx.err(ProviderErrorKind::Other, m)),
+            Checked::Ok(_) => {
+                return Err(cx.err(ProviderErrorKind::SubtitleUnavailable, "the download was empty"));
+            }
+            Checked::Rejected(m) => return Err(cx.err(ProviderErrorKind::SubtitleUnavailable, m)),
         };
         // Line endings are only for text: an archive with bytes changed cannot be opened.
         if crate::archive::kind(&bytes).is_some() {
             return Ok(bytes);
         }
         if !found.data.get("direct").and_then(|v| v.as_bool()).unwrap_or(false) {
-            return Err(cx.parse_error("the download is not an archive"));
+            return Err(cx.err(ProviderErrorKind::SubtitleUnavailable, "the download is not an archive"));
         }
         Ok(fix_line_ending(bytes))
     }
