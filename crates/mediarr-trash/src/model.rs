@@ -412,6 +412,11 @@ pub struct TrashApplyRequest {
     /// Keys of the plan items to apply, with what they require; all of them when empty.
     #[serde(default)]
     pub keys: Vec<String>,
+    /// `generatedAt` of the preview these were chosen from. When given, nothing is applied
+    /// unless a sync would still change exactly what that preview showed.
+    #[serde(default)]
+    #[schema(required = false)]
+    pub previewed_at: Option<DateTime<Utc>>,
 }
 
 /// How applying one item went.

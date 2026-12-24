@@ -62,6 +62,9 @@ struct Inner {
     loaded: RwLock<Option<Loaded>>,
     /// One sync at a time.
     applying: Mutex<()>,
+    /// How often what a preview is made of was changed here, held while a preview is stored
+    /// or discarded, so that one worked out before a change is not kept after it.
+    changes: Mutex<u64>,
 }
 
 /// The guide sync, put into the core under its type.
@@ -97,6 +100,7 @@ impl Trash {
                 bundled: std::sync::OnceLock::new(),
                 loaded: RwLock::new(None),
                 applying: Mutex::new(()),
+                changes: Mutex::new(0),
             }),
         }
     }
@@ -140,6 +144,7 @@ impl Trash {
             .checked_mul(60)
             .ok_or_else(|| Error::invalid("that interval is too long"))?;
         self.inner.parts.settings.set(&settings).await?;
+        self.discard_preview().await?;
         self.inner.parts.scheduler.set_interval(COMMAND, interval).await?;
         self.settings_view().await
     }
@@ -461,6 +466,7 @@ impl Trash {
                 }
             })
             .await?;
+        self.discard_preview().await?;
         let view =
             TrashMediaSelectionView { media_type: media_type.to_string(), selection, updated_at: Some(now) };
         self.inner.parts.events.publish("trashSelection", Action::Updated, None, &view);
@@ -562,6 +568,7 @@ impl Trash {
             .await?
             .ok_or_else(|| Error::not_found(format!("pinned value {id}")))?;
         let view = Self::override_view(row);
+        self.discard_preview().await?;
         self.inner.parts.events.publish("trashOverride", Action::Created, Some(id), &view);
         Ok(view)
     }
@@ -611,6 +618,7 @@ impl Trash {
                 Ok::<_, Error>(())
             })
             .await?;
+        self.discard_preview().await?;
         self.inner.parts.events.deleted("trashOverride", id);
         Ok(())
     }
@@ -674,12 +682,27 @@ impl Trash {
 
     /// Works out what a sync would do and keeps it as the preview.
     pub async fn preview(&self, refresh: bool, trigger: &str) -> Result<TrashSyncPlan> {
+        let seen = *self.inner.changes.lock().await;
         let (_, plan) = self.planned(refresh).await?;
-        self.store_preview(&plan, trigger).await?;
+        self.store_preview(&plan, trigger, seen).await?;
         Ok(plan)
     }
 
-    async fn store_preview(&self, plan: &TrashSyncPlan, trigger: &str) -> Result<()> {
+    /// Forgets the stored preview: it no longer says what a sync would do. The next look
+    /// works it out again.
+    async fn discard_preview(&self) -> Result<()> {
+        let mut changes = self.inner.changes.lock().await;
+        *changes += 1;
+        preview::Entity::delete_many().exec(self.db().conn()).await?;
+        Ok(())
+    }
+
+    /// Keeps a plan as the preview, unless something changed since `seen` was noted.
+    async fn store_preview(&self, plan: &TrashSyncPlan, trigger: &str, seen: u64) -> Result<()> {
+        let changes = self.inner.changes.lock().await;
+        if *changes != seen {
+            return Ok(());
+        }
         let value = serde_json::to_value(plan).map_err(json_error)?;
         let trigger = trigger.to_string();
         let pending = plan.pending;
@@ -716,12 +739,23 @@ impl Trash {
 
     /// Applies the plan items with the given keys, with what they require; every item when no
     /// key is given. The plan is worked out again first, so what is applied is what is true
-    /// now. Every apply is recorded.
+    /// now; a request that names the preview it was made from is refused when that is no
+    /// longer it. Every apply is recorded.
     pub async fn apply(&self, request: TrashApplyRequest, trigger: &str) -> Result<TrashSyncRecord> {
         self.inner.parts.events.allow_change()?;
         let _one = self.inner.applying.lock().await;
         let started_at = mediarr_db::now();
+        let seen = *self.inner.changes.lock().await;
         let (planned, plan) = self.planned(false).await?;
+        if let Some(shown_at) = request.previewed_at {
+            let shown = self.last_preview().await?;
+            if !shown.is_some_and(|s| s.generated_at == shown_at && waiting(&s) == waiting(&plan)) {
+                self.store_preview(&plan, "manual", seen).await?;
+                return Err(Error::conflict(
+                    "What a sync would change is no longer what the preview showed. Look at it again.",
+                ));
+            }
+        }
         let by_key: HashMap<&str, &Planned> = planned.iter().map(|p| (p.item.key.as_str(), p)).collect();
         let mut chosen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         if request.keys.is_empty() {
@@ -772,8 +806,9 @@ impl Trash {
         let summary = summary_of(&results);
         let record = self.record(started_at, trigger, &plan.guide, results, applied, failed, summary).await?;
         // The preview no longer says what is true.
+        let seen = *self.inner.changes.lock().await;
         if let Ok((_, fresh)) = self.planned(false).await {
-            self.store_preview(&fresh, "afterApply").await?;
+            self.store_preview(&fresh, "afterApply", seen).await?;
         }
         self.inner.parts.events.publish("trashHistory", Action::Created, Some(record.id), &record);
         Ok(record)
