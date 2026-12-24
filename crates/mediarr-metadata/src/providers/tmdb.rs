@@ -8,6 +8,7 @@
 use std::time::Duration;
 
 use chrono::NaiveDate;
+use mediarr_http::StatusCode;
 use serde_json::Value;
 
 use super::{day, each, float, int, names, number_id, small, text, year_of};
@@ -21,7 +22,7 @@ use crate::model::{
 };
 use crate::needs::Kind;
 use crate::provider::{
-    Credential, Credits, CrossReferences, Host, Info, Lookup, MovieDetails, Provider, Query, Search,
+    Credential, Credits, CrossReferences, Host, Info, Lookup, MovieDetails, Provider, Query, Refusal, Search,
     SeriesDetails,
 };
 
@@ -419,6 +420,22 @@ impl Provider for Tmdb {
             ask.secret_header("authorization", &format!("Bearer {key}"))
         } else {
             ask.secret_query("api_key", &key)
+        })
+    }
+
+    /// TMDB answers 401 for a key it does not know and also for what a good key may not see,
+    /// such as somebody's private list; its own code tells them apart.
+    fn refusal(&self, status: StatusCode, body: &str) -> Option<Refusal> {
+        if status != StatusCode::UNAUTHORIZED {
+            return None;
+        }
+        let answer: Value = serde_json::from_str(body).ok()?;
+        Some(match int(&answer, "status_code")? {
+            // Invalid API key, suspended API key, authentication failed, invalid token.
+            7 | 10 | 14 | 35 => Refusal::Key,
+            code => Refusal::Question(
+                text(&answer, "status_message").unwrap_or_else(|| format!("it refused with its code {code}")),
+            ),
         })
     }
 

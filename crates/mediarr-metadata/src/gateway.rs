@@ -661,8 +661,14 @@ impl Gateway {
 
     // ----- asking ----------------------------------------------------------------------------
 
-    /// Why a provider is not asked at all, when it is not.
+    /// Why a provider is not asked at all, when it is not. A key that was refused some time
+    /// ago is tried again by whatever is asked next.
     fn unusable(&self, runtime: &Runtime) -> Option<SourceReport> {
+        self.lacks_key(runtime).filter(|_| !runtime.configured() || runtime.key_rests())
+    }
+
+    /// Whether a provider is without a key it needs, or has refused the one it was given.
+    fn lacks_key(&self, runtime: &Runtime) -> Option<SourceReport> {
         let name = runtime.provider.info().name;
         if !runtime.configured() {
             return Some(skipped(runtime, Outcome::NoKey, format!("{name} needs a key, and none is set")));
@@ -1361,7 +1367,7 @@ impl Gateway {
             let providers = self.ordered(&self.order(media).lookup);
             let reasons: Vec<String> = providers
                 .iter()
-                .filter_map(|r| self.unusable(r))
+                .filter_map(|r| self.lacks_key(r))
                 .filter_map(|report| report.detail)
                 .collect();
             if reasons.len() < providers.len() {

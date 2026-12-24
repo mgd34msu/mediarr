@@ -412,9 +412,9 @@ impl Provider for Tvdb {
         Ok(ask.secret_header("authorization", &format!("Bearer {token}")))
     }
 
-    async fn renew(&self, session: &Session) -> bool {
+    async fn renew(&self, session: &Session) -> Result<bool> {
         *self.held() = None;
-        self.token(session).await.is_ok()
+        self.token(session).await.map(|_| true)
     }
 
     async fn test(&self, session: &Session) -> Result<String> {

@@ -41,7 +41,7 @@ use crate::cache::{Class, Entry, Store};
 use crate::entity::{cache, provider as provider_row};
 use crate::error::{Error, Result};
 use crate::limiter::Limiter;
-use crate::provider::{Capability, Provider, capabilities};
+use crate::provider::{Capability, Provider, Refusal, capabilities};
 use crate::settings::MetadataSettings;
 
 /// The longest cache key that is kept. No provider needs an address anywhere near this.
@@ -54,6 +54,9 @@ const LARGEST_COPY_BODY: usize = 512 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// How long to stay away after a 429 that does not say.
 const UNSAID_RETRY: Duration = Duration::from_secs(5);
+/// How long a key a provider refused is left alone before it is tried again. A provider can
+/// refuse a good key by mistake, and must not stay switched off until somebody notices.
+const REFUSED_KEY_REST: chrono::TimeDelta = chrono::TimeDelta::hours(1);
 /// The event resource that tells of a change in a provider's state.
 pub const PROVIDER_EVENT: &str = "metadataProvider";
 
@@ -168,6 +171,8 @@ pub struct Fetched {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct State {
     pub key_rejected: bool,
+    /// When the key was last refused.
+    refused_at: Option<DateTime<Utc>>,
     pub contact_missed_at: Option<DateTime<Utc>>,
     pub last_success_at: Option<DateTime<Utc>>,
     pub last_error_at: Option<DateTime<Utc>>,
@@ -261,6 +266,8 @@ impl Runtime {
             }
             state = State {
                 key_rejected: row.key_rejected,
+                // Nothing is asked with a refused key, so the last error was the refusal.
+                refused_at: row.last_error_at.filter(|_| row.key_rejected),
                 contact_missed_at: row.contact_missed_at,
                 last_success_at: row.last_success_at,
                 last_error_at: row.last_error_at,
@@ -304,7 +311,17 @@ impl Runtime {
 
     /// Forgets that the provider refused the credentials: they have just been changed.
     pub(crate) fn forgive(&self) {
-        self.change(|state| state.key_rejected = false);
+        self.change(|state| {
+            state.key_rejected = false;
+            state.refused_at = None;
+        });
+    }
+
+    /// The provider refused the key so lately that it is not tried again yet.
+    pub(crate) fn key_rests(&self) -> bool {
+        let state = self.state();
+        let since = state.refused_at.map(|at| mediarr_db::now() - at);
+        state.key_rejected && since.is_some_and(|since| since.abs() < REFUSED_KEY_REST)
     }
 
     /// Every credential the provider requires is set.
@@ -490,6 +507,7 @@ impl Shared {
             let was_failing = state.key_rejected || state.last_error_at > state.last_success_at;
             state.last_success_at = Some(now);
             state.key_rejected = false;
+            state.refused_at = None;
             (was_failing, state.saved_at.is_none_or(|at| now - at > chrono::Duration::minutes(1)))
         });
         if was_failing || due {
@@ -504,7 +522,10 @@ impl Shared {
             let news = state.last_error_at <= state.last_success_at || (rejected && !state.key_rejected);
             state.last_error_at = Some(now);
             state.last_error = Some(error.to_string());
-            state.key_rejected |= rejected;
+            if rejected {
+                state.key_rejected = true;
+                state.refused_at = Some(now);
+            }
             news
         });
         tracing::warn!(provider = runtime.id(), %error, "a metadata provider could not be asked");
@@ -517,6 +538,29 @@ impl Shared {
 pub struct Age {
     pub fetched_at: Option<DateTime<Utc>>,
     pub stale_since: Option<DateTime<Utc>>,
+}
+
+/// Why a question got no answer from the provider itself.
+enum Unanswered {
+    /// The provider could not be asked, or what it said cannot be used: what it said before is
+    /// better than nothing.
+    Unasked(Error),
+    /// The provider was asked and does not answer this question any more, so that what it said
+    /// before no longer counts.
+    TurnedDown(Error),
+}
+
+impl From<Error> for Unanswered {
+    fn from(error: Error) -> Self {
+        Self::Unasked(error)
+    }
+}
+
+impl From<Unanswered> for Error {
+    fn from(unanswered: Unanswered) -> Self {
+        let (Unanswered::Unasked(error) | Unanswered::TurnedDown(error)) = unanswered;
+        error
+    }
 }
 
 /// One provider's access to its site for the length of one call.
@@ -605,7 +649,7 @@ impl Session {
             return Err(Error::Internal(format!("{} is not a host of {}", ask.host(), self.name())));
         }
         if self.mode == Mode::Probe {
-            let fetched = self.ask_provider(class, &ask, &key, None).await?;
+            let fetched = self.ask_provider(class, &ask, &key, None).await.map_err(Error::from)?;
             self.note(&fetched);
             return Ok(fetched);
         }
@@ -634,8 +678,10 @@ impl Session {
                 self.shared.copies.keep(self.runtime.id(), &key, &fetched.body).await;
                 Ok(fetched)
             }
-            Err(Error::NotFound(what)) => Err(Error::NotFound(what)),
-            Err(error) => {
+            Err(Unanswered::TurnedDown(error) | Unanswered::Unasked(error @ Error::NotFound(_))) => {
+                Err(error)
+            }
+            Err(Unanswered::Unasked(error)) => {
                 let unanswered = matches!(
                     error,
                     Error::RateLimited { .. } | Error::Unreachable { .. } | Error::Unexpected { .. }
@@ -665,7 +711,10 @@ impl Session {
         ask: &Ask,
         key: &str,
         cached: Option<&cache::Model>,
-    ) -> Result<Fetched> {
+    ) -> std::result::Result<Fetched, Unanswered> {
+        if self.mode != Mode::Probe && self.runtime.key_rests() {
+            return Err(Error::KeyRejected { provider: self.name() }.into());
+        }
         let patience =
             Duration::from_secs(self.shared.settings.get::<MetadataSettings>().longest_wait_seconds);
         let mut renewed = false;
@@ -692,13 +741,14 @@ impl Session {
                         detail: self.runtime.redact(&error.to_string()),
                     };
                     self.shared.failed(&self.runtime, &error).await;
-                    return Err(error);
+                    return Err(error.into());
                 }
             };
             let status = response.status();
             let header = |name: &str| {
                 response.headers().get(name).and_then(|value| value.to_str().ok()).map(str::to_string)
             };
+            let retry_after = header("retry-after").and_then(|value| retry_after(&value));
             if status == StatusCode::NOT_MODIFIED
                 && let Some(row) = cached
             {
@@ -746,22 +796,18 @@ impl Session {
                     .await?;
                 // The provider answered; that it has nothing is not a failure of the provider.
                 self.shared.succeeded(&self.runtime).await;
-                return Err(Error::NotFound(format!("{key} at {}", self.name())));
+                return Err(Error::NotFound(format!("{key} at {}", self.name())).into());
             }
             if status == StatusCode::UNAUTHORIZED && !ask.user_headers.is_empty() {
                 // The user's own token was refused, which says nothing of the provider's key.
-                return Err(self.unexpected("it refused the access token of the account"));
+                let error = self.unexpected("it refused the access token of the account");
+                return Err(Unanswered::TurnedDown(error));
             }
-            if status == StatusCode::UNAUTHORIZED {
-                if !renewed && self.runtime.provider.renew(self).await {
-                    renewed = true;
-                    continue;
-                }
-                let error = Error::KeyRejected { provider: self.name() };
-                self.shared.failed(&self.runtime, &error).await;
-                return Err(error);
+            // A sign-in that failed has noted why; only one that was refused is about the key.
+            if status == StatusCode::UNAUTHORIZED && !renewed && self.runtime.provider.renew(self).await? {
+                renewed = true;
+                continue;
             }
-            let retry_after = header("retry-after").and_then(|value| retry_after(&value));
             if status == StatusCode::TOO_MANY_REQUESTS
                 || (status == StatusCode::SERVICE_UNAVAILABLE && retry_after.is_some())
             {
@@ -772,15 +818,44 @@ impl Session {
                 }
                 let error = Error::RateLimited { provider: self.name(), retry_after };
                 self.shared.failed(&self.runtime, &error).await;
-                return Err(error);
+                return Err(error.into());
             }
-            let error = self.unexpected(format!("it answered {status}"));
-            self.shared.failed(&self.runtime, &error).await;
-            return Err(error);
+            let turned_down = self.turned_down(response, renewed).await;
+            if let Unanswered::Unasked(error) = &turned_down {
+                self.shared.failed(&self.runtime, error).await;
+            }
+            return Err(turned_down);
         }
         let error = Error::RateLimited { provider: self.name(), retry_after: UNSAID_RETRY };
         self.shared.failed(&self.runtime, &error).await;
-        Err(error)
+        Err(error.into())
+    }
+
+    /// What an answer that is none comes to: a refused key, a key that is used up, one
+    /// question the provider does not answer, or trouble at the provider. `renewed` says that
+    /// the provider has just taken the key in exchange for a new token.
+    async fn turned_down(&self, response: mediarr_http::Response, renewed: bool) -> Unanswered {
+        let status = response.status();
+        let body = if status.is_client_error() {
+            self.body(response).await.unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let error = match self.runtime.provider.refusal(status, &body) {
+            Some(Refusal::Question(why)) => {
+                return Unanswered::TurnedDown(self.unexpected(format!("it does not answer this: {why}")));
+            }
+            Some(Refusal::UsedUp(rest)) => {
+                self.runtime.limiter.hold(rest);
+                Error::RateLimited { provider: self.name(), retry_after: rest }
+            }
+            Some(Refusal::Key) => Error::KeyRejected { provider: self.name() },
+            None if status == StatusCode::UNAUTHORIZED && !renewed => {
+                Error::KeyRejected { provider: self.name() }
+            }
+            None => self.unexpected(format!("it answered {status}")),
+        };
+        Unanswered::Unasked(error)
     }
 
     /// Waits for the provider's rate limit, or says how long it would have been.
@@ -905,9 +980,6 @@ impl Session {
             if status == StatusCode::NOT_FOUND || status == StatusCode::GONE {
                 return Err(Error::NotFound(format!("{} at {}", ask.key(), self.name())));
             }
-            if status == StatusCode::UNAUTHORIZED {
-                return Err(Error::KeyRejected { provider: self.name() });
-            }
             let retry_after = response
                 .headers()
                 .get("retry-after")
@@ -923,7 +995,7 @@ impl Session {
                 tokio::time::sleep(wait).await;
                 continue;
             }
-            return Err(self.unexpected(format!("it answered {status}")));
+            return Err(self.turned_down(response, false).await.into());
         }
     }
 
