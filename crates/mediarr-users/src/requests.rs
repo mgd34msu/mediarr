@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+use chrono::{DateTime, Duration, Utc};
 use mediarr_core::Action;
 use mediarr_core::paging::Paging;
 use mediarr_db::sea_orm::ActiveValue::Set;
@@ -117,6 +118,12 @@ fn rule_fit(rule: &MediaRequestRule, user_id: i64, version: &str, summary: &Summ
         fit += 1;
     }
     Some(fit)
+}
+
+/// How much a request of so many seasons or albums counts against a quota: one without any
+/// is a film or a whole artist.
+fn counts_as(parts: usize) -> u32 {
+    u32::try_from(parts.max(1)).unwrap_or(u32::MAX)
 }
 
 /// Whether two lists name the same seasons or albums, in whatever order.
@@ -668,11 +675,23 @@ impl Users {
         }
     }
 
-    /// Fails when the user has used up their quota for the media type.
-    async fn check_quota(&self, requester: &user::Model, media_type: &str, adding: u32) -> Result<()> {
+    /// Fails when the user has used up their quota for the media type. For a request of
+    /// theirs that is being changed, `held` says when it was made and how much it counts:
+    /// `adding` is then all of it as it will be.
+    async fn check_quota(
+        &self,
+        requester: &user::Model,
+        media_type: &str,
+        adding: u32,
+        held: Option<(DateTime<Utc>, u32)>,
+    ) -> Result<()> {
         let quotas = self.quotas(requester).await?;
         if let Some(quota) = quotas.iter().find(|q| q.media_type == media_type && q.limit > 0)
-            && quota.used.saturating_add(adding) > quota.limit
+            && held
+                .filter(|(made, _)| *made >= Utc::now() - Duration::days(i64::from(quota.days)))
+                .map_or(quota.used, |(_, counted)| quota.used.saturating_sub(counted))
+                .saturating_add(adding)
+                > quota.limit
         {
             return Err(Error::QuotaExceeded(format!(
                 "{} may request {} of {media_type} in {} days and has {} left",
@@ -764,10 +783,9 @@ impl Users {
         };
         let target =
             self.not_requested_yet(media_type, &summary, &version, target, None, ask.auto_requested).await?;
-        let adding = u32::try_from(target.parts.len().max(1)).unwrap_or(u32::MAX);
         let unrestricted = who.has(p::MANAGE_REQUESTS) && who.id() != requester.id;
         if !unrestricted {
-            self.check_quota(requester, media_type, adding).await?;
+            self.check_quota(requester, media_type, counts_as(target.parts.len()), None).await?;
         }
         let placement = self.placement(media_type, ask.four_k, requester, &summary, &version).await?;
         let requester_permissions = if requester.is_owner { p::ALL } else { requester.permissions };
@@ -1065,6 +1083,15 @@ impl Users {
             target = Some(
                 self.not_requested_yet(&row.media_type, &summary, &version, wanted, Some(id), false).await?,
             );
+        }
+        // More than the request holds, or all of it for another user, has to fit the quota,
+        // with the same exception as when a request is made.
+        let held = counts_as(existing.len());
+        let parts = target.as_ref().map_or(held, |target| counts_as(target.parts.len()));
+        let moved = requester.id != row.requested_by;
+        if (moved || parts > held) && !(manager && who.id() != requester.id) {
+            let held = (!moved).then_some((row.created_at, held));
+            self.check_quota(&requester, &row.media_type, parts, held).await?;
         }
         let default = if change.profile_id == Some(None) || change.root_folder_id == Some(None) {
             self.placement(&row.media_type, four_k, &requester, &summary, &version).await?
