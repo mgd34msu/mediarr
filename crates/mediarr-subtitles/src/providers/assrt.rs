@@ -272,7 +272,10 @@ impl Provider for Assrt {
                 subs = self.search_subs(cx, title).await?;
                 if !subs.is_empty() {
                     title_only = true;
-                    cx.remember_fresh(&show_key, "1").await;
+                    // Stored only when the episode was asked for and missed, so that it ages.
+                    if !known_pack {
+                        cx.remember_fresh(&show_key, "1").await;
+                    }
                     break;
                 }
             }
