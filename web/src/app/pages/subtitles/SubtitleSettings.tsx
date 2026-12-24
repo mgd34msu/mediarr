@@ -101,15 +101,32 @@ function NumberField({ label, help, value, onChange, step }: { label: string; he
   );
 }
 
-/** A list of words, added one at a time. */
+/**
+ * A list of words, added one at a time. The word in the box is part of `values` from its first
+ * letter, so that Save is there for it and stores it without a press on Add. Its place in the
+ * row is kept free meanwhile: the box is left by the very press on Save, and a row that grew
+ * then would push the button away from under the pointer before it is let go.
+ */
 function Chips({ label, help, values, onChange, placeholder }: { label: string; help?: string | undefined; values: string[]; onChange: (values: string[]) => void; placeholder?: string }) {
   const [text, setText] = useState("");
+  // The word in the box as it stands in `values`; null when the list has it anyway.
+  const [typed, setTyped] = useState<string | null>(null);
   const id = useId();
   const box = useRef<HTMLInputElement>(null);
+  const type = (next: string) => {
+    const word = next.trim();
+    const others = values.filter((value) => value !== typed);
+    const added = word === "" || others.includes(word) ? null : word;
+    setText(next);
+    setTyped(added);
+    if (added !== typed) onChange(added === null ? others : [...others, added]);
+  };
   const add = () => {
-    const value = text.trim();
-    if (value && !values.includes(value)) onChange([...values, value]);
+    const word = text.trim();
+    // The list may have been replaced while the word was typed.
+    if (word && !values.includes(word)) onChange([...values, word]);
     setText("");
+    setTyped(null);
   };
   return (
     <div className="flex flex-col gap-1.5">
@@ -130,7 +147,7 @@ function Chips({ label, help, values, onChange, placeholder }: { label: string; 
           id={id}
           value={text}
           placeholder={placeholder}
-          onChange={(event) => setText(event.target.value)}
+          onChange={(event) => type(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Enter") {
               event.preventDefault();
@@ -153,7 +170,7 @@ function Chips({ label, help, values, onChange, placeholder }: { label: string; 
       {values.length > 0 ? (
         <ul className="flex flex-wrap gap-1.5" aria-label={label}>
           {values.map((value) => (
-            <li key={value} className="inline-flex items-center gap-1 rounded-full border border-line bg-surface-raised py-0.5 pe-1 ps-3 text-sm">
+            <li key={value} className={cn("inline-flex items-center gap-1 rounded-full border border-line bg-surface-raised py-0.5 pe-1 ps-3 text-sm", value === typed && "invisible")}>
               <span className="wrap-anywhere">{value}</span>
               <IconButton icon="close" label={t("Remove {value}", { value })} className="min-h-8 min-w-8" onClick={() => onChange(values.filter((v) => v !== value))} />
             </li>
