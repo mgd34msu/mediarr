@@ -64,12 +64,32 @@ async fn post_json(ctx: &Ctx, service: &str, url: &str, body: &Value, auth: Opti
     net::send(ctx, service, request).await.map(drop)
 }
 
+/// `text` with the marks taken apart by which a room calls people: `@all`, `<!channel>`,
+/// `<users/all>`. What a user writes into an issue would else call everyone in it.
+fn without_calls(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut before = ' ';
+    for (at, c) in text.char_indices() {
+        out.push(c);
+        let after = &text[at + c.len_utf8()..];
+        let calls = match c {
+            // Not the one inside an email address.
+            '@' => !before.is_alphanumeric() && after.starts_with(char::is_alphanumeric),
+            '<' => after.starts_with('!') || after.starts_with("users/"),
+            _ => false,
+        };
+        if calls {
+            // A space of no width.
+            out.push('\u{200B}');
+        }
+        before = c;
+    }
+    out
+}
+
 fn lines(said: &Said, markdown: bool) -> String {
-    let mut text = if markdown {
-        format!("**{}**\n{}", said.title, said.text)
-    } else {
-        format!("{}\n{}", said.title, said.text)
-    };
+    let (title, body) = (without_calls(&said.title), without_calls(&said.text));
+    let mut text = if markdown { format!("**{title}**\n{body}") } else { format!("{title}\n{body}") };
     if let Some(url) = &said.url {
         text.push('\n');
         text.push_str(url);
@@ -213,7 +233,12 @@ impl GoogleChat {
             url.push_str("messageReplyOption=REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD&threadKey=");
             url.extend(url::form_urlencoded::byte_serialize(c.text("threadKey").as_bytes()));
         }
-        let body = json!({ "text": format!("*{}*\n{}{}", said.title, said.text, said.url.as_ref().map(|u| format!("\n{u}")).unwrap_or_default()) });
+        let mut text = format!("*{}*\n{}", without_calls(&said.title), without_calls(&said.text));
+        if let Some(url) = &said.url {
+            text.push('\n');
+            text.push_str(url);
+        }
+        let body = json!({ "text": text });
         post_json(ctx, "Google Chat", &url, &body, None).await
     }
 }
