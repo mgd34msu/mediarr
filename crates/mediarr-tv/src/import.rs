@@ -18,7 +18,7 @@ use mediarr_releases::parser::model::{ParsedEpisode, ParsedRelease};
 use serde_json::Value;
 
 use crate::data::{self, SeriesType};
-use crate::planner::{episodes_of, named_season};
+use crate::planner::{episodes_of, is_name_of};
 use crate::settings::{EpisodeTitleRequired, TvSettings};
 
 #[derive(Debug, Clone)]
@@ -58,7 +58,7 @@ impl MediaImport for SeriesImport {
         names.extend(episode.series_title_info.all_titles.iter().cloned());
         names.push(episode.series_title_info.title_without_year.clone());
         for name in names.iter().filter(|n| !n.trim().is_empty()) {
-            let fitting: Vec<&Title> = titles.iter().filter(|t| named_season(t, name).is_some()).collect();
+            let fitting: Vec<&Title> = titles.iter().filter(|t| is_name_of(t, name)).collect();
             match fitting.as_slice() {
                 [one] => return Some(one.id),
                 [] => continue,

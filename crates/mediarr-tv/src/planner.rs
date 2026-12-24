@@ -4,6 +4,7 @@
 //! scene numbering, air date, absolute number and the anime-lists.
 
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
 use chrono::Utc;
 use mediarr_core::media::library::{Title, TitleDetail};
@@ -13,6 +14,7 @@ use mediarr_releases::decision::{SceneMappingInfo, SearchScope};
 use mediarr_releases::parser::clean_title_for;
 use mediarr_releases::parser::model::{ParsedEpisode, ParsedRelease};
 use mediarr_releases::search::SearchPlanner;
+use regex::Regex;
 
 use crate::data::{self, EpisodeView, SeriesType};
 use crate::scene;
@@ -28,27 +30,127 @@ fn clean(name: &str) -> String {
     clean_title_for(ReleaseKind::Episode, name)
 }
 
-/// The season a release name is for when the name it gives the series is one the scene uses
-/// for one season only (upstream's season-specific scene mappings). `Some(None)` for a name
-/// of the whole series; `None` when the name is not one of the series' at all.
-pub fn named_season(title: &Title, series_title: &str) -> Option<Option<i32>> {
-    let wanted = clean(series_title);
-    if wanted.is_empty() {
-        return None;
+/// Whether a name is one of the series'.
+pub fn is_name_of(title: &Title, name: &str) -> bool {
+    let wanted = clean(name);
+    !wanted.is_empty() && data::names_of(title).iter().any(|n| clean(n) == wanted)
+}
+
+/// A season a release counts its episodes in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Season {
+    number: i32,
+    /// Added to the release's episode numbers: the anime-lists also know names for a later
+    /// part of a season, which count from 1 again.
+    offset: i32,
+    /// Whether the scene's numbers are meant, where it has numbered the episodes, or TVDB's.
+    by_scene: bool,
+}
+
+impl Season {
+    /// The start of the series: counting from here and counting absolutely are the same.
+    fn is_start(self) -> bool {
+        self.number == 1 && self.offset == 0
     }
-    let mut whole = false;
-    for (name, season) in data::scene_names(title) {
-        if clean(&name) == wanted {
-            match season {
-                Some(season) if season >= 0 => return Some(Some(season)),
-                _ => whole = true,
+
+    fn holds(self, e: &EpisodeView<'_>) -> bool {
+        search_season(e, self.by_scene) == self.number
+    }
+
+    /// The episode a release's number stands for in this season.
+    fn episode<'a, 'b>(self, episodes: &'b [EpisodeView<'a>], number: i32) -> Option<&'b EpisodeView<'a>> {
+        let at = |number: i32| {
+            episodes.iter().find(|e| self.holds(e) && search_number(e, self.by_scene) == number)
+        };
+        // Some releases of a later part go on counting where the part before it ended.
+        at(number + self.offset)
+            .or_else(|| (self.offset > 0 && number > self.offset).then(|| at(number)).flatten())
+    }
+}
+
+/// What each list that knows a name of the series uses it for, TheXEM before the anime-lists:
+/// one season, or none for a name of the whole series.
+fn listed_seasons(title: &Title, name: &str) -> Vec<Option<Season>> {
+    let wanted = clean(name);
+    let of_scene = scene::names(title)
+        .into_iter()
+        .filter(|n| n.source != scene::ANIME_LISTS)
+        .map(|n| (n.title, n.season, 0))
+        .collect::<Vec<_>>();
+    let of_anime = scene::anime_mappings(title)
+        .into_iter()
+        .filter_map(|m| Some((m.name?, m.tvdb_season.filter(|_| !m.absolute), m.episode_offset)))
+        .collect::<Vec<_>>();
+    [(of_scene, true), (of_anime, false)]
+        .into_iter()
+        .filter_map(|(names, by_scene)| {
+            let uses: Vec<(Option<i32>, i32)> = names
+                .into_iter()
+                .filter(|(name, ..)| clean(name) == wanted)
+                .map(|(_, season, offset)| (season.filter(|s| *s >= 0), offset))
+                .collect();
+            let first = uses.first()?.0;
+            if uses.iter().any(|(season, _)| season.is_none()) {
+                return Some(None);
             }
-        }
+            // Names of several seasons may differ in their punctuation only ("K-On!" and
+            // "K-On!!"), which releases leave out: such a name is the first season's.
+            let number = if uses.iter().any(|(season, _)| *season == Some(1)) {
+                1
+            } else if uses.iter().all(|(season, _)| *season == first) {
+                first?
+            } else {
+                return Some(None);
+            };
+            let offset = uses.iter().filter(|(season, _)| *season == Some(number)).map(|(_, o)| *o).min()?;
+            Some(Some(Season { number, offset, by_scene }))
+        })
+        .collect()
+}
+
+static SEASON_AT_END: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)[\W_](?:s(?:eason)?[\W_]?(\d{1,2})|(\d{1,2})(?:st|nd|rd|th)[\W_]season)[\W_]*$")
+        .expect("a fixed pattern")
+});
+
+/// The season a name ends with, as in `Title S2`, `Title Season 2` and `Title 2nd Season`.
+fn season_in_name(name: &str) -> Option<i32> {
+    let found = SEASON_AT_END.captures(name)?;
+    found.get(1).or_else(|| found.get(2))?.as_str().parse().ok()
+}
+
+/// The seasons a release may count its episodes in when that is not simply the season it
+/// states, the likeliest first. Empty when the season it states is meant, or when it counts
+/// from the start of the series.
+fn counted_seasons(title: &Title, parsed: &ParsedEpisode) -> Vec<Season> {
+    let wanted = clean(&parsed.series_title);
+    let original = data::text(&title.data, "originalTitle");
+    let own_name = clean(&title.name) == wanted || original.is_some_and(|name| clean(&name) == wanted);
+    let states_season = parsed.full_season || !parsed.episode_numbers.is_empty();
+    // The season a release states is the one it is of. Only "season 1" may be a later one: a
+    // release under a name of that season alone counts from 1 again (upstream's
+    // `MapSeasonNumber`).
+    if states_season && (parsed.season_number != 1 || own_name) {
+        return Vec::new();
     }
-    if whole || data::names_of(title).iter().any(|n| clean(n) == wanted) {
-        return Some(None);
+    if !states_season && parsed.season_number > 1 {
+        return vec![Season { number: parsed.season_number, offset: 0, by_scene: true }];
     }
-    None
+    let listed = listed_seasons(title, &parsed.series_title);
+    if states_season && !matches!(listed.first(), Some(Some(season)) if !season.is_start()) {
+        return Vec::new();
+    }
+    if listed.is_empty()
+        && !own_name
+        && let Some(number) = season_in_name(&parsed.series_title)
+    {
+        return vec![Season { number, offset: 0, by_scene: true }];
+    }
+    let mut seasons: Vec<Season> = listed.into_iter().flatten().collect();
+    if seasons.first().is_some_and(|s| !s.is_start()) {
+        seasons.retain(|s| !s.is_start());
+    }
+    seasons
 }
 
 /// Whether a release names the series: by its TVDB id or by any of its names.
@@ -56,8 +158,8 @@ pub fn is_of_series(title: &Title, parsed: &ParsedEpisode, release_tvdb: i64) ->
     if release_tvdb > 0 && data::tvdb_id(title) == Some(release_tvdb) {
         return true;
     }
-    named_season(title, &parsed.series_title).is_some()
-        || parsed.series_title_info.all_titles.iter().any(|t| named_season(title, t).is_some())
+    is_name_of(title, &parsed.series_title)
+        || parsed.series_title_info.all_titles.iter().any(|t| is_name_of(title, t))
 }
 
 /// The episodes a parsed release holds, and where the numbering it was read by came from;
@@ -70,8 +172,10 @@ pub fn episodes_of(
     let episodes = data::episodes(detail);
     let series_type = SeriesType::of(title);
     let scene = scene::uses_scene_numbering(detail);
-    let season_named = named_season(title, &parsed.series_title).flatten();
+    let counted = counted_seasons(title, parsed);
     let info = |origin: &str| Some(SceneMappingInfo { origin: origin.into(), comment: None });
+    let origin_of =
+        |season: Season| if scene { info(if season.by_scene { "scene" } else { "tvdb" }) } else { None };
 
     // Daily episodes, by their air date.
     if let Some(air) = parsed.air_date.as_deref() {
@@ -92,7 +196,20 @@ pub fn episodes_of(
 
     // A whole season.
     if parsed.full_season {
-        let season = season_named.unwrap_or(parsed.season_number);
+        for season in &counted {
+            let found: Vec<i64> = episodes
+                .iter()
+                .filter(|e| season.holds(e) && search_number(e, season.by_scene) > season.offset)
+                .map(|e| e.item.id)
+                .collect();
+            if !found.is_empty() {
+                return Ok((found, origin_of(*season)));
+            }
+        }
+        if let Some(season) = counted.first() {
+            return Err(format!("Season {} is not of {}", season.number, title.name));
+        }
+        let season = parsed.season_number;
         let by_scene: Vec<i64> = if scene {
             episodes.iter().filter(|e| e.scene_season() == Some(season)).map(|e| e.item.id).collect()
         } else {
@@ -110,31 +227,30 @@ pub fn episodes_of(
 
     // Anime and others numbered from the first episode on.
     if !parsed.absolute_episode_numbers.is_empty()
-        && (series_type == SeriesType::Anime || parsed.episode_numbers.is_empty())
+        && (parsed.episode_numbers.is_empty() || (series_type == SeriesType::Anime && counted.is_empty()))
     {
+        // An absolute number that leads out of the season the release is of is not absolute.
+        let within = |e: &EpisodeView<'_>| {
+            counted.first().is_none_or(|s| s.is_start()) || counted.iter().any(|s| s.holds(e))
+        };
         let mut found = Vec::new();
         let mut origin = None;
         for absolute in &parsed.absolute_episode_numbers {
-            // A name the anime-lists give one season counts from that season's start.
-            if let Some(season) = season_named
-                && let Some(offset) = scene::anime_mappings(title)
-                    .iter()
-                    .find(|m| m.tvdb_season == Some(season) && !m.absolute)
-                    .map(|m| m.episode_offset)
-                && let Some(e) = episodes.iter().find(|e| e.season == season && e.number == absolute + offset)
-            {
+            // A name used for one season counts from that season's start.
+            if let Some(e) = counted.iter().find_map(|season| season.episode(&episodes, *absolute)) {
                 found.push(e.item.id);
                 origin = Some("scene");
                 continue;
             }
-            let by_scene =
-                scene.then(|| episodes.iter().find(|e| e.scene_absolute() == Some(*absolute))).flatten();
+            let by_scene = scene
+                .then(|| episodes.iter().find(|e| e.scene_absolute() == Some(*absolute) && within(e)))
+                .flatten();
             if let Some(e) = by_scene {
                 found.push(e.item.id);
                 origin = Some("scene");
                 continue;
             }
-            if let Some(e) = episodes.iter().find(|e| e.absolute() == Some(*absolute)) {
+            if let Some(e) = episodes.iter().find(|e| e.absolute() == Some(*absolute) && within(e)) {
                 found.push(e.item.id);
                 origin.get_or_insert("tvdb");
             }
@@ -144,17 +260,40 @@ pub fn episodes_of(
             return Ok((found, origin.filter(|_| scene).and_then(info)));
         }
         if parsed.episode_numbers.is_empty() {
-            return Err(format!(
-                "No episode of {} has the absolute number {}",
-                title.name,
-                parsed.absolute_episode_numbers.iter().map(i32::to_string).collect::<Vec<_>>().join(", ")
-            ));
+            let numbers =
+                parsed.absolute_episode_numbers.iter().map(i32::to_string).collect::<Vec<_>>().join(", ");
+            return Err(match counted.first().filter(|s| !s.is_start()) {
+                Some(season) => {
+                    format!("Season {} of {} has no episode {numbers}", season.number, title.name)
+                }
+                None => format!("No episode of {} has the absolute number {numbers}", title.name),
+            });
         }
     }
 
     // Season and episode numbers: the scene's first when the series is numbered by it.
     if !parsed.episode_numbers.is_empty() {
-        let season = season_named.unwrap_or(parsed.season_number);
+        let missing = |season: i32| {
+            format!(
+                "{} has no episode S{season:02}E{}",
+                title.name,
+                parsed.episode_numbers.iter().map(|n| format!("{n:02}")).collect::<Vec<_>>().join("E")
+            )
+        };
+        for season in &counted {
+            let found: Vec<i64> = parsed
+                .episode_numbers
+                .iter()
+                .filter_map(|n| season.episode(&episodes, *n).map(|e| e.item.id))
+                .collect();
+            if !found.is_empty() {
+                return Ok((found, origin_of(*season)));
+            }
+        }
+        if let Some(season) = counted.first() {
+            return Err(missing(season.number));
+        }
+        let season = parsed.season_number;
         if scene {
             let found: Vec<i64> = parsed
                 .episode_numbers
@@ -178,11 +317,7 @@ pub fn episodes_of(
         if !found.is_empty() {
             return Ok((found, if scene { info("tvdb") } else { None }));
         }
-        return Err(format!(
-            "{} has no episode S{season:02}E{}",
-            title.name,
-            parsed.episode_numbers.iter().map(|n| format!("{n:02}")).collect::<Vec<_>>().join("E")
-        ));
+        return Err(missing(season));
     }
 
     // A special named by its title.

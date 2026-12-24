@@ -47,6 +47,10 @@ pub struct SceneName {
     pub source: String,
 }
 
+/// The source of the names that come from the anime-lists: their seasons are TVDB's, those of
+/// every other source the scene's.
+pub const ANIME_LISTS: &str = "anime-lists";
+
 const SCENE_KEYS: [&str; 4] =
     ["sceneSeasonNumber", "sceneEpisodeNumber", "sceneAbsoluteNumber", "unverifiedSceneNumbering"];
 
@@ -101,9 +105,7 @@ fn names_of(mappings: &Mappings, tvdb: i64) -> Vec<Value> {
         let Some(name) = entry.name.as_ref().filter(|n| !n.trim().is_empty()) else { continue };
         let season = if entry.absolute { None } else { entry.tvdb_season };
         if seen.insert((name.to_lowercase(), season)) {
-            out.push(
-                json!({ "title": name, "season": season, "source": "anime-lists", "anidb": entry.anidb }),
-            );
+            out.push(json!({ "title": name, "season": season, "source": ANIME_LISTS, "anidb": entry.anidb }));
         }
     }
     out
