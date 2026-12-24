@@ -1,9 +1,15 @@
 //! How the library's files are handled on disk (upstream's media management settings, without
 //! the naming formats, which the release pipeline keeps, and the decision settings).
 
+use std::path::Path;
+use std::time::Duration;
+
+use mediarr_fs::{Fs, Program};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::error::{Error, Result};
+use crate::media_info::locate_program;
 use crate::settings::Section;
 
 /// Which date imported files are given.
@@ -134,7 +140,60 @@ impl Section for MediaManagementSettings {
     }
 }
 
+/// The id of the group that `group` names, by its id or its name (upstream's
+/// `DiskProvider.GetGroupId`). None when the system has no group of that name; an error when it
+/// cannot be asked, as in safe mode.
+pub async fn group_id(fs: &Fs, group: &str) -> Result<Option<u32>> {
+    if let Ok(gid) = group.parse() {
+        return Ok(Some(gid));
+    }
+    // `getent` also knows the groups of a directory server; without it there is the local list.
+    let list = match locate_program("getent", "") {
+        // A name that starts so would be read as an option.
+        Some(getent) if !group.starts_with('-') => {
+            let asked = Program::new().args(["group", group]).timeout(Duration::from_secs(10));
+            let answer = fs.run_reader(&getent, asked).await?;
+            // 2 says that there is none.
+            if !matches!(answer.status, Some(0 | 2)) {
+                return Err(Error::Internal(format!(
+                    "getent did not answer for the group {group}: {}",
+                    answer.stderr_text().trim()
+                )));
+            }
+            answer.stdout_text()
+        }
+        _ => fs.read_to_string(Path::new("/etc/group")).await?,
+    };
+    // `name:password:id:members`
+    Ok(list.lines().find_map(|line| {
+        let mut fields = line.split(':');
+        (fields.next() == Some(group)).then(|| fields.nth(1)?.parse().ok()).flatten()
+    }))
+}
+
 impl MediaManagementSettings {
+    /// Refuses a group that does not exist, before these settings take the place of `before`.
+    /// Imported files would keep the group they have, and only the log would say so. One that
+    /// was in use before is not looked at, so that it does not keep the other settings from
+    /// being changed, and one that cannot be looked up is taken as it is.
+    pub async fn check_group(&self, fs: &Fs, before: &Self) -> Result<()> {
+        let group = self.chown_group.trim();
+        let as_before = before.set_permissions_linux && group == before.chown_group.trim();
+        if !self.set_permissions_linux || group.is_empty() || as_before {
+            return Ok(());
+        }
+        match group_id(fs, group).await {
+            Ok(None) => Err(Error::invalid(format!(
+                "there is no group named {group} on this system; a group can also be given by its id"
+            ))),
+            Ok(Some(_)) => Ok(()),
+            Err(error) => {
+                tracing::warn!(group, %error, "it could not be looked up whether a group exists");
+                Ok(())
+            }
+        }
+    }
+
     /// The extensions of extra files to import, lower case, without dots.
     pub fn extra_extensions(&self) -> Vec<String> {
         self.extra_file_extensions
