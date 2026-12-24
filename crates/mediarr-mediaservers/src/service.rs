@@ -16,7 +16,7 @@ use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilte
 use mediarr_http::HttpClient;
 
 use crate::client::UserWatch;
-use crate::client::{Http, ServerApi, SyncedItem, base_url};
+use crate::client::{Http, ServerApi, SyncedItem, base_url, is_mbid};
 use crate::entity::{account, item, library, server, watch};
 use crate::error::{Error, Result};
 use crate::jellyfin::Jellyfin;
@@ -178,6 +178,17 @@ fn view(row: server::Model, libraries: Vec<MediaServerLibrary>) -> Result<MediaS
         last_error: row.last_error,
         libraries,
     })
+}
+
+/// A provider's id as the item table takes it. What is longer than the column is no id, and
+/// cut short it would be another title's.
+fn external(id: &Option<String>) -> Option<String> {
+    id.as_ref().filter(|id| id.chars().count() <= 40).cloned()
+}
+
+/// Text of a server as a column of `length` characters takes it.
+fn cut(text: &str, length: usize) -> String {
+    text.chars().take(length).collect()
 }
 
 /// Whether `path` lies in the folder `location`, comparing as the server would.
@@ -724,12 +735,13 @@ impl MediaServers {
                         .await?;
                     library::Entity::delete_by_id(gone.id).exec(&*txn).await?;
                 }
-                for library in found {
+                // A key that does not fit is no key a server gives.
+                for library in found.iter().filter(|f| f.key.chars().count() <= 200) {
                     let locations = serde_json::to_value(&library.locations).unwrap_or_default();
                     match known.iter().find(|k| k.key == library.key) {
                         Some(row) => {
                             let mut active: library::ActiveModel = row.clone().into();
-                            active.name = Set(library.name.clone());
+                            active.name = Set(cut(&library.name, 300));
                             active.kind = Set(library.kind.as_str().into());
                             active.locations = Set(locations);
                             active.update(&*txn).await?;
@@ -738,7 +750,7 @@ impl MediaServers {
                             library::ActiveModel {
                                 server_id: Set(id),
                                 key: Set(library.key.clone()),
-                                name: Set(library.name.clone()),
+                                name: Set(cut(&library.name, 300)),
                                 kind: Set(library.kind.as_str().into()),
                                 enabled: Set(library.kind != MediaServerLibraryKind::Other),
                                 locations: Set(locations),
@@ -752,11 +764,11 @@ impl MediaServers {
                     }
                 }
                 let mut active: server::ActiveModel = stored.into();
-                active.server_id = Set(identity.server_id.clone());
-                active.server_name = Set(identity.server_name.clone());
-                active.version = Set(identity.version.clone());
-                if admin.is_some() {
-                    active.admin_user_id = Set(admin.clone());
+                active.server_id = Set(identity.server_id.as_deref().map(|id| cut(id, 200)));
+                active.server_name = Set(identity.server_name.as_deref().map(|name| cut(name, 200)));
+                active.version = Set(identity.version.as_deref().map(|version| cut(version, 100)));
+                if let Some(admin) = admin {
+                    active.admin_user_id = Set(Some(cut(admin, 100)));
                 }
                 active.last_error = Set(None);
                 active.update(&*txn).await?;
@@ -1129,19 +1141,26 @@ impl MediaServers {
                     drop = drop.filter(item::Column::ExternalId.is_in(ids));
                 }
                 drop.exec(&*txn).await?;
-                for chunk in items.chunks(CHUNK) {
+                // A server's id of an item is short; one that is not cannot be stored, and an
+                // id cut short would name nothing.
+                let fitting: Vec<&SyncedItem> =
+                    items.iter().filter(|i| i.external_id.chars().count() <= 200).collect();
+                for chunk in fitting.chunks(CHUNK) {
                     let rows = chunk.iter().map(|found| item::ActiveModel {
                         server_id: Set(server_id),
                         library_key: Set(key.clone()),
                         external_id: Set(found.external_id.clone()),
-                        parent_external_id: Set(found.parent_external_id.clone()),
+                        parent_external_id: Set(found
+                            .parent_external_id
+                            .clone()
+                            .filter(|id| id.chars().count() <= 200)),
                         kind: Set(found.kind.into()),
-                        title: Set(found.title.chars().take(500).collect()),
+                        title: Set(cut(&found.title, 500)),
                         year: Set(found.year),
-                        tmdb_id: Set(found.tmdb_id.clone()),
-                        tvdb_id: Set(found.tvdb_id.clone()),
-                        imdb_id: Set(found.imdb_id.clone()),
-                        musicbrainz_id: Set(found.musicbrainz_id.clone()),
+                        tmdb_id: Set(external(&found.tmdb_id)),
+                        tvdb_id: Set(external(&found.tvdb_id)),
+                        imdb_id: Set(external(&found.imdb_id)),
+                        musicbrainz_id: Set(found.musicbrainz_id.clone().filter(|id| is_mbid(id))),
                         season_number: Set(found.season_number),
                         child_count: Set(found.child_count),
                         viewed_child_count: Set(found.viewed_child_count),

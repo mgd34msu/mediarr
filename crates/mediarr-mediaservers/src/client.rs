@@ -275,7 +275,8 @@ pub trait ServerApi: Send + Sync + std::fmt::Debug {
 }
 
 /// The id of a provider in a guid such as `tmdb://603`, `imdb://tt0133093` or
-/// `com.plexapp.agents.themoviedb://603?lang=en`.
+/// `com.plexapp.agents.themoviedb://603?lang=en`. The guid of Plex's old Last.fm agent is not
+/// one: it holds the artist's name.
 pub fn guid_id(guid: &str) -> Option<(&'static str, String)> {
     let (scheme, rest) = guid.split_once("://")?;
     let value: String = rest.split(['?', '/']).next()?.trim().to_string();
@@ -287,10 +288,19 @@ pub fn guid_id(guid: &str) -> Option<(&'static str, String)> {
         "tmdb" | "themoviedb" => "tmdb",
         "tvdb" | "thetvdb" => "tvdb",
         "imdb" => "imdb",
-        "mbid" | "musicbrainz" | "lastfm" => "musicbrainz",
+        "mbid" | "musicbrainz" => "musicbrainz",
         _ => return None,
     };
     Some((name, value))
+}
+
+/// Whether `id` is written like the ids MusicBrainz gives out.
+pub(crate) fn is_mbid(id: &str) -> bool {
+    id.len() == 36
+        && id.char_indices().all(|(at, c)| match at {
+            8 | 13 | 18 | 23 => c == '-',
+            _ => c.is_ascii_hexdigit(),
+        })
 }
 
 /// Seconds since 1970 as a time.
