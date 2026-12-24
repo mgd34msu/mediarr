@@ -753,9 +753,11 @@ export function TitleRequestPage() {
   const { mediaType, id } = useParams({ from: "/discover/title/$mediaType/$id" });
   const { source } = useSearch({ from: "/discover/title/$mediaType/$id" });
   const title = useQuery(discoverTitleQuery(mediaType, id, source || undefined));
+  // Another title is another view: the router keeps the component, and with it the open dialog
+  // and what was chosen there.
   return (
     <QueryView query={title} loading={t("Loading the title")} failure={t("The title could not be loaded.")}>
-      {(data) => <TitleView title={data} />}
+      {(data) => <TitleView key={`${mediaType}:${source}:${id}`} title={data} />}
     </QueryView>
   );
 }

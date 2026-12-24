@@ -144,6 +144,12 @@ export function DiscoverSearchPage() {
   const { q } = useSearch({ from: "/discover/search" });
   const navigate = useNavigate();
   const [textValue, setTextValue] = useState(q);
+  // Going back or forward changes the words searched for, and the field follows them.
+  const [searched, setSearched] = useState(q);
+  if (searched !== q) {
+    setSearched(q);
+    setTextValue(q);
+  }
   const [tab, setTab] = useState<"titles" | "music">("titles");
   usePageTitle(q ? `“${q}”` : t("Search"), t("Discover"));
   const music = useQuery(discoverMusicQuery(tab === "music" ? q : ""));

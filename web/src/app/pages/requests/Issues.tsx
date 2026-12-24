@@ -301,7 +301,8 @@ export function IssuePage() {
   usePageTitle(issue.data ? t("Issue: {title}", { title: issue.data.title }) : t("Issue"), t("Issues"));
   return (
     <QueryView query={issue} loading={t("Loading the issue")} failure={t("The issue could not be loaded.")}>
-      {(data) => <IssueDetail issue={data} />}
+      {/* A reply half written belongs to its own issue. */}
+      {(data) => <IssueDetail key={data.id} issue={data} />}
     </QueryView>
   );
 }

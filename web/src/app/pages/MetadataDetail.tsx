@@ -455,7 +455,12 @@ function BackLink({ type }: { type: MediaTypeDescriptor }) {
 
 /** A title as the metadata providers know it, before it is in the library. */
 export function MetadataTitlePage() {
-  const { area, source, id } = useParams({ from: "/$area/metadata/$source/$id" });
+  const params = useParams({ from: "/$area/metadata/$source/$id" });
+  // Another title is another page: an open Add dialog or season does not go along.
+  return <MetadataTitle key={`${params.area}:${params.source}:${params.id}`} {...params} />;
+}
+
+function MetadataTitle({ area, source, id }: { area: string; source: string; id: string }) {
   const { type, known, types, metadataKnown, sources } = useMetadataType(area);
   const answer = useQuery({ ...metadataTitleQuery(type?.id ?? "", source, id), enabled: sources !== undefined });
   const data = answer.data;
@@ -506,7 +511,11 @@ export function MetadataTitlePage() {
 
 /** An album as the metadata providers know it. */
 export function MetadataAlbumPage() {
-  const { area, source, id } = useParams({ from: "/$area/album/$source/$id" });
+  const params = useParams({ from: "/$area/album/$source/$id" });
+  return <MetadataAlbum key={`${params.area}:${params.source}:${params.id}`} {...params} />;
+}
+
+function MetadataAlbum({ area, source, id }: { area: string; source: string; id: string }) {
   const { type, known, types, metadataKnown, sources } = useMetadataType(area);
   const answer = useQuery({ ...metadataAlbumQuery(type?.id ?? "", source, id), enabled: sources !== undefined });
   const album = answer.data?.album;
