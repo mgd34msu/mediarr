@@ -43,6 +43,13 @@ pub struct RecycleBin {
     taken: Arc<Mutex<HashSet<PathBuf>>>,
 }
 
+/// Whether a rename failed only because the two places are on different disks, so that a copy
+/// does what the rename cannot. After any other refusal the original could often not be
+/// removed either, and a copy would be left behind.
+fn other_disk(error: &mediarr_fs::FsError) -> bool {
+    error.io_kind() == Some(std::io::ErrorKind::CrossesDevices)
+}
+
 /// A place in the bin that nobody else is given while this lives.
 struct Place {
     path: PathBuf,
@@ -258,8 +265,7 @@ impl RecycleBin {
         let name = path.file_name().unwrap_or(OsStr::new("file"));
         let place = Arc::new(self.free_place(&folder, name).await?);
         match self.rename_into(path, &place).await {
-            // Another disk.
-            Err(Error::Fs(e)) if !e.is_safe_mode() => self.move_one_across(path, &place.path).await?,
+            Err(Error::Fs(e)) if other_disk(&e) => self.move_one_across(path, &place.path).await?,
             done => done?,
         }
         let destination = place.path.clone();
@@ -294,8 +300,7 @@ impl RecycleBin {
         let name = path.file_name().unwrap_or(OsStr::new("folder"));
         let place = Arc::new(self.free_place(&bin, name).await?);
         match self.rename_into(path, &place).await {
-            // Another disk.
-            Err(Error::Fs(e)) if !e.is_safe_mode() => self.move_across(path, &place.path).await?,
+            Err(Error::Fs(e)) if other_disk(&e) => self.move_across(path, &place.path).await?,
             done => done?,
         }
         tracing::info!(folder = %path.display(), to = %place.path.display(), "moved a folder to the recycle bin");
