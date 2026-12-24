@@ -5,7 +5,7 @@ import { TagLabels, TagPicker } from "@/app/TagPicker";
 import { apiDelete, apiPost, apiPut } from "@/lib/api";
 import type { IndexerTestResult } from "@/lib/api-types";
 import { editableFields, type FieldDraftValue, type ProxyDraft, proxiesQuery, proxyDraftOf, proxyInputOf, type ProxyResource, proxySchemaQuery, type TestOutcome } from "@/lib/indexers";
-import { tagListQuery } from "@/lib/queries";
+import { tagListQuery, withQuery } from "@/lib/queries";
 import { useAction } from "@/lib/useAction";
 import { Button, IconButton } from "@/ui/Button";
 import { type Column, DataList } from "@/ui/DataList";
@@ -56,7 +56,8 @@ function ProxyForm({ source, added, kindName, onClose }: { source: ProxyResource
     failed: added ? t("The proxy was not saved.") : t("The proxy was not added."),
     onDone: onClose,
   });
-  const test = useAction(() => apiPost<IndexerTestResult>("/indexerproxy/test", proxyInputOf(source, draft)), {
+  // Of a proxy being edited the id goes along: its stored password is what a masked box stands for.
+  const test = useAction(() => apiPost<IndexerTestResult>(withQuery("/indexerproxy/test", { id: added ? source.id : undefined }), proxyInputOf(source, draft)), {
     refresh: [],
     failed: t("The proxy could not be tested."),
     onDone: setTested,
