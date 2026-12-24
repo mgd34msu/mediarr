@@ -37,6 +37,10 @@ use crate::store::Stored;
 /// Grabs older than this are not matched to downloads any more.
 const GRAB_MEMORY_DAYS: i64 = 180;
 
+/// How long a grabbed download is followed without its client listing it. Some clients take a
+/// moment to show what they were sent.
+const UNLISTED_SECONDS: i64 = 60;
+
 /// Where a download is in Mediarr's handling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -175,9 +179,33 @@ pub struct Tracked {
     pub status: TrackedStatus,
     pub messages: Vec<StatusMessage>,
     pub first_seen: DateTime<Utc>,
+    /// The client has said that it has the download. Until then the entry is what is known from
+    /// the grab.
+    pub listed: bool,
 }
 
 impl Tracked {
+    /// A download as it is known from its grab, before its client was asked for it.
+    fn grabbed(stored: &Stored, row: &grab::Model, item: ClientItem) -> Self {
+        Self {
+            client_id: stored.row.id,
+            client_name: stored.row.name.clone(),
+            protocol: stored.protocol(),
+            item,
+            previous: None,
+            grab: Some(GrabInfo::of(row)),
+            state: TrackedState::Downloading,
+            status: TrackedStatus::Ok,
+            messages: Vec::new(),
+            first_seen: row.grabbed_at,
+            listed: false,
+        }
+    }
+
+    fn comes_from(&self, grab_id: i64) -> bool {
+        self.grab.as_ref().is_some_and(|g| g.id == grab_id)
+    }
+
     fn warn(&mut self, title: impl Into<String>, messages: Vec<String>) {
         self.status = self.status.max(TrackedStatus::Warning);
         self.messages.push(StatusMessage::new(title, messages));
@@ -403,6 +431,29 @@ impl Downloads {
         })
     }
 
+    /// Follows a grabbed download from the moment its client took it. Until the client is asked
+    /// for its downloads again, the next search would otherwise not know that something is on its
+    /// way, and grab once more.
+    pub(crate) async fn follow(&self, stored: &Stored, row: &grab::Model, size: Option<i64>) {
+        let Some(download_id) = &row.download_id else { return };
+        let mut tracker = self.inner.tracker.lock().await;
+        let list = tracker.clients.entry(stored.row.id).or_default();
+        match list.iter_mut().find(|t| t.item.download_id.eq_ignore_ascii_case(download_id)) {
+            // The client had it already: what is known of it stays, but it is for this grab now.
+            Some(known) if known.grab.is_none() || known.state.is_finished() => {
+                *known =
+                    Tracked { listed: known.listed, ..Tracked::grabbed(stored, row, known.item.clone()) };
+            }
+            Some(_) => {}
+            None => {
+                let mut item = ClientItem::new(download_id, &row.source_title, ItemStatus::Queued);
+                item.total_size = size.unwrap_or(0);
+                item.remaining_size = item.total_size;
+                list.push(Tracked::grabbed(stored, row, item));
+            }
+        }
+    }
+
     async fn track_client(
         &self,
         stored: &Stored,
@@ -421,13 +472,15 @@ impl Downloads {
             self.inner.tracker.lock().await.clients.get(&id).cloned().unwrap_or_default();
         let mut next = Vec::with_capacity(items.len());
         let mut problems = Vec::new();
+        let mut gone = Vec::new();
         for item in items {
             let before = previous.iter().find(|t| t.item.download_id.eq_ignore_ascii_case(&item.download_id));
             let mut tracked = match before {
                 Some(before) => {
                     let mut t = before.clone();
-                    t.previous = Some(before.item.clone());
+                    t.previous = before.listed.then(|| before.item.clone());
                     t.item = item;
+                    t.listed = true;
                     t.client_name = stored.row.name.clone();
                     t
                 }
@@ -454,6 +507,7 @@ impl Downloads {
                             .unwrap_or_default(),
                         first_seen: row.map(|r| r.grabbed_at).unwrap_or_else(mediarr_db::now),
                         previous: None,
+                        listed: true,
                         item,
                     }
                 }
@@ -466,11 +520,33 @@ impl Downloads {
             {
                 self.save(&tracked).await;
             }
-            if !tracked.item.removed {
+            if tracked.item.removed {
+                gone.push(tracked.item.download_id);
+            } else {
                 next.push(tracked);
             }
         }
         let mut tracker = self.inner.tracker.lock().await;
+        let fresh = mediarr_db::now() - Duration::seconds(UNLISTED_SECONDS);
+        for entry in tracker.clients.remove(&id).unwrap_or_default() {
+            let Some(grab) = &entry.grab else { continue };
+            let download_id = &entry.item.download_id;
+            // Grabbed while the downloads were handled, after the client was asked.
+            let new = !previous.iter().any(|t| t.comes_from(grab.id));
+            match next.iter_mut().find(|t| t.item.download_id.eq_ignore_ascii_case(download_id)) {
+                Some(listed) if new && !listed.comes_from(grab.id) => {
+                    *listed = Tracked { item: listed.item.clone(), listed: true, ..entry };
+                }
+                Some(_) => {}
+                None if (new || !entry.listed)
+                    && grab.grabbed_at > fresh
+                    && !gone.iter().any(|g| g.eq_ignore_ascii_case(download_id)) =>
+                {
+                    next.push(entry);
+                }
+                None => {}
+            }
+        }
         tracker.clients.insert(id, next);
         tracker.path_problems.insert(id, problems);
         Ok(())
@@ -1056,6 +1132,18 @@ impl Downloads {
         }
         let _running = self.inner.refreshing.lock().await;
         let (mut tracked, stored, client) = self.entry(queue_id).await?;
+        // Of a download that was only just grabbed, the client may know more by now, such as
+        // where its files are.
+        if !tracked.listed
+            && (removal.remove_from_client || removal.change_category)
+            && let Some(item) = client
+                .items()
+                .await?
+                .into_iter()
+                .find(|i| i.download_id.eq_ignore_ascii_case(&tracked.item.download_id))
+        {
+            tracked.item = item;
+        }
         if removal.remove_from_client {
             client.remove(&tracked.item, true).await?;
             tracked.item.removed = true;

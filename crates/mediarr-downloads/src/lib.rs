@@ -81,6 +81,7 @@ impl Extension for DownloadsExtension {
             fs: core.fs().clone(),
             http: core.http().clone(),
             events: core.events().clone(),
+            commands: core.commands().clone(),
             settings: core.settings().clone(),
             root_folders: core.root_folders().clone(),
             scopes,

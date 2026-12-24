@@ -1,7 +1,9 @@
 //! The command that follows the downloads, and the housekeeping of old grabs.
 
+use std::sync::atomic::Ordering;
+
 use chrono::Duration;
-use mediarr_core::commands::{CommandContext, CommandHandler, Exclusivity};
+use mediarr_core::commands::{CommandContext, CommandHandler, Exclusivity, Priority, Trigger};
 use mediarr_core::housekeeping::HousekeepingJob;
 use mediarr_db::sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
@@ -9,6 +11,9 @@ use crate::entity::grab;
 use crate::service::Downloads;
 
 pub const REFRESH: &str = "RefreshMonitoredDownloads";
+
+/// How long after a grab the clients are asked about it. Grabs close together share one check.
+const AFTER_GRAB: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// How long finished grabs are kept.
 const KEEP_FINISHED_DAYS: i64 = 180;
@@ -33,6 +38,27 @@ impl CommandHandler for RefreshCommand {
 
     async fn run(&self, _ctx: &CommandContext, _body: serde_json::Value) -> Result<Option<String>, String> {
         self.0.refresh_monitored().await.map(Some).map_err(|error| error.to_string())
+    }
+}
+
+impl Downloads {
+    /// Has the downloads checked a few seconds from now, so that what was just grabbed shows its
+    /// progress without waiting for the next regular check.
+    pub(crate) fn refresh_soon(&self) {
+        if self.inner.refresh_planned.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let downloads = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(AFTER_GRAB).await;
+            downloads.inner.refresh_planned.store(false, Ordering::SeqCst);
+            let commands = &downloads.inner.commands;
+            if let Err(error) =
+                commands.push(REFRESH, serde_json::Value::Null, Priority::High, Trigger::System).await
+            {
+                tracing::debug!(%error, "the downloads could not be checked after a grab");
+            }
+        });
     }
 }
 

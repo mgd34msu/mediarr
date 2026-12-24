@@ -3,9 +3,11 @@
 //! following what was grabbed ([`crate::tracking`]) are further parts of the same service.
 
 use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, RwLock};
 
 use chrono::{DateTime, Utc};
+use mediarr_core::commands::CommandQueue;
 use mediarr_core::events::{Action, EventBus};
 use mediarr_core::root_folders::RootFolders;
 use mediarr_core::settings::SettingsStore;
@@ -77,6 +79,7 @@ pub struct Parts {
     /// For fetching releases from indexers.
     pub http: HttpClient,
     pub events: EventBus,
+    pub commands: CommandQueue,
     pub settings: SettingsStore,
     pub root_folders: RootFolders,
     /// One per media type.
@@ -96,6 +99,7 @@ pub(crate) struct Inner {
     pub(crate) fs: Fs,
     pub(crate) http: HttpClient,
     pub(crate) events: EventBus,
+    pub(crate) commands: CommandQueue,
     pub(crate) settings: SettingsStore,
     pub(crate) root_folders: RootFolders,
     /// Media types, then other grabs.
@@ -108,6 +112,8 @@ pub(crate) struct Inner {
     pub(crate) tracker: tokio::sync::Mutex<Tracker>,
     /// Held while the clients are being read and their downloads handled.
     pub(crate) refreshing: tokio::sync::Mutex<()>,
+    /// A check of the downloads is about to be asked for, some seconds after a grab.
+    pub(crate) refresh_planned: AtomicBool,
     importers: RwLock<HashMap<String, Arc<dyn Importer>>>,
     default_importer: Arc<dyn Importer>,
     redownload: RwLock<Option<Arc<dyn Redownload>>>,
@@ -144,6 +150,7 @@ impl Downloads {
                 fs: parts.fs,
                 http: parts.http,
                 events: parts.events,
+                commands: parts.commands,
                 settings: parts.settings,
                 root_folders: parts.root_folders,
                 scopes,
@@ -151,6 +158,7 @@ impl Downloads {
                 last_used: Mutex::default(),
                 tracker: tokio::sync::Mutex::default(),
                 refreshing: tokio::sync::Mutex::default(),
+                refresh_planned: AtomicBool::default(),
                 importers: RwLock::default(),
                 default_importer,
                 redownload: RwLock::default(),

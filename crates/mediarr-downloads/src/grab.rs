@@ -150,6 +150,8 @@ impl Downloads {
         .insert(self.inner.db.conn())
         .await?;
         tracing::info!(release = %release.title, client = %stored.row.name, "grabbed a release");
+        self.follow(&stored, &row, release.size).await;
+        self.refresh_soon();
         let result = GrabResult {
             id: row.id,
             download_client_id: stored.row.id,
