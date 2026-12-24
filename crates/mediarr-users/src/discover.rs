@@ -61,7 +61,9 @@ fn from_request(status: MediaRequestStatus) -> MediaAvailability {
         MediaRequestStatus::Approved => MediaAvailability::Processing,
         MediaRequestStatus::PartiallyAvailable => MediaAvailability::PartiallyAvailable,
         MediaRequestStatus::Available => MediaAvailability::Available,
-        MediaRequestStatus::Declined | MediaRequestStatus::Failed => MediaAvailability::Unknown,
+        MediaRequestStatus::Declined | MediaRequestStatus::Failed | MediaRequestStatus::Deleted => {
+            MediaAvailability::Unknown
+        }
     }
 }
 

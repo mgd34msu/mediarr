@@ -157,7 +157,7 @@ pub fn follow(users: Users, events: &EventBus) {
                     }
                 }
                 Received::Event(event) if event.resource == "mediaServerItem" => {
-                    if let Err(error) = users.refresh_availability().await {
+                    if let Err(error) = users.refresh_waiting().await {
                         tracing::warn!(%error, "the availability of requests could not be updated");
                     }
                 }

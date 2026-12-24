@@ -218,9 +218,12 @@ impl Users {
         }
         select = match query.filter.as_str() {
             "pending" => select.filter(request::Column::Status.eq("pending")),
-            "approved" => {
-                select.filter(request::Column::Status.is_in(["approved", "partiallyAvailable", "available"]))
-            }
+            "approved" => select.filter(request::Column::Status.is_in([
+                "approved",
+                "partiallyAvailable",
+                "available",
+                "deleted",
+            ])),
             "processing" => select.filter(request::Column::Status.is_in(["approved", "partiallyAvailable"])),
             "available" => select.filter(request::Column::Status.eq("available")),
             "unavailable" => select.filter(request::Column::Status.is_in([
@@ -231,6 +234,7 @@ impl Users {
             ])),
             "declined" => select.filter(request::Column::Status.eq("declined")),
             "failed" => select.filter(request::Column::Status.eq("failed")),
+            "deleted" => select.filter(request::Column::Status.eq("deleted")),
             _ => select,
         };
         let total = select.clone().count(self.conn()).await?;
@@ -273,6 +277,7 @@ impl Users {
                     counts.approved += 1;
                     counts.available += 1;
                 }
+                MediaRequestStatus::Deleted => counts.approved += 1,
                 MediaRequestStatus::Declined => counts.declined += 1,
                 MediaRequestStatus::Failed => counts.failed += 1,
             }
@@ -410,8 +415,9 @@ impl Users {
     }
 
     /// Drops what other requests of the same version already ask for; fails when nothing is
-    /// left. A request made before the title was marked deleted counts for nothing, except to
-    /// a watchlist (`by_itself`), which would fetch again what was just deleted.
+    /// left. What was removed since it was fulfilled, or asked for before the title was marked
+    /// deleted, counts for nothing, except to a watchlist (`by_itself`), which would fetch
+    /// again what was just deleted.
     async fn not_requested_yet(
         &self,
         media_type: &str,
@@ -427,9 +433,10 @@ impl Users {
             .filter(request::Column::Status.is_not_in(["declined", "failed"]))
             .all(self.conn())
             .await?;
+        let gone = |status: &str| !by_itself && status == MediaRequestStatus::Deleted.as_str();
         let same: Vec<_> = rows
             .into_iter()
-            .filter(|row| Some(row.id) != except)
+            .filter(|row| Some(row.id) != except && !gone(&row.status))
             .filter(|row| row.version_name.eq_ignore_ascii_case(version))
             .filter(|row| summary.ids.get(&row.source) == Some(&row.foreign_id))
             .filter(|row| !over(row, &set))
@@ -446,7 +453,7 @@ impl Users {
             .all(self.conn())
             .await?;
         target.parts.retain(|part| {
-            !taken.iter().any(|item| {
+            !taken.iter().filter(|item| !gone(&item.status)).any(|item| {
                 item.kind == part.kind
                     && item.number == part.number
                     && item.foreign_id.as_deref().map(str::to_lowercase)
@@ -1020,8 +1027,8 @@ impl Users {
         Ok(())
     }
 
-    /// Removes requests that ended (available, declined or failed) longer ago than the
-    /// settings keep them.
+    /// Removes requests that ended (available, deleted, declined or failed) longer ago than
+    /// the settings keep them.
     pub async fn prune_requests(&self) -> Result<u64> {
         let days = self.request_settings().cleanup_days;
         if days == 0 {
@@ -1029,7 +1036,7 @@ impl Users {
         }
         let before = chrono::Utc::now() - chrono::Duration::days(i64::from(days));
         let ids: Vec<i64> = request::Entity::find()
-            .filter(request::Column::Status.is_in(["available", "declined", "failed"]))
+            .filter(request::Column::Status.is_in(["available", "deleted", "declined", "failed"]))
             .filter(request::Column::UpdatedAt.lt(before))
             .select_only()
             .column(request::Column::Id)

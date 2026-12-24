@@ -523,6 +523,9 @@ pub enum MediaRequestStatus {
     PartiallyAvailable,
     /// Everything asked for is available.
     Available,
+    /// It was available, and none of it is on a media server or in the library any more. It
+    /// can be asked for again.
+    Deleted,
 }
 
 impl MediaRequestStatus {
@@ -534,6 +537,7 @@ impl MediaRequestStatus {
             Self::Failed => "failed",
             Self::PartiallyAvailable => "partiallyAvailable",
             Self::Available => "available",
+            Self::Deleted => "deleted",
         }
     }
 
@@ -544,13 +548,14 @@ impl MediaRequestStatus {
             "failed" => Self::Failed,
             "partiallyAvailable" => Self::PartiallyAvailable,
             "available" => Self::Available,
+            "deleted" => Self::Deleted,
             _ => Self::Pending,
         }
     }
 
     /// Whether the request was approved (and so is in the library).
     pub fn approved(self) -> bool {
-        matches!(self, Self::Approved | Self::PartiallyAvailable | Self::Available)
+        matches!(self, Self::Approved | Self::PartiallyAvailable | Self::Available | Self::Deleted)
     }
 }
 
@@ -692,7 +697,7 @@ pub struct MediaRequestQuery {
     #[serde(deserialize_with = "mediarr_core::paging::count")]
     pub page_size: u64,
     /// `all`, `pending`, `approved`, `processing` (approved, nothing available yet),
-    /// `available`, `unavailable` (not fully available), `declined`, `failed`.
+    /// `available`, `unavailable` (not fully available), `declined`, `failed`, `deleted`.
     pub filter: String,
     /// `added` (newest first) or `modified`.
     pub sort: String,

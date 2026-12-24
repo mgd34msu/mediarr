@@ -101,6 +101,9 @@ pub(crate) struct Holding {
     kind: Kind,
     form: Form,
     by_servers: bool,
+    /// Every media server has been read at least once, so what none of them lists is not
+    /// there.
+    servers_read: bool,
     presence: Vec<MediaServerPresence>,
     versions: Vec<Held>,
 }
@@ -165,6 +168,46 @@ impl Holding {
     }
 }
 
+/// Where something asked for stands, from where it stood and what is found now. What was
+/// fulfilled stays so while a copy is left anywhere: a server that has yet to read a new
+/// file, or an episode announced later, takes nothing back. With no copy left (`kept` is
+/// false, and the servers can be believed) it was removed.
+fn settle(
+    stored: MediaRequestStatus,
+    found: MediaRequestStatus,
+    kept: bool,
+    servers_read: bool,
+) -> MediaRequestStatus {
+    use MediaRequestStatus as Status;
+    match stored {
+        Status::Available | Status::PartiallyAvailable if found == Status::Approved => {
+            if kept || !servers_read { stored } else { Status::Deleted }
+        }
+        Status::Available => Status::Available,
+        Status::Deleted if found == Status::Approved => Status::Deleted,
+        _ => found,
+    }
+}
+
+/// The status of a request from the status of what it asks for. Once fulfilled it stays so
+/// until something of it is removed.
+fn whole_status(stored: MediaRequestStatus, parts: &[MediaRequestStatus]) -> MediaRequestStatus {
+    use MediaRequestStatus as Status;
+    if parts.contains(&Status::Deleted) {
+        if parts.iter().any(|s| matches!(s, Status::Available | Status::PartiallyAvailable)) {
+            Status::PartiallyAvailable
+        } else if parts.iter().any(|s| *s != Status::Deleted) {
+            Status::Approved
+        } else {
+            Status::Deleted
+        }
+    } else if stored == Status::Available {
+        Status::Available
+    } else {
+        overall(parts)
+    }
+}
+
 /// The status of the whole from the status of its parts.
 fn overall(parts: &[MediaRequestStatus]) -> MediaRequestStatus {
     if !parts.is_empty() && parts.iter().all(|s| *s == MediaRequestStatus::Available) {
@@ -206,10 +249,13 @@ impl Users {
         four_k: bool,
         version: &str,
     ) -> Result<Holding> {
-        let by_servers = match self.servers() {
-            Ok(servers) => servers.rows().await?.iter().any(|row| row.enabled),
-            Err(_) => false,
+        let servers = match self.servers() {
+            Ok(servers) => servers.rows().await?,
+            Err(_) => Vec::new(),
         };
+        let enabled: Vec<_> = servers.iter().filter(|row| row.enabled).collect();
+        let by_servers = !enabled.is_empty();
+        let servers_read = enabled.iter().all(|row| row.last_sync_at.is_some());
         let form = self.form(media_type, four_k);
         let four_k_name = self.request_settings().of(media_type).four_k_version_name;
         let mut versions = match library_title_by_ids(self, media_type, kind, ids).await? {
@@ -220,7 +266,7 @@ impl Users {
             in_form(&held.version, &four_k_name, form) || held.version.eq_ignore_ascii_case(version)
         });
         let presence = self.presence_of(kind, ids).await?;
-        Ok(Holding { kind, form, by_servers, presence, versions })
+        Ok(Holding { kind, form, by_servers, servers_read, presence, versions })
     }
 
     /// Whether a film is on a media server already.
@@ -518,7 +564,7 @@ impl Users {
     pub(crate) async fn refresh_request(&self, id: i64) -> Result<()> {
         let row = self.request_row(id).await?;
         let status = MediaRequestStatus::parse(&row.status);
-        if !matches!(status, MediaRequestStatus::Approved | MediaRequestStatus::PartiallyAvailable) {
+        if !status.approved() {
             return Ok(());
         }
         let kind = self.kind_of(&row.media_type)?;
@@ -532,32 +578,46 @@ impl Users {
             .filter(request_item::Column::RequestId.eq(id))
             .all(self.conn())
             .await?;
+        let mut returned = status == MediaRequestStatus::Deleted;
         let next = if kind == Kind::Movie {
-            if holding.film() { MediaRequestStatus::Available } else { MediaRequestStatus::Approved }
+            let found = if holding.film() {
+                MediaRequestStatus::Available
+            } else {
+                MediaRequestStatus::Approved
+            };
+            settle(status, found, holding.in_library(), holding.servers_read)
         } else {
             let mut statuses = Vec::new();
             for item in &items {
                 let foreign_id = item.foreign_id.as_deref();
-                let part = holding.part(item.number, foreign_id, item.expected);
-                if holding.by_servers
+                let stored = MediaRequestStatus::parse(&item.status);
+                returned |= stored == MediaRequestStatus::Deleted;
+                let library = holding.library_part(item.number, foreign_id);
+                let found = holding.part(item.number, foreign_id, item.expected);
+                let kept = library.is_some_and(|(status, _)| status != MediaRequestStatus::Approved);
+                let part = settle(stored, found, kept, holding.servers_read);
+                if part == MediaRequestStatus::Deleted
+                    || holding.by_servers
                     || !row.whole
-                    || holding.library_part(item.number, foreign_id).is_some_and(|(_, counted)| counted)
+                    || library.is_some_and(|(_, counted)| counted)
                 {
                     statuses.push(part);
                 }
-                if MediaRequestStatus::parse(&item.status) != part {
+                if stored != part {
                     let mut active: request_item::ActiveModel = item.clone().into();
                     active.status = Set(part.as_str().into());
                     active.update(self.conn()).await?;
                 }
             }
-            overall(&statuses)
+            whole_status(status, &statuses)
         };
-        self.move_to(row, next).await
+        // What comes back after it was removed was announced when it first arrived.
+        self.move_to(row, next, returned).await
     }
 
-    /// Moves a request to a status, telling the requester when it became available.
-    async fn move_to(&self, row: request::Model, next: MediaRequestStatus) -> Result<()> {
+    /// Moves a request to a status, telling the requester when it became available unless
+    /// `quiet`.
+    async fn move_to(&self, row: request::Model, next: MediaRequestStatus, quiet: bool) -> Result<()> {
         let id = row.id;
         if MediaRequestStatus::parse(&row.status) == next {
             return Ok(());
@@ -568,16 +628,27 @@ impl Users {
         active.update(self.conn()).await?;
         let view = self.request_view(id).await?;
         self.core().events().publish("mediaRequest", Action::Updated, Some(id), &view);
-        if next == MediaRequestStatus::Available {
+        if next == MediaRequestStatus::Available && !quiet {
             self.notify_request(NotificationType::RequestAvailable, &view).await;
         }
         Ok(())
     }
 
-    /// Follows every approved request that is not fully available yet.
+    /// Follows every approved request: what has arrived, and what was fulfilled and has been
+    /// removed since.
     pub async fn refresh_availability(&self) -> Result<u64> {
+        self.refresh_statuses(&["approved", "partiallyAvailable", "available", "deleted"]).await
+    }
+
+    /// Follows the requests still waiting for something, for the many times a media server
+    /// sync reports.
+    pub(crate) async fn refresh_waiting(&self) -> Result<u64> {
+        self.refresh_statuses(&["approved", "partiallyAvailable"]).await
+    }
+
+    async fn refresh_statuses(&self, statuses: &[&str]) -> Result<u64> {
         let rows = request::Entity::find()
-            .filter(request::Column::Status.is_in(["approved", "partiallyAvailable"]))
+            .filter(request::Column::Status.is_in(statuses.iter().copied()))
             .all(self.conn())
             .await?;
         let mut changed = 0;

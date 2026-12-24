@@ -124,6 +124,7 @@ fn media_status(status: MediaRequestStatus) -> &'static str {
         MediaRequestStatus::PartiallyAvailable => "partiallyAvailable",
         MediaRequestStatus::Available => "available",
         MediaRequestStatus::Declined | MediaRequestStatus::Failed => "unknown",
+        MediaRequestStatus::Deleted => "deleted",
     }
 }
 
@@ -281,6 +282,7 @@ impl Users {
             MediaRequestStatus::Failed => "Failed",
             MediaRequestStatus::PartiallyAvailable => "Partially Available",
             MediaRequestStatus::Available => "Available",
+            MediaRequestStatus::Deleted => "Deleted",
         };
         extra.push(NoticeField { name: "Request Status".into(), value: status.into() });
         if !request.whole && !request.items.is_empty() {

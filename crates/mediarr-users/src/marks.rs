@@ -42,7 +42,9 @@ pub(crate) fn standing(
                     && !over(row, set)
                     && !matches!(
                         MediaRequestStatus::parse(&row.status),
-                        MediaRequestStatus::Declined | MediaRequestStatus::Failed
+                        MediaRequestStatus::Declined
+                            | MediaRequestStatus::Failed
+                            | MediaRequestStatus::Deleted
                     )
             }));
     (!outdated).then_some(status)
