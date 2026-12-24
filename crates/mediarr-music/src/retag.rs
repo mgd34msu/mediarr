@@ -2,9 +2,11 @@
 //! `AudioTagService`: `GetRetagPreviewsByArtist`, `GetRetagPreviewsByAlbum`, `RetagFiles`,
 //! `RetagArtist`, and the tags written on import).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 
+use chrono::{DateTime, Duration, Utc};
 use mediarr_core::announce::Body;
 use mediarr_core::files::MediaFile;
 use mediarr_core::media::library::{Item, TitleDetail};
@@ -118,24 +120,92 @@ fn cover_url(settings: &MusicSettings, detail: &TitleDetail, file: &MediaFile) -
 }
 
 /// The change embedding the cover makes in a file that has none.
-fn cover_change(url: Option<&String>, current: &tags::FileTags) -> Option<TagDifference> {
-    (url.is_some() && !current.has_cover).then(|| TagDifference {
+fn cover_change(file: &MediaFile, url: Option<&String>, current: &tags::FileTags) -> Option<TagDifference> {
+    url.filter(|url| !current.has_cover && !is_unfit(file, url)).map(|_| TagDifference {
         field: "Cover Art".to_string(),
         old: String::new(),
         new: "Album cover".to_string(),
     })
 }
 
-/// The cover picture, through the metadata gateway's picture store.
-async fn cover_bytes(core: &Core, url: &str) -> Option<Vec<u8>> {
-    let gateway = core.service::<mediarr_metadata::Gateway>()?;
-    match gateway.image(url, None).await {
-        Ok(picture) => Some(picture.bytes),
-        Err(error) => {
-            tracing::debug!(%url, %error, "the album cover could not be had");
-            None
+/// The largest picture that goes into a file as it is. The archive keeps the scans people send
+/// in, of up to a hundred megabytes: every track would grow by one, and a FLAC file cannot hold
+/// more than 16 at all.
+const LARGEST_COVER: usize = 2 * 1024 * 1024;
+
+/// What became of the cover a file is to get.
+#[derive(Debug, Clone, PartialEq)]
+enum Cover {
+    Picture(Vec<u8>),
+    /// There is no picture that can be put into a file at its address.
+    Unfit,
+    /// Its host could not be asked.
+    Away,
+}
+
+/// The covers files were found not to take, by the file and the cover's address, with when that
+/// was. They are not proposed for the file again before a day has gone by.
+static UNFIT: Mutex<BTreeMap<(i64, String), DateTime<Utc>>> = Mutex::new(BTreeMap::new());
+
+fn is_unfit(file: &MediaFile, url: &str) -> bool {
+    let unfit = UNFIT.lock().unwrap_or_else(PoisonError::into_inner);
+    unfit.get(&(file.id, url.to_string())).is_some_and(|found| *found > Utc::now() - Duration::days(1))
+}
+
+fn set_unfit(file: &MediaFile, url: &str) {
+    let mut unfit = UNFIT.lock().unwrap_or_else(PoisonError::into_inner);
+    unfit.insert((file.id, url.to_string()), Utc::now());
+}
+
+/// The cover asked for last and when. The files of an album come one after another: a host that
+/// does not answer is then waited for once, not again for every track.
+static LAST_COVER: Mutex<Option<(String, DateTime<Utc>, Cover)>> = Mutex::new(None);
+
+/// The cover picture for a file, in a size every kind of file can hold.
+async fn cover_at(core: &Core, url: &str) -> Cover {
+    if let Some((address, asked, cover)) = &*LAST_COVER.lock().unwrap_or_else(PoisonError::into_inner)
+        && address == url
+        && *asked > Utc::now() - Duration::minutes(2)
+    {
+        return cover.clone();
+    }
+    let cover = fetch_cover(core, url).await;
+    *LAST_COVER.lock().unwrap_or_else(PoisonError::into_inner) =
+        Some((url.to_string(), Utc::now(), cover.clone()));
+    cover
+}
+
+/// The Cover Art Archive has each of its pictures in smaller sizes too, always as JPEG.
+fn archive_thumbnail(url: &str) -> Option<String> {
+    let (start, _) = url.strip_prefix("https://coverartarchive.org/release/")?.rsplit_once('.')?;
+    Some(format!("https://coverartarchive.org/release/{start}-1200.jpg"))
+}
+
+/// Asks for the cover through the metadata gateway's picture store: the archive's copy of 1200
+/// pixels, else the picture itself, else a small copy of it.
+async fn fetch_cover(core: &Core, url: &str) -> Cover {
+    use mediarr_metadata::Error as Trouble;
+    let Some(gateway) = core.service::<mediarr_metadata::Gateway>() else { return Cover::Away };
+    let thumbnail = archive_thumbnail(url);
+    let sizes = thumbnail.iter().map(|small| (small.as_str(), None)).chain([(url, None), (url, Some(500))]);
+    let mut outcome = Cover::Unfit;
+    for (address, height) in sizes {
+        match gateway.image(address, height).await {
+            // Tags hold no WebP.
+            Ok(found) if found.bytes.len() <= LARGEST_COVER && found.content_type != "image/webp" => {
+                return Cover::Picture(found.bytes);
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::debug!(url = %address, %error, "an album cover could not be had");
+                if matches!(error, Trouble::Unreachable { .. } | Trouble::RateLimited { .. }) {
+                    outcome = Cover::Away;
+                    break;
+                }
+            }
         }
     }
+    outcome
 }
 
 fn album_of_file(detail: &TitleDetail, file: &MediaFile) -> Option<i64> {
@@ -169,7 +239,7 @@ pub async fn preview(core: &Core, title_id: i64, album_id: Option<i64>) -> Resul
             }
         };
         let mut changes = tags::differences(&current, &wanted);
-        changes.extend(cover_change(cover_url(&settings, &detail, &file).as_ref(), &current));
+        changes.extend(cover_change(&file, cover_url(&settings, &detail, &file).as_ref(), &current));
         if changes.is_empty() {
             continue;
         }
@@ -198,15 +268,49 @@ pub async fn write_file(core: &Core, detail: &TitleDetail, file: &MediaFile) -> 
     let settings = core.settings().get::<MusicSettings>();
     let url = cover_url(&settings, detail, file);
     let mut changes = tags::differences(&current, &wanted);
-    changes.extend(cover_change(url.as_ref(), &current));
-    if changes.is_empty() {
+    let new_cover = cover_change(file, url.as_ref(), &current);
+    if changes.is_empty() && new_cover.is_none() {
         return Ok(false);
     }
     let cover = match &url {
-        Some(url) => cover_bytes(core, url).await,
+        Some(url) => match cover_at(core, url).await {
+            Cover::Picture(bytes) => Some(bytes),
+            Cover::Unfit => {
+                if new_cover.is_some() {
+                    tracing::warn!(file = %file.path, %url, "no picture for the cover of a file could be had");
+                    set_unfit(file, url);
+                }
+                None
+            }
+            Cover::Away => None,
+        },
         None => None,
     };
-    tags::write(core, path, &wanted, settings.scrub_audio_tags, cover).await?;
+    let mut embedded = cover.is_some();
+    if changes.is_empty() && !embedded {
+        return Ok(false);
+    }
+    let scrub = settings.scrub_audio_tags;
+    let mut written = tags::write(core, path, &wanted, scrub, cover).await;
+    if let Err(Error::Invalid(reason)) = &written
+        && embedded
+        && let Some(url) = &url
+    {
+        // The tags are not given up because the file cannot take the picture.
+        tracing::warn!(file = %file.path, %url, %reason, "the album cover could not be put into a file");
+        embedded = false;
+        if !changes.is_empty() {
+            written = tags::write(core, path, &wanted, scrub, None).await;
+        }
+        if changes.is_empty() || written.is_ok() {
+            set_unfit(file, url);
+        }
+        if changes.is_empty() {
+            return Ok(false);
+        }
+    }
+    written?;
+    changes.extend(new_cover.filter(|_| embedded));
     // The file changed on disk: its size with it.
     if let Ok(meta) = core.fs().metadata(path).await {
         let mut new = mediarr_core::files::MediaFiles::as_new(file);

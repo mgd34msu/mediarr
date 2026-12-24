@@ -549,14 +549,11 @@ pub fn write_bytes(
     set_text(&mut tag, ItemKey::MusicBrainzReleaseArtistId, &wanted.album_artist_mbid);
     set_text(&mut tag, ItemKey::MusicBrainzReleaseType, &wanted.release_type);
     if let Some(cover) = cover {
-        match Picture::from_reader(&mut Cursor::new(cover)) {
-            Ok(mut picture) => {
-                picture.set_pic_type(PictureType::CoverFront);
-                tag.remove_picture_type(PictureType::CoverFront);
-                tag.push_picture(picture);
-            }
-            Err(error) => tracing::debug!(%error, "the cover is not a picture a tag can hold"),
-        }
+        let mut picture = Picture::from_reader(&mut Cursor::new(cover))
+            .map_err(|e| format!("the cover is not a picture a tag can hold: {e}"))?;
+        picture.set_pic_type(PictureType::CoverFront);
+        tag.remove_picture_type(PictureType::CoverFront);
+        tag.push_picture(picture);
     }
     cursor.set_position(0);
     tag.save_to(&mut cursor, WriteOptions::default())

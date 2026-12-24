@@ -406,20 +406,16 @@ pub(crate) fn read<R: Read>(file: &mut R) -> Result<FileTags, String> {
 }
 
 /// The front cover as the value of a picture attribute.
-fn cover_value(bytes: Vec<u8>) -> Option<Vec<u8>> {
-    let picture = match Picture::from_reader(&mut Cursor::new(bytes)) {
-        Ok(picture) => picture,
-        Err(error) => {
-            tracing::debug!(%error, "the cover is not a picture a tag can hold");
-            return None;
-        }
-    };
+fn cover_value(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+    let unfit = |why: String| format!("the cover is not a picture a tag can hold: {why}");
+    let picture = Picture::from_reader(&mut Cursor::new(bytes)).map_err(|e| unfit(e.to_string()))?;
+    let length = u32::try_from(picture.data().len()).map_err(|e| unfit(e.to_string()))?;
     let mut out = vec![FRONT_COVER];
-    out.extend_from_slice(&u32::try_from(picture.data().len()).ok()?.to_le_bytes());
+    out.extend_from_slice(&length.to_le_bytes());
     out.extend(encoded(picture.mime_type().map_or("image/jpeg", |m| m.as_str())));
     out.extend(encoded(""));
     out.extend_from_slice(picture.data());
-    Some(out)
+    Ok(out)
 }
 
 /// What is written in place of the tags a file has.
@@ -509,7 +505,7 @@ impl Change {
         change.set("MusicBrainz/Artist Id", &wanted.artist_mbid);
         change.set("MusicBrainz/Album Artist Id", &wanted.album_artist_mbid);
         change.set("MusicBrainz/Album Type", &wanted.release_type);
-        if let Some(value) = cover.and_then(cover_value) {
+        if let Some(value) = cover {
             change.new_cover = true;
             change.add(Attribute::new(PICTURE, BYTES, value));
         }
@@ -561,7 +557,7 @@ pub(crate) fn write(
         .filter(|rest| rest.starts_with(&DATA))
         .ok_or_else(damaged)?;
     let current = read(&mut Cursor::new(bytes))?;
-    let mut change = Change::new(&current, wanted, scrub, cover);
+    let mut change = Change::new(&current, wanted, scrub, cover.map(cover_value).transpose()?);
 
     let [_, _, mut copyright, mut description, mut rating] = header.content()?;
     if scrub {
