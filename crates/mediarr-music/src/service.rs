@@ -15,11 +15,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use chrono::{DateTime, Duration, Utc};
 use mediarr_core::announce::{Body, DeleteReason};
 use mediarr_core::commands::{Priority, Trigger};
-use mediarr_core::root_folders::RootFolder;
 use mediarr_core::media::library::{
     AddFromSource, Item, ItemChange, NewTitle, NewVersion, Title, TitleAdder, TitleChange, TitleDetail,
     VersionChange,
 };
+use mediarr_core::root_folders::RootFolder;
 use mediarr_core::{Core, Error, Result};
 use mediarr_import::Pipeline;
 use mediarr_metadata::Gateway;
@@ -1275,9 +1275,10 @@ impl ArtistService {
                 // MusicBrainz lists it here now and the library under another album: it comes
                 // over with its tracks and files.
                 None => {
-                    let elsewhere = detail.items.iter().find(|i| {
-                        i.kind == "release" && i.foreign_id.as_deref() == Some(foreign.as_str())
-                    });
+                    let elsewhere = detail
+                        .items
+                        .iter()
+                        .find(|i| i.kind == "release" && i.foreign_id.as_deref() == Some(foreign.as_str()));
                     if let Some(item) = elsewhere {
                         let change =
                             ItemChange { id: item.id, parent_id: Some(album_id), ..Default::default() };
