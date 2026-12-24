@@ -397,9 +397,9 @@ impl Users {
         Ok(found.one(self.conn()).await?.is_some())
     }
 
-    /// The seasons or albums a request for a whole series or artist leaves out: those the
-    /// media servers have in full, which are not to be fetched again, and those another
-    /// request asks for that nobody has decided yet.
+    /// The seasons or albums a request for a whole series or artist leaves out: those that
+    /// are there in full, which are not to be fetched again, and those another request asks
+    /// for that nobody has decided yet.
     async fn left_out(
         &self,
         row: &request::Model,
@@ -410,8 +410,7 @@ impl Users {
             return Ok(Vec::new());
         }
         let ids: BTreeMap<String, String> = serde_json::from_value(row.ids.clone()).unwrap_or_default();
-        let presence = self.presence_of(summary.kind, &ids).await?;
-        let form = self.form(&row.media_type, row.is_4k);
+        let holding = self.holding(&row.media_type, summary.kind, &ids, row.is_4k, &row.version_name).await?;
         let undecided: Vec<i64> = self
             .beside(&row.media_type, &summary.ids, &row.version_name, Some(row.id))
             .await?
@@ -433,7 +432,7 @@ impl Users {
                 let foreign_id = part.foreign_id.as_deref();
                 !names(items, part)
                     && (names(&elsewhere, part)
-                        || part_status(summary.kind, form, part.number, foreign_id, part.expected, &presence)
+                        || holding.part(part.number, foreign_id, part.expected)
                             == MediaRequestStatus::Available)
             })
             .cloned()
