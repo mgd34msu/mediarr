@@ -8,6 +8,7 @@ use super::util::{all, attr, doc_all, doc_first, first, fix_line_ending, framera
 use super::{BOTH, Cx, Found, PResult, Provider, ProviderInfo, SubtitleProviderField as F};
 use crate::archive;
 use crate::error::ProviderErrorKind;
+use crate::format::{SubDoc, encoding};
 use crate::language::{Language, SubLang};
 use crate::video::Video;
 
@@ -140,6 +141,21 @@ impl Titulky {
         cx.remember_fresh(&key, fps.map(|f| f.to_string()).unwrap_or_default()).await;
         Ok(fps)
     }
+}
+
+/// Whether a download is the answer to a used-up daily limit: an archive of one file, a
+/// notice instead of a subtitle.
+fn is_limit_notice(names: &[String], members: &[archive::Member]) -> bool {
+    let [only] = names else { return false };
+    let ext = only.rsplit('.').next().unwrap_or_default().to_ascii_lowercase();
+    if matches!(ext.as_str(), "srt" | "sub" | "ssa" | "ass" | "zip" | "rar" | "7z" | "gz") {
+        return false;
+    }
+    // A notice may be a .txt file, which some subtitles are as well: those can be read as one.
+    !members.iter().any(|m| {
+        let (text, _) = encoding::decode(&m.data, None);
+        SubDoc::parse(&text, Some(23.976)).is_some_and(|doc| !doc.events.is_empty())
+    })
 }
 
 #[derive(Debug)]
@@ -281,14 +297,14 @@ impl Provider for Titulky {
         let bytes = response.bytes().await.map_err(|e| cx.transport_error(e))?.to_vec();
         if archive::kind(&bytes).is_some() {
             let members = archive::members(&bytes).map_err(|e| cx.parse_error(e))?;
-            let subs = members.iter().filter(|m| archive::is_subtitle_name(&m.name)).count();
-            if subs == 0 && members.len() == 1 {
+            let names = archive::file_names(&bytes).map_err(|e| cx.parse_error(e))?;
+            if is_limit_notice(&names, &members) {
                 return Err(cx.err(
                     ProviderErrorKind::DownloadLimitExceeded,
                     "Subtitles download limit has been exceeded",
                 ));
             }
-            if subs == 0 {
+            if members.is_empty() {
                 return Err(cx.err(ProviderErrorKind::Other, "No subtitles provided from titulky"));
             }
             return Ok(bytes);

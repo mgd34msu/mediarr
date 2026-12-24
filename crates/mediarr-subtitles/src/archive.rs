@@ -72,6 +72,32 @@ pub fn is_subtitle_name(name: &str) -> bool {
     SubFormat::from_extension(ext).is_some() || ext == "sub" || ext == "txt"
 }
 
+/// The names of all files a ZIP or RAR archive lists, whatever they are; none for another
+/// kind.
+pub(crate) fn file_names(bytes: &[u8]) -> Result<Vec<String>, String> {
+    Ok(match kind(bytes) {
+        Some(Kind::Zip) => {
+            let mut zip = zip::ZipArchive::new(Cursor::new(bytes))
+                .map_err(|e| format!("cannot open the ZIP archive: {e}"))?;
+            let mut names = Vec::new();
+            for i in 0..zip.len() {
+                let file = zip.by_index_raw(i).map_err(|e| format!("cannot read the ZIP archive: {e}"))?;
+                if !file.is_dir() {
+                    names.push(String::from_utf8_lossy(file.name_raw()).into_owned());
+                }
+            }
+            names
+        }
+        Some(Kind::Rar) => rars::ArchiveReader::read(bytes)
+            .map_err(|e| format!("cannot open the RAR archive: {e}"))?
+            .members()
+            .filter(|member| member.meta.has_payload())
+            .map(|member| member.meta.name_lossy())
+            .collect(),
+        _ => Vec::new(),
+    })
+}
+
 /// The subtitle files in the archive. Nested archives are opened as well. Only these are
 /// unpacked, and only as much of them as [`TOTAL_LIMIT`] and [`FILE_LIMIT`] allow.
 pub fn members(bytes: &[u8]) -> Result<Vec<Member>, String> {
