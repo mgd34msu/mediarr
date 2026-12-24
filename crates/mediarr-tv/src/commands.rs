@@ -489,19 +489,53 @@ impl CommandHandler for EpisodeSearch {
             by_title.entry(*title_id).or_default().push(*id);
         }
         let mut grabbed = 0;
+        let mut searched = 0;
+        let mut tally = Tally::default();
         for (title_id, items) in by_title {
+            let detail = self.0.library().get_title(title_id).await.map_err(|e| e.to_string())?;
+            let versions = &detail.title.versions;
             // Upstream searches each episode on its own.
             for item in items {
-                let request =
-                    SearchRequest { title_id, version_id: None, item_ids: vec![item], protocol: None };
-                match search.automatic(&request, source(ctx)).await {
-                    Ok(result) => grabbed += result.grabbed.len(),
-                    Err(error) if wanted.len() == 1 => return Err(error.to_string()),
-                    Err(error) => tracing::warn!(item, %error, "an episode could not be searched for"),
+                if ctx.is_cancelled() {
+                    break;
+                }
+                progress(ctx, "Searching for episodes", searched, wanted.len(), 10).await;
+                searched += 1;
+                // Every version that monitors it; without one, the default version.
+                let monitored_in = data::episodes(&detail)
+                    .iter()
+                    .find(|e| e.item.id == item)
+                    .map(|e| e.item.monitored_in.clone())
+                    .unwrap_or_default();
+                let mut of: Vec<i64> = versions
+                    .iter()
+                    .filter(|v| v.monitored && monitored_in.contains(&v.id))
+                    .map(|v| v.id)
+                    .collect();
+                if of.is_empty() {
+                    of.extend(versions.iter().min_by_key(|v| v.position).map(|v| v.id));
+                }
+                let mut failure = None;
+                for version_id in of {
+                    let request = SearchRequest {
+                        title_id,
+                        version_id: Some(version_id),
+                        item_ids: vec![item],
+                        protocol: None,
+                    };
+                    match search.automatic(&request, source(ctx)).await {
+                        Ok(result) => grabbed += result.grabbed.len(),
+                        Err(error) => failure = Some(error),
+                    }
+                }
+                match failure {
+                    None => tally.done += 1,
+                    Some(error) => tally.failed(&self.0, title_id, error).await,
                 }
             }
         }
-        Ok(Some(format!("Searched for {} episodes, grabbed {grabbed}", wanted.len())))
+        let message = format!("Searched for {} episodes, grabbed {grabbed}", tally.done);
+        tally.report(message, "Not searched for")
     }
 }
 

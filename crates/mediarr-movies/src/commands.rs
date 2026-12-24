@@ -358,18 +358,49 @@ impl CommandHandler for MoviesSearch {
         } else {
             DecisionSource::Search
         };
+        let manual = ctx.trigger == mediarr_core::commands::Trigger::Manual;
         let mut grabbed = 0;
+        let mut tally = Tally::default();
         let movie_ids = ids(&body, "movieIds", "movieId");
-        for id in &movie_ids {
-            let request =
-                SearchRequest { title_id: *id, version_id: None, item_ids: Vec::new(), protocol: None };
-            match search.automatic(&request, source).await {
-                Ok(result) => grabbed += result.grabbed.len(),
-                Err(error) if movie_ids.len() == 1 => return Err(error.to_string()),
-                Err(error) => tracing::warn!(id, %error, "a movie could not be searched for"),
+        for (index, id) in movie_ids.iter().enumerate() {
+            if ctx.is_cancelled() {
+                break;
+            }
+            progress(ctx, "Searching for movies", index, movie_ids.len(), 10).await;
+            let detail = match self.0.library().get_title(*id).await {
+                Ok(detail) => detail,
+                Err(error) => {
+                    tally.failed(&self.0, *id, error).await;
+                    continue;
+                }
+            };
+            // Every monitored version; without one, the default version, which only a search a
+            // person asked for takes anything for.
+            let versions = &detail.title.versions;
+            let mut wanted: Vec<i64> = versions.iter().filter(|v| v.monitored).map(|v| v.id).collect();
+            if wanted.is_empty() && manual {
+                wanted.extend(versions.iter().min_by_key(|v| v.position).map(|v| v.id));
+            }
+            let mut failure = None;
+            for version_id in wanted {
+                let request = SearchRequest {
+                    title_id: *id,
+                    version_id: Some(version_id),
+                    item_ids: Vec::new(),
+                    protocol: None,
+                };
+                match search.automatic(&request, source).await {
+                    Ok(result) => grabbed += result.grabbed.len(),
+                    Err(error) => failure = Some(error),
+                }
+            }
+            match failure {
+                None => tally.done += 1,
+                Some(error) => tally.failed(&self.0, *id, error).await,
             }
         }
-        Ok(Some(format!("Searched for {} movies, grabbed {grabbed}", movie_ids.len())))
+        let message = format!("Searched for {} movies, grabbed {grabbed}", tally.done);
+        tally.report(message, "Not searched for")
     }
 }
 
