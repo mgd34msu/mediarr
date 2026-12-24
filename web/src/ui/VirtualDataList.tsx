@@ -1,4 +1,4 @@
-import { type CSSProperties, type ReactNode, useEffect, useId } from "react";
+import { type CSSProperties, type ReactNode, useEffect, useId, useMemo } from "react";
 import { t } from "@/lib/i18n";
 import { cn } from "./cn";
 import { type Column, SelectAll, type Selection, SelectRow } from "./DataList";
@@ -30,6 +30,21 @@ function Placeholder({ className }: { className?: string }) {
 }
 
 /**
+ * Reads the row at an index and keeps it in `seen`, from where it is read once `rowAt` no
+ * longer has it. The pages of a list are forgotten a while after they were last in sight, and
+ * rows a filter leaves out are never in sight: nothing would ask for them again, although the
+ * next filter may show them.
+ */
+function remembering<Row>(rowAt: (index: number) => Row | undefined, seen: Map<number, Row>) {
+  return (index: number): Row | undefined => {
+    const row = rowAt(index);
+    if (row === undefined) return seen.get(index);
+    seen.set(index, row);
+    return row;
+  };
+}
+
+/**
  * Rows of records of any number: a table on a wide screen, a list of cards on a narrow one,
  * either drawn a window at a time (see `useWindowVirtual`). Only the one that fits the screen
  * is on the page. The table keeps its columns where they are while it scrolls.
@@ -39,14 +54,19 @@ export function VirtualDataList<Row>({ label, columns, count, rowAt, rowKey, onR
   const allId = useId();
   const primary = columns.find((column) => column.primary) ?? columns[0];
   const details = columns.filter((column) => column !== primary && column.wideOnly !== true);
+  // Other rows, and a filter chosen where there was none, begin with nothing seen.
+  const filtering = hidden !== undefined;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const seen = useMemo(() => new Map<number, Row>(), [resetKey, filtering]);
+  const seenAt = remembering(rowAt, seen);
   // A row is left out by what it holds, so one not loaded yet keeps its room until it is.
   const hiddenAt = hidden
     ? (index: number) => {
-        const row = rowAt(index);
-        return row === undefined ? undefined : hidden(row);
+        const row = seenAt(index);
+        return row !== undefined && hidden(row);
       }
     : undefined;
-  const { attach, items, before, after, measure, range } = useWindowVirtual({ count, estimate: wide ? 49 : 56 + details.length * 26, overscan: 8, resetKey: `${resetKey ?? ""}|${wide ? "table" : "cards"}|${hidden ? "filtered" : "all"}`, hiddenAt });
+  const { attach, items, before, after, measure, range } = useWindowVirtual({ count, estimate: wide ? 49 : 56 + details.length * 26, overscan: 8, resetKey: `${resetKey ?? ""}|${wide ? "table" : "cards"}`, hiddenAt });
   const [start, end] = range;
   useEffect(() => {
     onRange?.([start, end]);

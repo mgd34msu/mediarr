@@ -35,11 +35,8 @@ export interface WindowVirtualOptions {
   overscan?: number;
   /** When it changes, the rows are other rows now, and what was measured of them is their own. */
   resetKey?: unknown;
-  /**
-   * Whether the row at an index is left out, when some are: it takes no room and is not
-   * drawn. Undefined for a row not known now, which stays as it was last known.
-   */
-  hiddenAt?: ((index: number) => boolean | undefined) | undefined;
+  /** Whether the row at an index is left out, when some are: it takes no room and is not drawn. */
+  hiddenAt?: ((index: number) => boolean) | undefined;
 }
 
 /** Binary search: the first index whose end lies below `y`. */
@@ -91,11 +88,8 @@ export function useWindowVirtual({ count, estimate, overscan = 6, resetKey, hidd
   const offsets = useMemo(() => {
     const out = new Float64Array(count + 1);
     for (let index = 0; index < count; index++) {
-      const hidden = hiddenAt?.(index);
-      // A row without room was left out. It stays so while nothing is known of it.
-      if (hidden) sizes.set(index, 0);
-      const measured = sizes.get(index);
-      const size = measured === undefined || (measured === 0 && hidden === false) ? estimate : measured;
+      // What is left out is not kept with what was measured: the next filter leaves out others.
+      const size = hiddenAt?.(index) ? 0 : (sizes.get(index) ?? estimate);
       out[index + 1] = (out[index] ?? 0) + size;
     }
     return out;
@@ -149,7 +143,7 @@ export function useWindowVirtual({ count, estimate, overscan = 6, resetKey, hidd
       const index = Number((row as HTMLElement).dataset.index);
       // A row that is not being shown has no height to go by.
       if (!Number.isInteger(index) || height <= 0 || sizes.get(index) === height) return;
-      const grown = height - (sizes.get(index) || estimate);
+      const grown = height - (sizes.get(index) ?? estimate);
       sizes.set(index, height);
       if (grown === 0) return;
       // A row that begins above what is in sight pushes what is in sight along by as much as
