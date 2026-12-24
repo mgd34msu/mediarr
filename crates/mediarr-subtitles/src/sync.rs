@@ -423,9 +423,8 @@ async fn read_result(
 /// not. It writes its result also when more is against it than for it, and does not say so in
 /// its exit code.
 fn ffsubsync_score(printed: &str) -> Option<f64> {
-    static SCORE: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r"\bscore: (-?\d+(?:\.\d+)?)").unwrap_or_else(|e| panic!("{e}"))
-    });
+    static SCORE: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"\bscore: (-?\d+(?:\.\d+)?)").unwrap_or_else(|e| panic!("{e}")));
     SCORE.captures(printed)?.get(1)?.as_str().parse().ok()
 }
 

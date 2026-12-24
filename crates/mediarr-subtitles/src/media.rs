@@ -313,11 +313,8 @@ impl LibraryFiles {
                 media.series_tvdb_id = link_number(links, "tvdb").or_else(|| data_int(data, &["tvdbId"]));
                 media.anidb_id = link_number(links, "anidb");
                 media.anilist_id = link_number(links, "anilist");
-                let mut episodes: Vec<i32> = items
-                    .iter()
-                    .filter(|i| file.item_ids.contains(&i.id))
-                    .filter_map(|i| i.number)
-                    .collect();
+                let mut episodes: Vec<i32> =
+                    items.iter().filter(|i| file.item_ids.contains(&i.id)).filter_map(|i| i.number).collect();
                 episodes.sort_unstable();
                 if let Some(first) = first_item(file, items) {
                     media.episode = first.number;
