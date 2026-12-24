@@ -565,7 +565,9 @@ fn info_text(kind: &str, name: &str) -> (String, String) {
 fn common_fields(protocol: Protocol) -> Vec<SchemaField> {
     let mut out = vec![
         SchemaField::new("queryLimit", "Query limit", "number", Json::Null)
-            .help("The most searches sent to the indexer in one limits period; empty for no limit")
+            .help(
+                "The most requests for releases sent to the indexer in one limits period; empty for no limit",
+            )
             .advanced(),
         SchemaField::new("grabLimit", "Grab limit", "number", Json::Null)
             .help("The most grabs from the indexer in one limits period; empty for no limit")
@@ -1994,10 +1996,7 @@ impl Indexers {
                     .get(id)
                     .ok_or_else(|| Error::invalid(format!("the definition {id:?} is not available")))?;
                 let existing = self.saved_as(saved, &input).await?;
-                let mut stored = existing
-                    .as_ref()
-                    .map(|r| r.settings.clone())
-                    .unwrap_or_else(|| json!({}));
+                let mut stored = existing.as_ref().map(|r| r.settings.clone()).unwrap_or_else(|| json!({}));
                 if let Some(map) = stored.as_object_mut() {
                     for f in &input.fields {
                         if f.value.as_str() != Some(SECRET_MASK) {
@@ -2422,23 +2421,9 @@ impl Indexers {
             tasks.push(tokio::spawn(async move {
                 let mut session = session;
                 let started = std::time::Instant::now();
-                let fetch = async {
-                    match &library {
-                        Some(library) => {
-                            indexer::fetch_for_library(built.as_ref(), &mut session, &query, library).await
-                        }
-                        None => indexer::fetch(built.as_ref(), &mut session, &query).await,
-                    }
-                };
-                let fetched = match tokio::time::timeout(timeout, fetch).await {
-                    Ok(f) => f,
-                    Err(_) => FetchResult {
-                        error: Some(IndexerError::Http(HttpError::Timeout(
-                            "the search took too long".into(),
-                        ))),
-                        ..FetchResult::default()
-                    },
-                };
+                let fetched =
+                    indexer::fetch_within(built.as_ref(), &mut session, &query, library.as_ref(), timeout)
+                        .await;
                 (row, built, session, fetched, started.elapsed())
             }));
         }
@@ -2556,22 +2541,37 @@ impl Indexers {
         let q = &request.query;
         let event_type = if q.is_rss() { "rss" } else { "query" };
         let auth_failed = matches!(fetched.error, Some(IndexerError::Auth(_)));
-        self.add_history(indexer_history::ActiveModel {
-            indexer_id: Set(row.id),
-            date: Set(mediarr_db::now()),
-            event_type: Set(if auth_failed { "auth".into() } else { event_type.into() }),
-            successful: Set(fetched.error.is_none()),
-            source: Set(source.to_string()),
-            query: Set(Some(text::fitted(&describe_query(q), 2000))),
-            query_type: Set(Some(q.kind.as_str().into())),
-            categories: Set(Some(q.categories.iter().map(u32::to_string).collect::<Vec<_>>().join(","))),
-            results: Set(Some(i32::try_from(fetched.releases.len()).unwrap_or(i32::MAX))),
-            elapsed_ms: Set(Some(elapsed_ms)),
-            title: Set(None),
-            message: Set(fetched.error.as_ref().map(|e| text::fitted(&e.to_string(), 2000))),
-            ..Default::default()
-        })
-        .await
+        // A row for each request sent, which is what the query limit counts. A search that
+        // failed before it could send one (capabilities, sign-in) still gets its row.
+        let rows = fetched.queries.len().max(1);
+        for n in 0..rows {
+            let sent = fetched.queries.get(n);
+            // What ended the search ended its last request.
+            let error = fetched.error.as_ref().filter(|_| n + 1 == rows);
+            let elapsed =
+                sent.map_or(elapsed_ms, |s| i64::try_from(s.elapsed.as_millis()).unwrap_or(i64::MAX));
+            self.add_history(indexer_history::ActiveModel {
+                indexer_id: Set(row.id),
+                date: Set(mediarr_db::now()),
+                event_type: Set(if auth_failed && error.is_some() {
+                    "auth".into()
+                } else {
+                    event_type.into()
+                }),
+                successful: Set(error.is_none() && sent.is_none_or(|s| s.status.is_some())),
+                source: Set(source.to_string()),
+                query: Set(Some(text::fitted(&describe_query(q), 2000))),
+                query_type: Set(Some(q.kind.as_str().into())),
+                categories: Set(Some(q.categories.iter().map(u32::to_string).collect::<Vec<_>>().join(","))),
+                results: Set(Some(i32::try_from(sent.map_or(0, |s| s.releases)).unwrap_or(i32::MAX))),
+                elapsed_ms: Set(Some(elapsed)),
+                title: Set(None),
+                message: Set(error.map(|e| text::fitted(&e.to_string(), 2000))),
+                ..Default::default()
+            })
+            .await?;
+        }
+        Ok(())
     }
 
     async fn add_history(&self, row: indexer_history::ActiveModel) -> Result<()> {

@@ -443,49 +443,82 @@ const FEED_RELEASES: usize = 1000;
 /// indexer does not know.
 pub async fn fetch(indexer: &dyn Indexer, session: &mut Session, query: &SearchQuery) -> FetchResult {
     let mut result = FetchResult::default();
-    if !ready(indexer, session, query, &mut result).await {
-        return result;
-    }
-    if !query.supported_by(&indexer.capabilities()) {
-        return FetchResult::skipped(UNSUPPORTED_SEARCH);
-    }
-    result.releases = ask(indexer, session, query, &mut result).await;
-    result.skipped = not_asked(&result);
+    search_as_asked(indexer, session, query, &mut result).await;
     result
 }
 
-/// Runs a search of the library on one indexer: with what the indexer can be asked by, one way
-/// after the other until one finds something.
-pub async fn fetch_for_library(
+/// [`fetch`], or for the library a search with what the indexer can be asked by, one way after
+/// the other until one finds something. It is given up after `limit`; what was sent to the
+/// indexer by then is still in the result.
+pub async fn fetch_within(
+    indexer: &dyn Indexer,
+    session: &mut Session,
+    query: &SearchQuery,
+    library: Option<&LibrarySearch>,
+    limit: Duration,
+) -> FetchResult {
+    let mut result = FetchResult::default();
+    let search = async {
+        match library {
+            Some(library) => search_library(indexer, session, query, library, &mut result).await,
+            None => search_as_asked(indexer, session, query, &mut result).await,
+        }
+    };
+    let finished = tokio::time::timeout(limit, search).await.is_ok();
+    if !finished {
+        result.error = Some(IndexerError::Http(HttpError::Timeout("the search took too long".into())));
+        result.skipped = None;
+    }
+    result
+}
+
+async fn search_as_asked(
+    indexer: &dyn Indexer,
+    session: &mut Session,
+    query: &SearchQuery,
+    result: &mut FetchResult,
+) {
+    if !ready(indexer, session, query, result).await {
+        return;
+    }
+    if !query.supported_by(&indexer.capabilities()) {
+        *result = FetchResult::skipped(UNSUPPORTED_SEARCH);
+        return;
+    }
+    result.releases = ask(indexer, session, query, result).await;
+    result.skipped = not_asked(result);
+}
+
+async fn search_library(
     indexer: &dyn Indexer,
     session: &mut Session,
     query: &SearchQuery,
     search: &LibrarySearch,
-) -> FetchResult {
+    result: &mut FetchResult,
+) {
     let started = std::time::Instant::now();
-    let mut result = FetchResult::default();
-    if !ready(indexer, session, query, &mut result).await {
-        return result;
+    if !ready(indexer, session, query, result).await {
+        return;
     }
     let capabilities = indexer.capabilities();
     if !capabilities.categories.is_empty() && !categories::serve(&capabilities.categories, &search.categories)
     {
-        return FetchResult::skipped(NO_SUCH_CATEGORY);
+        *result = FetchResult::skipped(NO_SUCH_CATEGORY);
+        return;
     }
     if query.is_rss() {
         // The search as a whole is given up at the timeout, with everything read by then.
         let until = started + session.timeout * 9 / 10;
-        read_feed(indexer, session, query, search.position.as_ref(), until, &mut result).await;
+        read_feed(indexer, session, query, search.position.as_ref(), until, result).await;
     } else {
         for query in query.for_indexer(&capabilities) {
-            result.releases = ask(indexer, session, &query, &mut result).await;
+            result.releases = ask(indexer, session, &query, result).await;
             if !result.releases.is_empty() || result.error.is_some() {
                 break;
             }
         }
     }
-    result.skipped = not_asked(&result);
-    result
+    result.skipped = not_asked(result);
 }
 
 /// Reads the newest releases of an indexer, page by page back to where the last check ended.
@@ -619,19 +652,24 @@ async fn ask(
             let mut page_size = indexer.page_size();
             for request in pageable {
                 let started = std::time::Instant::now();
+                // Recorded before it is sent: a search that is given up has still sent it.
+                let sent = result.queries.len();
+                result.queries.push(QueryRecord {
+                    url: request.http.url.clone(),
+                    status: None,
+                    elapsed: Duration::ZERO,
+                    releases: 0,
+                });
                 let response = match fetch_response(indexer, session, &mut result.session, request).await {
                     Ok(r) => r,
                     Err(e) => {
-                        result.queries.push(QueryRecord {
-                            url: request.http.url.clone(),
-                            status: None,
-                            elapsed: started.elapsed(),
-                            releases: 0,
-                        });
+                        result.queries[sent].elapsed = started.elapsed();
                         result.error = Some(e);
                         break 'tiers;
                     }
                 };
+                result.queries[sent].status = Some(response.status);
+                result.queries[sent].elapsed = response.elapsed;
                 let parsed = match indexer.parse(request, &response, session.now) {
                     Ok(p) => indexer.complete(session, request, p).await,
                     Err(e) => Err(e),
@@ -639,22 +677,11 @@ async fn ask(
                 let page = match parsed {
                     Ok(p) => p,
                     Err(e) => {
-                        result.queries.push(QueryRecord {
-                            url: request.http.url.clone(),
-                            status: Some(response.status),
-                            elapsed: response.elapsed,
-                            releases: 0,
-                        });
                         result.error = Some(e);
                         break 'tiers;
                     }
                 };
-                result.queries.push(QueryRecord {
-                    url: request.http.url.clone(),
-                    status: Some(response.status),
-                    elapsed: response.elapsed,
-                    releases: page.len(),
-                });
+                result.queries[sent].releases = page.len();
                 if page_size == 1 {
                     page_size = page.len();
                 }
