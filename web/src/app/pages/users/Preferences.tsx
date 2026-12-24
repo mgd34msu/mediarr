@@ -42,6 +42,33 @@ function NumberField({ value, onChange, ...rest }: Omit<TextFieldProps, "value" 
   );
 }
 
+const commaSeparated = (text: string): string[] =>
+  text
+    .split(",")
+    .map((one) => one.trim())
+    .filter(Boolean);
+
+/**
+ * A list typed as text with commas between. What is typed stays as typed, so that a comma or a
+ * space is not taken away before the next entry follows it.
+ */
+function ListField({ value, onChange, ...rest }: Omit<TextFieldProps, "value" | "onChange"> & { value: string[]; onChange: (value: string[]) => void }) {
+  const [typed, setTyped] = useState("");
+  const joined = value.join(", ");
+  // Another list than the text stands for, such as after Discard: show that list.
+  const current = commaSeparated(typed).join(", ") === joined ? typed : joined;
+  return (
+    <TextField
+      {...rest}
+      value={current}
+      onChange={(event) => {
+        setTyped(event.target.value);
+        onChange(commaSeparated(event.target.value));
+      }}
+    />
+  );
+}
+
 function Card({ title, about, children }: { title: string; about?: string; children: React.ReactNode }) {
   return (
     <section className="rounded-xl border border-line bg-surface p-4">
@@ -233,12 +260,7 @@ export function NotificationPreferences({ value, onChange, own = false }: { valu
       <div className="grid gap-4 sm:grid-cols-2">
         <TextField label={t("Email for notifications")} type="email" value={notifications.email ?? ""} onChange={(event) => set({ email: event.target.value || null })} />
         <TextField label={t("Discord user id")} value={notifications.discordId ?? ""} onChange={(event) => set({ discordId: event.target.value || null })} />
-        <TextField
-          label={t("More Discord user ids")}
-          help={t("Separate with commas.")}
-          value={(notifications.discordIds ?? []).join(", ")}
-          onChange={(event) => set({ discordIds: event.target.value.split(",").map((id) => id.trim()).filter(Boolean) })}
-        />
+        <ListField label={t("More Discord user ids")} help={t("Separate with commas.")} value={notifications.discordIds ?? []} onChange={(discordIds) => set({ discordIds })} />
         <TextField label={t("Telegram chat id")} value={notifications.telegramChatId ?? ""} onChange={(event) => set({ telegramChatId: event.target.value || null })} />
         <TextField label={t("Telegram topic id")} value={notifications.telegramThreadId ?? ""} onChange={(event) => set({ telegramThreadId: event.target.value || null })} />
         <TextField label={t("Pushover user key")} value={notifications.pushoverUserKey ?? ""} onChange={(event) => set({ pushoverUserKey: event.target.value || null })} />
