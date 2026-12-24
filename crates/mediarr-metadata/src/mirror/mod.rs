@@ -15,7 +15,10 @@
 //! that server in place of musicbrainz.org.
 //!
 //! A copy that has not been filled once is not relied on: until then, what it lacks is
-//! asked of the source in either mode. Every copy is a database file of its own, in the
+//! asked of the source in either mode, and what it holds is good for as long as an answer in
+//! the cache. The same goes for a copy in the mode *Local first* that is paused or has not
+//! been updated for some days: nothing keeps its answers current then, so they are asked for
+//! again like any other, and stand in when the source cannot be asked. Every copy is a database file of its own, in the
 //! folder the settings name, so that it can be kept on another disk and thrown away whole.
 
 mod musicbrainz;
@@ -45,6 +48,9 @@ pub const SYNC: &str = "SyncMetadataCopies";
 /// A copy updated this long ago or less is not updated again by the daily run: the run is
 /// daily, give or take the time an update takes.
 const UPDATED_RECENTLY: chrono::TimeDelta = chrono::TimeDelta::hours(20);
+
+/// A copy whose last update is longer ago than this has fallen behind its source.
+const BEHIND: chrono::TimeDelta = chrono::TimeDelta::days(3);
 
 /// The sources that can be copied, in the order they are shown.
 pub const SOURCES: [&str; 5] = ["tmdb", "tvmaze", "thexem", "animelists", "musicbrainz"];
@@ -180,8 +186,10 @@ impl CopySettings {
 /// What a copy said to a question.
 #[derive(Debug)]
 pub(crate) enum Answer {
-    /// The answer, as the source gave it, and when it was read from the source.
-    Body(String, DateTime<Utc>),
+    /// The answer, as the source gave it, and when it was read from the source. `current` says
+    /// that it holds whatever its age: the updates of the copy replace what changes at the
+    /// source, or the source is never to be asked.
+    Body { body: String, fetched_at: DateTime<Utc>, current: bool },
     /// There is nothing: the copy is to be relied on and does not have it.
     Missing(String),
     /// Ask the source.
@@ -355,19 +363,25 @@ impl Copies {
         }
         let Some(store) = self.existing(provider).await else { return Answer::Pass };
         let ready = store.state("ready").await.ok().flatten().is_some();
+        let updated: Option<DateTime<Utc>> =
+            store.state("last_update").await.ok().flatten().and_then(|at| at.parse().ok());
         // A copy that was never filled is not relied on.
         let relied_on = mode == CopyMode::LocalOnly && ready;
+        let kept_up =
+            ready && !settings.paused(provider) && updated.is_some_and(|at| Utc::now() - at <= BEHIND);
+        // What is made from the index is as old as the last update of the index.
+        let as_of = updated.unwrap_or_else(Utc::now);
         let found = match provider {
             "tmdb" => {
                 let hide = self.settings.get::<crate::settings::MetadataSettings>().hide_adult_titles;
-                tmdb::answer(&store, key, ready, relied_on, hide).await
+                tmdb::answer(&store, key, ready.then_some(as_of), relied_on, hide).await
             }
-            "tvmaze" => tvmaze::answer(&store, key, ready, relied_on).await,
+            "tvmaze" => tvmaze::answer(&store, key, ready.then_some(as_of), relied_on).await,
             "thexem" | "animelists" => whole::answer(&store, key).await,
             _ => return Answer::Pass,
         };
         match found {
-            Ok(Some(body)) => Answer::Body(body.0, body.1),
+            Ok(Some((body, fetched_at))) => Answer::Body { body, fetched_at, current: relied_on || kept_up },
             Ok(None) if relied_on => {
                 Answer::Missing(format!("{key} is not in the local copy of {}", source_name(provider)))
             }
@@ -763,7 +777,7 @@ impl HealthCheck for CopyBehindCheck {
                 ));
                 continue;
             }
-            let behind = status.last_update.is_some_and(|at| Utc::now() - at > chrono::Duration::days(3));
+            let behind = status.last_update.is_some_and(|at| Utc::now() - at > BEHIND);
             if status.ready && behind && !status.paused {
                 issues.push(HealthIssue::new(
                     Level::Warning,

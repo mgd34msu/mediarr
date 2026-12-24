@@ -74,5 +74,5 @@ pub(super) async fn answer(copies: &Copies, settings: &MusicBrainzCopy, key: &st
             Err(error) => return fail(unreachable(error.to_string())),
         }
     }
-    Answer::Body(String::from_utf8_lossy(&body).into_owned(), Utc::now())
+    Answer::Body { body: String::from_utf8_lossy(&body).into_owned(), fetched_at: Utc::now(), current: true }
 }

@@ -653,24 +653,42 @@ impl Session {
             self.note(&fetched);
             return Ok(fetched);
         }
+        let now = mediarr_db::now();
+        // An answer of the local copy that nothing keeps current: it is good for as long as any
+        // answer, and after that it stands in when the source cannot be asked.
+        let mut copied = None;
         match self.shared.copies.answer(self.runtime.id(), &key).await {
-            crate::mirror::Answer::Body(body, fetched_at) => {
-                let fetched = Fetched { body: Arc::from(body), fetched_at, stale_since: None };
-                self.note(&fetched);
-                return Ok(fetched);
+            crate::mirror::Answer::Body { body, fetched_at, current } => {
+                let expires_at = fetched_at + class.lifetime();
+                let stale_since = (!current && expires_at <= now).then_some(expires_at);
+                let fetched = Fetched { body: Arc::from(body), fetched_at, stale_since };
+                if current {
+                    self.note(&fetched);
+                    return Ok(fetched);
+                }
+                copied = Some(fetched);
             }
             crate::mirror::Answer::Missing(what) => return Err(Error::NotFound(what)),
             crate::mirror::Answer::Failed(error) => return Err(error),
             crate::mirror::Answer::Pass => {}
         }
         let cached = self.shared.store.get(self.runtime.id(), &key).await?;
-        let now = mediarr_db::now();
-        if let Some(row) = &cached
-            && self.mode == Mode::Normal
-            && row.expires_at > now
-        {
-            self.shared.store.used(row).await?;
-            return self.served(row, None);
+        // The source may have said something else since the copy was written, which notes its
+        // times in whole seconds.
+        let second = chrono::TimeDelta::seconds(1);
+        copied = copied
+            .filter(|copied| cached.as_ref().is_none_or(|row| row.validated_at < copied.fetched_at + second));
+        if self.mode == Mode::Normal {
+            if let Some(fetched) = copied.take_if(|copied| copied.stale_since.is_none()) {
+                self.note(&fetched);
+                return Ok(fetched);
+            }
+            if let Some(row) = &cached
+                && row.expires_at > now
+            {
+                self.shared.store.used(row).await?;
+                return self.served(row, None);
+            }
         }
         match self.ask_provider(class, &ask, &key, cached.as_ref()).await {
             Ok(fetched) => {
@@ -686,9 +704,13 @@ impl Session {
                     error,
                     Error::RateLimited { .. } | Error::Unreachable { .. } | Error::Unexpected { .. }
                 );
-                match cached {
-                    // The provider cannot be asked: what it said last is better than nothing.
-                    Some(row) if unanswered => {
+                // The provider cannot be asked: what it said last is better than nothing.
+                match (copied, cached) {
+                    (Some(fetched), _) if unanswered => {
+                        self.note(&fetched);
+                        Ok(fetched)
+                    }
+                    (None, Some(row)) if unanswered => {
                         let since = (row.expires_at <= now).then_some(row.expires_at);
                         self.served(&row, since)
                     }

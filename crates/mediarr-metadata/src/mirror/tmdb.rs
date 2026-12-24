@@ -139,12 +139,12 @@ fn query_of(url: &Url, name: &str) -> Option<String> {
 }
 
 /// What the copy answers to a question kept under `key`: an answer as TMDB gave it, or one
-/// made from the index in TMDB's shape. `ready` says the index is whole, so that what it
-/// does not list is not at TMDB either.
+/// made from the index in TMDB's shape. `index` is when the index was last brought up to date,
+/// once it is whole, so that what it does not list is not at TMDB either.
 pub(super) async fn answer(
     store: &Store,
     key: &str,
-    ready: bool,
+    index: Option<DateTime<Utc>>,
     only: bool,
     hide_adult: bool,
 ) -> Result<Option<(String, DateTime<Utc>)>> {
@@ -155,7 +155,6 @@ pub(super) async fn answer(
     let Ok(url) = Url::parse(key) else { return Ok(None) };
     let segments: Vec<&str> =
         rest.split('?').next().unwrap_or("").trim_start_matches('/').split('/').collect();
-    let now = Utc::now();
     match segments.as_slice() {
         // The identifiers of a title at other sites, from its details.
         [kind @ ("movie" | "tv"), id, "external_ids"] => {
@@ -169,7 +168,8 @@ pub(super) async fn answer(
             ids["id"] = details["id"].clone();
             Ok(Some((body_of(&ids), at)))
         }
-        ["find", value] if ready => {
+        ["find", value] => {
+            let Some(index) = index else { return Ok(None) };
             let scheme = match query_of(&url, "external_source").as_deref() {
                 Some("imdb_id") => "imdb",
                 Some("tvdb_id") => "tvdb",
@@ -182,11 +182,11 @@ pub(super) async fn answer(
             Ok(Some((
                 body_of(&json!({ "movie_results": movies, "tv_results": series, "person_results": [],
                     "tv_episode_results": [], "tv_season_results": [] })),
-                now,
+                index,
             )))
         }
-        ["search", kind @ ("movie" | "tv")] if ready => {
-            let Some(words) = query_of(&url, "query") else { return Ok(None) };
+        ["search", kind @ ("movie" | "tv")] => {
+            let (Some(index), Some(words)) = (index, query_of(&url, "query")) else { return Ok(None) };
             let year = query_of(&url, if *kind == "movie" { "year" } else { "first_air_date_year" })
                 .and_then(|y| y.parse().ok());
             let kind = if *kind == "movie" { MOVIE } else { TV };
@@ -205,7 +205,7 @@ pub(super) async fn answer(
             let total = results.len();
             Ok(Some((
                 body_of(&json!({ "page": 1, "results": results, "total_pages": 1, "total_results": total })),
-                now,
+                index,
             )))
         }
         _ => Ok(None),

@@ -67,28 +67,27 @@ fn plain_of(key: &str) -> Option<String> {
     (rest.parse::<u64>().is_ok()).then(|| rest.to_string())
 }
 
+/// What the copy answers to a question kept under `key`. `index` is when the index was last
+/// brought up to date, once it is whole.
 pub(super) async fn answer(
     store: &Store,
     key: &str,
-    ready: bool,
+    index: Option<DateTime<Utc>>,
     only: bool,
 ) -> Result<Option<(String, DateTime<Utc>)>> {
     if let Some(found) = store.doc(key).await? {
         return Ok(Some(found));
     }
-    let now = Utc::now();
+    let Some(index) = index else { return Ok(None) };
     if let Some(id) = plain_of(key) {
-        return Ok(store.item(SHOW, &id).await?.map(|(summary, _)| (body_of(&summary), now)));
-    }
-    if !ready {
-        return Ok(None);
+        return Ok(store.item(SHOW, &id).await?.map(|(summary, _)| (body_of(&summary), index)));
     }
     let Ok(url) = Url::parse(key) else { return Ok(None) };
     let rest = key.strip_prefix(API).unwrap_or_default();
     if rest.starts_with("/lookup/shows?") {
         let Some((scheme, value)) = url.query_pairs().next() else { return Ok(None) };
         let found = store.by_external(SHOW, &scheme, &value).await?;
-        return Ok(found.into_iter().next().map(|(_, summary)| (body_of(&summary), now)));
+        return Ok(found.into_iter().next().map(|(_, summary)| (body_of(&summary), index)));
     }
     if rest.starts_with("/search/shows?") {
         let Some((_, words)) = url.query_pairs().find(|(k, _)| k == "q") else { return Ok(None) };
@@ -99,7 +98,7 @@ pub(super) async fn answer(
         let top = found.first().map(|f| f.score).unwrap_or(1.0).max(1.0);
         let results: Vec<Value> =
             found.into_iter().map(|f| json!({ "score": f.score / top * 0.9, "show": f.summary })).collect();
-        return Ok(Some((body_of(&Value::Array(results)), now)));
+        return Ok(Some((body_of(&Value::Array(results)), index)));
     }
     Ok(None)
 }
