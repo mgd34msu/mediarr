@@ -8,6 +8,7 @@ use mediarr_core::files::{MediaFile, NewMediaFile, relative_to};
 use mediarr_core::media::library::{TitleDetail, Version, VersionChange};
 use mediarr_core::media_info::SCHEMA_REVISION;
 use mediarr_core::{Error, Result};
+use mediarr_fs::Fs;
 use serde::Serialize;
 use utoipa::ToSchema;
 
@@ -56,6 +57,20 @@ async fn files_below(pipeline: &Pipeline, root: &Path) -> Result<Vec<PathBuf>> {
     }
     out.sort();
     Ok(out)
+}
+
+/// Whether nothing is at a path any more. Not when that cannot be said: the path cannot be read,
+/// or it or a folder it lies in is a link that leads nowhere, because the disk the link leads to
+/// may only be away.
+pub(crate) async fn is_gone(fs: &Fs, path: &Path) -> bool {
+    for place in path.ancestors() {
+        match fs.symlink_metadata(place).await {
+            Ok(_) => return place != path && fs.metadata(place).await.is_ok(),
+            Err(error) if error.io_kind() == Some(std::io::ErrorKind::NotFound) => {}
+            Err(_) => return false,
+        }
+    }
+    true
 }
 
 impl Pipeline {

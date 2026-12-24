@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 
 use mediarr_core::announce::{Body, DeleteReason, RenamedFile};
 use mediarr_core::files::{MediaFile, MediaFiles, relative_to};
+use mediarr_core::folders::Relation;
 use mediarr_core::history::{HistoryEventType, NewHistory};
+use mediarr_core::media::folders::FolderOfVersion;
 use mediarr_core::media::library::{TitleDetail, Version, VersionChange};
 use mediarr_core::{Error, Result};
 use mediarr_releases::naming::build_folder_name;
@@ -15,9 +17,47 @@ use utoipa::ToSchema;
 
 use crate::announce::{file_info, item_infos, title_info};
 use crate::local::LocalFile;
+use crate::moving::FolderMove;
 use crate::pipeline::{Pipeline, format_names, pick_version};
+use crate::scan::is_gone;
 use crate::transfer;
 use crate::turns::Work;
+
+/// How many titles whose folders could not be renamed one error names.
+const REFUSED_NAMED: usize = 20;
+
+/// What became of the folders of a title that were to get the names of the naming settings.
+#[derive(Debug, Default)]
+struct Named {
+    moved: usize,
+    /// Why others did not, with the name of the title.
+    refused: Vec<String>,
+}
+
+/// Whether what went wrong concerns one title only. A disk that is full or gone, or safe mode,
+/// is in the way of the next one too.
+fn concerns_one(error: &Error) -> bool {
+    matches!(error, Error::Invalid(_) | Error::Conflict(_) | Error::NotFound(_))
+}
+
+/// Why a folder cannot be moved as a whole.
+fn what_is_in_the_way(other: &FolderOfVersion) -> String {
+    let FolderOfVersion { title, version, path, .. } = other;
+    match other.relation {
+        Relation::Is => format!("it is the folder of {title} ({version}) as well"),
+        _ => format!("it holds {path}, the folder of {title} ({version})"),
+    }
+}
+
+/// Whether a folder has the name of `wanted` with something added in brackets, as a title gets
+/// it when another one has the name itself: `Ghosts (2021)` beside `Ghosts`.
+fn is_named_apart(folder: &Path, wanted: &Path) -> bool {
+    let name = |path: &Path| path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let added = name(folder)
+        .strip_prefix(&name(wanted))
+        .is_some_and(|rest| rest.starts_with(" (") && rest.ends_with(')'));
+    added && folder.parent() == wanted.parent()
+}
 
 /// A file whose name differs from what the naming settings make of it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
@@ -186,13 +226,30 @@ impl Pipeline {
     }
 
     /// Renames the folders of titles' versions as the naming settings say (upstream's
-    /// `RenameMovieFolder`). Says how many moved.
+    /// `RenameMovieFolder`). Says how many moved. A title whose folder cannot get its name,
+    /// because another title has it for one, does not keep those after it from getting theirs;
+    /// the error at the end says how many moved and names those that did not.
     pub async fn rename_folders(&self, title_ids: &[i64]) -> Result<usize> {
         let mut moved = 0;
+        let mut refused = Vec::new();
         for title_id in title_ids {
-            moved += self.for_title(*title_id, Work::Moving, self.follow_naming(*title_id, true)).await?;
+            let named = self.for_title(*title_id, Work::Moving, self.follow_naming(*title_id, true)).await;
+            match named {
+                Ok(named) => {
+                    moved += named.moved;
+                    refused.extend(named.refused);
+                }
+                Err(error) if concerns_one(&error) => refused.push(error.to_string()),
+                Err(error) => return Err(error),
+            }
         }
-        Ok(moved)
+        if refused.is_empty() {
+            return Ok(moved);
+        }
+        let more = refused.len().saturating_sub(REFUSED_NAMED);
+        refused.truncate(REFUSED_NAMED);
+        let more = if more > 0 { format!("; and {more} more") } else { String::new() };
+        Err(Error::conflict(format!("Moved {moved} folders. Not moved: {}{more}", refused.join("; "))))
     }
 
     /// After a title was refreshed: renames its folders when the media management settings
@@ -204,31 +261,52 @@ impl Pipeline {
         if !settings.auto_rename_folders || settings.paths_default_static {
             return Ok(0);
         }
-        self.for_title(title_id, Work::Moving, self.follow_naming(title_id, false)).await
+        let named = self.for_title(title_id, Work::Moving, self.follow_naming(title_id, false)).await?;
+        if named.refused.is_empty() {
+            return Ok(named.moved);
+        }
+        Err(Error::conflict(named.refused.join("; ")))
     }
 
     /// Moves the versions of a title to the folders the naming settings make for them; those
     /// without a folder yet only when `without_folder` is set. The caller has the turn of the
-    /// title. Says how many moved.
-    async fn follow_naming(&self, title_id: i64, without_folder: bool) -> Result<usize> {
+    /// title.
+    async fn follow_naming(&self, title_id: i64, without_folder: bool) -> Result<Named> {
         let detail = self.core().library().get_title(title_id).await?;
-        let mut moved = 0;
+        let mut named = Named::default();
         for version in detail.title.versions.iter().filter(|v| without_folder || !v.path.is_empty()) {
             let Some(target) = self.folder_for(&detail, version).await? else { continue };
             if target == Path::new(&version.path) {
                 continue;
             }
-            self.move_version(title_id, version.id, &target.display().to_string(), true).await?;
-            moved += 1;
+            if is_named_apart(Path::new(&version.path), &target) {
+                let others = self.core().library().versions_inside(&target, Some(title_id)).await?;
+                if others.iter().any(|other| other.relation == Relation::Is) {
+                    continue;
+                }
+            }
+            match self.move_version(title_id, version.id, &target.display().to_string(), true).await {
+                Ok(now) if now.path == version.path => {}
+                Ok(_) => named.moved += 1,
+                Err(error) if concerns_one(&error) => {
+                    tracing::warn!(title = %detail.title.name, %error, "the folder of a title could not be renamed");
+                    named.refused.push(format!("{}: {error}", detail.title.name));
+                }
+                Err(error) => return Err(error),
+            }
         }
-        if moved > 0 {
-            tracing::info!(title = %detail.title.name, moved, "renamed the folders of a title");
+        if named.moved > 0 {
+            tracing::info!(title = %detail.title.name, moved = named.moved, "renamed the folders of a title");
         }
-        Ok(moved)
+        Ok(named)
     }
 
     /// Moves a version to another folder (upstream's `MoveMovie`): its files go along when
     /// `move_files` is set and the old folder exists; the version's path changes either way.
+    ///
+    /// Whether the version may have the folder is asked before any file is touched: the folder
+    /// of another title is refused. When another version of the same title has it, and the files
+    /// go along, the folder gets the name of the version added, `<folder> (<version>)`.
     pub async fn move_version(
         &self,
         title_id: i64,
@@ -251,78 +329,121 @@ impl Pipeline {
         destination: &str,
         move_files: bool,
     ) -> Result<Version> {
-        let detail = self.core().library().get_title(title_id).await?;
+        let library = self.core().library();
+        let detail = library.get_title(title_id).await?;
         let version = pick_version(&detail, Some(version_id))?;
-        let fs = self.core().fs();
-        let settings = self.settings();
-        let source = PathBuf::from(&version.path);
-        let target = PathBuf::from(destination);
-        if source == target {
+        let source = Path::new(&version.path);
+        if source == Path::new(destination) {
             return Ok(version);
         }
-        if move_files && !version.path.is_empty() && fs.exists(&source).await {
-            if target.starts_with(&source) {
-                return Err(Error::invalid("a folder cannot be moved into itself"));
+        // The folder is kept for this version until the library has recorded it.
+        let held = if move_files {
+            library.hold_folder_apart(version_id, None, Some(destination)).await?
+        } else {
+            // The files are where the person says, so no other folder will do.
+            library.hold_folder(version_id, None, Some(destination)).await?
+        };
+        let target = Path::new(held.path());
+        let settings = self.settings();
+        let moving = if move_files && source != target && self.has_files_to_move(&version, target).await? {
+            Some(FolderMove::start(self.core().fs(), &settings, source, target).await?)
+        } else {
+            None
+        };
+        let change = VersionChange {
+            folder: Some(held.path().to_string()),
+            root_folder_id: Some(held.root_folder_id()),
+            ..Default::default()
+        };
+        match (library.update_version(version_id, change).await, moving) {
+            (Ok(updated), Some(moving)) => {
+                moving.finish().await;
+                transfer::apply_permissions(self.core().fs(), &settings, target, true).await;
+                tracing::info!(from = %source.display(), to = %target.display(), "moved the folder of a title");
+                Ok(updated)
             }
-            if let Some(parent) = target.parent() {
-                transfer::ensure_folder(fs, &settings, parent).await.map_err(Error::invalid)?;
+            (Err(error), Some(moving)) => {
+                moving.undo().await;
+                Err(error)
             }
-            if fs.exists(&target).await {
-                // Into an existing folder: file by file.
-                self.move_tree(&source, &target).await?;
-                if fs.read_dir(&source).await.map(|e| e.is_empty()).unwrap_or(false) {
-                    fs.remove_dir(&source).await?;
-                }
-            } else {
-                match fs.rename(&source, &target).await {
-                    Ok(()) => {}
-                    Err(error) if error.is_safe_mode() => return Err(error.into()),
-                    Err(_) => {
-                        self.move_tree(&source, &target).await?;
-                        fs.remove_dir_all(&source).await?;
-                    }
-                }
-            }
-            transfer::apply_permissions(fs, &settings, &target, true).await;
-            tracing::info!(from = %source.display(), to = %target.display(), "moved the folder of a title");
+            (updated, None) => updated,
         }
-        let updated = self
-            .core()
-            .library()
-            .update_version(
-                version_id,
-                VersionChange { folder: Some(destination.to_string()), ..Default::default() },
-            )
-            .await?;
-        Ok(updated)
     }
 
-    async fn move_tree(&self, from: &Path, to: &Path) -> Result<()> {
+    /// Whether the version has a folder whose files can be moved to `target`. Fails when they
+    /// cannot be: the disk of either folder seems to be away, another title or version has its
+    /// folder in there, or there is another file in the place of one of them.
+    async fn has_files_to_move(&self, version: &Version, target: &Path) -> Result<bool> {
+        let source = Path::new(&version.path);
+        if version.path.is_empty() {
+            return Ok(false);
+        }
+        if target.starts_with(source) {
+            return Err(Error::invalid("a folder cannot be moved into itself"));
+        }
         let fs = self.core().fs();
-        let settings = self.settings();
-        let mut pending = vec![(from.to_path_buf(), to.to_path_buf())];
-        while let Some((source, target)) = pending.pop() {
-            transfer::ensure_folder(fs, &settings, &target).await.map_err(Error::invalid)?;
-            for entry in fs.read_dir(&source).await? {
-                let dest = target.join(&entry.file_name);
-                if entry.is_dir {
-                    pending.push((entry.path, dest));
-                } else if entry.is_file {
-                    if fs.exists(&dest).await {
-                        continue;
-                    }
-                    match fs.rename(&entry.path, &dest).await {
-                        Ok(()) => {}
-                        Err(error) if error.is_safe_mode() => return Err(error.into()),
-                        Err(_) => {
-                            fs.copy(&entry.path, &dest).await?;
-                            fs.remove_file(&entry.path).await?;
-                        }
-                    }
-                }
+        let files = self.core().files().of_version(version.id).await?;
+        if !fs.exists(source).await {
+            if !files.is_empty() {
+                self.refuse_when_away(version).await?;
+            }
+            if !is_gone(fs, source).await {
+                return Err(Error::conflict(format!(
+                    "{} cannot be moved: it cannot be read or is a link that leads nowhere",
+                    version.path
+                )));
+            }
+            return Ok(false);
+        }
+        if let Some(why) = self.core().root_folders().refusal(None, &target.display().to_string()).await? {
+            return Err(Error::conflict(why));
+        }
+        if let Some(other) = self.others_in(version).await?.first() {
+            return Err(Error::conflict(format!(
+                "{} cannot be moved: {}",
+                version.path,
+                what_is_in_the_way(other)
+            )));
+        }
+        if !fs.exists(target).await || fs.is_one_place(source, target).await {
+            return Ok(true);
+        }
+        for file in &files {
+            let there = target.join(&file.relative_path);
+            let (Ok(ours), Ok(theirs)) =
+                (fs.metadata(Path::new(&file.path)).await, fs.metadata(&there).await)
+            else {
+                continue;
+            };
+            if ours.len() != theirs.len() {
+                return Err(Error::conflict(format!(
+                    "{} cannot be moved: there is another file at {}",
+                    file.path,
+                    there.display()
+                )));
             }
         }
-        Ok(())
+        Ok(true)
+    }
+
+    /// The other versions whose folder is the one of this version or lies inside it.
+    async fn others_in(&self, version: &Version) -> Result<Vec<FolderOfVersion>> {
+        let mut others = self.core().library().versions_inside(Path::new(&version.path), None).await?;
+        others.retain(|other| other.version_id != version.id);
+        Ok(others)
+    }
+
+    /// Fails when the disk of a version's root folder seems to be away. Asked when something of
+    /// the version is not where it should be: it may still be on that disk.
+    async fn refuse_when_away(&self, version: &Version) -> Result<()> {
+        // A version without a root folder may name a folder of another machine.
+        if version.root_folder_id.is_none() {
+            return Ok(());
+        }
+        match self.core().root_folders().refusal(version.root_folder_id, &version.path).await? {
+            Some(why) => Err(Error::conflict(why)),
+            None => Ok(()),
+        }
     }
 
     /// Removes folders left empty below a version's folder once a file went away, when the

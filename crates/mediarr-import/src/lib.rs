@@ -13,6 +13,7 @@ pub mod group;
 pub mod kind;
 pub mod local;
 pub mod manual;
+mod moving;
 pub mod organize;
 pub mod pipeline;
 pub mod scan;
