@@ -275,7 +275,14 @@ function ServerCard({ server, safeMode }: { server: MediaServerView; safeMode: b
           <Button busy={sync.isPending} onClick={() => sync.mutate(true)}>
             {t("Sync recent")}
           </Button>
-          <Button icon="edit" onClick={() => setEditing(true)}>
+          <Button
+            icon="edit"
+            onClick={() => {
+              // What an earlier try said may not hold for what is saved now.
+              test.reset();
+              setEditing(true);
+            }}
+          >
             {t("Change")}
           </Button>
           <Button variant="quiet" icon="trash" onClick={() => setDeleting(true)}>
@@ -287,6 +294,13 @@ function ServerCard({ server, safeMode }: { server: MediaServerView; safeMode: b
         <div className="mt-3">
           <Banner tone="danger" title={t("The last contact failed.")}>
             {server.lastError}
+          </Banner>
+        </div>
+      ) : null}
+      {test.data && !test.data.ok && !test.isPending ? (
+        <div className="mt-3">
+          <Banner tone="danger" title={t("The try failed.")}>
+            {test.data.message}
           </Banner>
         </div>
       ) : null}
