@@ -338,18 +338,17 @@ pub async fn authenticate(State(core): State<Core>, mut request: Request, next: 
     // A remembered session is extended on each use; re-send its cookie with the session's own
     // remaining life so the browser keeps it as long as the server does, instead of dropping it
     // at the time of the original sign-in. A short, browser-session cookie keeps no Max-Age.
-    let refreshed_cookie = if let (Some(identity), Some(token)) =
-        (identity.as_ref(), credentials.session.as_deref())
-    {
-        users
-            .session_max_age(identity)
-            .await
-            .ok()
-            .flatten()
-            .map(|age| session_cookie(&core, Some(token), Some(age), client.secure))
-    } else {
-        None
-    };
+    let refreshed_cookie =
+        if let (Some(identity), Some(token)) = (identity.as_ref(), credentials.session.as_deref()) {
+            users
+                .session_max_age(identity)
+                .await
+                .ok()
+                .flatten()
+                .map(|age| session_cookie(&core, Some(token), Some(age), client.secure))
+        } else {
+            None
+        };
     request.extensions_mut().insert(MaybeCaller(identity));
     request.extensions_mut().insert(client);
     // Kept for the realtime channel, which outlives this request: it re-resolves who holds the
