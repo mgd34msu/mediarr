@@ -364,6 +364,20 @@ fn versions_of(rows: &[grab::Model]) -> Vec<(&grab::Model, Vec<&grab::Model>)> {
         .collect()
 }
 
+/// How a client has answered when it was asked for its downloads.
+#[derive(Debug, Clone, Copy)]
+pub struct Answers {
+    /// When it was asked the last time it answered. The queue shows its downloads as they were
+    /// then for as long as it does not answer again.
+    pub last: DateTime<Utc>,
+    /// When the unbroken row of answers began that `last` is the end of. What the client did
+    /// before then was not seen all the time: it did not answer, was left alone after that, or
+    /// Mediarr was off.
+    pub since: DateTime<Utc>,
+    /// It has not answered since `last`, although it was its turn.
+    missed: bool,
+}
+
 /// What is tracked, by client.
 #[derive(Debug, Default)]
 pub struct Tracker {
@@ -372,9 +386,8 @@ pub struct Tracker {
     pub(crate) path_problems: HashMap<i64, Vec<String>>,
     /// Counts the times a client was asked for its downloads.
     listing: u64,
-    /// When each client was asked the last time it answered. Its downloads are shown as they
-    /// were then.
-    answered: HashMap<i64, DateTime<Utc>>,
+    /// How each client has answered since the start.
+    answered: HashMap<i64, Answers>,
     /// Downloads taken away, each with the count at that time: an answer a client was asked for
     /// before then may still name them.
     gone: HashMap<(i64, String), u64>,
@@ -390,6 +403,15 @@ impl Tracker {
         self.clients.remove(&client_id);
         self.path_problems.remove(&client_id);
         self.answered.remove(&client_id);
+    }
+
+    /// Takes down that a client answered what it was asked at `at`.
+    fn heard(&mut self, client_id: i64, at: DateTime<Utc>) {
+        let since = match self.answered.get(&client_id) {
+            Some(known) if !known.missed => known.since,
+            _ => at,
+        };
+        self.answered.insert(client_id, Answers { last: at, since, missed: false });
     }
 
     pub fn all(&self) -> impl Iterator<Item = &Tracked> {
@@ -683,6 +705,9 @@ impl Downloads {
             tracker.clients.retain(|id, _| known.contains(id));
             tracker.path_problems.retain(|id, _| known.contains(id));
             tracker.answered.retain(|id, _| known.contains(id));
+            for answers in tracker.answered.values_mut() {
+                answers.missed |= answers.last < now;
+            }
         }
         self.inner.events.publish("queue", Action::Sync, None, &serde_json::Value::Null);
         self.process_soon().await;
@@ -901,7 +926,7 @@ impl Downloads {
             tracker.taken_along.remove(&entry.queue_id);
         }
         tracker.clients.insert(id, next);
-        tracker.answered.insert(id, asked.at);
+        tracker.heard(id, asked.at);
         Ok(open)
     }
 
@@ -1852,9 +1877,14 @@ impl Downloads {
         ))
     }
 
-    /// When each client was asked for its downloads the last time it answered. The queue shows
-    /// them as they were then for as long as the client does not answer again.
+    /// When each client was asked for its downloads the last time it answered.
     pub async fn last_answers(&self) -> HashMap<i64, DateTime<Utc>> {
+        self.client_answers().await.into_iter().map(|(id, answers)| (id, answers.last)).collect()
+    }
+
+    /// How each client has answered when it was asked for its downloads. One that has not
+    /// answered since the start is not among them.
+    pub async fn client_answers(&self) -> HashMap<i64, Answers> {
         self.inner.tracker.lock().await.answered.clone()
     }
 
