@@ -399,6 +399,9 @@ function General({ draft, edit }: { draft: SubtitleSettings; edit: Edit }) {
 
 // ----- languages and profiles ----------------------------------------------------------------
 
+/** The cutoff that any language (or group) of a profile meets. */
+const ANY_CUTOFF = 65535;
+
 const emptyProfile: ProfileDraft = {
   name: "",
   profileType: "basic",
@@ -481,6 +484,7 @@ function ProfileEditor({ profile, onClose }: { profile: SubtitleProfile | null; 
     { refresh: ["subtitleProfile", "subtitle", "subtitleWanted"], done: (saved) => t("{name} was saved", { name: saved.name }), failed: t("The profile was not saved."), onDone: onClose },
   );
   const allItems = draft.profileType === "enhanced" ? draft.groups.flatMap((g) => g.items) : draft.items;
+  const languageOf = (item: Item) => `${names.get(item.language) ?? item.language}${item.forced ? " " + t("(forced)") : item.hi === "required" ? " " + t("(HI)") : ""}`;
   const setGroup = (id: number, change: Partial<Group>) => setDraft((d) => ({ ...d, groups: d.groups.map((g) => (g.id === id ? { ...g, ...change } : g)) }));
   return (
     <Dialog
@@ -502,7 +506,9 @@ function ProfileEditor({ profile, onClose }: { profile: SubtitleProfile | null; 
           label={t("Kind")}
           help={t("An enhanced profile groups languages; a group joined with OR is met by any one of its languages.")}
           value={draft.profileType}
-          onChange={(event) => setDraft({ ...draft, profileType: event.target.value as ProfileDraft["profileType"] })}
+          // A basic profile's cutoff is one of its languages and an enhanced one's is a group:
+          // the number of one means nothing, or something else, in the other.
+          onChange={(event) => setDraft({ ...draft, profileType: event.target.value as ProfileDraft["profileType"], cutoff: draft.cutoff === ANY_CUTOFF ? ANY_CUTOFF : null })}
         >
           <option value="basic">{t("Basic: a list of languages")}</option>
           <option value="enhanced">{t("Enhanced: groups of languages")}</option>
@@ -523,7 +529,7 @@ function ProfileEditor({ profile, onClose }: { profile: SubtitleProfile | null; 
                       <option value="or">{t("OR")}</option>
                     </SelectField>
                   </div>
-                  <IconButton icon="trash" label={t("Remove {name}", { name: group.name })} onClick={() => setDraft((d) => ({ ...d, groups: d.groups.filter((g) => g.id !== group.id) }))} />
+                  <IconButton icon="trash" label={t("Remove {name}", { name: group.name })} onClick={() => setDraft((d) => ({ ...d, groups: d.groups.filter((g) => g.id !== group.id), cutoff: d.cutoff === group.id ? null : d.cutoff }))} />
                 </div>
                 <ItemsEditor items={group.items} onChange={(items) => setGroup(group.id, { items })} firstId={nextId(allItems)} />
               </div>
@@ -542,13 +548,18 @@ function ProfileEditor({ profile, onClose }: { profile: SubtitleProfile | null; 
           onChange={(event) => setDraft({ ...draft, cutoff: event.target.value === "" ? null : Number(event.target.value) })}
         >
           <option value="">{t("None")}</option>
-          <option value="65535">{t("Any language of the profile")}</option>
-          {allItems.map((item) => (
-            <option key={item.id} value={item.id}>
-              {names.get(item.language) ?? item.language}
-              {item.forced ? " " + t("(forced)") : item.hi === "required" ? " " + t("(HI)") : ""}
-            </option>
-          ))}
+          <option value={ANY_CUTOFF}>{t("Any language of the profile")}</option>
+          {draft.profileType === "enhanced"
+            ? draft.groups.map((group) => (
+                <option key={group.id} value={group.id}>
+                  {group.items.length === 0 ? group.name : `${group.name} (${group.items.map(languageOf).join(", ")})`}
+                </option>
+              ))
+            : draft.items.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {languageOf(item)}
+                </option>
+              ))}
         </SelectField>
         <Switch label={t("Keep the original format")} help={t("Otherwise every subtitle is turned into SubRip.")} checked={draft.originalFormat} onChange={(v) => setDraft({ ...draft, originalFormat: v })} />
         <Chips label={t("Release must contain")} values={draft.mustContain} onChange={(v) => setDraft({ ...draft, mustContain: v })} />
