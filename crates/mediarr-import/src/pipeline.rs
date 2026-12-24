@@ -176,6 +176,22 @@ impl Held {
     }
 }
 
+/// A new file on its way to its place in the library.
+struct Placing<'a> {
+    handler: &'a dyn MediaImport,
+    detail: &'a TitleDetail,
+    title: &'a TitleInfo,
+    version: &'a Version,
+    local: &'a LocalFile,
+    /// What it holds.
+    items: &'a [i64],
+    /// The files it takes the place of.
+    replaced: &'a [MediaFile],
+    source: &'a Path,
+    destination: &'a Path,
+    request: &'a ImportRequest,
+}
+
 /// The library's files, for every media type that registered its part.
 pub struct Pipeline {
     core: Core,
@@ -1301,8 +1317,20 @@ impl Pipeline {
         let by_script = settings.use_script_import && !settings.script_import_path.trim().is_empty();
         let (deleted, moved) = if by_script {
             let deleted = self.delete_replaced(detail, &version, &title, &replaced, &formats).await?;
-            let moved =
-                self.put_in_place(handler, detail, &version, &local, &source, &destination, request).await?;
+            let moved = self
+                .put_in_place(&Placing {
+                    handler,
+                    detail,
+                    title: &title,
+                    version: &version,
+                    local: &local,
+                    items: &items,
+                    replaced: &replaced,
+                    source: &source,
+                    destination: &destination,
+                    request,
+                })
+                .await?;
             (deleted, moved)
         } else {
             let fs = self.core.fs();
@@ -1663,24 +1691,13 @@ impl Pipeline {
     }
 
     /// Has the import script put the file in place, or does it when the script leaves that to us.
-    #[allow(clippy::too_many_arguments)]
-    async fn put_in_place(
-        &self,
-        handler: &dyn MediaImport,
-        detail: &TitleDetail,
-        version: &Version,
-        local: &LocalFile,
-        source: &Path,
-        destination: &Path,
-        request: &ImportRequest,
-    ) -> Result<transfer::Transferred> {
+    async fn put_in_place(&self, placing: &Placing<'_>) -> Result<transfer::Transferred> {
         let settings = self.settings();
-        if let Some(done) =
-            self.script_import(handler, detail, version, local, source, destination, request).await?
-        {
+        if let Some(done) = self.script_import(placing).await? {
             return Ok(done);
         }
         let fs = self.core.fs();
+        let Placing { local, source, destination, request, .. } = *placing;
         let within = download_folder(source, local.folder_name.as_deref());
         let (mode, must_stay) = (request.mode, request.source_must_stay);
         let staged = transfer::stage_within(fs, &settings, source, destination, mode, must_stay, within)
@@ -1689,38 +1706,161 @@ impl Pipeline {
         staged.finish(fs, &settings).await.map_err(Error::invalid)
     }
 
+    /// What an import script is told, by the names Sonarr, Radarr and Lidarr use (upstream's
+    /// `ScriptImportDecider`), without the program's prefix.
+    async fn script_variables(&self, placing: &Placing<'_>) -> Vec<(String, String)> {
+        let Placing { handler, detail, title: info, version, local, items, replaced, .. } = *placing;
+        let title = &detail.title;
+        let label = self
+            .core
+            .library()
+            .registry()
+            .get(&title.media_type)
+            .map(|d| d.title_label.replace(' ', "_"))
+            .unwrap_or_else(|| "Title".into());
+        let kind = handler.kind();
+        let file = match kind {
+            ReleaseKind::Movie => "MovieFile",
+            ReleaseKind::Episode => "EpisodeFile",
+            ReleaseKind::Music => "TrackFile",
+        };
+        let mut out: Vec<(String, String)> = Vec::new();
+        let mut of_title = |name: &str, value: String| out.push((format!("{label}_{name}"), value));
+        of_title("Id", title.id.to_string());
+        of_title("Title", title.name.clone());
+        of_title("Year", title.year.map(|y| y.to_string()).unwrap_or_default());
+        of_title("Path", version.path.clone());
+        of_title("OriginalLanguage", info.original_language.clone().unwrap_or_default());
+        of_title("Genres", info.genres.join("|"));
+        of_title("Tags", info.tags.join("|"));
+        for (source_name, value) in &title.links {
+            let key = match source_name.as_str() {
+                "tmdb" => "TmdbId",
+                "imdb" => "ImdbId",
+                "tvdb" => "TvdbId",
+                "tvmaze" => "TvMazeId",
+                "musicbrainz" => "MBId",
+                _ => continue,
+            };
+            of_title(key, value.clone());
+        }
+        let text = |data: &serde_json::Value, key: &str| {
+            data.get(key).and_then(serde_json::Value::as_str).unwrap_or_default().to_string()
+        };
+        match kind {
+            ReleaseKind::Movie => of_title("Overview", title.overview.clone().unwrap_or_default()),
+            ReleaseKind::Episode => of_title("Type", text(&title.data, "seriesType")),
+            ReleaseKind::Music => of_title("Name", title.name.clone()),
+        }
+
+        let mut of_file = |name: &str, value: String| out.push((format!("{file}_{name}"), value));
+        let held: Vec<&Item> = detail.items.iter().filter(|i| items.contains(&i.id)).collect();
+        let joined = |between: &str, of: &dyn Fn(&Item) -> String| {
+            held.iter().map(|i| of(i)).collect::<Vec<_>>().join(between)
+        };
+        let number = |i: &Item| i.number.map(|n| n.to_string()).unwrap_or_default();
+        let parent = |i: &Item| i.parent_id.and_then(|id| detail.items.iter().find(|p| p.id == id));
+        match kind {
+            ReleaseKind::Movie => {}
+            ReleaseKind::Episode => {
+                of_file("EpisodeCount", held.len().to_string());
+                of_file("EpisodeIds", joined(",", &|i| i.id.to_string()));
+                let season = held.first().and_then(|i| parent(i)).map(number).unwrap_or_default();
+                of_file("SeasonNumber", season);
+                of_file("EpisodeNumbers", joined(",", &number));
+                of_file("EpisodeAirDates", joined(",", &|i| text(&i.data, "airDate")));
+                of_file("EpisodeAirDatesUtc", joined(",", &|i| text(&i.data, "airDateUtc")));
+                of_file("EpisodeTitles", joined("|", &|i| i.name.clone()));
+                of_file("EpisodeOverviews", joined("|", &|i| text(&i.data, "overview")));
+            }
+            ReleaseKind::Music => {
+                of_file("TrackCount", held.len().to_string());
+                of_file("TrackIds", joined(",", &|i| i.id.to_string()));
+                of_file("TrackNumbers", joined(",", &|i| text(&i.data, "trackNumber")));
+                of_file("TrackTitles", joined("|", &|i| i.name.clone()));
+            }
+        }
+        of_file("Quality", local.quality.quality.name.to_string());
+        of_file("QualityVersion", local.quality.revision.version.to_string());
+        of_file("ReleaseGroup", local.release_group.clone().unwrap_or_default());
+        of_file("SceneName", local.scene_name.clone().unwrap_or_default());
+        of_file("CustomFormat", local.custom_format_names.join("|"));
+        of_file("CustomFormatScore", local.custom_format_score.to_string());
+        if let Some(info) = &local.media_info {
+            let shown = |value: Option<i64>| value.map(|v| v.to_string()).unwrap_or_default();
+            let channels = info.audio_channels.map(|c| format!("{c:.1}")).unwrap_or_default();
+            of_file("MediaInfo_AudioChannels", channels);
+            if kind == ReleaseKind::Music {
+                of_file("MediaInfo_AudioCodec", info.audio_format.clone().unwrap_or_default());
+                of_file("MediaInfo_AudioBitRate", shown(info.audio_bitrate));
+                of_file("MediaInfo_AudioSampleRate", shown(info.audio_sample_rate.map(i64::from)));
+                of_file("MediaInfo_BitsPerSample", shown(info.audio_bits_per_sample.map(i64::from)));
+            } else {
+                let mut distinct: Vec<&str> = Vec::new();
+                for language in &info.audio_languages {
+                    if !distinct.contains(&language.as_str()) {
+                        distinct.push(language);
+                    }
+                }
+                of_file("MediaInfo_AudioCodec", info.audio_codec.clone().unwrap_or_default());
+                of_file("MediaInfo_AudioLanguages", distinct.join(" / "));
+                of_file("MediaInfo_Languages", info.audio_languages.join(" / "));
+                of_file("MediaInfo_Height", shown(info.height.map(i64::from)));
+                of_file("MediaInfo_Width", shown(info.width.map(i64::from)));
+                of_file("MediaInfo_Subtitles", info.subtitles.join(" / "));
+                of_file("MediaInfo_VideoCodec", info.video_codec.clone().unwrap_or_default());
+                let range = info.video_dynamic_range_type.clone().unwrap_or_default();
+                of_file("MediaInfo_VideoDynamicRangeType", range);
+            }
+        }
+
+        // The album of the tracks: a track is of a release, which is of an album.
+        if kind == ReleaseKind::Music
+            && let Some(album) = held.first().and_then(|i| parent(i)).and_then(parent)
+        {
+            out.push(("Album_Id".into(), album.id.to_string()));
+            out.push(("Album_Title".into(), album.name.clone()));
+            out.push(("Album_MBId".into(), album.foreign_id.clone().unwrap_or_default()));
+            out.push(("Album_ReleaseDate".into(), text(&album.data, "releaseDate")));
+        }
+        let grab = local.grab.as_ref();
+        let client = grab.and_then(|g| g.client.clone()).unwrap_or_default();
+        let mut client_type = String::new();
+        if !client.is_empty()
+            && let Some(downloads) = self.core.service::<Downloads>()
+            && let Ok(clients) = downloads.clients().await
+            && let Some(found) = clients.into_iter().find(|c| c.name == client)
+        {
+            client_type = found.implementation_name;
+        }
+        out.push(("Download_Client".into(), client));
+        out.push(("Download_Client_Type".into(), client_type));
+        out.push(("Download_Id".into(), grab.and_then(|g| g.download_id.clone()).unwrap_or_default()));
+        if !replaced.is_empty() {
+            let each = |of: &dyn Fn(&MediaFile) -> String| {
+                replaced.iter().map(of).collect::<Vec<_>>().join("|")
+            };
+            out.push(("DeletedRelativePaths".into(), each(&|f| f.relative_path.clone())));
+            out.push(("DeletedPaths".into(), each(&|f| f.path.clone())));
+            out.push(("DeletedDateAdded".into(), each(&|f| f.added_at.to_rfc3339())));
+        }
+        out
+    }
+
     /// Upstream's `ImportScriptService`: the script does the transfer, or says to go on
     /// with the usual one (`[MoveStatus] DeferMove`). It runs in the turn of the title, so it
     /// cannot have Mediarr scan, rename, move or delete files of the same title and wait for
     /// that: such a request is turned down while it runs, and a command cannot begin.
-    #[allow(clippy::too_many_arguments)]
-    async fn script_import(
-        &self,
-        handler: &dyn MediaImport,
-        detail: &TitleDetail,
-        version: &Version,
-        local: &LocalFile,
-        source: &Path,
-        destination: &Path,
-        request: &ImportRequest,
-    ) -> Result<Option<transfer::Transferred>> {
+    async fn script_import(&self, placing: &Placing<'_>) -> Result<Option<transfer::Transferred>> {
+        let Placing { handler, detail, source, destination, request, .. } = *placing;
         let settings = self.settings();
         if let Some(parent) = destination.parent() {
             transfer::ensure_folder(self.core.fs(), &settings, parent).await.map_err(Error::invalid)?;
         }
         let prefix = handler.script_prefix();
-        let label = self
-            .core
-            .library()
-            .registry()
-            .get(&detail.title.media_type)
-            .map(|d| d.title_label.replace(' ', "_"))
-            .unwrap_or_else(|| "Title".into());
         // Upstream collects the variables in a .NET `StringDictionary`, which keeps every name in
         // lower case, and scripts read them that way: `radarr_sourcepath`.
         let name = |rest: &str| format!("{prefix}_{rest}").to_lowercase();
-        let file_name = |rest: &str| format!("{prefix}_{label}File_{rest}").to_lowercase();
-        let title_name = |rest: &str| format!("{prefix}_{label}_{rest}").to_lowercase();
         let title = &detail.title;
         let mode = match (request.mode, request.source_must_stay) {
             (ImportMode::Copy, _) | (ImportMode::Auto, true) => {
@@ -1738,30 +1878,9 @@ impl Pipeline {
             .env(name("SourcePath"), source.display().to_string())
             .env(name("DestinationPath"), destination.display().to_string())
             .env(name("InstanceName"), "Mediarr")
-            .env(name("TransferMode"), mode)
-            .env(title_name("Id"), title.id.to_string())
-            .env(title_name("Title"), title.name.clone())
-            .env(title_name("Year"), title.year.map(|y| y.to_string()).unwrap_or_default())
-            .env(title_name("Path"), version.path.clone());
-        for (source_name, value) in &title.links {
-            let key = match source_name.as_str() {
-                "tmdb" => "TmdbId",
-                "imdb" => "ImdbId",
-                "tvdb" => "TvdbId",
-                "tvmaze" => "TvMazeId",
-                _ => continue,
-            };
-            program = program.env(title_name(key), value.clone());
-        }
-        program = program
-            .env(file_name("Quality"), local.quality.quality.name.to_string())
-            .env(file_name("QualityVersion"), local.quality.revision.version.to_string())
-            .env(file_name("ReleaseGroup"), local.release_group.clone().unwrap_or_default())
-            .env(file_name("SceneName"), local.scene_name.clone().unwrap_or_default());
-        if let Some(grab) = &local.grab {
-            program = program
-                .env(name("Download_Client"), grab.client.clone().unwrap_or_default())
-                .env(name("Download_Id"), grab.download_id.clone().unwrap_or_default());
+            .env(name("TransferMode"), mode);
+        for (variable, value) in self.script_variables(placing).await {
+            program = program.env(name(&variable), value);
         }
         let script = PathBuf::from(settings.script_import_path.trim());
         let output = {
