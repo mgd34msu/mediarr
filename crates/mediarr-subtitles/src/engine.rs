@@ -1331,6 +1331,13 @@ impl Subtitles {
             let Some(media_file_id) = row.media_file_id else { continue };
             let Ok(media) = self.media(media_file_id).await else { continue };
             let Some(lang) = row.language.as_deref().and_then(SubLang::parse_key) else { continue };
+            // What the wanted search leaves alone, an upgrade leaves alone too.
+            if (settings.only_monitored && !media.monitored)
+                || Self::excluded(&settings, &media)
+                || (is_strm(&media) && !settings.enable_strm_support)
+            {
+                continue;
+            }
             // The file may have been changed on the disk since it was last looked at.
             if let Err(error) = self.index_media(&media).await {
                 tracing::warn!(file = %media.label(), %error, "subtitles of a media file not indexed");
@@ -1341,6 +1348,10 @@ impl Subtitles {
             }
             let (profile, _) = self.profile_of(&media).await?;
             let Some(profile) = profile else { continue };
+            // Nothing better is wanted of a language the profile no longer asks for.
+            if !profile.items.iter().any(|i| i.language == lang.code() && i.forced == lang.forced) {
+                continue;
+            }
             let movie = media.kind == MediaKind::Movie;
             let minimum_percent =
                 if movie { settings.minimum_score_movie } else { settings.minimum_score_episode };
