@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 
 use mediarr_core::files::MediaFile;
 use mediarr_core::history::{HistoryEventType, HistoryRecord};
-use mediarr_fs::Fs;
+use mediarr_fs::{Fs, FsError};
 use mediarr_releases::ReleaseKind;
 use mediarr_releases::profiles::QualityProfile;
 use mediarr_releases::quality::{ProperDownloadType, QualityModel, StoredQuality};
@@ -88,9 +88,17 @@ async fn not_sample(local: &LocalFile, ctx: &SpecContext<'_>) -> Option<Rejectio
         Some(false) => None,
         // Its size says nothing, and it must not replace a file that plays. It is asked for again
         // later, because a disk that is slow or away has the same effect.
-        None if ctx.can_analyze && local.media_info.is_none() => {
-            Some(Rejection::temporary("sampleIndeterminate", "Unable to determine if file is a sample"))
-        }
+        None if ctx.can_analyze && local.media_info.is_none() => Some(match ctx.fs.open(&local.path).await {
+            Ok(_) => Rejection::temporary("sampleIndeterminate", "Unable to determine if file is a sample"),
+            // Such as a download folder whose files another user owns, which only a person can change.
+            Err(error) => {
+                let why = match &error {
+                    FsError::Io { source, .. } => source.to_string(),
+                    FsError::SafeMode { .. } => error.to_string(),
+                };
+                Rejection::temporary("unreadable", format!("The file cannot be read: {why}"))
+            }
+        }),
         None => {
             // Without media analysis the name decides, as upstream's sample detection falls
             // back on the file name.
