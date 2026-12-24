@@ -21,6 +21,8 @@ const SERVER: &str = "https://www.addic7ed.com/";
 const SHOWS_CACHE: Duration = Duration::from_secs(7 * 24 * 3600);
 const MOVIE_CACHE: Duration = Duration::from_secs(7 * 24 * 3600);
 const DAY: u64 = 24 * 3600;
+/// Set once the saved cookies no longer reach the user panel.
+const COOKIES_EXPIRED: &str = "cookies_expired";
 
 /// When each account downloaded. Held apart from the provider's context, which is dropped
 /// when the provider is paused or its settings change, while the site's count goes on.
@@ -66,7 +68,7 @@ fn now() -> u64 {
 }
 
 impl Addic7ed {
-    fn req(&self, cx: &Cx, method: mediarr_http::Method, url: &str, referer: &str) -> PResult<Req> {
+    async fn req(&self, cx: &Cx, method: mediarr_http::Method, url: &str, referer: &str) -> PResult<Req> {
         let mut req =
             cx.request(method, url)?.browser().header("Referer", referer).timeout(Duration::from_secs(10));
         let agent = cx.text("user_agent");
@@ -74,19 +76,21 @@ impl Addic7ed {
             req = req.header("User-Agent", &agent);
         }
         let cookies = cx.text("cookies");
-        if !cookies.is_empty() {
+        // Sent along, expired cookies would stand in the way of those of a new sign-in.
+        if !cookies.is_empty() && cx.recall(COOKIES_EXPIRED).await.is_none() {
             req = req.cookies(&cookies);
         }
         Ok(req)
     }
 
-    fn get(&self, cx: &Cx, url: &str, referer: &str) -> PResult<Req> {
-        self.req(cx, mediarr_http::Method::GET, url, referer)
+    async fn get(&self, cx: &Cx, url: &str, referer: &str) -> PResult<Req> {
+        self.req(cx, mediarr_http::Method::GET, url, referer).await
     }
 
     /// Whether the session in hand reaches the user panel instead of the sign in page.
     async fn panel_reached(&self, cx: &Cx) -> PResult<bool> {
-        let response = cx.send_any(self.get(cx, &format!("{SERVER}panel.php"), SERVER)?).await?;
+        // A site that is down says nothing about the session.
+        let response = cx.send(self.get(cx, &format!("{SERVER}panel.php"), SERVER).await?).await?;
         Ok(response.status().is_success() && response.url().path().ends_with("panel.php"))
     }
 
@@ -95,12 +99,17 @@ impl Addic7ed {
             return Ok(());
         }
         let (user, pass, cookies) = (cx.text("username"), cx.text("password"), cx.text("cookies"));
-        if !cookies.is_empty() {
-            if !self.panel_reached(cx).await? {
+        if !cookies.is_empty() && cx.recall(COOKIES_EXPIRED).await.is_none() {
+            if self.panel_reached(cx).await? {
+                cx.remember("signed_in", "1").await;
+                return Ok(());
+            }
+            if user.is_empty() || pass.is_empty() {
                 return Err(cx.err(ProviderErrorKind::Authentication, "cookies not valid anymore"));
             }
-            cx.remember("signed_in", "1").await;
-            return Ok(());
+            // Cookies once saved stay saved until others replace them, so the account has to
+            // take over when they end.
+            cx.remember(COOKIES_EXPIRED, "1").await;
         }
         if user.is_empty() || pass.is_empty() {
             return Err(cx.config_error("Username and password or cookies must be specified"));
@@ -113,7 +122,7 @@ impl Addic7ed {
         let mut tries = 0;
         loop {
             tries += 1;
-            let page = cx.text_of(self.get(cx, &login_page, SERVER)?).await?;
+            let page = cx.text_of(self.get(cx, &login_page, SERVER).await?).await?;
             let mut form: Vec<(String, String)> = vec![
                 ("username".into(), user.clone()),
                 ("password".into(), pass.clone()),
@@ -155,7 +164,8 @@ impl Addic7ed {
             tokio::time::sleep(Duration::from_secs(1)).await;
             let response = cx
                 .send_any(
-                    self.req(cx, mediarr_http::Method::POST, &format!("{SERVER}dologin.php"), &login_page)?
+                    self.req(cx, mediarr_http::Method::POST, &format!("{SERVER}dologin.php"), &login_page)
+                        .await?
                         .form(&form),
                 )
                 .await?;
@@ -195,7 +205,7 @@ impl Addic7ed {
         let (page, downloaded) = match cached {
             Some(p) => (p, false),
             None => {
-                let page = cx.text_of(self.get(cx, &format!("{SERVER}shows.php"), SERVER)?).await?;
+                let page = cx.text_of(self.get(cx, &format!("{SERVER}shows.php"), SERVER).await?).await?;
                 cx.remember("shows_fetched", now().to_string()).await;
                 (page, true)
             }
@@ -268,7 +278,7 @@ impl Addic7ed {
             return Ok(Some(id).filter(|i| !i.is_empty()));
         }
         let url = format!("{SERVER}search.php?search={}", super::util::encode(movie).replace("%20", "+"));
-        let bytes = cx.bytes_of(self.get(cx, &url, SERVER)?).await?;
+        let bytes = cx.bytes_of(self.get(cx, &url, SERVER).await?).await?;
         let page = String::from_utf8_lossy(&bytes).into_owned();
         let id = {
             let html = parse_html(&page);
@@ -336,7 +346,8 @@ impl Addic7ed {
     ) -> PResult<Vec<Found>> {
         let season = video.season.unwrap_or(0);
         let req = self
-            .get(cx, &format!("{SERVER}ajax_loadShow.php"), &format!("{SERVER}show/{show}"))?
+            .get(cx, &format!("{SERVER}ajax_loadShow.php"), &format!("{SERVER}show/{show}"))
+            .await?
             .header("X-Requested-With", "XMLHttpRequest")
             .query(&[("show", show.to_string()), ("season", season.to_string()), ("langs", "|".to_string())]);
         let response = cx.send(req).await?;
@@ -383,8 +394,9 @@ impl Addic7ed {
 
     async fn movie(&self, cx: &Cx, video: &Video, movie: &str, languages: &[SubLang]) -> PResult<Vec<Found>> {
         let page_link = format!("{SERVER}movie/{movie}");
-        let response =
-            cx.send(self.get(cx, &page_link, SERVER)?.header("X-Requested-With", "XMLHttpRequest")).await?;
+        let response = cx
+            .send(self.get(cx, &page_link, SERVER).await?.header("X-Requested-With", "XMLHttpRequest"))
+            .await?;
         if response.status().as_u16() == 304 {
             return Err(cx.err(ProviderErrorKind::TooManyRequests, "Addic7ed answered 304"));
         }
@@ -501,11 +513,10 @@ impl Provider for Addic7ed {
             ));
         }
         let response = cx
-            .send(self.get(
-                cx,
-                &format!("{SERVER}{}", found.data_str("download")),
-                &found.data_str("page"),
-            )?)
+            .send(
+                self.get(cx, &format!("{SERVER}{}", found.data_str("download")), &found.data_str("page"))
+                    .await?,
+            )
             .await?;
         if response.status().as_u16() == 304 {
             return Err(cx.err(ProviderErrorKind::TooManyRequests, "Addic7ed answered 304"));
