@@ -240,7 +240,8 @@ on the Home page until something has been migrated) takes you through it, while 
    it runs; a database copy is opened and looked at. If the installs sync their indexers from
    a Prowlarr that is not in the list, the page names it and adds it at the address the
    installs use; change the address if this machine reaches it another way, and give its key.
-3. **Dry run.** Reads everything and reports what would be imported, merged and skipped.
+3. **Dry run.** Reads everything and reports what would be imported, merged and skipped. *Import
+   everything again*, for this step and the next, is explained under [Importing](#importing).
 4. **Import.** Asks for confirmation, puts this instance into safe mode once at least one install
    has been read, and imports.
 5. **Reports and history.** Every dry run and import is kept with its report, and can be
@@ -281,13 +282,14 @@ mediarr_cli migrate --dry-run \
 | `--sqlite PATH` or `--sqlite NAME=PATH` | A database copy. Without `NAME`, the application is told from the tables. |
 | `--map-folder THEIRS=HERE` | A [folder mapping](#folder-mappings): where a folder the installs name is on this machine, such as `/smbshares/movies=/mnt/movies`. |
 | `--dry-run` | Read everything and report, import nothing. |
+| `--overwrite` | Import everything again, over what was changed or removed in Mediarr since. See [Importing](#importing). |
 | `--markdown` | Print the whole report as Markdown instead of a summary. |
 
-Each flag can be repeated. The summary lists, per install and kind of record, how many were
-found, imported, merged, skipped and failed, and how many settings had no place in Mediarr and
-how many credentials were not given out. The exit status is 0 when the run completed. A run that
-could read none of its installs fails: it imports nothing and does not turn safe mode on. One that
-could read only some of them completes, and names the others.
+The flags that name something can be repeated. The summary lists, per install and kind of record,
+how many were found, imported, merged, unchanged, left removed, skipped and failed, and how many
+settings had no place in Mediarr and how many credentials were not given out. The exit status is 0
+when the run completed. A run that could read none of its installs fails: it imports nothing and does
+not turn safe mode on. One that could read only some of them completes, and names the others.
 
 **Keys on the command line are recorded**: `sudo` writes the commands it runs to the system log,
 and your shell keeps them in its history. To leave the keys out, use the wizard, or put the
@@ -357,17 +359,30 @@ The real import runs the same steps and writes. Before it writes anything, Media
 for safe mode: the database and the data directory carry the mark, and from then on Mediarr runs on
 this data only in safe mode, whatever its options say.
 
-The import can be run again at any time. Mediarr remembers what each source record became, so
-a second run updates what it imported before and adds what is new in the installs, without
-making anything twice. A file the old program has replaced or deleted since the last run is taken
-out of the library when it is also gone from the disk; no file is deleted. For Jellyseerr and
-Overseerr, a second run covers requests, issues with their comments, and the permissions and limits
-of the users the import added. What you changed in these since the last run is left as it is and
-listed in the report.
+The import can be run again at any time. Mediarr remembers what each record of an install became and
+what the install said of it, so a later run makes nothing twice:
 
-Run it again just before the cutover to pick up recent changes, and look through the failed titles
-of that last run: what is listed there has not been brought up to date. An import that stops part
-way can simply be started again.
+- **What is new in the installs** is added.
+- **What was changed at an install** since the last run is taken over, and the report names it under
+  *Brought up to date*. When you changed the same record in Mediarr too, the values of the install
+  win; of a title only what was changed there is written (its folder, monitoring, quality profile,
+  settings or tags).
+- **Everything else stays as it is in Mediarr**: what you changed stays changed, and what you removed
+  stays removed (*Left removed* in the report).
+- **Requests, issues with their comments, and the permissions and limits of the users the import
+  added** follow Jellyseerr or Overseerr only where you have not changed them in Mediarr. The report
+  lists those that were left.
+- **A file the old program has replaced or deleted** is taken out of the library when it is also gone
+  from the disk. No file is deleted.
+
+To have the state of the installs back over all of that, turn on *Import everything again* in the
+wizard, or give the command `--overwrite`. What you changed is then written over, and what you removed
+comes back. Users, requests and issues you changed stay as they are even then, and requests, issues,
+history and blocked releases you removed stay removed.
+
+Run the import again just before the cutover to pick up recent changes, and look through the failed
+titles of that last run: what is listed there has not been brought up to date. An import that stops
+part way can simply be started again.
 
 ## Living with both
 
@@ -384,7 +399,8 @@ work and sending theirs. This is the time to:
   Metadata), TheTVDB's above all: series from Sonarr are not brought up to date without it;
 - set up [what is not brought over](#what-is-not-brought-over), above all the notifications that
   Jellyseerr, Overseerr or Bazarr sent;
-- check the root folders, profiles and versions of a few titles of each install;
+- check the root folders, profiles and versions of a few titles of each install, and correct what is
+  wrong in Mediarr: [a later import](#importing) leaves your corrections alone;
 - add users who did not come from Jellyseerr or Overseerr, and set up sign-in.
 
 System › Status shows that safe mode is on.
@@ -393,7 +409,8 @@ System › Status shows that safe mode is on.
 
 When Mediarr shows what you expect, hand the work over to it:
 
-1. **Run the import once more** to bring in what changed since the last run.
+1. **Run the import once more** to bring in what changed since the last run, and look at what the
+   report names under *Brought up to date*.
 2. **Stop the old installs**, or at least turn off their automation (RSS sync, searches,
    completed download handling, import lists). Two programs grabbing and importing for the
    same library would fight over the same downloads.
