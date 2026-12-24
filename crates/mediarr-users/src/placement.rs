@@ -12,7 +12,7 @@ use mediarr_db::sea_orm::sea_query::Expr;
 use mediarr_db::sea_orm::{
     ActiveModelTrait, ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, QuerySelect,
 };
-use mediarr_mediaservers::entity::item as server_item;
+use mediarr_mediaservers::entity::{item as server_item, library as server_library, server};
 use mediarr_mediaservers::model::{MediaServerLibraryKind, MediaServerPresence, SeasonPresence};
 use mediarr_mediaservers::service::TitleIds;
 use mediarr_metadata::Kind;
@@ -140,13 +140,14 @@ pub(crate) fn part_status(
 }
 
 /// What there is of a title in one form: on the media servers, and in the files of the
-/// library. With no media server set up, the library is what says what is available.
+/// library. With no media server that can have such titles, the library is what says what is
+/// available.
 pub(crate) struct Holding {
     kind: Kind,
     form: Form,
     by_servers: bool,
-    /// Every media server has been read at least once, so what none of them lists is not
-    /// there.
+    /// Every media server that can have the title has been read at least once, so what none of
+    /// them lists is not there.
     servers_read: bool,
     presence: Vec<MediaServerPresence>,
     versions: Vec<Held>,
@@ -371,9 +372,9 @@ impl Users {
             Ok(servers) => servers.rows().await?,
             Err(_) => Vec::new(),
         };
-        let enabled: Vec<_> = servers.iter().filter(|row| row.enabled).collect();
-        let by_servers = !enabled.is_empty();
-        let servers_read = enabled.iter().all(|row| row.last_sync_at.is_some());
+        let asked = self.servers_for(kind, &servers).await?;
+        let by_servers = !asked.is_empty();
+        let servers_read = asked.iter().all(|row| row.last_sync_at.is_some());
         let form = self.form(media_type, four_k);
         let four_k_name = self.request_settings().of(media_type).four_k_version_name;
         let versions = match library_title_by_ids(self, media_type, kind, ids).await? {
@@ -389,6 +390,36 @@ impl Users {
         let silent: Vec<i64> = servers.iter().filter(|row| !row.enabled).map(|row| row.id).collect();
         let on_silent_server = self.listed_on(&silent, kind, ids, four_k).await?;
         Ok(Holding { kind, form, by_servers, servers_read, presence, versions, others, on_silent_server })
+    }
+
+    /// The media servers that can say whether titles of a kind are there: those turned on that
+    /// have a library of the kind turned on, or whose libraries are not known yet.
+    async fn servers_for<'a>(
+        &self,
+        kind: Kind,
+        servers: &'a [server::Model],
+    ) -> Result<Vec<&'a server::Model>> {
+        let mut enabled: Vec<&server::Model> = servers.iter().filter(|row| row.enabled).collect();
+        if enabled.is_empty() {
+            return Ok(enabled);
+        }
+        let libraries = server_library::Entity::find()
+            .filter(server_library::Column::ServerId.is_in(enabled.iter().map(|row| row.id)))
+            .all(self.conn())
+            .await?;
+        enabled.retain(|row| {
+            let mut of_server = libraries.iter().filter(|library| library.server_id == row.id).peekable();
+            if of_server.peek().is_none() {
+                return row.last_sync_at.is_none();
+            }
+            of_server.any(|library| {
+                let has = MediaServerLibraryKind::parse(&library.kind);
+                library.enabled
+                    && (has == library_kind(kind)
+                        || (has == MediaServerLibraryKind::Mixed && kind != Kind::Music))
+            })
+        });
+        Ok(enabled)
     }
 
     /// Whether some media servers listed a title when they were last read, in 4K when that is
