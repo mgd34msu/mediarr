@@ -1,16 +1,20 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { QueryView } from "@/app/QueryView";
+import { apiPost } from "@/lib/api";
 import type { CalendarEntry, MediaTypeDescriptor } from "@/lib/api-types";
 import { calendarFeedUrl, calendarQuery, pictureSrc } from "@/lib/library";
 import { mediaTypesQuery } from "@/lib/queries";
 import { formatPattern, formatTime } from "@/lib/format";
 import { useUiSettings } from "@/lib/uiSettings";
+import type { UserApiKeyCreated } from "@/lib/shapes";
+import { useAction } from "@/lib/useAction";
 import { usePageTitle } from "@/lib/usePageTitle";
 import { Button, IconButton } from "@/ui/Button";
+import { Dialog } from "@/ui/Dialog";
 import { Badge } from "@/ui/feedback";
-import { Switch } from "@/ui/form";
+import { Switch, TextField } from "@/ui/form";
 import { PageHeader } from "@/ui/PageHeader";
 import { useToast } from "@/ui/toast";
 import { Artwork } from "./MetadataSearch";
@@ -102,11 +106,77 @@ function EntryLink({ dated, types }: { dated: Dated; types: MediaTypeDescriptor[
 
 const keyOf = (entry: CalendarEntry) => `${entry.titleId}-${entry.item?.id ?? 0}-${entry.dateKey}`;
 
+/**
+ * The address of the calendar feed. A calendar application cannot sign in, so it needs an API
+ * key in the address, which can be made here.
+ */
+function FeedDialog({ unmonitored, onClose }: { unmonitored: boolean; onClose: () => void }) {
+  const toast = useToast();
+  const field = useRef<HTMLDivElement>(null);
+  const [key, setKey] = useState("");
+  const make = useAction(() => apiPost<UserApiKeyCreated>("/me/apikey", { name: t("Calendar feed") }), {
+    refresh: ["userApiKey"],
+    failed: t("The key was not made."),
+    onDone: (made) => setKey(made.secret),
+  });
+  const url = new URL(calendarFeedUrl(unmonitored));
+  if (key) url.searchParams.set("apikey", key);
+  const address = url.toString();
+  const select = () => field.current?.querySelector("input")?.select();
+  const copy = async () => {
+    try {
+      // Browsers offer the clipboard only over https and on the computer itself.
+      await navigator.clipboard.writeText(address);
+      toast.show("ok", t("The address of the iCal feed was copied"));
+    } catch {
+      select();
+      toast.show("info", t("The browser did not let the address be copied. It is selected: copy it from the field."));
+    }
+  };
+  return (
+    <Dialog
+      open
+      title={t("iCal feed")}
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>{t("Close")}</Button>
+          <Button variant="primary" onClick={() => void copy()}>
+            {t("Copy the address")}
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-4">
+        <div ref={field}>
+          <TextField label={t("Address of the feed")} value={address} readOnly onFocus={select} spellCheck={false} />
+        </div>
+        {key ? (
+          <p className="text-sm text-ink-muted" role="status">
+            {t("The address holds a new API key, which is shown only here. Whoever has the address can do everything you can; removing the key “{name}” on your account page ends that.", { name: t("Calendar feed") })}
+          </p>
+        ) : (
+          <>
+            <p className="text-sm text-ink-muted">
+              {t("A calendar application cannot sign in: the address needs an API key, as “apikey=”. Make one here, or add a key you have.")}
+            </p>
+            <div>
+              <Button icon="key" busy={make.isPending} onClick={() => make.mutate(undefined)}>
+                {t("Make a key for it")}
+              </Button>
+            </div>
+          </>
+        )}
+      </div>
+    </Dialog>
+  );
+}
+
 /** What comes out when, for every media type with release dates. */
 export function CalendarPage() {
   const view = useSearch({ from: "/calendar" });
   const navigate = useNavigate({ from: "/calendar" });
-  const toast = useToast();
+  const [feed, setFeed] = useState(false);
   const month = view.month || localDay(new Date()).slice(0, 7);
   const ui = useUiSettings();
   const { first, days } = weeksOf(month, ui.firstDayOfWeek);
@@ -142,16 +212,8 @@ export function CalendarPage() {
         icon="history"
         description={heading}
         actions={
-          <Button
-            icon="restore"
-            onClick={() => {
-              void navigator.clipboard.writeText(calendarFeedUrl(unmonitored)).then(
-                () => toast.show("ok", t("The address of the iCal feed was copied")),
-                () => toast.show("danger", t("The feed is at {calendarFeedUrl}", { calendarFeedUrl: calendarFeedUrl(unmonitored) })),
-              );
-            }}
-          >
-            {t("Copy iCal feed")}
+          <Button icon="restore" onClick={() => setFeed(true)}>
+            {t("iCal feed")}
           </Button>
         }
       />
@@ -236,6 +298,7 @@ export function CalendarPage() {
           );
         }}
       </QueryView>
+      {feed ? <FeedDialog unmonitored={unmonitored} onClose={() => setFeed(false)} /> : null}
     </>
   );
 }
