@@ -1585,7 +1585,10 @@ impl Subtitles {
     /// [`Self::download_found`] for a search, remembering a provider that refuses.
     async fn download_noting(&self, found: &Found, refused: &mut HashSet<String>) -> Result<Vec<u8>> {
         let bytes = self.download_found(found).await;
-        if matches!(bytes, Err(Error::Provider(_))) {
+        // One file that is missing or damaged says nothing about the provider's others.
+        if let Err(Error::Provider(error)) = &bytes
+            && error.kind != crate::error::ProviderErrorKind::SubtitleUnavailable
+        {
             refused.insert(found.provider.clone());
         }
         bytes
