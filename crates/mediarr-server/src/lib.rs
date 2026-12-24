@@ -364,11 +364,9 @@ pub fn router(core: Core) -> Router {
         // names the title instead of holding the request until that long work is over. It must
         // sit inside `finish_changes`: the task that one spawns would not otherwise carry the
         // mark that tells the title's turn that a person is waiting.
-        .layer(axum::middleware::from_fn(
-            |request: axum::extract::Request, next: axum::middleware::Next| {
-                mediarr_import::answering_a_person(next.run(request))
-            },
-        ))
+        .layer(axum::middleware::from_fn(|request: axum::extract::Request, next: axum::middleware::Next| {
+            mediarr_import::answering_a_person(next.run(request))
+        }))
         // Once a change is allowed and who asks is known, run it to the end even if the caller's
         // connection drops, so a long move or import is never left half done.
         .layer(axum::middleware::from_fn(api::finish_changes))

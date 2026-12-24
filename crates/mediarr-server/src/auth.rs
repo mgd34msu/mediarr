@@ -37,7 +37,8 @@ pub enum Rule {
 
 const SETTINGS: Rule = Rule::Any(&[p::MANAGE_SETTINGS]);
 const LIBRARY_READ: Rule = Rule::Any(&[p::MANAGE_SETTINGS, p::MANAGE_REQUESTS]);
-const CHOICES: Rule = Rule::Any(&[p::MANAGE_SETTINGS, p::MANAGE_REQUESTS, p::REQUEST_ADVANCED, p::MANAGE_USERS]);
+const CHOICES: Rule =
+    Rule::Any(&[p::MANAGE_SETTINGS, p::MANAGE_REQUESTS, p::REQUEST_ADVANCED, p::MANAGE_USERS]);
 const USERS: Rule = Rule::Any(&[p::MANAGE_USERS]);
 
 /// Percent-decodes one path segment the way the router does before it matches a handler, so a
