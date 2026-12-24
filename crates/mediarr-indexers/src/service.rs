@@ -1029,6 +1029,8 @@ pub struct Indexers {
     captchas: Arc<Mutex<Vec<CaptchaLogin>>>,
     /// What each media type declared about its use of the indexers, by media type id.
     uses: Arc<RwLock<Vec<(String, IndexerUse)>>>,
+    /// Where the checks for new releases made in safe mode ended.
+    safe_mode_feeds: Arc<Mutex<HashMap<(i64, SearchType), FeedPosition>>>,
 }
 
 impl std::fmt::Debug for Indexers {
@@ -1114,6 +1116,7 @@ impl Indexers {
             accounts: Arc::new(Mutex::new(HashMap::new())),
             captchas: Arc::default(),
             uses: Arc::new(RwLock::new(Vec::new())),
+            safe_mode_feeds: Arc::default(),
         }
     }
 
@@ -2303,13 +2306,25 @@ impl Indexers {
 
     /// Where the last check for new releases of this kind ended.
     async fn feed_position(&self, id: i64, kind: SearchType) -> Result<Option<FeedPosition>> {
+        let in_safe_mode =
+            self.safe_mode_feeds.lock().unwrap_or_else(|e| e.into_inner()).get(&(id, kind)).cloned();
+        if in_safe_mode.is_some() {
+            return Ok(in_safe_mode);
+        }
         Ok(indexer_feed::Entity::find_by_id((id, kind.as_str().to_string()))
             .one(self.db.conn())
             .await?
             .map(|p| FeedPosition { published_at: p.published_at, guid: p.guid }))
     }
 
+    /// Safe mode grabs nothing, so what its checks saw is still to be looked at without it: only
+    /// this run of the program goes on from where they ended.
     async fn store_feed_position(&self, id: i64, kind: SearchType, at: &FeedPosition) -> Result<()> {
+        if self.safe_mode() {
+            let mut in_safe_mode = self.safe_mode_feeds.lock().unwrap_or_else(|e| e.into_inner());
+            in_safe_mode.insert((id, kind), at.clone());
+            return Ok(());
+        }
         indexer_feed::Entity::insert(indexer_feed::ActiveModel {
             indexer_id: Set(id),
             kind: Set(kind.as_str().into()),
