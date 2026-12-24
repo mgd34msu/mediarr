@@ -13,8 +13,9 @@ pub struct DownloadHandling {
     pub auto_redownload_failed: bool,
     /// Also when the failed release was picked by a person from search results.
     pub auto_redownload_failed_from_interactive_search: bool,
-    /// Import torrents by hard link instead of copying, where the folders are on one file
-    /// system, so that the download can keep seeding without taking space twice.
+    /// Not read: whether torrents are hard linked into the library is said once, by
+    /// `copyUsingHardlinks` of the media management settings. The field stays so that settings
+    /// stored with it, and requests that send it, are still taken.
     pub use_hardlinks: bool,
     /// Names of folders that blackhole clients and others leave while they are still working
     /// on a download (unpacking, verifying). Downloads in such a folder are not imported yet.

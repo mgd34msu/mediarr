@@ -6,14 +6,16 @@
 //! [`crate::Downloads::set_importer`]). Every other media type gets [`FolderImporter`]: the
 //! media files of the download are put into the folder of the version the release was
 //! grabbed for, keeping the layout they had below the download's own folder. Torrents are
-//! hard linked where they can be (so that they keep seeding without taking space twice) and
-//! copied where they cannot; usenet downloads, which nothing needs any more, are moved.
+//! hard linked where they can be (so that they keep seeding without taking space twice) when
+//! the media management settings say so, and copied otherwise; usenet downloads, which
+//! nothing needs any more, are moved.
 //!
 //! Every change goes through the filesystem gate: in safe mode nothing is imported, and the
 //! download waits in the queue with the reason.
 
 use std::path::{Path, PathBuf};
 
+use mediarr_core::media_settings::MediaManagementSettings;
 use mediarr_core::settings::SettingsStore;
 use mediarr_db::Db;
 use mediarr_db::sea_orm::EntityTrait;
@@ -21,7 +23,6 @@ use mediarr_fs::Fs;
 
 use crate::model::{Protocol, Release};
 use crate::paths;
-use crate::settings::DownloadHandling;
 
 /// What an import is asked to do.
 #[derive(Debug, Clone)]
@@ -121,8 +122,9 @@ impl FolderImporter {
         Self { db, fs, settings }
     }
 
+    /// The one setting for hard links, which the imports of every media type follow.
     fn use_hardlinks(&self) -> bool {
-        self.settings.get::<DownloadHandling>().use_hardlinks
+        self.settings.get::<MediaManagementSettings>().copy_using_hardlinks
     }
 
     /// Every file below `root` (or `root` itself), with its path below `root`.
