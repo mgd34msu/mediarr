@@ -55,6 +55,41 @@ fn search(core: &Core) -> std::result::Result<Arc<ReleaseSearch>, String> {
     core.service::<ReleaseSearch>().ok_or_else(|| "the release search is not running".to_string())
 }
 
+/// What became of the things a command was asked to do one after another. One that fails does
+/// not keep the others from being done.
+#[derive(Default)]
+struct Tally {
+    done: usize,
+    failed: usize,
+    /// Why the first of those that failed did.
+    error: Option<String>,
+}
+
+impl Tally {
+    fn count<T>(&mut self, what: &str, id: i64, outcome: mediarr_core::Result<T>) {
+        match outcome {
+            Ok(_) => self.done += 1,
+            Err(error) => {
+                tracing::warn!(id, %error, "{what} failed");
+                self.failed += 1;
+                self.error.get_or_insert(error.to_string());
+            }
+        }
+    }
+
+    /// The command's answer; `done` is such as `Refreshed`, `things` such as `artists`. The one
+    /// thing that was asked for fails the command with its reason.
+    fn outcome(self, done: &str, things: &str) -> Outcome {
+        match self.error {
+            Some(error) if self.done == 0 && self.failed == 1 => Err(error),
+            _ if self.failed > 0 => {
+                Ok(Some(format!("{done} {} {things}, {} failed", self.done, self.failed)))
+            }
+            _ => Ok(Some(format!("{done} {} {things}", self.done))),
+        }
+    }
+}
+
 fn source(ctx: &CommandContext) -> DecisionSource {
     if ctx.trigger == Trigger::Manual { DecisionSource::UserInvokedSearch } else { DecisionSource::Search }
 }
@@ -104,10 +139,15 @@ impl CommandHandler for RefreshArtist {
             return self.artists.refresh_due(force, ctx.trigger).await.map(Some).map_err(|e| e.to_string());
         }
         let force_albums = new || ctx.trigger == Trigger::Manual;
-        for id in &wanted {
-            self.artists.refresh(*id, ctx.trigger, force_albums).await.map_err(|e| e.to_string())?;
+        let mut tally = Tally::default();
+        for id in wanted {
+            tally.count(
+                "refreshing an artist",
+                id,
+                self.artists.refresh(id, ctx.trigger, force_albums).await,
+            );
         }
-        Ok(Some(format!("Refreshed {} artists", wanted.len())))
+        tally.outcome("Refreshed", "artists")
     }
 }
 
@@ -128,12 +168,15 @@ impl CommandHandler for RefreshAlbum {
     }
 
     async fn run(&self, _ctx: &CommandContext, body: Value) -> Outcome {
-        let wanted = ids(&body, "albumIds", "albumId");
-        for id in &wanted {
-            let (detail, album) = self.0.album_detail(*id).await.map_err(|e| e.to_string())?;
-            self.0.refresh_album(detail.title.id, album.id, true).await.map_err(|e| e.to_string())?;
+        let mut tally = Tally::default();
+        for id in ids(&body, "albumIds", "albumId") {
+            let refreshed = async {
+                let (detail, album) = self.0.album_detail(id).await?;
+                self.0.refresh_album(detail.title.id, album.id, true).await
+            };
+            tally.count("refreshing an album", id, refreshed.await);
         }
-        Ok(Some(format!("Refreshed {} albums", wanted.len())))
+        tally.outcome("Refreshed", "albums")
     }
 }
 
@@ -154,8 +197,7 @@ impl CommandHandler for RescanFolders {
     async fn run(&self, _ctx: &CommandContext, body: Value) -> Outcome {
         let pipeline = pipeline(&self.0)?;
         let mut wanted = artist_ids(&body);
-        let all = wanted.is_empty();
-        if all {
+        if wanted.is_empty() {
             let folders: Vec<String> = body
                 .get("folders")
                 .and_then(Value::as_array)
@@ -172,14 +214,11 @@ impl CommandHandler for RescanFolders {
                 }
             }
         }
-        for id in &wanted {
-            match pipeline.rescan_title(*id).await {
-                Ok(_) => {}
-                Err(error) if !all => return Err(error.to_string()),
-                Err(error) => tracing::warn!(id, %error, "an artist could not be scanned"),
-            }
+        let mut tally = Tally::default();
+        for id in wanted {
+            tally.count("scanning an artist", id, pipeline.rescan_title(id).await);
         }
-        Ok(Some(format!("Scanned {} artists", wanted.len())))
+        tally.outcome("Scanned", "artists")
     }
 }
 
@@ -497,11 +536,19 @@ impl CommandHandler for RetagArtist {
     }
 
     async fn run(&self, _ctx: &CommandContext, body: Value) -> Outcome {
+        let wanted = artist_ids(&body);
         let mut written = 0;
-        for id in artist_ids(&body) {
-            written += crate::retag::retag(&self.0, id, None).await.map_err(|e| e.to_string())?;
+        let mut tally = Tally::default();
+        for &id in &wanted {
+            let outcome = crate::retag::retag(&self.0, id, None).await;
+            written += *outcome.as_ref().unwrap_or(&0);
+            tally.count("retagging an artist", id, outcome);
         }
-        Ok(Some(format!("Wrote the tags of {written} files")))
+        match tally.failed {
+            0 => Ok(Some(format!("Wrote the tags of {written} files"))),
+            _ if wanted.len() == 1 => Err(tally.error.unwrap_or_default()),
+            failed => Ok(Some(format!("Wrote the tags of {written} files, {failed} artists failed"))),
+        }
     }
 }
 
