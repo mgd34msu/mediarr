@@ -4,6 +4,7 @@
 //! install of the plan is guarded with its read allowlist, so a request that is not a known
 //! read never leaves the process.
 
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::{Duration, Instant};
@@ -435,6 +436,48 @@ async fn read_bazarr(api: &Api, data: &mut SourceData, tell: Tell<'_>) {
     match api.bazarr_pages("/movies/history").await {
         Ok(items) => data.put("subtitleHistory", items.into_iter().map(|h| tag_kind(h, "movie")).collect()),
         Err(e) => data.problem("subtitleHistory", e),
+    }
+    bazarr_history_paths(api, data).await;
+}
+
+/// How many films or episodes one request asks Bazarr about.
+const BAZARR_IDS: usize = 100;
+
+/// Bazarr's history does not say which file a line is about; its lists of films and episodes
+/// do, by the ids the history has.
+async fn bazarr_history_paths(api: &Api, data: &mut SourceData) {
+    for (of, id_field, path, param) in [
+        ("movie", "radarrId", "/movies", "radarrid[]"),
+        ("episode", "sonarrEpisodeId", "/episodes", "episodeid[]"),
+    ] {
+        let wanted: BTreeSet<i64> = data
+            .list("subtitleHistory")
+            .iter()
+            .filter(|h| v::text(h, "_of") == of)
+            .filter_map(|h| v::i(h, id_field))
+            .collect();
+        let wanted: Vec<i64> = wanted.into_iter().collect();
+        let mut paths: HashMap<i64, String> = HashMap::new();
+        for ids in wanted.chunks(BAZARR_IDS) {
+            let query: Vec<(&str, String)> = ids.iter().map(|id| (param, id.to_string())).collect();
+            match api.list(path, &query).await {
+                Ok(items) => paths.extend(
+                    items.iter().filter_map(|item| Some((v::i(item, id_field)?, v::s(item, "path")?))),
+                ),
+                Err(e) => {
+                    data.problem("subtitleHistory", e);
+                    break;
+                }
+            }
+        }
+        let Some(history) = data.lists.get_mut("subtitleHistory") else { return };
+        for record in history.iter_mut().filter(|h| v::text(h, "_of") == of) {
+            if let Some(found) = v::i(record, id_field).and_then(|id| paths.get(&id))
+                && let Some(obj) = record.as_object_mut()
+            {
+                obj.insert("video_path".into(), json!(found));
+            }
+        }
     }
 }
 

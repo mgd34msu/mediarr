@@ -11,7 +11,8 @@ use crate::model::FolderMapping;
 use crate::source::SourceData;
 
 /// The fields of the records read that hold a path on the install's machine.
-const PATH_FIELDS: &[&str] = &["path", "localPath", "rootFolderPath", "folderPath", "video_path"];
+const PATH_FIELDS: &[&str] =
+    &["path", "localPath", "rootFolderPath", "folderPath", "video_path", "subtitles_path"];
 
 /// At most this many mappings in a plan.
 pub const MAPPINGS_MAX: usize = 100;

@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use chrono::{DateTime, NaiveDateTime, Utc};
 use mediarr_core::settings::Section;
 use mediarr_core::{Error, Result};
 use mediarr_db::sea_orm::ActiveModelTrait;
@@ -738,6 +739,83 @@ fn action_of(value: Option<&Value>) -> &'static str {
     }
 }
 
+/// What Bazarr's history counts a score out of when a line does not say.
+const BAZARR_SCORES: (f64, f64) = (360.0, 120.0);
+
+/// A line's score in percent: the API gives it so, the database as points out of a number.
+fn percent_of(record: &Value, movie: bool) -> Option<f64> {
+    let score = v::s(record, "score")?;
+    match score.strip_suffix('%') {
+        Some(percent) => percent.trim().parse().ok(),
+        None => {
+            let out_of = v::f(record, "score_out_of").filter(|o| *o > 0.0).unwrap_or(if movie {
+                BAZARR_SCORES.1
+            } else {
+                BAZARR_SCORES.0
+            });
+            Some(score.trim().parse::<f64>().ok()? * 100.0 / out_of)
+        }
+    }
+}
+
+/// When a line happened. The database has the moment; the API says it as `%x %X` of Python's
+/// plain locale, beside words such as "2 days ago".
+fn when(record: &Value) -> Option<DateTime<Utc>> {
+    v::date(record, "timestamp").or_else(|| {
+        let written = v::s(record, "parsed_timestamp")?;
+        v::parse_date(&written).or_else(|| {
+            NaiveDateTime::parse_from_str(&written, "%m/%d/%y %H:%M:%S").ok().map(|t| t.and_utc())
+        })
+    })
+}
+
+/// A line's language as `en`, `en:hi` or `en:forced`.
+fn language_key(record: &Value) -> Option<String> {
+    match v::get(record, "language")? {
+        language @ Value::Object(_) => {
+            let code = v::s(language, "code2")?;
+            Some(if v::flag(language, "forced") {
+                format!("{code}:forced")
+            } else if v::flag(language, "hi") {
+                format!("{code}:hi")
+            } else {
+                code
+            })
+        }
+        Value::String(s) if !s.is_empty() && s != "None" => Some(s.clone()),
+        _ => None,
+    }
+}
+
+/// What tells a line from the others. The API gives a line no number of its own.
+fn line_id(record: &Value) -> String {
+    if let Some(id) = v::source_id(record) {
+        return id;
+    }
+    let of = v::i(record, "radarrId").or_else(|| v::i(record, "sonarrEpisodeId")).unwrap_or_default();
+    format!(
+        "{of}@{}:{}:{}",
+        v::text(record, "parsed_timestamp"),
+        v::text(record, "action"),
+        language_key(record).unwrap_or_default()
+    )
+}
+
+/// A list of words, as JSON, as Python writes one, or separated by commas.
+fn word_list(value: Option<&Value>) -> Value {
+    match value {
+        Some(Value::Array(a)) => Value::Array(a.clone()),
+        Some(Value::String(s)) => json!(
+            s.trim_matches(['[', ']', '{', '}'])
+                .split(',')
+                .map(|w| w.trim().trim_matches(['\'', '"']))
+                .filter(|w| !w.is_empty())
+                .collect::<Vec<_>>()
+        ),
+        _ => json!([]),
+    }
+}
+
 fn path_key(path: &str) -> String {
     path.trim().trim_end_matches(['/', '\\']).to_string()
 }
@@ -764,21 +842,25 @@ pub async fn history(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     for path in &ctx.planned_files {
         by_path.entry(path_key(path)).or_insert((0, 0));
     }
+    let tables = ctx.core.service::<Subtitles>().map(|s| s.settings().scores).unwrap_or_default();
     let mut batch: Vec<(MapKey, history_row::ActiveModel)> = Vec::new();
-    for (n, record) in records.iter().enumerate() {
+    for record in records {
         let of = v::text(record, "_of");
-        let id = v::source_id(record).unwrap_or_else(|| format!("n{n}"));
-        let id = format!("{of}:{id}");
+        let movie = of == "movie";
+        let id = format!("{of}:{}", line_id(record));
         let video = v::s(record, "video_path").or_else(|| v::s(record, "path")).unwrap_or_default();
         if ctx.mapped(src, "subtitleHistory", &id).is_some() {
             ctx.tally.merged(&src.key, "subtitleHistory");
             continue;
         }
+        let label = v::s(record, "seriesTitle")
+            .or_else(|| v::s(record, "title"))
+            .unwrap_or_else(|| video.rsplit(['/', '\\']).next().unwrap_or("").to_string());
         let Some((file_id, title_id)) = by_path.get(&path_key(&video)).copied() else {
             ctx.tally.skipped(
                 &src.key,
                 "subtitleHistory",
-                &video,
+                if video.is_empty() { &label } else { &video },
                 "no media file of the library is at this path; import the Radarr or Sonarr install first",
             );
             continue;
@@ -790,55 +872,36 @@ pub async fn history(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         let media_type = titles
             .get(&title_id)
             .cloned()
-            .unwrap_or_else(|| if of == "movie" { "movie".into() } else { "series".into() });
-        let list = |key: &str| -> Value {
-            match v::get(record, key) {
-                Some(Value::Array(a)) => Value::Array(a.clone()),
-                Some(Value::String(s)) => {
-                    serde_json::from_str::<Value>(s).ok().filter(Value::is_array).unwrap_or_else(|| {
-                        json!(s.split(',').map(str::trim).filter(|w| !w.is_empty()).collect::<Vec<_>>())
-                    })
-                }
-                _ => json!([]),
-            }
-        };
-        let score_text = v::s(record, "score");
-        let (score, out_of) = match score_text.as_deref().and_then(|s| s.split_once('/')) {
-            Some((a, b)) => (a.trim().parse().ok(), b.trim().parse().ok()),
-            None => (v::i32_of(record, "score"), None),
-        };
-        let language = match v::get(record, "language") {
-            Some(Value::Object(_)) => {
-                v::at(record, &["language", "code2"]).and_then(|c| c.as_str().map(str::to_string))
-            }
-            Some(Value::String(s)) => Some(s.clone()),
-            _ => None,
-        };
+            .unwrap_or_else(|| if movie { "movie".into() } else { "series".into() });
+        // In the points Mediarr counts, so that what is found later compares with it.
+        let out_of = tables.max_score(movie);
+        let score =
+            percent_of(record, movie).map(|percent| (percent * f64::from(out_of) / 100.0).round() as i32);
         let row = history_row::ActiveModel {
             action: Set(action_of(v::get(record, "action")).to_string()),
             media_file_id: Set(Some(file_id)),
             title_id: Set(title_id),
             media_type: Set(media_type),
-            kind: Set(if of == "movie" { "movie".into() } else { "episode".into() }),
-            language: Set(language),
+            kind: Set(if movie { "movie".into() } else { "episode".into() }),
+            language: Set(language_key(record)),
             provider: Set(v::s(record, "provider").filter(|p| !p.is_empty())),
             subtitle_id: Set(v::s(record, "subs_id")
                 .or_else(|| v::s(record, "subsId"))
                 .filter(|s| !s.is_empty())),
             score: Set(score),
-            score_out_of: Set(out_of),
+            score_out_of: Set(score.map(|_| out_of)),
             description: Set(v::text(record, "description")),
             subtitles_path: Set(v::s(record, "subtitles_path").filter(|s| !s.is_empty())),
             video_path: Set(Some(video.clone())),
-            matched: Set(list("matches")),
-            not_matched: Set(list("dont_matches")),
+            matched: Set(word_list(v::get(record, "matches").or_else(|| v::get(record, "matched")))),
+            not_matched: Set(word_list(
+                v::get(record, "dont_matches").or_else(|| v::get(record, "not_matched")),
+            )),
             upgraded_from: Set(None),
-            label: Set(v::s(record, "seriesTitle")
-                .or_else(|| v::s(record, "title"))
-                .unwrap_or_else(|| video.rsplit(['/', '\\']).next().unwrap_or("").to_string())),
-            created_at: Set(v::date(record, "timestamp")
-                .or_else(|| v::date(record, "parsed_timestamp"))
-                .unwrap_or_else(mediarr_db::now)),
+            label: Set(label),
+            // A line whose moment cannot be read counts as old, not as of now: what is recent
+            // is searched for something better.
+            created_at: Set(when(record).unwrap_or_default()),
             ..Default::default()
         };
         batch.push((Ctx::key(src, "subtitleHistory", &id), row));
