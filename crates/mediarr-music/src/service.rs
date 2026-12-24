@@ -2433,6 +2433,33 @@ fn should_refresh_album(album: &Item, now: DateTime<Utc>) -> bool {
 }
 
 #[async_trait::async_trait]
+impl mediarr_importlists::AlbumAdder for ArtistService {
+    async fn add(&self, album_mbid: &str, search: bool) -> Result<()> {
+        let album = self.fetch_album(album_mbid, Mode::Normal).await?;
+        let current = data::foreign_of(&album.ids);
+        if let Some(artist) = album.artists.iter().find_map(|a| data::foreign_of(&a.ids))
+            && let Some(title_id) = self.existing(&artist).await?
+            && data::albums(&self.detail(title_id).await?).iter().any(|a| a.foreign_id == current)
+        {
+            // The list names it by an id that MusicBrainz merged into this one. Whether it is
+            // monitored has been decided, and is not decided again each time the list is read.
+            tracing::debug!(%album_mbid, album = %album.title, "an album of an import list is in the library by another id");
+            return Ok(());
+        }
+        let wanted = AddAlbum {
+            album_mbid: album_mbid.to_string(),
+            monitored: true,
+            search,
+            root_folder_id: None,
+            profile_id: None,
+            metadata_profile_id: None,
+            tags: Vec::new(),
+        };
+        self.add_album(wanted).await.map(|_| ())
+    }
+}
+
+#[async_trait::async_trait]
 impl TitleAdder for ArtistService {
     async fn add(&self, request: AddFromSource) -> Result<TitleDetail> {
         self.add_artist(request).await

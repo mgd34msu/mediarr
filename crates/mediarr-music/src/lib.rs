@@ -276,6 +276,9 @@ impl Extension for MusicExtension {
         }
         let artists = Arc::new(service::ArtistService::new(core.clone()));
         core.library().set_adder(MEDIA_TYPE, artists.clone());
+        if let Some(lists) = core.service::<mediarr_importlists::ImportLists>() {
+            lists.set_album_adder(MEDIA_TYPE, artists.clone());
+        }
         if let Some(pipeline) = core.service::<mediarr_import::Pipeline>() {
             let handler = Arc::new(import::MusicImport::new(core.clone(), artists.clone()));
             pipeline.register(MEDIA_TYPE, handler.clone());
