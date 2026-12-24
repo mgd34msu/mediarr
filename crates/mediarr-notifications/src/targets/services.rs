@@ -414,12 +414,9 @@ pub const EMAIL: Kind = Kind {
                 false,
             )
             .advanced(),
-            Field::checkbox(
-                "userEmailRequired",
-                "Require User Email",
-                "Users must give an email address in their profile, so request notices can reach them",
-                false,
-            ),
+            // Read by nothing: users are asked for an address by the setting under Users. It
+            // stays a setting so that stored notifications that hold it can still be saved.
+            Field::checkbox("userEmailRequired", "Require User Email", "", false).hidden(),
             // A key has many lines, which a password box would take out.
             Field::text_area(
                 "pgpPrivateKey",
