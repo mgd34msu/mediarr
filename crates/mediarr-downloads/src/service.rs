@@ -234,6 +234,14 @@ impl Downloads {
             .unwrap_or_else(|| self.inner.default_importer.clone())
     }
 
+    /// The media types that have an importer, in the order of their names.
+    pub(crate) fn imported_types(&self) -> Vec<String> {
+        let mut types: Vec<String> =
+            self.inner.importers.read().map(|i| i.keys().cloned().collect()).unwrap_or_default();
+        types.sort_unstable();
+        types
+    }
+
     pub(crate) fn redownloader(&self) -> Option<Arc<dyn Redownload>> {
         self.inner.redownload.read().ok().and_then(|r| r.clone())
     }

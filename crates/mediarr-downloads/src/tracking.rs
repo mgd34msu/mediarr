@@ -896,8 +896,11 @@ impl Downloads {
             }
             // Kept although the client does not name it: what is being worked on, and what was
             // grabbed so shortly before the client was asked, or since then, that it could not
-            // list it yet.
-            let new = !entry.listed && entry.grab.as_ref().is_some_and(|g| g.grabbed_at > fresh);
+            // list it yet. Not when it names the download by another id than it was grabbed with.
+            let new = !entry.listed
+                && entry.grab.as_ref().is_some_and(|g| {
+                    g.grabbed_at > fresh && !grabs.values().flatten().any(|row| row.id == g.id)
+                });
             if busy.contains(&key) || (new && !gone.contains(&key)) {
                 next.push(entry);
             }
@@ -1060,7 +1063,7 @@ impl Downloads {
 
     /// Finds out what a finished download without a grab is, and records that as its grab; or
     /// says why it waits for a person. Only what is in a category set for a media type is
-    /// looked at: the rest of a client may be anybody's.
+    /// looked at, or in a folder that is there for Mediarr: the rest of a client may be anybody's.
     /// One whose title was deleted is looked for among the titles there are now.
     async fn identify(
         &self,
@@ -1073,6 +1076,8 @@ impl Downloads {
         let unknown = || {
             if known.is_some() {
                 "What this download was grabbed for is no longer in the library. It is imported when a title its name fits is added. Or import it by hand, or remove it from the queue.".to_string()
+            } else if client.is_ours_alone() {
+                "This download is in the watch folder but Mediarr did not grab it, and it is not known what it is for. Import it by hand, or remove it from the queue.".to_string()
             } else {
                 "This download is in Mediarr's category but Mediarr did not grab it, so it is not known what it is for. Import it by hand, or remove it from the queue.".to_string()
             }
@@ -1083,6 +1088,8 @@ impl Downloads {
         let category = tracked.item.category.as_deref().filter(|c| !c.is_empty());
         let media_types: Vec<String> = if let Some(grab) = &known {
             grab.media_type.clone().into_iter().collect()
+        } else if client.is_ours_alone() {
+            self.imported_types()
         } else {
             client
                 .configured_categories()

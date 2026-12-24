@@ -48,10 +48,19 @@ fn is_special(name: &str) -> bool {
 }
 
 fn is_video(name: &str) -> bool {
-    Path::new(name)
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|ext| VIDEO_EXTENSIONS.iter().any(|v| v.eq_ignore_ascii_case(ext)))
+    bare_name(name).len() < name.len()
+}
+
+/// The name of a download without the ending of a media file.
+pub(crate) fn bare_name(name: &str) -> &str {
+    match name.rsplit_once('.') {
+        Some((bare, ending))
+            if !bare.is_empty() && VIDEO_EXTENSIONS.iter().any(|v| v.eq_ignore_ascii_case(ending)) =>
+        {
+            bare
+        }
+        _ => name,
+    }
 }
 
 /// An id that is not used twice: for clients that are given one with each download.

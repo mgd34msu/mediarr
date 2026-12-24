@@ -132,6 +132,12 @@ pub trait DownloadClient: Send + Sync + 'static {
         Ok(None)
     }
 
+    /// Whether everything the client lists is there for Mediarr, as in a folder it watches. Such
+    /// downloads need no category to be looked at.
+    fn is_ours_alone(&self) -> bool {
+        false
+    }
+
     /// The categories Mediarr's downloads are filed under in this client, by scope.
     fn configured_categories(&self) -> Vec<(String, String)> {
         Vec::new()

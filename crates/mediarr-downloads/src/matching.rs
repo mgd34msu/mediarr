@@ -15,6 +15,7 @@ use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::sea_query::Expr;
 use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 
+use crate::clients::folder::bare_name;
 use crate::entity::grab;
 use crate::error::{Error, Result};
 use crate::model::{ClientItem, Release, ReleaseSource};
@@ -37,8 +38,13 @@ const MUSIC: &str = "artist";
 /// only, and some clients count from one: there a later download can come with the id of an
 /// earlier one.
 fn names_one_download(stored: &Stored, download_id: &str) -> bool {
-    !matches!(stored.row.implementation.as_str(), "torrentBlackhole" | "usenetBlackhole" | "pneumatic")
+    !is_watch_folder(stored)
+        && stored.row.implementation != "pneumatic"
         && !download_id.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_watch_folder(stored: &Stored) -> bool {
+    matches!(stored.row.implementation.as_str(), "torrentBlackhole" | "usenetBlackhole")
 }
 
 /// The ids as they may have been stored: clients do not agree on the case of a torrent's hash.
@@ -110,18 +116,61 @@ impl Downloads {
                 .exec(self.inner.db.conn())
                 .await?;
         }
-        let unknown: Vec<&ClientItem> = items
+        let mut unknown: Vec<&ClientItem> = items
             .iter()
             .filter(|item| {
                 let key = item.download_id.to_ascii_lowercase();
-                !found.contains_key(&key)
-                    && !elsewhere.contains(&key)
-                    && names_one_download(stored, &item.download_id)
+                !found.contains_key(&key) && !elsewhere.contains(&key)
             })
             .collect();
+        if is_watch_folder(stored) {
+            self.grabs_by_bare_name(stored, items, &unknown, since, &mut found).await?;
+        }
+        unknown.retain(|item| names_one_download(stored, &item.download_id));
         self.grabs_from_history(stored, &unknown, &mut found).await?;
         self.release_from_the_deleted(stored, &mut found).await?;
         Ok(found)
+    }
+
+    /// The open grabs of the downloads in a watch folder that arrived under another name than
+    /// they were grabbed with, by the ending of a media file: a magnet link gives the name of the
+    /// release and the film comes as `<name>.mkv`, or the one file of a torrent is put into a
+    /// folder.
+    async fn grabs_by_bare_name(
+        &self,
+        stored: &Stored,
+        items: &[ClientItem],
+        unknown: &[&ClientItem],
+        since: DateTime<Utc>,
+        found: &mut HashMap<String, Vec<grab::Model>>,
+    ) -> Result<()> {
+        if unknown.is_empty() {
+            return Ok(());
+        }
+        let open = grab::Entity::find()
+            .filter(grab::Column::ClientId.eq(stored.row.id))
+            .filter(grab::Column::FinishedAt.is_null())
+            .filter(grab::Column::GrabbedAt.gt(since))
+            .all(self.inner.db.conn())
+            .await?;
+        for mut row in open {
+            let Some(id) = row.download_id.clone() else { continue };
+            if items.iter().any(|item| item.download_id.eq_ignore_ascii_case(&id)) {
+                continue;
+            }
+            let mut named = unknown
+                .iter()
+                .filter(|item| bare_name(&item.download_id).eq_ignore_ascii_case(bare_name(&id)));
+            let (Some(item), None) = (named.next(), named.next()) else { continue };
+            grab::Entity::update_many()
+                .col_expr(grab::Column::DownloadId, Expr::value(item.download_id.clone()))
+                .filter(grab::Column::Id.eq(row.id))
+                .exec(self.inner.db.conn())
+                .await?;
+            row.download_id = Some(item.download_id.clone());
+            found.entry(item.download_id.to_ascii_lowercase()).or_default().push(row);
+        }
+        Ok(())
     }
 
     /// Takes the title out of the open grabs whose title was deleted from the library, and the
