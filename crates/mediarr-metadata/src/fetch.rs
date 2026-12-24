@@ -596,9 +596,14 @@ impl std::fmt::Debug for Session {
 }
 
 impl Session {
-    /// Whether adult titles are asked for in searches and lists to browse.
+    /// Whether adult titles are shown in searches and lists to browse.
+    pub(crate) fn wants_adult(&self) -> bool {
+        !self.shared.settings.get::<MetadataSettings>().hide_adult_titles
+    }
+
+    /// The same, as a provider is asked for it.
     pub(crate) fn include_adult(&self) -> &'static str {
-        if self.shared.settings.get::<MetadataSettings>().hide_adult_titles { "false" } else { "true" }
+        if self.wants_adult() { "true" } else { "false" }
     }
 
     pub(crate) fn new(shared: Arc<Shared>, runtime: Arc<Runtime>, mode: Mode) -> Self {

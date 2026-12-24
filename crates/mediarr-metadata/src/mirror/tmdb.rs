@@ -29,7 +29,7 @@ use crate::error::{Error, Result};
 use crate::fetch::{Ask, Mode, Session};
 use crate::gateway::Gateway;
 use crate::providers::tmdb::{API, configuration_ask, movie_ask, season_ask, series_ask};
-use mediarr_db::copy::{Batch, Item, Store};
+use mediarr_db::copy::{Batch, Found, Item, Store};
 
 const MOVIE: &str = "movie";
 const TV: &str = "tv";
@@ -101,6 +101,7 @@ fn item_of(kind: &'static str, details: &Value) -> Option<Item> {
             "origin_country": details["origin_country"], "poster_path": details["poster_path"],
             "backdrop_path": details["backdrop_path"], "external_ids": external,
             "vote_average": details["vote_average"], "vote_count": details["vote_count"],
+            "adult": details["adult"],
         });
     }
     Some(Item {
@@ -190,13 +191,12 @@ pub(super) async fn answer(
             let year = query_of(&url, if *kind == "movie" { "year" } else { "first_air_date_year" })
                 .and_then(|y| y.parse().ok());
             let kind = if *kind == "movie" { MOVIE } else { TV };
-            let found: Vec<_> = store
-                .search(kind, &words, year, 40)
-                .await?
-                .into_iter()
-                .filter(|f| !(hide_adult && f.summary["adult"].as_bool() == Some(true)))
-                .take(20)
-                .collect();
+            let mut found = Vec::new();
+            for title in store.search(kind, &words, year, 40).await? {
+                if found.len() < 20 && !(hide_adult && is_adult(store, kind, &title).await?) {
+                    found.push(title);
+                }
+            }
             // Nothing found here is asked of TMDB, unless the copy is all there is.
             if found.is_empty() && !only {
                 return Ok(None);
@@ -210,6 +210,17 @@ pub(super) async fn answer(
         }
         _ => Ok(None),
     }
+}
+
+/// Whether TMDB marks a title a search found as adult. The summary of a series read whole may
+/// lack the mark; the answer it was made from has it.
+async fn is_adult(store: &Store, kind: &str, title: &Found) -> Result<bool> {
+    if let Some(adult) = title.summary["adult"].as_bool() {
+        return Ok(adult);
+    }
+    let ask = if kind == MOVIE { movie_ask(&title.id)? } else { series_ask(&title.id)? };
+    let Some((body, _)) = store.doc(&ask.key()).await? else { return Ok(false) };
+    Ok(serde_json::from_str::<Value>(&body).is_ok_and(|details| details["adult"].as_bool() == Some(true)))
 }
 
 /// Keeps what TMDB answered: a title's details, its seasons, TMDB's configuration.

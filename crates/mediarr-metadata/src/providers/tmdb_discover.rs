@@ -39,8 +39,13 @@ fn kind_of(name: Option<&str>, fallback: Option<DiscoverMedia>) -> Option<Discov
     }
 }
 
-/// One entry of a TMDB list, of the kind it says it is or else of `fallback`.
-pub(super) fn hit(entry: &Value, fallback: Option<DiscoverMedia>) -> Option<DiscoverHit> {
+/// One entry of a TMDB list, of the kind it says it is or else of `fallback`. One that TMDB
+/// marks as adult is none unless `adult` says that those are wanted: only some of its lists
+/// leave them out on their own.
+pub(super) fn hit(entry: &Value, fallback: Option<DiscoverMedia>, adult: bool) -> Option<DiscoverHit> {
+    if !adult && entry["adult"].as_bool() == Some(true) {
+        return None;
+    }
     let media = kind_of(text(entry, "media_type").as_deref(), fallback)?;
     let number = int(entry, "id")?;
     let (title, original, date) = match media {
@@ -68,16 +73,16 @@ pub(super) fn hit(entry: &Value, fallback: Option<DiscoverMedia>) -> Option<Disc
         popularity: float(entry, "popularity"),
         images,
         known_for_department: text(entry, "known_for_department"),
-        known_for: each(entry, "known_for").filter_map(|known| hit(known, None)).collect(),
+        known_for: each(entry, "known_for").filter_map(|known| hit(known, None, adult)).collect(),
     })
 }
 
-fn page_of(found: &Value, fallback: Option<DiscoverMedia>) -> DiscoverPage {
+fn page_of(found: &Value, fallback: Option<DiscoverMedia>, adult: bool) -> DiscoverPage {
     DiscoverPage {
         page: int(found, "page").and_then(|p| u32::try_from(p).ok()).unwrap_or(1),
         total_pages: int(found, "total_pages").and_then(|p| u32::try_from(p).ok()).unwrap_or(0).min(MAX_PAGE),
         total_results: int(found, "total_results").and_then(|p| u64::try_from(p).ok()).unwrap_or(0),
-        results: each(found, "results").filter_map(|entry| hit(entry, fallback)).collect(),
+        results: each(found, "results").filter_map(|entry| hit(entry, fallback, adult)).collect(),
     }
 }
 
@@ -176,9 +181,9 @@ fn option(entry: &Value, id_field: &str, name_field: &str) -> Option<DiscoverOpt
     })
 }
 
-fn credit(entry: &Value) -> Option<PersonCredit> {
+fn credit(entry: &Value, adult: bool) -> Option<PersonCredit> {
     Some(PersonCredit {
-        title: hit(entry, None)?,
+        title: hit(entry, None, adult)?,
         character: text(entry, "character"),
         job: text(entry, "job"),
         department: text(entry, "department"),
@@ -191,7 +196,7 @@ impl Discovery for super::Tmdb {
     async fn list(&self, session: &Session, query: &DiscoverQuery) -> Result<DiscoverPage> {
         let (ask, kind) = list_ask(query, session.include_adult())?;
         let found = session.json(Class::Search, ask).await?;
-        Ok(page_of(&found, kind))
+        Ok(page_of(&found, kind, session.wants_adult()))
     }
 
     async fn catalog(
@@ -339,6 +344,7 @@ impl Discovery for super::Tmdb {
                 images.push(image);
             }
         }
+        let adult = session.wants_adult();
         Ok(PersonDetail {
             ids,
             name: text(&found, "name").ok_or_else(|| Error::unexpected("TMDB", "a person without a name"))?,
@@ -353,8 +359,8 @@ impl Discovery for super::Tmdb {
                 .collect(),
             popularity: float(&found, "popularity"),
             images,
-            cast: each(&found["combined_credits"], "cast").filter_map(credit).collect(),
-            crew: each(&found["combined_credits"], "crew").filter_map(credit).collect(),
+            cast: each(&found["combined_credits"], "cast").filter_map(|c| credit(c, adult)).collect(),
+            crew: each(&found["combined_credits"], "crew").filter_map(|c| credit(c, adult)).collect(),
         })
     }
 
@@ -362,8 +368,10 @@ impl Discovery for super::Tmdb {
         let number = number_id("TMDB", id)?;
         let ask = Ask::get(API, &["collection", &number])?.query("language", LANGUAGE);
         let found = session.json(Class::Details, ask).await?;
-        let mut parts: Vec<DiscoverHit> =
-            each(&found, "parts").filter_map(|entry| hit(entry, Some(DiscoverMedia::Movie))).collect();
+        let adult = session.wants_adult();
+        let mut parts: Vec<DiscoverHit> = each(&found, "parts")
+            .filter_map(|entry| hit(entry, Some(DiscoverMedia::Movie), adult))
+            .collect();
         parts.sort_by(|a, b| match (&a.date, &b.date) {
             (Some(a), Some(b)) => a.cmp(b),
             (Some(_), None) => std::cmp::Ordering::Less,
