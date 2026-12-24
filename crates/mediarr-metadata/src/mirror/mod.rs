@@ -56,6 +56,13 @@ const BEHIND: chrono::TimeDelta = chrono::TimeDelta::days(3);
 /// was switched on or was given its key does not wait for the long one to end.
 const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// How often a run looks whether it is to stop while its source is read.
+const LOOK_FOR_STOP: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// How long a run that is to stop has to write what it has read. It then waits for its source,
+/// and is given up.
+const ENDS_BY_ITSELF: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// How long the counted titles and answers of a copy are shown before they are counted again:
 /// counting over a million of them takes a while, and the status is asked every few seconds.
 const COUNT_LASTS: std::time::Duration = std::time::Duration::from_secs(30);
@@ -714,6 +721,22 @@ impl Run<'_> {
             || settings.paused(self.source)
             || settings.mode(self.source) == CopyMode::Live
     }
+
+    /// Does the work of the run until the run is to stop. The work then ends by itself at its
+    /// next title; one that waits for a source, which can take minutes, is given up. None when
+    /// it was.
+    async fn unless_stopped(
+        &self,
+        work: impl Future<Output = Result<Option<String>>>,
+    ) -> Result<Option<String>> {
+        let mut work = std::pin::pin!(work);
+        while !self.stopped() {
+            if let Ok(ended) = tokio::time::timeout(LOOK_FOR_STOP, &mut work).await {
+                return ended;
+            }
+        }
+        tokio::time::timeout(ENDS_BY_ITSELF, work).await.unwrap_or(Ok(None))
+    }
 }
 
 impl Gateway {
@@ -825,11 +848,16 @@ impl Gateway {
             store.clear_state("last_error").await?;
             let outcome = match copies.room().await {
                 Err(full) => Err(full),
-                Ok(()) => match source {
-                    "tmdb" => tmdb::sync(self, &store, &run).await,
-                    "tvmaze" => tvmaze::sync(self, &store, &run).await,
-                    _ => whole::sync(self, &store, &run).await,
-                },
+                Ok(()) => {
+                    let work = async {
+                        match source {
+                            "tmdb" => tmdb::sync(self, &store, &run).await,
+                            "tvmaze" => tvmaze::sync(self, &store, &run).await,
+                            _ => whole::sync(self, &store, &run).await,
+                        }
+                    };
+                    run.unless_stopped(work).await
+                }
             };
             drop(running);
             match outcome {
