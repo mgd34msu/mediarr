@@ -25,7 +25,9 @@ use crate::model::{
     DiscoverTitle, MediaAvailability, MediaRequestStatus,
 };
 use crate::permissions as p;
-use crate::placement::{followed_parts, library_title_by_ids, library_titles, part_status, same_album};
+use crate::placement::{
+    Held, HeldPart, held, in_form, library_title_by_ids, library_titles, part_status, same_album,
+};
 use crate::service::{Identity, Users};
 
 /// What is known of one title for its marks.
@@ -125,10 +127,24 @@ impl Users {
                 marks.title_id = row.title_id;
             }
         }
-        for (id, named) in library_titles(self, &media_type, scheme, ids).await? {
+        let settings = self.request_settings();
+        let four_k_name = settings.of(&media_type).four_k_version_name;
+        let forms = [false, true].map(|four_k| self.form(&media_type, four_k));
+        let named = library_titles(self, &media_type, scheme, ids).await?;
+        let mut title_ids: Vec<i64> = named.values().flat_map(|n| n.all()).collect();
+        title_ids.sort_unstable();
+        title_ids.dedup();
+        let library = held(self, kind, &title_ids).await?;
+        for (id, named) in named {
             let marks = out.entry(id).or_default();
-            marks.title_id = named.all().first().copied();
-            raise(&mut marks.standard, MediaAvailability::Processing);
+            let titles = named.all();
+            marks.title_id = titles.first().copied();
+            for version in titles.iter().filter_map(|title| library.get(title)).flatten() {
+                let have = version.availability(kind, settings.allow_specials);
+                for form in forms.iter().filter(|f| in_form(&version.version, &four_k_name, **f)) {
+                    raise(if form.four_k { &mut marks.four_k } else { &mut marks.standard }, have);
+                }
+            }
         }
         if let Ok(servers) = self.servers() {
             let kind = match kind {
@@ -465,23 +481,28 @@ impl Users {
             let availability = from_row(kind, row);
             if row.is_4k { raise(&mut four_k, availability) } else { raise(&mut standard, availability) }
         }
-        if title_id.is_some() {
-            raise(&mut standard, MediaAvailability::Processing);
+        let settings = self.request_settings();
+        let defaults = settings.of(media_type);
+        let forms = [false, true].map(|four_k| self.form(media_type, four_k));
+        // Only a version that has files or is followed counts, each for its own form.
+        let library: Vec<Held> = match title_id {
+            Some(id) => held(self, kind, &[id]).await?.remove(&id).unwrap_or_default(),
+            None => Vec::new(),
+        };
+        for version in &library {
+            let have = version.availability(kind, settings.allow_specials);
+            for form in forms.iter().filter(|f| in_form(&version.version, &defaults.four_k_version_name, **f))
+            {
+                raise(if form.four_k { &mut four_k } else { &mut standard }, have);
+            }
         }
         // Parts: what the servers have of each season or album, what is requested of it, and
-        // whether the library follows it without a request.
+        // what the library has of it or follows without a request.
         let items = request_item::Entity::find()
             .filter(request_item::Column::RequestId.is_in(all_rows.iter().map(|r| r.id).collect::<Vec<_>>()))
             .all(self.conn())
             .await?;
         let four_k_of: HashMap<i64, bool> = all_rows.iter().map(|r| (r.id, r.is_4k)).collect();
-        let forms = [false, true].map(|four_k| self.form(media_type, four_k));
-        let settings = self.request_settings();
-        let defaults = settings.of(media_type);
-        let followed = match title_id {
-            Some(id) if !summary.parts.is_empty() => followed_parts(self, id).await?,
-            _ => Vec::new(),
-        };
         let mut parts = Vec::new();
         for part in &summary.parts {
             let mut status = DiscoverPartStatus {
@@ -500,19 +521,26 @@ impl Users {
                     raise(&mut status.availability, availability);
                 }
             }
-            for (version, _) in followed.iter().filter(|(_, item)| match part.number {
-                Some(number) => item.kind == "season" && item.number == Some(number),
-                None => {
-                    item.kind == "album" && same_album(item.foreign_id.as_deref(), part.foreign_id.as_deref())
-                }
-            }) {
-                let in_4k = version.trim().eq_ignore_ascii_case(defaults.four_k_version_name.trim());
-                if in_4k {
-                    raise(&mut status.availability_4k, MediaAvailability::Processing);
-                    raise(&mut four_k, MediaAvailability::Processing);
-                }
-                if !in_4k || !defaults.four_k_enabled {
-                    raise(&mut status.availability, MediaAvailability::Processing);
+            for version in &library {
+                let same = |held: &&HeldPart| match part.number {
+                    Some(number) => held.kind == "season" && held.number == Some(number),
+                    None => {
+                        held.kind == "album"
+                            && same_album(held.foreign_id.as_deref(), part.foreign_id.as_deref())
+                    }
+                };
+                let Some(have) = version.parts.iter().find(same).map(HeldPart::availability) else {
+                    continue;
+                };
+                for form in
+                    forms.iter().filter(|f| in_form(&version.version, &defaults.four_k_version_name, **f))
+                {
+                    let slot = if form.four_k {
+                        &mut status.availability_4k
+                    } else {
+                        &mut status.availability
+                    };
+                    raise(slot, have);
                 }
             }
             for form in forms {

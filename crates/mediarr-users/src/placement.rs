@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use mediarr_core::Action;
 use mediarr_core::commands::{Priority, Trigger};
-use mediarr_core::entity::{item, title_version, version_item};
+use mediarr_core::entity::{item, media_file, title_version, version_item};
 use mediarr_core::media::library::{Item, ItemChange, NewVersion};
 use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::{
@@ -18,7 +18,7 @@ use mediarr_metadata::Kind;
 use crate::entity::{request, request_item};
 use crate::error::{Error, Result};
 use crate::media::{Summary, new_title, preferred_schemes};
-use crate::model::{MediaRequestStatus, NotificationType};
+use crate::model::{MediaAvailability, MediaRequestStatus, NotificationType};
 use crate::service::Users;
 
 /// The command that searches for the wanted items of a title, when the installation has one.
@@ -597,32 +597,165 @@ pub(crate) async fn library_title_by_ids(
     Ok(linked)
 }
 
-/// The seasons and albums the library follows of a title, each with the name of the version
-/// that follows it. A version that is not monitored follows nothing.
-pub(crate) async fn followed_parts(users: &Users, title_id: i64) -> Result<Vec<(String, item::Model)>> {
-    let versions = title_version::Entity::find()
-        .filter(title_version::Column::TitleId.eq(title_id))
-        .filter(title_version::Column::Monitored.eq(true))
-        .all(users.conn())
-        .await?;
-    let parts = item::Entity::find()
-        .filter(item::Column::TitleId.eq(title_id))
-        .filter(item::Column::ParentId.is_null())
-        .all(users.conn())
-        .await?;
-    let mut out = Vec::new();
-    for version in versions {
-        let on: HashSet<i64> = version_item::Entity::find()
-            .filter(version_item::Column::VersionId.eq(version.id))
-            .filter(version_item::Column::Monitored.eq(true))
+/// Whether a version of a library title is of a form: the 4K version is known by its name,
+/// and every other version is a normal one.
+pub(crate) fn in_form(version: &str, four_k_name: &str, form: Form) -> bool {
+    let four_k = version.trim().eq_ignore_ascii_case(four_k_name.trim());
+    if form.four_k { four_k } else { !four_k || form.four_k_counts }
+}
+
+/// A season or album of a library title, in one version.
+#[derive(Debug, Clone)]
+pub(crate) struct HeldPart {
+    pub kind: String,
+    pub number: Option<i32>,
+    pub foreign_id: Option<String>,
+    pub followed: bool,
+    /// The episodes or tracks that have a file, out of `of`.
+    pub have: usize,
+    pub of: usize,
+}
+
+impl HeldPart {
+    fn full(&self) -> bool {
+        self.have > 0 && self.have >= self.of
+    }
+
+    pub(crate) fn availability(&self) -> MediaAvailability {
+        if self.full() {
+            MediaAvailability::Available
+        } else if self.have > 0 {
+            MediaAvailability::PartiallyAvailable
+        } else if self.followed {
+            MediaAvailability::Processing
+        } else {
+            MediaAvailability::Unknown
+        }
+    }
+}
+
+/// What one version of a library title has on disk and still looks for.
+#[derive(Debug, Clone)]
+pub(crate) struct Held {
+    pub version: String,
+    /// Monitored, itself and something in it.
+    pub followed: bool,
+    pub files: bool,
+    pub parts: Vec<HeldPart>,
+}
+
+impl Held {
+    /// What this version has of the whole title. A series is all there when every episode
+    /// has a file, an artist when every album that is followed or was begun is complete.
+    pub(crate) fn availability(&self, kind: Kind, specials: bool) -> MediaAvailability {
+        if !self.files {
+            return if self.followed { MediaAvailability::Processing } else { MediaAvailability::Unknown };
+        }
+        let all = |counted: &mut dyn Iterator<Item = &HeldPart>| {
+            let mut counted = counted.peekable();
+            counted.peek().is_some() && counted.all(HeldPart::full)
+        };
+        let complete = match kind {
+            Kind::Movie => true,
+            Kind::Series => {
+                all(&mut self.parts.iter().filter(|p| p.of > 0 && (specials || p.number != Some(0))))
+            }
+            Kind::Music => all(&mut self.parts.iter().filter(|p| p.followed || p.have > 0)),
+        };
+        if complete { MediaAvailability::Available } else { MediaAvailability::PartiallyAvailable }
+    }
+}
+
+/// What each version of some library titles has and follows, by title.
+pub(crate) async fn held(users: &Users, kind: Kind, title_ids: &[i64]) -> Result<HashMap<i64, Vec<Held>>> {
+    let mut out: HashMap<i64, Vec<Held>> = HashMap::new();
+    for some in title_ids.chunks(200) {
+        let versions = title_version::Entity::find()
+            .filter(title_version::Column::TitleId.is_in(some.iter().copied()))
+            .all(users.conn())
+            .await?;
+        let mut filed: HashMap<i64, HashSet<i64>> = HashMap::new();
+        let files: Vec<(i64, serde_json::Value)> = media_file::Entity::find()
+            .filter(media_file::Column::TitleId.is_in(some.iter().copied()))
             .select_only()
-            .column(version_item::Column::ItemId)
+            .column(media_file::Column::VersionId)
+            .column(media_file::Column::ItemIds)
             .into_tuple()
             .all(users.conn())
-            .await?
-            .into_iter()
-            .collect();
-        out.extend(parts.iter().filter(|p| on.contains(&p.id)).map(|p| (version.name.clone(), p.clone())));
+            .await?;
+        for (version, items) in files {
+            let items: Vec<i64> = serde_json::from_value(items).unwrap_or_default();
+            filed.entry(version).or_default().extend(items);
+        }
+        // A film has no parts.
+        let mut items = Vec::new();
+        let mut monitored: HashSet<(i64, i64)> = HashSet::new();
+        if kind != Kind::Movie {
+            items = item::Entity::find()
+                .filter(item::Column::TitleId.is_in(some.iter().copied()))
+                .all(users.conn())
+                .await?;
+            monitored = version_item::Entity::find()
+                .filter(version_item::Column::VersionId.is_in(versions.iter().map(|v| v.id)))
+                .filter(version_item::Column::Monitored.eq(true))
+                .select_only()
+                .column(version_item::Column::VersionId)
+                .column(version_item::Column::ItemId)
+                .into_tuple::<(i64, i64)>()
+                .all(users.conn())
+                .await?
+                .into_iter()
+                .collect();
+        }
+        let mut below: HashMap<i64, Vec<i64>> = HashMap::new();
+        let mut parts: HashMap<i64, Vec<&item::Model>> = HashMap::new();
+        for item in &items {
+            match item.parent_id {
+                Some(parent) => below.entry(parent).or_default().push(item.id),
+                None => parts.entry(item.title_id).or_default().push(item),
+            }
+        }
+        let below = |id: i64| below.get(&id).map(Vec::as_slice).unwrap_or_default();
+        for version in versions {
+            let files = filed.get(&version.id);
+            let has = |id: &i64| files.is_some_and(|f| f.contains(id));
+            let on = |id: i64| monitored.contains(&(version.id, id));
+            let count = |units: &[i64]| (units.iter().filter(|id| has(id)).count(), units.len());
+            let parts: Vec<HeldPart> = parts
+                .get(&version.title_id)
+                .into_iter()
+                .flatten()
+                .map(|part| {
+                    let (have, of, followed) = if part.kind == "album" {
+                        // An album is complete when one of its releases has every track.
+                        let (have, of) = below(part.id)
+                            .iter()
+                            .map(|release| count(below(*release)))
+                            .max_by_key(|(have, of)| (*have > 0 && have == of, *have))
+                            .unwrap_or_default();
+                        (have, of, on(part.id))
+                    } else {
+                        let (have, of) = count(below(part.id));
+                        (have, of, on(part.id) || below(part.id).iter().any(|id| on(*id)))
+                    };
+                    HeldPart {
+                        kind: part.kind.clone(),
+                        number: part.number,
+                        foreign_id: part.foreign_id.clone(),
+                        followed: version.monitored && followed,
+                        have,
+                        of,
+                    }
+                })
+                .collect();
+            out.entry(version.title_id).or_default().push(Held {
+                followed: version.monitored
+                    && (kind == Kind::Movie || parts.is_empty() || parts.iter().any(|p| p.followed)),
+                files: files.is_some(),
+                version: version.name,
+                parts,
+            });
+        }
     }
     Ok(out)
 }
