@@ -554,7 +554,14 @@ pub async fn grab_many_from_queue(
     )
 )]
 pub async fn retry(State(core): State<Core>, Path(id): Path<i64>) -> ApiResult<QueueItem> {
-    Ok(Json(downloads(&core)?.retry(id).await?))
+    let downloads = downloads(&core)?;
+    // It can import, so it goes on when the request is closed: half an import must not be
+    // left. Somebody still waits for the answer, which the new task has to be told.
+    let retried = tokio::spawn(mediarr_import::answering_a_person(async move { downloads.retry(id).await }));
+    let item = retried
+        .await
+        .map_err(|error| mediarr_core::Error::Internal(format!("the retry did not finish: {error}")))??;
+    Ok(Json(item))
 }
 
 /// Asks the clients about the downloads now instead of at the next scheduled time.

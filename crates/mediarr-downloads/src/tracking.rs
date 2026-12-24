@@ -549,15 +549,6 @@ async fn locate(client: &dyn DownloadClient, tracked: &mut Tracked) -> bool {
     }
 }
 
-/// Sees a person's request through in a task of its own: a web request that is closed half way
-/// would otherwise abandon it, with the files partly imported, or the download gone from its
-/// client and still in the queue.
-async fn to_the_end<T: Send + 'static>(work: impl Future<Output = Result<T>> + Send + 'static) -> Result<T> {
-    tokio::spawn(work)
-        .await
-        .map_err(|error| Error::Internal(format!("the request did not finish: {error}")))?
-}
-
 /// A download as the set of claimed downloads knows it.
 type Claimed = (i64, String);
 
@@ -1753,9 +1744,14 @@ impl Downloads {
     }
 
     /// Removes an entry from the queue.
+    ///
+    /// It runs to its end even when the caller is dropped, as a request is when the browser
+    /// closes: half done, the download would be gone from its client and still in the queue.
     pub async fn remove_from_queue(&self, queue_id: i64, removal: QueueRemoval) -> Result<()> {
         let downloads = self.clone();
-        to_the_end(async move { downloads.remove_entry(queue_id, removal).await }).await
+        tokio::spawn(async move { downloads.remove_entry(queue_id, removal).await })
+            .await
+            .map_err(|error| Error::Internal(format!("the removal did not finish: {error}")))?
     }
 
     async fn remove_entry(&self, queue_id: i64, removal: QueueRemoval) -> Result<()> {
@@ -1919,13 +1915,9 @@ impl Downloads {
     }
 
     /// Tries a stuck entry again: a blocked import is checked and imported again; for a
-    /// failed download another release is searched for.
+    /// failed download another release is searched for. It can import, so whoever may be
+    /// dropped before it is done runs it in a task of its own.
     pub async fn retry(&self, queue_id: i64) -> Result<QueueItem> {
-        let downloads = self.clone();
-        to_the_end(async move { downloads.try_again(queue_id).await }).await
-    }
-
-    async fn try_again(&self, queue_id: i64) -> Result<QueueItem> {
         self.inner.events.allow_change()?;
         let (mut tracked, claim) = self.claim_entry(queue_id).await?;
         let (stored, client) = self.client_of(&tracked).await?;
