@@ -980,6 +980,13 @@ impl Policy {
     }
 
     /// Every machine that hosts a registered address service.
+    /// Labels of the protected services whose address cannot be looked up at the moment.
+    /// While there is one, nothing but the listed services is contacted: a destination cannot
+    /// be told apart from it. A name is looked up again as the cache of looked-up names says.
+    pub async fn unresolved_protected(&self) -> Vec<String> {
+        self.registered().await.unresolved_live
+    }
+
     async fn registered(&self) -> Registered {
         let mut out = Registered::default();
         for (index, entry) in self.entries.iter().enumerate() {
