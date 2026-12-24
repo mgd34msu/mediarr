@@ -180,6 +180,11 @@ impl Pipeline {
                 continue;
             }
             let mut new = MediaFiles::as_new(&file);
+            // The name it was given by others is kept for good: the new one says only what the
+            // naming settings put in, and what a file is judged by must not get lost with it.
+            if new.original_path.as_ref().is_none_or(|path| path.trim().is_empty()) {
+                new.original_path = Some(file.path.clone());
+            }
             new.relative_path =
                 relative_to(&version.path, &target).unwrap_or_else(|| preview.new_path.clone());
             let updated = self.core().files().update(file.id, new).await?;

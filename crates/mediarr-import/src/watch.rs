@@ -7,13 +7,13 @@
 //! The kernel tells of changes (inotify), so nothing is read from disk while the library is
 //! quiet. Where there is no inotify (systems other than Linux) the setting has no effect.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use mediarr_core::Core;
 use mediarr_core::media_settings::MediaManagementSettings;
+use mediarr_core::{Core, Error};
 
 use crate::pipeline::Pipeline;
 
@@ -115,8 +115,8 @@ fn ignored(path: &Path) -> bool {
 }
 
 /// Scans again each title whose folder holds a changed folder or media file. Gives back the
-/// paths of titles that are being worked on: moving one to another disk changes its folder for
-/// hours, and waiting for it would keep the changes of all others waiting too.
+/// paths of titles whose files are being worked on: they are looked at again later, and the
+/// other titles do not wait for that.
 async fn scan_changed(pipeline: &Pipeline, paths: BTreeSet<PathBuf>) -> BTreeSet<PathBuf> {
     let core = pipeline.core();
     // The folder of every version, longest first, so a folder inside another goes to its own.
@@ -136,38 +136,44 @@ async fn scan_changed(pipeline: &Pipeline, paths: BTreeSet<PathBuf>) -> BTreeSet
         }
     }
     folders.sort_by_key(|(path, _, _)| std::cmp::Reverse(path.as_os_str().len()));
-    let mut titles: BTreeSet<i64> = BTreeSet::new();
-    let mut later = BTreeSet::new();
-    for path in &paths {
+    let mut titles: BTreeMap<i64, PathBuf> = BTreeMap::new();
+    for path in paths {
         let Some((_, title_id, media_type)) = folders.iter().find(|(folder, _, _)| path.starts_with(folder))
         else {
             continue;
         };
-        if titles.contains(title_id) {
-            continue;
-        }
-        if pipeline.work_on(*title_id).is_some() {
-            later.insert(path.clone());
+        if titles.contains_key(title_id) {
             continue;
         }
         let counts = match pipeline.handler(media_type) {
             Ok(handler) => {
-                let is_folder = core.fs().metadata(path).await.is_ok_and(|m| m.is_dir());
+                let is_folder = core.fs().metadata(&path).await.is_ok_and(|m| m.is_dir());
                 let has_extension = path.extension().is_some();
                 is_folder
-                    || (!has_extension && !core.fs().exists(path).await)
-                    || crate::local::is_media(handler.kind(), path)
+                    || (!has_extension && !core.fs().exists(&path).await)
+                    || crate::local::is_media(handler.kind(), &path)
             }
             Err(_) => false,
         };
         if counts {
-            titles.insert(*title_id);
+            titles.insert(*title_id, path);
         }
     }
-    for title_id in &titles {
+    let mut later = BTreeSet::new();
+    for (title_id, path) in titles {
+        if pipeline.work_on(title_id).is_some() {
+            later.insert(path);
+            continue;
+        }
         tracing::debug!(title = title_id, "the folder of a title changed, so it is scanned again");
-        if let Err(error) = pipeline.rescan_title(*title_id).await {
-            tracing::warn!(title = title_id, %error, "a title whose folder changed could not be scanned");
+        match pipeline.rescan_title(title_id).await {
+            Ok(_) => {}
+            Err(Error::Conflict(_)) => {
+                later.insert(path);
+            }
+            Err(error) => {
+                tracing::warn!(title = title_id, %error, "a title whose folder changed could not be scanned");
+            }
         }
     }
     later
