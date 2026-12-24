@@ -277,6 +277,7 @@ impl Extension for TvExtension {
                 .min(Duration::from_secs(3600)),
         )?;
         core.health().register(Arc::new(RemovedSeriesCheck(core.clone())));
+        core.health().register(Arc::new(SeriesNumberingCheck(series.clone())));
         core.provide(series);
         Ok(())
     }
@@ -318,5 +319,36 @@ impl HealthCheck for RemovedSeriesCheck {
                 message: format!("Series {} were removed from TheTVDB", many.join(", ")),
             }],
         }
+    }
+}
+
+/// Series that are not refreshed because TheTVDB, which their episodes are numbered by, does
+/// not answer without the user: it has no key, or refused the one it has.
+struct SeriesNumberingCheck(Arc<service::SeriesService>);
+
+#[async_trait::async_trait]
+impl HealthCheck for SeriesNumberingCheck {
+    fn name(&self) -> &'static str {
+        "SeriesNumberingCheck"
+    }
+
+    fn triggers(&self) -> Vec<&'static str> {
+        vec![mediarr_metadata::fetch::PROVIDER_EVENT, "settings/metadata", "title"]
+    }
+
+    async fn check(&self) -> Vec<HealthIssue> {
+        let Some(reason) = self.0.tvdb_out_of_reach() else { return Vec::new() };
+        let Ok(titles) = self.0.core().library().all_titles(MEDIA_TYPE).await else { return Vec::new() };
+        let count = titles.iter().filter(|t| data::numbered_by(t).as_deref() == Some(data::TVDB)).count();
+        if count == 0 {
+            return Vec::new();
+        }
+        vec![HealthIssue {
+            source: self.name().into(),
+            level: Level::Warning,
+            message: format!(
+                "{reason}. Series with the season and episode numbers of TheTVDB: {count}. They stay as they are until it answers again, because another source may number them differently. Change this in the metadata settings."
+            ),
+        }]
     }
 }

@@ -12,6 +12,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use utoipa::ToSchema;
 
+/// TheTVDB among the metadata providers. Releases, TheXEM and Sonarr number series as it does.
+pub const TVDB: &str = "tvdb";
+
 /// Most cast members kept with a series.
 const CREDITS_KEPT: usize = 40;
 
@@ -534,6 +537,20 @@ pub fn naming_episodes(detail: &TitleDetail, items: &[i64]) -> Vec<NamingEpisode
             air_date: e.air_date(),
         })
         .collect()
+}
+
+/// The metadata provider whose season and episode numbers a series has: the first of those it
+/// was put together from. A migrated series that was not read again yet has Sonarr's, which
+/// are TheTVDB's.
+pub fn numbered_by(title: &Title) -> Option<String> {
+    title
+        .data
+        .get("sources")
+        .and_then(Value::as_array)
+        .and_then(|sources| sources.first())
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| tvdb_id(title).map(|_| TVDB.to_string()))
 }
 
 /// The TVDB id of a series in the library.
