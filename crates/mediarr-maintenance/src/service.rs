@@ -45,6 +45,12 @@ const KEPT_RUNS: usize = 30;
 /// How long a run that did something is kept beyond those: the record of what was deleted.
 const KEPT_ACTING_DAYS: i64 = 90;
 
+/// How old what is known of who watched what may be when a rule acts by it. Rules that are due
+/// together share one reading of the media servers.
+const WATCHED_MINUTES: i64 = 15;
+/// How often the queue is looked at while the media servers are read.
+const LOOK_EVERY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
 /// Media types whose titles cleanup rules can delete.
 const CLEANUP_TYPES: [&str; 2] = [mediarr_movies::MEDIA_TYPE, mediarr_tv::MEDIA_TYPE];
 
@@ -730,7 +736,7 @@ impl Maintenance {
         let refused = !dry_run && input.actions.iter().any(|a| a.deletes()) && self.core().fs().safe_mode();
         let found = match input.kind {
             RuleKind::Stalled => self.stalled_found(&input, started).await.map(|found| (found, None)),
-            RuleKind::Cleanup => self.cleanup_found(&input, started).await,
+            RuleKind::Cleanup => self.cleanup_found(&input, started, !dry_run && !refused).await,
         };
         let (status, done, message) = match found {
             Err(error) => {
@@ -1379,9 +1385,41 @@ impl Maintenance {
         Ok(out)
     }
 
+    /// Has the media servers say what was watched until now. Between two full syncs, which are
+    /// a day apart, what was played since the last one counts as not played, and a rule that
+    /// acts by it would delete what somebody has just watched or is in the middle of.
+    async fn read_watched(&self, servers: &MediaServers, now: DateTime<Utc>) -> Result<()> {
+        let since = now - Duration::minutes(WATCHED_MINUTES);
+        let reader = servers.clone();
+        let mut reading = tokio::spawn(async move { reader.read_watched_since(since).await });
+        // A large server takes long to read, and downloads nobody looks at for a while start
+        // over for the stalled rules.
+        let read = loop {
+            match tokio::time::timeout(LOOK_EVERY, &mut reading).await {
+                Ok(read) => break read,
+                Err(_) => {
+                    if let Err(error) = self.sample().await {
+                        tracing::warn!(%error, "the queue could not be looked at for stalled downloads");
+                    }
+                }
+            }
+        };
+        let failures = read
+            .map_err(|error| Error::Internal(error.to_string()))?
+            .map_err(|error| Error::Internal(error.to_string()))?;
+        if !failures.is_empty() {
+            return Err(Error::Conflict(format!(
+                "what was watched until now could not be read, and a rule acts by nothing older ({}); a server that is gone for good can be turned off",
+                failures.join("; ")
+            )));
+        }
+        // Not kept when the settings of the server were changed while it was read.
+        self.history_is_newer(servers, since).await
+    }
+
     /// A rule that goes by who watched what must not take an old history for today's: what
-    /// was played since it was read would count as not played. A history is current for two
-    /// rounds of the full sync, and for two days at least.
+    /// was played since it was read would count as not played. Where a rule only reports, a
+    /// history is current for two rounds of the full sync, and for two days at least.
     async fn watch_history_is_current(&self, servers: &MediaServers, now: DateTime<Utc>) -> Result<()> {
         let every = self
             .core()
@@ -1391,6 +1429,11 @@ impl Maintenance {
             .map(|task| task.interval_secs)
             .unwrap_or(0);
         let oldest = now - Duration::seconds(every.saturating_mul(2)).max(Duration::days(2));
+        self.history_is_newer(servers, oldest).await
+    }
+
+    /// Fails when what was watched on one of the servers was last read before `oldest`.
+    async fn history_is_newer(&self, servers: &MediaServers, oldest: DateTime<Utc>) -> Result<()> {
         let stale =
             servers.stale_histories(oldest).await.map_err(|error| Error::Internal(error.to_string()))?;
         if stale.is_empty() {
@@ -1412,11 +1455,13 @@ impl Maintenance {
         )))
     }
 
-    /// The titles that match, and what the report has to say about the conditions.
+    /// The titles that match, and what the report has to say about the conditions. `acts`:
+    /// something is going to be done to them.
     async fn cleanup_found(
         &self,
         input: &RuleInput,
         now: DateTime<Utc>,
+        acts: bool,
     ) -> Result<(Vec<Found>, Option<String>)> {
         let media_types: Vec<String> = if input.filters.media_types.is_empty() {
             CLEANUP_TYPES
@@ -1430,8 +1475,10 @@ impl Maintenance {
         let conditions = &input.cleanup;
         let wants_watch = conditions.watched_by.is_some() || conditions.unwatched_days.is_some();
         let servers = if wants_watch { self.servers() } else { None };
-        if let Some(servers) = &servers {
-            self.watch_history_is_current(servers, now).await?;
+        match &servers {
+            Some(servers) if acts => self.read_watched(servers, now).await?,
+            Some(servers) => self.watch_history_is_current(servers, now).await?,
+            None => {}
         }
         let tag_names = self.tag_names().await?;
         let mut out = Vec::new();

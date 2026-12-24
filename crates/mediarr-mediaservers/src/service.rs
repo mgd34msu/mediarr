@@ -221,6 +221,9 @@ struct Inner {
     tokens: TokenCipher,
     /// Held while a sync runs: one at a time.
     syncing: tokio::sync::Mutex<()>,
+    /// When each server was last read whole without a problem, as far as this run of Mediarr
+    /// knows.
+    read_whole: std::sync::Mutex<HashMap<i64, DateTime<Utc>>>,
 }
 
 #[derive(Debug, Clone)]
@@ -333,6 +336,7 @@ impl MediaServers {
                 settings: parts.settings,
                 tokens: parts.tokens,
                 syncing: tokio::sync::Mutex::new(()),
+                read_whole: std::sync::Mutex::default(),
             }),
         }
     }
@@ -928,6 +932,11 @@ impl MediaServers {
     /// everything is read and replaces what was known.
     pub async fn sync(&self, recent: bool, only: Option<i64>) -> Result<MediaServerSyncResult> {
         let _one_at_a_time = self.inner.syncing.lock().await;
+        self.sync_alone(recent, only).await
+    }
+
+    /// [`Self::sync`], for who holds `syncing`.
+    async fn sync_alone(&self, recent: bool, only: Option<i64>) -> Result<MediaServerSyncResult> {
         let mut result = MediaServerSyncResult::default();
         for listed in self.rows().await? {
             if only.is_some_and(|only| only != listed.id) {
@@ -946,8 +955,12 @@ impl MediaServers {
                 Ok(unread) => (Some(started), unread),
                 Err(error) => (None, Some(error.to_string())),
             };
-            if let Some(error) = &error {
-                result.failures.push(format!("{}: {error}", row.name));
+            match &error {
+                Some(error) => result.failures.push(format!("{}: {error}", row.name)),
+                None if recent => {}
+                None => {
+                    self.read_whole().insert(row.id, started);
+                }
             }
             self.note_synced(&row, synced, error).await?;
         }
@@ -955,9 +968,37 @@ impl MediaServers {
         Ok(result)
     }
 
+    fn read_whole(&self) -> std::sync::MutexGuard<'_, HashMap<i64, DateTime<Utc>>> {
+        self.inner.read_whole.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Reads whole each enabled server set to sync watch status that was not since `since`, so
+    /// that everything played there until then is known. All of it has to be read: a film
+    /// that was started and not finished shows, on Plex, only with the film itself. Says what
+    /// could not be read.
+    pub async fn read_watched_since(&self, since: DateTime<Utc>) -> Result<Vec<String>> {
+        let _one_at_a_time = self.inner.syncing.lock().await;
+        let mut failures = Vec::new();
+        for row in self.rows().await?.into_iter().filter(|row| row.enabled && row.sync_watch_status) {
+            // One that was turned on since the server was read has not been read at all.
+            let unread = library::Entity::find()
+                .filter(library::Column::ServerId.eq(row.id))
+                .filter(library::Column::Enabled.eq(true))
+                .filter(library::Column::LastScanAt.is_null())
+                .count(self.inner.db.conn())
+                .await?;
+            let known = |at: Option<DateTime<Utc>>| at.is_some_and(|at| at >= since);
+            let whole = self.read_whole().get(&row.id).copied();
+            if unread > 0 || !known(whole) || !known(row.watch_synced_at) {
+                failures.extend(self.sync_alone(false, Some(row.id)).await?.failures);
+            }
+        }
+        Ok(failures)
+    }
+
     /// Keeps how reading the server went: since when what it has is known, if its libraries
-    /// were read, and what went wrong. Nothing is kept when its settings were changed meanwhile, for it was the server
-    /// of the old settings that was read.
+    /// were read, and what went wrong. Nothing is kept when its settings were changed
+    /// meanwhile, for it was the server of the old settings that was read.
     async fn note_synced(
         &self,
         read: &server::Model,
