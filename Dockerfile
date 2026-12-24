@@ -54,6 +54,10 @@ ENV CC_x86_64_unknown_linux_gnu=x86_64-linux-gnu-gcc \
 WORKDIR /src
 COPY Cargo.toml Cargo.lock clippy.toml rustfmt.toml ./
 COPY crates/ crates/
+# Files outside crates/ that are compiled into the program: the changelog System › Updates
+# shows, the translations the server answers with, and the web interface.
+COPY CHANGELOG.md ./
+COPY web/src/i18n/ web/src/i18n/
 COPY --from=web /src/web/dist web/dist
 
 RUN --mount=type=cache,id=mediarr-cargo-registry,target=/usr/local/cargo/registry \
