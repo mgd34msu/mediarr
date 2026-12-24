@@ -1115,7 +1115,8 @@ impl Session {
         loop {
             let signed =
                 if sign { self.runtime.provider.sign(self, ask.clone()).await? } else { ask.clone() };
-            self.wait(Duration::from_secs(120)).await?;
+            // As long as the source may have asked everybody to wait, and for its turn after that.
+            self.wait(LONGEST_COPY_WAIT * 2).await?;
             // TMDB's lists of every title are large; they get the time they need.
             let request = self.request(Self::question(&signed), &signed)?.timeout(Duration::from_secs(900));
             let response = match self.shared.http.execute(request).await {
