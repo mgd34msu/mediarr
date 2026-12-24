@@ -2,23 +2,27 @@
 //! statistics, app profiles, proxies, and each indexer as a Newznab or Torznab API.
 
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::Json;
-use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::extract::{ConnectInfo, State};
+use axum::http::{Extensions, HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use mediarr_core::Core;
 use mediarr_core::paging::Paging;
 use mediarr_indexers::categories::{self, Category};
 use mediarr_indexers::feed;
+use mediarr_indexers::indexer::{NO_MORE_PAGES, NO_SUCH_CATEGORY, UNSUPPORTED_SEARCH};
 use mediarr_indexers::search::{SearchQuery, SearchType};
 use mediarr_indexers::service::{
     AppProfile, AppProfileInput, BulkChange, Download, HistoryPage, HistoryRecord, IndexerInput,
     IndexerResource, IndexerSchema, IndexerStatus, Indexers, ProxyInput, ProxyResource, SearchMode,
     SearchRequest, SearchResults, Stats, TestResult,
 };
+use mediarr_users::Users;
+use mediarr_users::auth::Credentials;
 
 use super::{ApiError, ApiResult, Body, Path, Query, answers};
 
@@ -195,12 +199,25 @@ pub async fn bulk_delete(State(core): State<Core>, Body(ids): Body<Ids>) -> Resu
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[into_params(parameter_in = Query)]
+pub struct SavedParams {
+    /// The id of the saved entry the form edits, whose stored secrets `********` stands for.
+    pub id: Option<i64>,
+}
+
 /// Tests settings before they are saved: the indexer must answer a search with releases.
 #[utoipa::path(post, path = "/indexer/test", operation_id = "testIndexer", tag = "Indexers", request_body = IndexerInput,
-    responses((status = 200, description = "How the test went", body = TestResult), answers::OtherSite, answers::BodyTooLarge, answers::BodyNotJson,
-        answers::BodyOfWrongShape, answers::Internal))]
-pub async fn test(State(core): State<Core>, Body(input): Body<IndexerInput>) -> ApiResult<TestResult> {
-    Ok(Json(service(&core)?.test(input).await?))
+    params(SavedParams),
+    responses((status = 200, description = "How the test went", body = TestResult), answers::Invalid, answers::OtherSite, answers::BodyTooLarge,
+        answers::BodyNotJson, answers::BodyOfWrongShape, answers::Internal))]
+pub async fn test(
+    State(core): State<Core>,
+    Query(p): Query<SavedParams>,
+    Body(input): Body<IndexerInput>,
+) -> ApiResult<TestResult> {
+    Ok(Json(service(&core)?.test(input, p.id).await?))
 }
 
 /// The outcome of testing one saved indexer.
@@ -397,7 +414,16 @@ pub async fn search(State(core): State<Core>, Query(p): Query<SearchParams>) -> 
         indexer_ids: id_list(p.indexer_ids.as_deref())?,
         mode: SearchMode::Interactive,
     };
-    Ok(Json(service(&core)?.search(request, "Search page").await?))
+    answered(service(&core)?, request, "Search page").await
+}
+
+/// A search's results as they are answered: without the indexers' keys in their addresses.
+async fn answered(indexers: Arc<Indexers>, request: SearchRequest, source: &str) -> ApiResult<SearchResults> {
+    let mut results = indexers.search(request, source).await?;
+    for found in &mut results.releases {
+        indexers.conceal(found.indexer_id, &mut found.release);
+    }
+    Ok(Json(results))
 }
 
 /// Searches indexers with every parameter a search can have.
@@ -410,7 +436,7 @@ pub async fn search_with(
 ) -> ApiResult<SearchResults> {
     request.query.term =
         mediarr_core::text::optional("the search terms", request.query.term.as_deref(), 500)?;
-    Ok(Json(service(&core)?.search(request, "API").await?))
+    answered(service(&core)?, request, "API").await
 }
 
 #[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
@@ -422,13 +448,16 @@ pub struct DownloadParams {
     pub sig: String,
     /// The name to save the file as.
     pub file: Option<String>,
+    /// The API key, in the links of a feed. It is checked before the link is looked at.
+    pub apikey: Option<String>,
 }
 
-/// Fetches a release's file through its indexer. A magnet link is answered with a redirect.
+/// Fetches a release's file through its indexer. A magnet link is answered with a redirect, and
+/// so is every link of an indexer that is set to redirect.
 #[utoipa::path(get, path = "/indexer/{id}/download", operation_id = "downloadRelease", tag = "Search",
     params(("id", description = "Id of the indexer"), DownloadParams),
     responses((status = 200, description = "The torrent or NZB file", content_type = "application/octet-stream", body = Vec<u8>),
-        (status = 302, description = "A redirect to the magnet link"),
+        (status = 302, description = "A redirect to the magnet link, or to the indexer when it is set to redirect"),
         answers::Invalid, answers::NotFound, answers::Conflict, answers::Internal))]
 pub async fn download(
     State(core): State<Core>,
@@ -439,7 +468,10 @@ pub async fn download(
     let indexers = service(&core)?;
     let link = indexers.open_link(id, &p.link, &p.sig)?;
     let source = headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or("API").to_string();
-    match indexers.download(id, &link, &source).await? {
+    if let Some(address) = indexers.redirect(id, &link, &source, p.file.as_deref()).await? {
+        return Ok((StatusCode::FOUND, [(header::LOCATION, address)]).into_response());
+    }
+    match indexers.download_titled(id, &link, &source, p.file.as_deref()).await? {
         Download::Magnet(m) => Ok((StatusCode::FOUND, [(header::LOCATION, m)]).into_response()),
         Download::File { data, content_type, file_name } => {
             let name = p
@@ -469,14 +501,43 @@ fn xml(status: StatusCode, body: String) -> Response {
     (status, [(header::CONTENT_TYPE, "application/rss+xml; charset=utf-8")], body).into_response()
 }
 
-fn api_base(core: &Core, headers: &HeaderMap) -> String {
-    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("localhost");
-    let proto = headers
-        .get("x-forwarded-proto")
-        .and_then(|h| h.to_str().ok())
-        .filter(|p| *p == "https")
-        .unwrap_or("http");
-    format!("{proto}://{host}{}/api/v1/", core.config().url_base)
+/// The API key a request was signed in with: the one the sign-in hands on, or else the one
+/// [`crate::auth::authenticate_feed`] finds. The sign-in may have taken it out of the address.
+fn api_key<'a>(
+    headers: &'a HeaderMap,
+    params: &'a HashMap<String, String>,
+    extensions: &'a Extensions,
+) -> Option<&'a str> {
+    let signed_in = extensions.get::<Credentials>().and_then(|c| c.api_key.as_deref());
+    let given = headers.get("x-api-key").and_then(|v| v.to_str().ok()).map(str::trim);
+    signed_in.or(given.filter(|key| !key.is_empty())).or_else(|| {
+        params
+            .iter()
+            .find(|(name, key)| name.eq_ignore_ascii_case("apikey") && !key.is_empty())
+            .map(|(_, key)| key.as_str())
+    })
+}
+
+/// The address Mediarr is served at, as the asking program knows it: HTTPS when Mediarr's own
+/// HTTPS port or a proxy was asked, and under the host a trusted proxy names.
+fn own_address(core: &Core, headers: &HeaderMap, uri: &Uri, extensions: &Extensions) -> String {
+    let tls = extensions.get::<ConnectInfo<crate::tls::TlsPeer>>();
+    let peer = tls
+        .map(|ConnectInfo(peer)| peer.0.ip())
+        .or_else(|| extensions.get::<ConnectInfo<SocketAddr>>().map(|ConnectInfo(address)| address.ip()));
+    let trusted = core.service::<Users>().is_some_and(|users| users.trusted_proxy(peer));
+    // With a chain of proxies the first entry is the one the asking program reached.
+    let first = |name: &str| {
+        let value = headers.get(name)?.to_str().ok()?.split(',').next()?.trim();
+        (!value.is_empty() && !value.contains(['/', ' ', '@'])).then_some(value)
+    };
+    let host = first("x-forwarded-host")
+        .filter(|_| trusted)
+        .or_else(|| first("host"))
+        .or_else(|| uri.authority().map(|a| a.as_str()))
+        .unwrap_or("localhost");
+    let secure = tls.is_some() || first("x-forwarded-proto").is_some_and(|p| p.eq_ignore_ascii_case("https"));
+    format!("{}://{host}{}/", if secure { "https" } else { "http" }, core.config().url_base)
 }
 
 /// One indexer as a Newznab (Usenet) or Torznab (torrent) API: `t=caps` for its
@@ -484,12 +545,16 @@ fn api_base(core: &Core, headers: &HeaderMap) -> String {
 #[utoipa::path(get, path = "/indexer/{id}/newznab", operation_id = "indexerNewznab", tag = "Search",
     params(("id", description = "Id of the indexer"), ("t" = String, Query, description = "The function: caps, search, tvsearch, movie, music or book"),
         ("q" = Option<String>, Query, description = "Search terms"), ("cat" = Option<String>, Query, description = "Category ids, separated by commas")),
-    responses((status = 200, description = "Capabilities or results, in XML", content_type = "application/rss+xml", body = String), answers::NotFound))]
+    responses((status = 200, description = "Capabilities or results, in XML", content_type = "application/rss+xml", body = String),
+        (status = 400, description = "The request is not understood, said as a Newznab error document", content_type = "application/xml", body = String),
+        answers::NotFound))]
 pub async fn newznab(
     State(core): State<Core>,
     Path(id): Path<i64>,
     axum::extract::Query(params): axum::extract::Query<HashMap<String, String>>,
     headers: HeaderMap,
+    uri: Uri,
+    extensions: Extensions,
 ) -> Result<Response, ApiError> {
     let indexers = service(&core)?;
     let indexer = indexers.get(id).await?;
@@ -515,15 +580,35 @@ pub async fn newznab(
     let source =
         headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or("Newznab API").to_string();
     let mode = if query.is_rss() { SearchMode::Rss } else { SearchMode::Automatic };
-    let results = indexers.search(SearchRequest { query, indexer_ids: vec![id], mode }, &source).await?;
+    let mut results = indexers.search(SearchRequest { query, indexer_ids: vec![id], mode }, &source).await?;
+    // A search the indexer has no answer to finds nothing; the asking program did nothing wrong.
+    let nothing_to_ask = |why: &&str| [UNSUPPORTED_SEARCH, NO_MORE_PAGES, NO_SUCH_CATEGORY].contains(why);
     if let Some(outcome) = results.indexers.iter().find(|o| o.indexer_id == id)
-        && let Some(e) = outcome.error.as_deref().or(outcome.skipped.as_deref())
+        && let Some(e) =
+            outcome.error.as_deref().or(outcome.skipped.as_deref().filter(|why| !nothing_to_ask(why)))
     {
         return Ok(xml(StatusCode::OK, feed::error(900, e)));
     }
+    // The guid of a release can be its address, key and all.
+    let magnets_first =
+        indexer.fields.iter().any(|f| f.name == "preferMagnetUrl" && f.value.as_bool() == Some(true));
+    for found in &mut results.releases {
+        indexers.conceal(found.indexer_id, &mut found.release);
+        let magnet = found.release.magnet_url.as_deref().filter(|m| m.starts_with("magnet:"));
+        if let Some(magnet) = magnet.filter(|_| magnets_first) {
+            let title = found.release.title.as_deref().unwrap_or("release");
+            found.proxied_download_url = Some(indexers.proxied_link(found.indexer_id, magnet, title));
+        }
+    }
     Ok(xml(
         StatusCode::OK,
-        feed::results(&indexer.name, indexer.protocol, &results.releases, &api_base(&core, &headers)),
+        feed::results(
+            &indexer.name,
+            indexer.protocol,
+            &results.releases,
+            &own_address(&core, &headers, &uri, &extensions),
+            api_key(&headers, &params, &extensions),
+        ),
     ))
 }
 
@@ -655,15 +740,16 @@ pub async fn test_saved_proxy(State(core): State<Core>, Path(id): Path<i64>) -> 
 /// An action of an indexer's settings form: `checkCaptcha` (the captcha of a site's login, as
 /// an image to read) or `getUrls` (the addresses the site can be reached at).
 #[utoipa::path(post, path = "/indexer/action/{name}", operation_id = "indexerAction", tag = "Indexers", request_body = IndexerInput,
-    params(("name", description = "The action")),
+    params(("name", description = "The action"), SavedParams),
     responses((status = 200, description = "What the action found", body = serde_json::Value), answers::OtherSite, answers::BodyTooLarge,
         answers::BodyNotJson, answers::BodyOfWrongShape, answers::Invalid, answers::Internal))]
 pub async fn action(
     State(core): State<Core>,
     Path(name): Path<String>,
+    Query(p): Query<SavedParams>,
     Body(input): Body<IndexerInput>,
 ) -> ApiResult<serde_json::Value> {
-    Ok(Json(service(&core)?.action(&name, input).await?))
+    Ok(Json(service(&core)?.action(&name, input, p.id).await?))
 }
 
 /// An action of a proxy's settings form. No proxy kind has one, so the answer is empty, as
@@ -683,8 +769,13 @@ pub async fn proxy_action(
 
 /// Asks the proxy whether it is there.
 #[utoipa::path(post, path = "/indexerproxy/test", operation_id = "testIndexerProxy", tag = "Indexers", request_body = ProxyInput,
-    responses((status = 200, description = "How the test went", body = TestResult), answers::OtherSite, answers::BodyTooLarge, answers::BodyNotJson,
-        answers::BodyOfWrongShape, answers::Internal))]
-pub async fn test_proxy(State(core): State<Core>, Body(input): Body<ProxyInput>) -> ApiResult<TestResult> {
-    Ok(Json(service(&core)?.test_proxy(input).await?))
+    params(SavedParams),
+    responses((status = 200, description = "How the test went", body = TestResult), answers::Invalid, answers::OtherSite, answers::BodyTooLarge,
+        answers::BodyNotJson, answers::BodyOfWrongShape, answers::Internal))]
+pub async fn test_proxy(
+    State(core): State<Core>,
+    Query(p): Query<SavedParams>,
+    Body(input): Body<ProxyInput>,
+) -> ApiResult<TestResult> {
+    Ok(Json(service(&core)?.test_proxy(input, p.id).await?))
 }

@@ -4,7 +4,6 @@
 use std::collections::HashMap;
 
 use crate::categories::Category;
-use crate::dates;
 use crate::model::{Capabilities, IndexerFlag, Privacy, Protocol, SearchParam};
 use crate::newznab::{NEWZNAB_NS, TORZNAB_NS};
 use crate::search::{SearchQuery, SearchType};
@@ -98,9 +97,27 @@ fn attr(out: &mut String, prefix: &str, name: &str, value: impl std::fmt::Displa
     ));
 }
 
-/// Search results as RSS. `base` is the address the API is served at, to which the
-/// releases' proxied download links are relative.
-pub fn results(title: &str, protocol: Protocol, releases: &[ReleaseResource], base: &str) -> String {
+/// The link a program fetches a release's file from: the short address each indexer has beside
+/// its feed. The program may ask for it without any header, so the link carries the key.
+fn download_link(link: &str, base: &str, key: Option<&str>) -> String {
+    let link = link.strip_prefix("indexer/").unwrap_or(link);
+    match key.zip(link.split_once('?')) {
+        Some((key, (path, query))) => {
+            format!("{base}{path}?apikey={}&{query}", crate::cardigann::template::url_encode(key))
+        }
+        None => format!("{base}{link}"),
+    }
+}
+
+/// Search results as RSS. `base` is the address Mediarr is served at, `key` the API key the
+/// feed was asked for with.
+pub fn results(
+    title: &str,
+    protocol: Protocol,
+    releases: &[ReleaseResource],
+    base: &str,
+    key: Option<&str>,
+) -> String {
     let (prefix, ns) =
         if protocol == Protocol::Usenet { ("newznab", NEWZNAB_NS) } else { ("torznab", TORZNAB_NS) };
     let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
@@ -112,7 +129,7 @@ pub fn results(title: &str, protocol: Protocol, releases: &[ReleaseResource], ba
     ));
     for r in releases {
         let rel = &r.release;
-        let link = r.proxied_download_url.as_deref().map(|l| format!("{}{l}", base)).unwrap_or_default();
+        let link = r.proxied_download_url.as_deref().map(|l| download_link(l, base, key)).unwrap_or_default();
         out.push_str("    <item>\n");
         out.push_str(&format!("      <title>{}</title>\n", escape(rel.title.as_deref().unwrap_or(""))));
         out.push_str(&format!(
@@ -127,7 +144,8 @@ pub fn results(title: &str, protocol: Protocol, releases: &[ReleaseResource], ba
             out.push_str(&format!("      <comments>{}</comments>\n", escape(c)));
         }
         if let Some(d) = rel.publish_date {
-            out.push_str(&format!("      <pubDate>{}</pubDate>\n", dates::rfc1123z(d)));
+            // The offset has four digits: strict RSS readers take no shorter one.
+            out.push_str(&format!("      <pubDate>{}</pubDate>\n", d.format("%a, %d %b %Y %H:%M:%S +0000")));
         }
         if let Some(s) = rel.size {
             out.push_str(&format!("      <size>{s}</size>\n"));
@@ -171,6 +189,24 @@ pub fn results(title: &str, protocol: Protocol, releases: &[ReleaseResource], ba
         for g in &rel.genres {
             attr(&mut out, prefix, "genre", g);
         }
+        for l in &rel.languages {
+            attr(&mut out, prefix, "language", l);
+        }
+        for l in &rel.subs {
+            attr(&mut out, prefix, "subs", l);
+        }
+        for (name, v) in [
+            ("author", &rel.author),
+            ("booktitle", &rel.book_title),
+            ("artist", &rel.artist),
+            ("album", &rel.album),
+            ("label", &rel.label),
+            ("track", &rel.track),
+        ] {
+            if let Some(v) = v.as_deref() {
+                attr(&mut out, prefix, name, v);
+            }
+        }
         if let Some(p) = rel.poster_url.as_deref() {
             attr(&mut out, prefix, "coverurl", p);
         }
@@ -205,18 +241,18 @@ pub fn results(title: &str, protocol: Protocol, releases: &[ReleaseResource], ba
             if let Some(f) = rel.minimum_seed_time {
                 attr(&mut out, prefix, "minimumseedtime", f);
             }
-            for flag in &rel.indexer_flags {
-                let tag = match flag {
-                    IndexerFlag::Internal => "internal",
-                    IndexerFlag::Scene => "scene",
-                    IndexerFlag::FreeLeech => "freeleech",
-                    IndexerFlag::HalfLeech => "halfleech",
-                    IndexerFlag::DoubleUpload => "doubleupload",
-                    IndexerFlag::NeutralLeech => "neutralleech",
-                    IndexerFlag::Exclusive => "exclusive",
-                };
-                attr(&mut out, prefix, "tag", tag);
-            }
+        }
+        for flag in &rel.indexer_flags {
+            let tag = match flag {
+                IndexerFlag::Internal => "internal",
+                IndexerFlag::Scene => "scene",
+                IndexerFlag::FreeLeech => "freeleech",
+                IndexerFlag::HalfLeech => "halfleech",
+                IndexerFlag::DoubleUpload => "doubleupload",
+                IndexerFlag::NeutralLeech => "neutralleech",
+                IndexerFlag::Exclusive => "exclusive",
+            };
+            attr(&mut out, prefix, "tag", tag);
         }
         out.push_str("    </item>\n");
     }

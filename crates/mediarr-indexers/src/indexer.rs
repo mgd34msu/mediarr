@@ -1,6 +1,7 @@
 //! What every indexer implements, and the search loop they share: pages and tiers of
 //! requests, logging in when the site asks for it, retries, and cleaning up what came back.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -8,7 +9,7 @@ use chrono::{DateTime, Utc};
 use mediarr_http::Url;
 
 use crate::cardigann::template::Variables;
-use crate::categories::CategoryMap;
+use crate::categories::{self, CategoryMap};
 use crate::http::{HttpError, HttpRequest, HttpResponse, IndexerHttp};
 use crate::model::{Capabilities, IndexerFlag, Privacy, Protocol, Release};
 use crate::search::SearchQuery;
@@ -108,6 +109,12 @@ pub struct SessionUpdate {
 pub trait Indexer: Send + Sync + 'static {
     fn info(&self) -> &IndexerInfo;
 
+    /// What the indexer can search for at the moment. An indexer that reports it itself says
+    /// it once [`Self::prepare`] has asked.
+    fn capabilities(&self) -> Capabilities {
+        self.info().capabilities.clone()
+    }
+
     /// The indexer as `Any`, to reach what only one implementation has.
     fn as_any(&self) -> &dyn std::any::Any;
 
@@ -162,6 +169,18 @@ pub trait Indexer: Send + Sync + 'static {
 
     async fn login(&self, _session: &Session) -> Result<SessionUpdate, IndexerError> {
         Ok(SessionUpdate::default())
+    }
+
+    /// Looks at an answer for a session the site renewed on its own. Returns the cookies to
+    /// store for the next start, when there are any.
+    fn renewed_session(&self, _response: &HttpResponse) -> Option<String> {
+        None
+    }
+
+    /// A server error status that this indexer reads itself, such as a limit the site reports
+    /// with 503.
+    fn claims_status(&self, _status: u16) -> bool {
+        false
     }
 
     /// The request that fetches a release's file.
@@ -277,6 +296,40 @@ pub struct FetchResult {
     pub queries: Vec<QueryRecord>,
     pub error: Option<IndexerError>,
     pub session: SessionUpdate,
+    /// Why the indexer was not asked, when nothing was sent to it.
+    pub skipped: Option<String>,
+    /// How far a check for new releases got.
+    pub feed: Option<FeedProgress>,
+}
+
+/// A place in an indexer's list of new releases: the newest one a check saw.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeedPosition {
+    pub published_at: DateTime<Utc>,
+    pub guid: Option<String>,
+}
+
+/// How far a check for new releases got.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeedProgress {
+    /// Where the next check has to read back to.
+    pub newest: FeedPosition,
+    /// The time between the last check's newest release and this one's oldest, when releases of
+    /// that time were not read.
+    pub missed: Option<(DateTime<Utc>, DateTime<Utc>)>,
+}
+
+/// The reason for leaving out an indexer that cannot answer a search.
+pub const UNSUPPORTED_SEARCH: &str = "it cannot search by what was asked for";
+/// The reason for leaving out an indexer that has one page of results, when another is wanted.
+pub const NO_MORE_PAGES: &str = "it has no further pages";
+/// The reason for leaving out an indexer that has none of the categories searched in.
+pub const NO_SUCH_CATEGORY: &str = "it has none of the categories searched in";
+
+impl FetchResult {
+    fn skipped(why: &str) -> Self {
+        Self { skipped: Some(why.into()), ..Self::default() }
+    }
 }
 
 /// Sends a request, retrying twice on server errors and timeouts, as the indexers do.
@@ -290,7 +343,7 @@ pub async fn send_with_retry(
     loop {
         let outcome = session.http.send(req).await;
         let retry = match &outcome {
-            Ok(r) => r.is_server_error() || r.status == 408,
+            Ok(r) => !indexer.claims_status(r.status) && (r.is_server_error() || r.status == 408),
             Err(HttpError::Timeout(_)) => true,
             Err(_) => false,
         };
@@ -298,7 +351,9 @@ pub async fn send_with_retry(
             return outcome.map_err(IndexerError::from);
         }
         attempt += 1;
-        tracing::warn!(url = %req.url, attempt, "indexer request failed; retrying");
+        // Not the address: keys are in its query, and some sites put them into its path.
+        let site = Url::parse(&req.url).ok().map(|u| u.origin().ascii_serialization()).unwrap_or_default();
+        tracing::warn!(kind = %indexer.info().name, %site, attempt, "indexer request failed; retrying");
         tokio::time::sleep(delay).await;
         delay *= 2;
     }
@@ -342,6 +397,12 @@ pub async fn fetch_response(
         indexer.authorize(&mut again);
         response = session.http.send(&again).await?;
     }
+    if let Some(cookies) = indexer.renewed_session(&response)
+        && session.cookies.as_deref() != Some(cookies.as_str())
+    {
+        session.cookies = Some(cookies.clone());
+        update.cookies = Some(Some(cookies));
+    }
     if tracing::enabled!(target: "mediarr_indexers::response", tracing::Level::DEBUG) {
         let body: &[u8] = &response.body;
         let shown = String::from_utf8_lossy(&body[..body.len().min(RESPONSE_LOG_BYTES)]);
@@ -360,7 +421,7 @@ pub async fn fetch_response(
     if response.status == 429 {
         return Err(IndexerError::TooManyRequests { retry_after: retry_after(&response) });
     }
-    if response.is_server_error() {
+    if response.is_server_error() && !indexer.claims_status(response.status) {
         return Err(IndexerError::Status {
             status: response.status,
             message: "the indexer's server failed".into(),
@@ -383,51 +444,276 @@ fn redacted_url(url: &url::Url) -> String {
     shown.to_string()
 }
 
-/// Runs a search on one indexer, page by page and tier by tier.
+/// What the library adds to a search of its own.
+#[derive(Debug, Clone, Default)]
+pub struct LibrarySearch {
+    /// The categories the media type is searched in. An indexer that turns out to have none of
+    /// them is not asked.
+    pub categories: Vec<u32>,
+    /// Where the last check for new releases ended.
+    pub position: Option<FeedPosition>,
+    /// How many requests the indexer's query limit still allows, when it has one.
+    pub requests_left: Option<u64>,
+}
+
+/// The most pages one check for new releases reads.
+const FEED_PAGES: u32 = 30;
+/// A check for new releases that has this many of them stops at those of the day before.
+const FEED_RELEASES: usize = 1000;
+
+/// Runs a search on one indexer as it is asked for, or not at all when it asks by something the
+/// indexer does not know.
 pub async fn fetch(indexer: &dyn Indexer, session: &mut Session, query: &SearchQuery) -> FetchResult {
     let mut result = FetchResult::default();
+    search_as_asked(indexer, session, query, &mut result).await;
+    result
+}
+
+/// [`fetch`], or for the library a search with what the indexer can be asked by, one way after
+/// the other until one finds something. It is given up after `limit`; what was sent to the
+/// indexer by then is still in the result.
+pub async fn fetch_within(
+    indexer: &dyn Indexer,
+    session: &mut Session,
+    query: &SearchQuery,
+    library: Option<&LibrarySearch>,
+    limit: Duration,
+) -> FetchResult {
+    let mut result = FetchResult::default();
+    let search = async {
+        match library {
+            Some(library) => search_library(indexer, session, query, library, &mut result).await,
+            None => search_as_asked(indexer, session, query, &mut result).await,
+        }
+    };
+    let finished = tokio::time::timeout(limit, search).await.is_ok();
+    if !finished {
+        result.error = Some(IndexerError::Http(HttpError::Timeout("the search took too long".into())));
+        result.skipped = None;
+    }
+    result
+}
+
+/// Whether a search by id, or by artist and album, reaches the site with these in it. Some
+/// definitions list an id that they send only with a certain setting, or never; without it the
+/// site answers with its newest releases, whatever their title.
+fn sends_title(indexer: &dyn Indexer, query: &SearchQuery) -> bool {
+    let sent = |query: &SearchQuery| -> Option<Vec<HttpRequest>> {
+        let tiers = indexer.requests(query).ok()?;
+        Some(tiers.into_iter().flatten().flatten().map(|request| request.http).collect())
+    };
+    // What cannot be made into requests is asked, for the error that says why.
+    let Some(requests) = sent(query) else { return true };
+    sent(&query.for_another_title()).is_none_or(|others| others != requests)
+}
+
+async fn search_as_asked(
+    indexer: &dyn Indexer,
+    session: &mut Session,
+    query: &SearchQuery,
+    result: &mut FetchResult,
+) {
+    if !ready(indexer, session, query, result).await {
+        return;
+    }
+    let by_id_alone = query.is_id_search() && query.term().trim().is_empty();
+    if !query.supported_by(&indexer.capabilities()) || (by_id_alone && !sends_title(indexer, query)) {
+        *result = FetchResult::skipped(UNSUPPORTED_SEARCH);
+        return;
+    }
+    result.releases = ask(indexer, session, query, result).await;
+    result.skipped = not_asked(result);
+}
+
+async fn search_library(
+    indexer: &dyn Indexer,
+    session: &mut Session,
+    query: &SearchQuery,
+    search: &LibrarySearch,
+    result: &mut FetchResult,
+) {
+    let started = std::time::Instant::now();
+    if !ready(indexer, session, query, result).await {
+        return;
+    }
+    let capabilities = indexer.capabilities();
+    if !capabilities.categories.is_empty() && !categories::serve(&capabilities.categories, &search.categories)
+    {
+        *result = FetchResult::skipped(NO_SUCH_CATEGORY);
+        return;
+    }
+    if query.is_rss() {
+        // The search as a whole is given up at the timeout, with everything read by then.
+        let until = started + session.timeout * 9 / 10;
+        read_feed(indexer, session, query, search, until, result).await;
+    } else {
+        for query in query.for_indexer(&capabilities, |query| sends_title(indexer, query)) {
+            result.releases = ask(indexer, session, &query, result).await;
+            if !result.releases.is_empty() || result.error.is_some() {
+                break;
+            }
+        }
+    }
+    result.skipped = not_asked(result);
+}
+
+/// Reads the newest releases of an indexer, page by page back to where the last check ended.
+/// The first check of an indexer reads one page. No further page is read that would go over
+/// the indexer's query limit.
+async fn read_feed(
+    indexer: &dyn Indexer,
+    session: &mut Session,
+    query: &SearchQuery,
+    search: &LibrarySearch,
+    until: std::time::Instant,
+    result: &mut FetchResult,
+) {
+    let last = search.position.as_ref();
+    let page_size =
+        if indexer.info().supports_pagination { indexer.page_size().try_into().unwrap_or(0) } else { 0u32 };
+    let mut seen: HashSet<Option<String>> = HashSet::new();
+    let mut complete = last.is_none();
+    for page in 0..FEED_PAGES {
+        let mut query = query.clone();
+        if page_size > 0 {
+            query.limit = Some(page_size);
+            query.offset = Some(page * page_size);
+        }
+        let asked_before = result.queries.len();
+        let found = if page == 0 {
+            let found = ask(indexer, session, &query, result).await;
+            if result.error.is_some() {
+                result.releases = found;
+                return;
+            }
+            found
+        } else {
+            // What the first pages brought is used even when a later one cannot be read. Only a
+            // limit the site sets counts against the indexer then.
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            let Ok(found) = tokio::time::timeout(left, ask(indexer, session, &query, result)).await else {
+                break;
+            };
+            if let Some(error) = result.error.take_if(|e| {
+                !matches!(e, IndexerError::TooManyRequests { .. } | IndexerError::RequestLimit(_))
+            }) {
+                tracing::debug!(indexer = %indexer.info().name, page = page + 1, %error, "a further page of new releases could not be read");
+                break;
+            }
+            found
+        };
+        let listed: usize = result.queries[asked_before..].iter().map(|q| q.releases).sum();
+        let oldest = found.iter().filter_map(|r| r.publish_date).min();
+        complete |= last.is_some_and(|last| {
+            oldest.is_some_and(|o| o < last.published_at)
+                || last.guid.is_some() && found.iter().any(|r| r.guid == last.guid)
+        });
+        let known = result.releases.len();
+        result.releases.extend(found.into_iter().filter(|r| seen.insert(r.guid.clone())));
+        // Some sites answer every page with the first one.
+        let nothing_new = result.releases.len() == known;
+        let last_page = page_size == 0 || listed < page_size as usize || nothing_new;
+        let enough = result.releases.len() >= FEED_RELEASES
+            && oldest.is_some_and(|o| o < session.now - chrono::Duration::hours(24));
+        // The next page takes as many requests as this one did; an indexer can need several.
+        let sent = result.queries.len();
+        let with_next = sent + (sent - asked_before);
+        let used_up = search.requests_left.is_some_and(|left| with_next as u64 > left);
+        if complete || last_page || enough || used_up || result.error.is_some() {
+            break;
+        }
+    }
+    // From the end: of several with one date, `max_by_key` then takes the one listed first, which
+    // the next check meets first.
+    let dated = || result.releases.iter().rev().filter_map(|r| Some((r.publish_date?, r)));
+    // A date in the future is a mistake of the site; reading back to it would find nothing new.
+    let newest = dated()
+        .filter(|(date, _)| *date <= session.now)
+        .max_by_key(|(date, _)| *date)
+        .or_else(|| dated().max_by_key(|(date, _)| *date));
+    result.feed = newest.map(|(date, release)| FeedProgress {
+        newest: FeedPosition { published_at: date.min(session.now), guid: release.guid.clone() },
+        missed: last
+            .filter(|_| !complete)
+            .zip(dated().map(|(date, _)| date).min())
+            .map(|(last, oldest)| (last.published_at, oldest))
+            .filter(|(from, to)| to > from),
+    });
+}
+
+/// Whether the indexer can be asked now. When it cannot, the result says why.
+async fn ready(
+    indexer: &dyn Indexer,
+    session: &Session,
+    query: &SearchQuery,
+    result: &mut FetchResult,
+) -> bool {
     let info = indexer.info();
     if !info.supports_search && !info.supports_rss {
-        return result;
+        *result = FetchResult::skipped(UNSUPPORTED_SEARCH);
+        return false;
     }
     if !info.supports_pagination && query.offset.is_some_and(|o| o > 0) {
-        return result;
-    }
-    if !query.supported_by(&info.capabilities) {
-        return result;
+        *result = FetchResult::skipped(NO_MORE_PAGES);
+        return false;
     }
     if let Err(e) = indexer.prepare(session).await {
         result.error = Some(e);
-        return result;
+        return false;
     }
+    // What an indexer that reports its categories has is known only now.
+    let has = indexer.capabilities().categories;
+    if !query.categories.is_empty() && !has.is_empty() && !categories::serve(&has, &query.categories) {
+        *result = FetchResult::skipped(NO_SUCH_CATEGORY);
+        return false;
+    }
+    true
+}
+
+/// The reason to give when a search ended without a request.
+fn not_asked(result: &FetchResult) -> Option<String> {
+    (result.queries.is_empty() && result.error.is_none()).then(|| UNSUPPORTED_SEARCH.into())
+}
+
+/// Sends the requests of one search, page by page and tier by tier.
+async fn ask(
+    indexer: &dyn Indexer,
+    session: &mut Session,
+    query: &SearchQuery,
+    result: &mut FetchResult,
+) -> Vec<Release> {
     let tiers = match indexer.requests(query) {
         Ok(t) => t,
         Err(e) => {
             result.error = Some(e);
-            return result;
+            return Vec::new();
         }
     };
     let mut releases: Vec<Release> = Vec::new();
-    let mut update = SessionUpdate::default();
     'tiers: for tier in &tiers {
         for pageable in tier {
             let mut paged: Vec<Release> = Vec::new();
             let mut page_size = indexer.page_size();
             for request in pageable {
                 let started = std::time::Instant::now();
-                let response = match fetch_response(indexer, session, &mut update, request).await {
+                // Recorded before it is sent: a search that is given up has still sent it.
+                let sent = result.queries.len();
+                result.queries.push(QueryRecord {
+                    url: request.http.url.clone(),
+                    status: None,
+                    elapsed: Duration::ZERO,
+                    releases: 0,
+                });
+                let response = match fetch_response(indexer, session, &mut result.session, request).await {
                     Ok(r) => r,
                     Err(e) => {
-                        result.queries.push(QueryRecord {
-                            url: request.http.url.clone(),
-                            status: None,
-                            elapsed: started.elapsed(),
-                            releases: 0,
-                        });
+                        result.queries[sent].elapsed = started.elapsed();
                         result.error = Some(e);
                         break 'tiers;
                     }
                 };
+                result.queries[sent].status = Some(response.status);
+                result.queries[sent].elapsed = response.elapsed;
                 let parsed = match indexer.parse(request, &response, session.now) {
                     Ok(p) => indexer.complete(session, request, p).await,
                     Err(e) => Err(e),
@@ -435,22 +721,11 @@ pub async fn fetch(indexer: &dyn Indexer, session: &mut Session, query: &SearchQ
                 let page = match parsed {
                     Ok(p) => p,
                     Err(e) => {
-                        result.queries.push(QueryRecord {
-                            url: request.http.url.clone(),
-                            status: Some(response.status),
-                            elapsed: response.elapsed,
-                            releases: 0,
-                        });
                         result.error = Some(e);
                         break 'tiers;
                     }
                 };
-                result.queries.push(QueryRecord {
-                    url: request.http.url.clone(),
-                    status: Some(response.status),
-                    elapsed: response.elapsed,
-                    releases: page.len(),
-                });
+                result.queries[sent].releases = page.len();
                 if page_size == 1 {
                     page_size = page.len();
                 }
@@ -466,7 +741,5 @@ pub async fn fetch(indexer: &dyn Indexer, session: &mut Session, query: &SearchQ
             break;
         }
     }
-    result.session = update;
-    result.releases = indexer.cleanup(releases, query);
-    result
+    indexer.cleanup(releases, query)
 }

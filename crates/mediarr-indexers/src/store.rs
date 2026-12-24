@@ -93,6 +93,30 @@ pub mod indexer_history {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+/// Where the last check for new releases of an indexer ended, for each kind of media: the newest
+/// release it listed. The next check reads back to it.
+pub mod indexer_feed {
+    use mediarr_db::sea_orm;
+    use mediarr_db::sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "indexer_feed")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub indexer_id: i64,
+        /// The kind of search the check is made with: `movie`, `tvsearch` or `music`.
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub kind: String,
+        pub published_at: DateTimeUtc,
+        pub guid: Option<String>,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 /// Which kinds of search an indexer takes part in.
 pub mod app_profile {
     use mediarr_db::sea_orm;
@@ -152,7 +176,7 @@ macro_rules! migration {
 }
 
 pub fn migrations() -> Vec<Box<dyn MigrationTrait>> {
-    vec![Box::new(Tables)]
+    vec![Box::new(Tables), Box::new(FeedPositions)]
 }
 
 migration!(Tables, "indexers_0001_tables");
@@ -262,6 +286,31 @@ impl MigrationTrait for Tables {
                 .col(string_len_uniq("name", 190))
                 .col(string_len("implementation", 60))
                 .col(json_binary("settings"))
+                .to_owned(),
+        )
+        .await
+    }
+}
+
+migration!(FeedPositions, "indexers_0002_feed_positions");
+#[async_trait::async_trait]
+impl MigrationTrait for FeedPositions {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.create_table(
+            Table::create()
+                .table("indexer_feed")
+                .col(big_integer("indexer_id"))
+                .col(string_len("kind", 40))
+                .col(timestamp_with_time_zone("published_at"))
+                .col(text_null("guid"))
+                .primary_key(Index::create().col("indexer_id").col("kind"))
+                .foreign_key(
+                    ForeignKey::create()
+                        .name("fk_indexer_feed_indexer")
+                        .from("indexer_feed", "indexer_id")
+                        .to("indexer", "id")
+                        .on_delete(ForeignKeyAction::Cascade),
+                )
                 .to_owned(),
         )
         .await

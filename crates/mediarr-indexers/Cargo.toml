@@ -12,12 +12,15 @@ async-trait.workspace = true
 base64.workspace = true
 bytes.workspace = true
 chrono.workspace = true
+cookie_store = { version = "0.22", default-features = false }
 encoding_rs.workspace = true
 fancy-regex.workspace = true
+futures-util.workspace = true
 mediarr-core.workspace = true
 mediarr-db.workspace = true
 mediarr-http.workspace = true
 regex.workspace = true
+ring = "0.17"
 roxmltree.workspace = true
 rust-embed.workspace = true
 scraper.workspace = true

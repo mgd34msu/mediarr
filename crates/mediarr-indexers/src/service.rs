@@ -9,13 +9,15 @@ use chrono::{DateTime, Utc};
 use mediarr_core::error::{Error, Result};
 use mediarr_core::events::{Action, EventBus};
 use mediarr_core::settings::{Section, SettingsStore};
-use mediarr_core::tags::Tags;
+use mediarr_core::tags::{Tags, replace_links};
 use mediarr_core::text;
 use mediarr_db::Db;
 use mediarr_db::sea_orm::ActiveValue::Set;
+use mediarr_db::sea_orm::sea_query::{Expr, OnConflict};
 use mediarr_db::sea_orm::{
     ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect,
 };
+use ring::{aead, hmac};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use sha1::Digest;
@@ -25,16 +27,19 @@ use crate::cardigann::definition::Definition;
 use crate::cardigann::engine::{Cardigann, CardigannSettings, SettingValue, definition_info};
 use crate::cardigann::{self, Entry};
 use crate::categories::{self, Category};
-use crate::http::{FlareSolverr, HttpRequest, IndexerHttp};
-use crate::indexer::{self, FetchResult, Indexer, IndexerError, IndexerInfo, Session};
+use crate::http::{FlareSolverr, HttpError, HttpRequest, HttpResponse, IndexerHttp};
+use crate::indexer::{
+    self, FeedPosition, FetchResult, Indexer, IndexerError, IndexerInfo, LibrarySearch, Session,
+};
 use crate::model::{Capabilities, Privacy, Protocol, Release, SearchParam};
 use crate::native::{self, NativeSettings};
 use crate::newznab::{self, Newznab, NewznabSettings};
 use crate::search::{SearchQuery, SearchType};
 use crate::store::{
-    BackOff, app_profile, indexer as indexer_row, indexer_history, indexer_proxy, indexer_status,
+    BackOff, app_profile, indexer as indexer_row, indexer_feed, indexer_history, indexer_proxy,
+    indexer_status,
 };
-use mediarr_http::{OutboundProxy, ProxyKind};
+use mediarr_http::{OutboundProxy, ProxyKind, Url};
 
 /// The kind of resource indexers are, for tags and events.
 pub const RESOURCE: &str = "indexer";
@@ -561,7 +566,9 @@ fn info_text(kind: &str, name: &str) -> (String, String) {
 fn common_fields(protocol: Protocol) -> Vec<SchemaField> {
     let mut out = vec![
         SchemaField::new("queryLimit", "Query limit", "number", Json::Null)
-            .help("The most searches sent to the indexer in one limits period; empty for no limit")
+            .help(
+                "The most requests for releases sent to the indexer in one limits period; empty for no limit",
+            )
             .advanced(),
         SchemaField::new("grabLimit", "Grab limit", "number", Json::Null)
             .help("The most grabs from the indexer in one limits period; empty for no limit")
@@ -581,7 +588,7 @@ fn common_fields(protocol: Protocol) -> Vec<SchemaField> {
             SchemaField::new("seedRatio", "Seed ratio", "number", Json::Null).help("The ratio a torrent should reach before it is stopped; empty uses the download client's").advanced(),
             SchemaField::new("seedTime", "Seed time", "number", Json::Null).help("Minutes a torrent should be seeded before it is stopped; empty uses the download client's").advanced(),
             SchemaField::new("packSeedTime", "Season pack seed time", "number", Json::Null).help("Minutes a season pack should be seeded; empty uses the seed time").advanced(),
-            SchemaField::new("preferMagnetUrl", "Prefer magnet links", "checkbox", json!(false)).help("Grab the magnet link where a release has both").advanced(),
+            SchemaField::new("preferMagnetUrl", "Prefer magnet links", "checkbox", json!(false)).help("The indexer's feed links to the magnet link where a release has both; Mediarr's own grabs take the magnet unless the download client prefers torrent files").advanced(),
             SchemaField::new("rejectBlocklistedTorrentHashesWhileGrabbing", "Reject blocklisted torrent hashes while grabbing", "checkbox", json!(true))
                 .help("A torrent whose info hash is on the blocklist is refused when it is grabbed, even when the indexer gave it another name")
                 .advanced(),
@@ -738,6 +745,15 @@ fn media_fields() -> Vec<SchemaField> {
     ]
 }
 
+/// Whether a setting a definition declares as plain text holds a secret, going by its name:
+/// definitions ask for keys, tokens, second-factor codes and even passwords as text.
+fn holds_secret(name: &str) -> bool {
+    const PARTS: &[&str] = &["2fa", "cookie", "csrf", "key", "otp", "pass", "secret", "token"];
+    let name = name.to_ascii_lowercase();
+    PARTS.iter().any(|part| name.contains(part))
+        || name.split(['_', '-']).any(|word| matches!(word, "pid" | "pin"))
+}
+
 /// The fields of a Cardigann definition.
 pub fn cardigann_fields(def: &Definition) -> Vec<SchemaField> {
     let mut out = Vec::new();
@@ -763,10 +779,7 @@ pub fn cardigann_fields(def: &Definition) -> Vec<SchemaField> {
                     "textbox",
                     json!(s.default.clone().unwrap_or_default()),
                 );
-                if matches!(
-                    s.name.as_str(),
-                    "cookie" | "apikey" | "passkey" | "pid" | "rsskey" | "authkey" | "token"
-                ) {
+                if holds_secret(&s.name) {
                     f = f.secret();
                 }
                 f
@@ -806,6 +819,12 @@ pub fn cardigann_fields(def: &Definition) -> Vec<SchemaField> {
             _ => continue,
         };
         out.push(field);
+    }
+    if def.login.as_ref().is_some_and(|l| l.captcha.is_some()) {
+        out.push(
+            SchemaField::new(CAPTCHA_FIELD, "Captcha", "textbox", json!(""))
+                .help("The text of the picture the site shows when signing in"),
+        );
     }
     out.extend(common_fields(Protocol::Torrent));
     out
@@ -907,11 +926,36 @@ pub struct Catalog {
 
 impl Catalog {
     pub fn new(custom: Vec<(String, String)>) -> Self {
-        Self { entries: cardigann::with_custom(custom) }
+        let mut entries = cardigann::with_custom(custom);
+        // A custom file that cannot be read must not take the indexers of the bundled
+        // definition it was meant to correct out of use.
+        for (file, bundled) in cardigann::bundled() {
+            let Some(entry) = entries.get_mut(file).filter(|e| e.custom) else { continue };
+            if let Err(e) = &entry.definition {
+                tracing::warn!(file = %e.file, problems = %e.problems.join("; "), "a custom definition does not follow the schema; the bundled one is used");
+                *entry = bundled.clone();
+            }
+        }
+        Self { entries }
+    }
+
+    /// A definition by the name it is offered under, its file name. The name with its ending
+    /// and the id written in the definition are taken too.
+    fn entry(&self, name: &str) -> Option<&Entry> {
+        let has_id = |e: &&Entry| e.definition.as_ref().is_ok_and(|d| d.id == name);
+        self.entries
+            .get(name)
+            .or_else(|| self.entries.get(name.strip_suffix(".yml")?))
+            .or_else(|| self.entries.values().filter(has_id).max_by_key(|e| e.custom))
     }
 
     pub fn get(&self, id: &str) -> Option<Arc<Definition>> {
-        self.entries.get(id).and_then(|e| e.definition.as_ref().ok().cloned())
+        self.entry(id).and_then(|e| e.definition.as_ref().ok().cloned())
+    }
+
+    /// The file name a definition is stored under, whichever of its names it is asked by.
+    fn file_of(&self, id: &str) -> Option<String> {
+        self.entry(id).map(|e| e.file.clone())
     }
 
     pub fn entries(&self) -> impl Iterator<Item = &Entry> {
@@ -922,6 +966,51 @@ impl Catalog {
 /// A built indexer with the row it was built from.
 type LiveIndexer = (indexer_row::Model, Arc<dyn Indexer>);
 
+/// How long the login a captcha was fetched for is kept for its answer.
+const CAPTCHA_KEPT: Duration = Duration::from_secs(10 * 60);
+
+/// The setting a Cardigann login reads the answer to its captcha from.
+const CAPTCHA_FIELD: &str = "cardigannCaptcha";
+
+/// A login a captcha was fetched for, until the indexer with its answer is saved.
+struct CaptchaLogin {
+    definition: String,
+    site: Url,
+    /// Holds the login page the captcha belongs to, and the session it was given.
+    account: Account,
+    fetched: std::time::Instant,
+}
+
+/// The client one indexer asks its site with, and so its session there: a cookie store of its
+/// own, kept while it stays signed in to the same site as the same user.
+#[derive(Clone)]
+struct Account {
+    /// [`Indexers::account_of`] the settings the session was made with.
+    signed_in_as: Json,
+    http: IndexerHttp,
+    /// The same client, sending through the indexer's HTTP or SOCKS proxy.
+    proxied: Arc<Mutex<Option<(OutboundProxy, IndexerHttp)>>>,
+}
+
+impl Account {
+    fn through(&self, proxy: &OutboundProxy) -> Result<IndexerHttp> {
+        let mut slot = self.proxied.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((used, http)) = slot.as_ref()
+            && used == proxy
+        {
+            return Ok(http.clone());
+        }
+        let own = self.http.client();
+        let client = own
+            .via_proxy(proxy)
+            .and_then(|client| client.with_cookies(own.cookies()))
+            .map_err(|e| Error::invalid(e.to_string()))?;
+        let http = self.http.with_client(client);
+        *slot = Some((proxy.clone(), http.clone()));
+        Ok(http)
+    }
+}
+
 #[derive(Clone)]
 pub struct Indexers {
     db: Db,
@@ -931,13 +1020,17 @@ pub struct Indexers {
     http: IndexerHttp,
     catalog: Arc<RwLock<Catalog>>,
     started: DateTime<Utc>,
-    /// Built indexers, kept for what they learn while running (capabilities, login pages).
+    /// Built indexers, kept while their record is unchanged for what they learn while running
+    /// (capabilities, access tokens, renewed sessions).
     live: Arc<Mutex<HashMap<i64, LiveIndexer>>>,
     secret: Arc<Mutex<Option<String>>>,
-    /// Indexer clients that send through an HTTP or SOCKS proxy, by proxy.
-    proxied: Arc<Mutex<Vec<(OutboundProxy, IndexerHttp)>>>,
+    /// The clients of the saved indexers, by indexer id.
+    accounts: Arc<Mutex<HashMap<i64, Account>>>,
+    captchas: Arc<Mutex<Vec<CaptchaLogin>>>,
     /// What each media type declared about its use of the indexers, by media type id.
     uses: Arc<RwLock<Vec<(String, IndexerUse)>>>,
+    /// Where the checks for new releases made in safe mode ended.
+    safe_mode_feeds: Arc<Mutex<HashMap<(i64, SearchType), FeedPosition>>>,
 }
 
 impl std::fmt::Debug for Indexers {
@@ -956,6 +1049,12 @@ fn protocol_of(implementation: &str) -> Protocol {
         None if implementation == "Newznab" => Protocol::Usenet,
         None => Protocol::Torrent,
     }
+}
+
+/// The queries an hour a tracker is added with when it limits them: asking these more often
+/// gets the key refused for the rest of the hour (Prowlarr's defaults).
+fn hourly_query_limit(implementation: &str) -> Option<i64> {
+    matches!(implementation, "BroadcastheNet" | "FileList" | "PassThePopcorn").then_some(150)
 }
 
 /// The fields of a native indexer: the site address chosen from its links, its own settings,
@@ -979,6 +1078,15 @@ pub fn native_fields(n: &native::NativeDefinition) -> Vec<SchemaField> {
     }
     out.extend((n.fields)());
     out.extend(common_fields(info.protocol));
+    if let Some(limit) = hourly_query_limit(n.implementation) {
+        for field in &mut out {
+            match field.name.as_str() {
+                "queryLimit" => field.value = json!(limit),
+                "limitsUnit" => field.value = json!("hour"),
+                _ => {}
+            }
+        }
+    }
     out
 }
 
@@ -1005,8 +1113,10 @@ impl Indexers {
             started: Utc::now(),
             live: Arc::new(Mutex::new(HashMap::new())),
             secret: Arc::new(Mutex::new(None)),
-            proxied: Arc::new(Mutex::new(Vec::new())),
+            accounts: Arc::new(Mutex::new(HashMap::new())),
+            captchas: Arc::default(),
             uses: Arc::new(RwLock::new(Vec::new())),
+            safe_mode_feeds: Arc::default(),
         }
     }
 
@@ -1015,19 +1125,6 @@ impl Indexers {
     }
 
     /// Replaces the definitions, after the custom folder changed.
-    /// Forgets what built indexers learned while running (capabilities, login pages), so the
-    /// next search builds them again from their records.
-    pub fn clear_cache(&self) -> usize {
-        match self.live.lock() {
-            Ok(mut live) => {
-                let n = live.len();
-                live.clear();
-                n
-            }
-            Err(_) => 0,
-        }
-    }
-
     pub fn set_catalog(&self, catalog: Catalog) {
         if let Ok(mut c) = self.catalog.write() {
             *c = catalog;
@@ -1035,6 +1132,10 @@ impl Indexers {
         if let Ok(mut live) = self.live.lock() {
             live.clear();
         }
+    }
+
+    pub(crate) fn safe_mode(&self) -> bool {
+        self.http.safe_mode()
     }
 
     pub fn settings(&self) -> IndexerSettings {
@@ -1059,7 +1160,7 @@ impl Indexers {
             if !entry.custom && cardigann::BLOCKLIST.contains(&entry.file.as_str()) {
                 continue;
             }
-            out.push(Self::cardigann_schema(def, if entry.custom { "custom" } else { "bundled" }));
+            out.push(Self::cardigann_schema(entry, def));
         }
         out
     }
@@ -1116,11 +1217,12 @@ impl Indexers {
         }
     }
 
-    fn cardigann_schema(def: &Definition, source: &str) -> IndexerSchema {
+    fn cardigann_schema(entry: &Entry, def: &Definition) -> IndexerSchema {
         let info = definition_info(def);
         IndexerSchema {
             implementation: "Cardigann".into(),
-            definition: Some(def.id.clone()),
+            // The file name is what definitions are filed under, and what Prowlarr stores.
+            definition: Some(entry.file.clone()),
             name: def.name.clone(),
             description: def.description.clone(),
             language: def.language.clone(),
@@ -1133,7 +1235,7 @@ impl Indexers {
             supports_pagination: info.supports_pagination,
             capabilities: CapabilitiesResource::from(&info.capabilities),
             fields: cardigann_fields(def),
-            source: source.into(),
+            source: if entry.custom { "custom" } else { "bundled" }.into(),
         }
     }
 
@@ -1188,56 +1290,182 @@ impl Indexers {
         Ok(built)
     }
 
-    /// The proxy an indexer's requests go through: the first proxy that shares a tag with it.
-    async fn proxy_for(&self, indexer_id: i64) -> Result<Option<ProxyChoice>> {
-        let tags = self.tags.of(RESOURCE, indexer_id).await?;
+    /// Drops a built indexer after a failure that what it learned while running may have
+    /// caused (a token or passkey the site no longer takes), so that the next request starts
+    /// from its record again.
+    fn forget_after(&self, id: i64, error: &IndexerError) {
+        if matches!(error, IndexerError::Auth(_) | IndexerError::Parse(_) | IndexerError::Download(_))
+            && let Ok(mut live) = self.live.lock()
+        {
+            live.remove(&id);
+        }
+    }
+
+    /// The proxies of an indexer with these tags: the first FlareSolverr and the first other
+    /// proxy that share one of them.
+    async fn proxies_for(&self, tags: &[i64]) -> Result<(Option<FlareSolverr>, Option<OutboundProxy>)> {
+        let (mut solver, mut outbound) = (None, None);
         if tags.is_empty() {
-            return Ok(None);
+            return Ok((solver, outbound));
         }
         for proxy in
             indexer_proxy::Entity::find().order_by_asc(indexer_proxy::Column::Id).all(self.db.conn()).await?
         {
             let proxy_tags = self.tags.of(PROXY_RESOURCE, proxy.id).await?;
-            if proxy_tags.iter().any(|t| tags.contains(t))
-                && let Some(choice) = proxy_choice(&proxy.implementation, &fields_from_json(&proxy.settings))
-            {
-                return Ok(Some(choice));
+            if !proxy_tags.iter().any(|t| tags.contains(t)) {
+                continue;
+            }
+            match proxy_choice(&proxy.implementation, &fields_from_json(&proxy.settings)) {
+                Some(ProxyChoice::FlareSolverr(found)) => {
+                    solver.get_or_insert(found);
+                }
+                Some(ProxyChoice::Outbound(found)) => {
+                    outbound.get_or_insert(found);
+                }
+                None => {}
             }
         }
-        Ok(None)
+        Ok((solver, outbound))
     }
 
-    /// The indexer client sending through a proxy, built once per proxy setting.
-    fn via(&self, proxy: &OutboundProxy) -> Result<IndexerHttp> {
-        if let Ok(cache) = self.proxied.lock()
-            && let Some((_, http)) = cache.iter().find(|(p, _)| p == proxy)
+    /// What of an indexer's settings says which site it signs in to, and as whom: the address
+    /// and what a person typed in (names, passwords, keys). The choices and switches beside
+    /// them only say how the site is searched. A change to any of this ends the session.
+    fn account_of(&self, implementation: &str, definition: Option<&str>, settings: &Json) -> Json {
+        let schema = match implementation {
+            "Cardigann" => {
+                definition.and_then(|id| self.catalog.read().ok()?.get(id)).map(|def| cardigann_fields(&def))
+            }
+            "Newznab" | "Torznab" => Some(newznab_fields(protocol_of(implementation), "", "")),
+            other => native::find(other).map(native_fields),
+        }
+        .unwrap_or_default();
+        let typed = |name: &str| {
+            name == "baseUrl"
+                || name != "vipExpiration"
+                    && schema
+                        .iter()
+                        .any(|f| f.name == name && matches!(f.kind.as_str(), "textbox" | "password"))
+        };
+        let own: BTreeMap<&String, &Json> = settings
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(name, value)| typed(name) && !value.is_null() && value.as_str() != Some(""))
+            .collect();
+        json!([implementation, definition, own])
+    }
+
+    /// An account nobody has signed in to yet.
+    fn new_account(&self, row: &indexer_row::Model) -> Result<Account> {
+        let client = self.http.client().with_own_cookies().map_err(|e| Error::invalid(e.to_string()))?;
+        Ok(Account {
+            signed_in_as: self.account_of(&row.implementation, row.definition.as_deref(), &row.settings),
+            http: self.http.for_account(client),
+            proxied: Arc::default(),
+        })
+    }
+
+    /// The account of a saved indexer. A new one starts with the cookies stored for it.
+    fn account(&self, row: &indexer_row::Model, cookies: Option<&str>) -> Result<Account> {
+        let wanted = self.account_of(&row.implementation, row.definition.as_deref(), &row.settings);
+        if let Some(kept) = self.accounts.lock().unwrap_or_else(|e| e.into_inner()).get(&row.id)
+            && kept.signed_in_as == wanted
         {
-            return Ok(http.clone());
+            return Ok(kept.clone());
         }
-        let client = self.http.client().via_proxy(proxy).map_err(|e| Error::invalid(e.to_string()))?;
-        let http = self.http.with_client(client);
-        if let Ok(mut cache) = self.proxied.lock() {
-            cache.retain(|(p, _)| p.host != proxy.host || p.port != proxy.port || p.kind != proxy.kind);
-            cache.push((proxy.clone(), http.clone()));
+        let made = self.new_account(row)?;
+        if let Some(cookies) = cookies
+            && let Some(site) = self.site_of(row)
+        {
+            made.http.client().cookies().put(&site, cookies);
         }
-        Ok(http)
+        let mut accounts = self.accounts.lock().unwrap_or_else(|e| e.into_inner());
+        let slot = accounts.entry(row.id).or_insert_with(|| made.clone());
+        if slot.signed_in_as != wanted {
+            *slot = made;
+        }
+        Ok(slot.clone())
+    }
+
+    /// The site an indexer is set to ask.
+    fn site_of(&self, row: &indexer_row::Model) -> Option<Url> {
+        let chosen = field_text(&fields_from_json(&row.settings), "baseUrl").filter(|u| !u.trim().is_empty());
+        let site = chosen.or_else(|| {
+            let links = match row.implementation.as_str() {
+                "Cardigann" => self.catalog().get(row.definition.as_deref()?)?.links.clone(),
+                other => (native::find(other)?.info)().links,
+            };
+            links.first().cloned()
+        })?;
+        Url::parse(&site).ok()
+    }
+
+    /// Keeps the account a captcha was fetched with, for the settings that bring its answer.
+    fn keep_captcha(&self, row: &indexer_row::Model, account: Account) {
+        let (Some(definition), Some(site)) = (row.definition.clone(), self.site_of(row)) else { return };
+        let mut captchas = self.captchas.lock().unwrap_or_else(|e| e.into_inner());
+        captchas
+            .retain(|c| c.fetched.elapsed() < CAPTCHA_KEPT && (c.definition != definition || c.site != site));
+        captchas.push(CaptchaLogin { definition, site, account, fetched: std::time::Instant::now() });
+    }
+
+    /// The account to sign these settings in with, when they answer a captcha fetched for
+    /// their definition and site: it becomes the account of these settings.
+    fn captcha_account(&self, row: &indexer_row::Model) -> Option<Account> {
+        field_text(&fields_from_json(&row.settings), CAPTCHA_FIELD).filter(|c| !c.trim().is_empty())?;
+        let site = self.site_of(row)?;
+        let captchas = self.captchas.lock().unwrap_or_else(|e| e.into_inner());
+        let kept = captchas.iter().find(|c| {
+            row.definition.as_deref() == Some(c.definition.as_str())
+                && c.site == site
+                && c.fetched.elapsed() < CAPTCHA_KEPT
+        })?;
+        Some(Account {
+            signed_in_as: self.account_of(&row.implementation, row.definition.as_deref(), &row.settings),
+            ..kept.account.clone()
+        })
+    }
+
+    /// Gives a saved indexer the account its captcha was answered with.
+    fn adopt_captcha_account(&self, row: &indexer_row::Model) {
+        let Some(account) = self.captcha_account(row) else { return };
+        self.accounts.lock().unwrap_or_else(|e| e.into_inner()).insert(row.id, account);
+        let site = self.site_of(row);
+        self.captchas.lock().unwrap_or_else(|e| e.into_inner()).retain(|c| {
+            row.definition.as_deref() != Some(c.definition.as_str()) || Some(&c.site) != site.as_ref()
+        });
     }
 
     async fn session(&self, row: &indexer_row::Model) -> Result<Session> {
+        let tags = self.tags.of(RESOURCE, row.id).await?;
+        self.tagged_session(row, &tags).await
+    }
+
+    /// The session of a saved indexer, through the proxies of these tags.
+    async fn tagged_session(&self, row: &indexer_row::Model, tags: &[i64]) -> Result<Session> {
         let status = indexer_status::Entity::find_by_id(row.id).one(self.db.conn()).await?;
         let now = Utc::now();
         let cookies = status.and_then(|s| s.cookies.filter(|_| s.cookies_expire.is_none_or(|e| e > now)));
-        let http = match self.proxy_for(row.id).await? {
-            Some(ProxyChoice::FlareSolverr(proxy)) => self.http.with_flaresolverr(proxy),
-            Some(ProxyChoice::Outbound(proxy)) => self.via(&proxy)?,
-            None => match self.settings.get::<mediarr_core::proxy::ProxySettings>().outbound() {
-                Some(global) => self.via(&global)?,
-                None => self.http.clone(),
-            },
+        let account = self.account(row, cookies.as_deref())?;
+        self.session_as(tags, &account, cookies).await
+    }
+
+    /// The session of an indexer with an account's client, through the proxies that apply to
+    /// an indexer with these tags.
+    async fn session_as(&self, tags: &[i64], account: &Account, cookies: Option<String>) -> Result<Session> {
+        let (solver, own) = self.proxies_for(tags).await?;
+        let proxy = own.or_else(|| self.settings.get::<mediarr_core::proxy::ProxySettings>().outbound());
+        let mut http = match &proxy {
+            Some(proxy) => account.through(proxy)?,
+            None => account.http.clone(),
         };
+        if let Some(solver) = solver {
+            http = http.with_flaresolverr(FlareSolverr { proxy, ..solver });
+        }
         Ok(Session {
             http,
-            now,
+            now: Utc::now(),
             cookies,
             timeout: Duration::from_secs(u64::from(self.settings().search_timeout_secs)),
         })
@@ -1396,7 +1624,12 @@ impl Indexers {
         for f in &input.fields {
             text::check("a field name", &f.name, 100)?;
             match &f.value {
-                Json::String(s) if s == SECRET_MASK && map.contains_key(&f.name) => continue,
+                Json::String(s) if s == SECRET_MASK => {
+                    if map.contains_key(&f.name) {
+                        continue;
+                    }
+                    return Err(nothing_to_keep(&f.name));
+                }
                 Json::String(s) => {
                     let value = text::line(&format!("the field {}", f.name), s, 4000)?;
                     map.insert(f.name.clone(), Json::String(value));
@@ -1447,7 +1680,7 @@ impl Indexers {
             "Cardigann" => {
                 if let Some(def) = input.definition.as_deref().and_then(|d| self.catalog().get(d)) {
                     if let Some(url) = field_text(fields, "baseUrl").filter(|u| !u.trim().is_empty()) {
-                        match url::Url::parse(&url) {
+                        match Url::parse(&url) {
                             Ok(u)
                                 if matches!(u.scheme(), "http" | "https")
                                     && u.host_str().is_some()
@@ -1471,7 +1704,7 @@ impl Indexers {
                     if let Some(url) = field_text(fields, "baseUrl").filter(|u| !u.trim().is_empty())
                         && !info.links.is_empty()
                     {
-                        match url::Url::parse(&url) {
+                        match Url::parse(&url) {
                             Ok(u) if matches!(u.scheme(), "http" | "https") && u.host_str().is_some() => {}
                             _ => out.push(problem("baseUrl", "must be an http or https address")),
                         }
@@ -1525,6 +1758,12 @@ impl Indexers {
         out
     }
 
+    /// The definition an indexer is stored with, by its file name.
+    fn stored_definition(&self, input: &IndexerInput) -> Option<String> {
+        let asked = input.definition.as_deref().filter(|_| input.implementation == "Cardigann")?;
+        Some(self.catalog().file_of(asked).unwrap_or_else(|| asked.to_string()))
+    }
+
     pub async fn create(&self, input: IndexerInput) -> Result<IndexerResource> {
         self.events.allow_change()?;
         let (name, settings, profile) = self.checked(&input, None).await?;
@@ -1534,11 +1773,7 @@ impl Indexers {
         let row = indexer_row::ActiveModel {
             name: Set(name.clone()),
             implementation: Set(input.implementation.clone()),
-            definition: Set(if input.implementation == "Cardigann" {
-                input.definition.clone()
-            } else {
-                None
-            }),
+            definition: Set(self.stored_definition(&input)),
             settings: Set(settings),
             enable: Set(input.enable),
             redirect: Set(input.redirect),
@@ -1551,6 +1786,7 @@ impl Indexers {
         .insert(self.db.conn())
         .await
         .map_err(|e| conflict(e, &name))?;
+        self.adopt_captcha_account(&row);
         self.tags.set_for(RESOURCE, row.id, &input.tags).await?;
         let resource = self.get(row.id).await?;
         self.events.publish(RESOURCE, Action::Created, Some(row.id), &resource);
@@ -1567,7 +1803,9 @@ impl Indexers {
         for t in &input.tags {
             self.tags.get(*t).await?;
         }
-        let keep_caps = existing.settings == settings;
+        let keep_caps = same_service(&existing.settings, &settings);
+        let signed_in =
+            self.account_of(&existing.implementation, existing.definition.as_deref(), &existing.settings);
         let mut active: indexer_row::ActiveModel = existing.clone().into();
         active.name = Set(name.clone());
         active.settings = Set(settings);
@@ -1576,12 +1814,18 @@ impl Indexers {
         active.priority = Set(input.priority);
         active.app_profile_id = Set(profile);
         if input.implementation == "Cardigann" {
-            active.definition = Set(input.definition.clone());
+            active.definition = Set(self.stored_definition(&input));
         }
         if !keep_caps {
             active.capabilities = Set(None);
         }
-        active.update(self.db.conn()).await.map_err(|e| conflict(e, &name))?;
+        let saved = active.update(self.db.conn()).await.map_err(|e| conflict(e, &name))?;
+        // Another site or another user: the old session must not be used for them.
+        if self.account_of(&saved.implementation, saved.definition.as_deref(), &saved.settings) != signed_in {
+            self.accounts.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+            self.store_cookies(id, None).await?;
+            self.adopt_captcha_account(&saved);
+        }
         self.tags.set_for(RESOURCE, id, &input.tags).await?;
         let resource = self.get(id).await?;
         self.events.publish(RESOURCE, Action::Updated, Some(id), &resource);
@@ -1589,18 +1833,11 @@ impl Indexers {
     }
 
     pub async fn delete(&self, id: i64) -> Result<()> {
-        self.events.allow_change()?;
-        let row = self.row(id).await?;
-        self.tags.clear_for(RESOURCE, id).await?;
-        indexer_row::Entity::delete_by_id(row.id).exec(self.db.conn()).await?;
-        if let Ok(mut live) = self.live.lock() {
-            live.remove(&id);
-        }
-        self.events.deleted(RESOURCE, id);
-        Ok(())
+        self.bulk_delete(&[id]).await
     }
 
-    /// Changes several indexers at once: enabled, priority, app profile, tags.
+    /// Changes several indexers at once: enabled, priority, app profile, tags. All of them
+    /// change or none does.
     pub async fn bulk_update(&self, change: BulkChange) -> Result<Vec<IndexerResource>> {
         self.events.allow_change()?;
         if let Some(p) = change.priority
@@ -1614,61 +1851,131 @@ impl Indexers {
                 .await?
                 .ok_or_else(|| Error::invalid(format!("there is no app profile {profile}")))?;
         }
-        let mut out = Vec::new();
+        let mut ids = Vec::new();
         for id in &change.ids {
-            let row = self.row(*id).await?;
-            let mut active: indexer_row::ActiveModel = row.into();
-            if let Some(e) = change.enable {
-                active.enable = Set(e);
+            if ids.iter().any(|(known, _)| known == id) {
+                continue;
             }
-            if let Some(p) = change.priority {
-                active.priority = Set(p);
-            }
-            if let Some(p) = change.app_profile_id {
-                active.app_profile_id = Set(p);
-            }
-            active.update(self.db.conn()).await?;
-            if let Some(tags) = &change.tags {
-                let mut current = self.tags.of(RESOURCE, *id).await?;
-                match change.apply_tags {
-                    TagChange::Add => {
-                        for t in tags {
-                            if !current.contains(t) {
-                                current.push(*t);
+            let tags = match &change.tags {
+                Some(tags) => {
+                    let mut current = self.tags.of(RESOURCE, *id).await?;
+                    match change.apply_tags {
+                        TagChange::Add => {
+                            for t in tags {
+                                if !current.contains(t) {
+                                    current.push(*t);
+                                }
                             }
                         }
+                        TagChange::Remove => current.retain(|t| !tags.contains(t)),
+                        TagChange::Replace => current = tags.clone(),
                     }
-                    TagChange::Remove => current.retain(|t| !tags.contains(t)),
-                    TagChange::Replace => current = tags.clone(),
+                    Some(current)
                 }
-                self.tags.set_for(RESOURCE, *id, &current).await?;
-            }
-            let resource = self.get(*id).await?;
-            self.events.publish(RESOURCE, Action::Updated, Some(*id), &resource);
+                None => None,
+            };
+            ids.push((*id, tags));
+        }
+        let (enable, priority, profile) = (change.enable, change.priority, change.app_profile_id);
+        self.db
+            .write(|txn| {
+                let ids = ids.clone();
+                async move {
+                    for (id, tags) in ids {
+                        let row = indexer_row::Entity::find_by_id(id)
+                            .one(&*txn)
+                            .await?
+                            .ok_or_else(|| not_found(id))?;
+                        let mut active: indexer_row::ActiveModel = row.into();
+                        if let Some(e) = enable {
+                            active.enable = Set(e);
+                        }
+                        if let Some(p) = priority {
+                            active.priority = Set(p);
+                        }
+                        if let Some(p) = profile {
+                            active.app_profile_id = Set(p);
+                        }
+                        if active.is_changed() {
+                            active.update(&*txn).await?;
+                        }
+                        if let Some(tags) = tags {
+                            replace_links(&txn, RESOURCE, id, &tags).await?;
+                        }
+                    }
+                    Ok::<_, Error>(())
+                }
+            })
+            .await?;
+        if change.tags.is_some() {
+            self.tags_changed();
+        }
+        let mut out = Vec::new();
+        for (id, _) in ids {
+            let resource = self.get(id).await?;
+            self.events.publish(RESOURCE, Action::Updated, Some(id), &resource);
             out.push(resource);
         }
         Ok(out)
     }
 
+    /// Deletes several indexers: all of them, or none when one of them does not exist.
     pub async fn bulk_delete(&self, ids: &[i64]) -> Result<()> {
+        self.events.allow_change()?;
+        let mut wanted: Vec<i64> = Vec::new();
         for id in ids {
-            self.delete(*id).await?;
+            if !wanted.contains(id) {
+                wanted.push(*id);
+            }
+        }
+        self.db
+            .write(|txn| {
+                let wanted = wanted.clone();
+                async move {
+                    for id in wanted {
+                        replace_links(&txn, RESOURCE, id, &[]).await?;
+                        let deleted = indexer_row::Entity::delete_by_id(id).exec(&*txn).await?;
+                        if deleted.rows_affected == 0 {
+                            return Err(not_found(id));
+                        }
+                    }
+                    Ok::<_, Error>(())
+                }
+            })
+            .await?;
+        self.tags_changed();
+        for id in wanted {
+            if let Ok(mut live) = self.live.lock() {
+                live.remove(&id);
+            }
+            self.accounts.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+            self.events.deleted(RESOURCE, id);
         }
         Ok(())
     }
 
+    /// Says that what carries which tag changed, as the tags service does after its own writes.
+    fn tags_changed(&self) {
+        self.events.publish("tag", Action::Sync, None, &Json::Null);
+    }
+
     // ----- tests ---------------------------------------------------------------------------
 
-    /// Tests settings before they are saved: a search the indexer must answer.
-    pub async fn test(&self, input: IndexerInput) -> Result<TestResult> {
-        let existing = match indexer_row::Entity::find()
-            .filter(indexer_row::Column::Name.eq(input.name.trim()))
-            .one(self.db.conn())
-            .await?
-        {
-            Some(row) if row.implementation == input.implementation => Some(row),
-            _ => None,
+    /// The saved indexer a form is of, whose stored secrets its masks stand for: the one with
+    /// the id it gives, or else the one of its name.
+    async fn saved_as(&self, id: Option<i64>, input: &IndexerInput) -> Result<Option<indexer_row::Model>> {
+        let found = match id {
+            Some(id) => indexer_row::Entity::find_by_id(id),
+            None => indexer_row::Entity::find().filter(indexer_row::Column::Name.eq(input.name.trim())),
         };
+        let found = found.one(self.db.conn()).await?;
+        Ok(found.filter(|row| row.implementation == input.implementation))
+    }
+
+    /// Tests settings before they are saved: a search the indexer must answer. `saved` is the
+    /// id of the indexer being edited.
+    pub async fn test(&self, input: IndexerInput, saved: Option<i64>) -> Result<TestResult> {
+        let existing = self.saved_as(saved, &input).await?;
         let (_, settings, profile) = match self.checked(&input, existing.as_ref()).await {
             Ok(v) => v,
             Err(Error::Invalid(message)) => {
@@ -1680,7 +1987,7 @@ impl Indexers {
             id: existing.as_ref().map_or(0, |e| e.id),
             name: input.name.clone(),
             implementation: input.implementation.clone(),
-            definition: input.definition.clone(),
+            definition: self.stored_definition(&input),
             settings,
             enable: input.enable,
             redirect: input.redirect,
@@ -1690,10 +1997,36 @@ impl Indexers {
             capabilities: None,
         };
         let built = self.build(&row)?;
-        let mut session = if row.id > 0 { self.session(&row).await? } else { self.blank_session() };
+        // The saved indexer's session stands for these settings only while they sign in to the
+        // same site as the same user. Anything else is tried without one.
+        let signs_in = self.account_of(&row.implementation, row.definition.as_deref(), &row.settings);
+        let saved = existing
+            .filter(|e| self.account_of(&e.implementation, e.definition.as_deref(), &e.settings) == signs_in);
+        let answered = self.captcha_account(&row);
+        // The proxies are those of the tags in the form, which may not be saved yet.
+        let session = match (&answered, &saved) {
+            (Some(account), _) => self.session_as(&input.tags, account, None).await,
+            (None, Some(_)) => self.tagged_session(&row, &input.tags).await,
+            (None, None) => match self.new_account(&row) {
+                Ok(account) => self.session_as(&input.tags, &account, None).await,
+                Err(e) => Err(e),
+            },
+        };
+        let mut session = match session {
+            Ok(session) => session,
+            Err(e) => return Ok(test_result(Err(e.to_string()))),
+        };
+        // The answer to a captcha signs in before anything else is asked: a search would be
+        // sent on to the login page, and some sites make a new captcha each time it is opened.
+        if answered.is_some_and(|account| account.http.holds_page()) {
+            match built.login(&session).await {
+                Ok(login) => session.cookies = login.cookies.flatten(),
+                Err(e) => return Ok(test_result(Err(e.to_string()))),
+            }
+        }
         let outcome = test_indexer(built.as_ref(), &mut session).await;
-        if row.id > 0 {
-            self.keep_session(row.id, &session, &outcome).await?;
+        if saved.is_some() {
+            self.keep_session(&row, &session, &outcome).await?;
         }
         Ok(outcome)
     }
@@ -1701,7 +2034,7 @@ impl Indexers {
     /// An action an indexer's settings form asks for: `checkCaptcha` fetches the captcha of a
     /// Cardigann login for a person to read; `getUrls` lists the addresses the site can be
     /// reached at. Other names answer nothing, as upstream does.
-    pub async fn action(&self, name: &str, input: IndexerInput) -> Result<Json> {
+    pub async fn action(&self, name: &str, input: IndexerInput, saved: Option<i64>) -> Result<Json> {
         match name {
             "getUrls" => {
                 let links: Vec<String> = match input.implementation.as_str() {
@@ -1726,15 +2059,8 @@ impl Indexers {
                     .catalog()
                     .get(id)
                     .ok_or_else(|| Error::invalid(format!("the definition {id:?} is not available")))?;
-                let existing = indexer_row::Entity::find()
-                    .filter(indexer_row::Column::Name.eq(input.name.trim()))
-                    .one(self.db.conn())
-                    .await?;
-                let mut stored = existing
-                    .as_ref()
-                    .filter(|r| r.implementation == "Cardigann")
-                    .map(|r| r.settings.clone())
-                    .unwrap_or_else(|| json!({}));
+                let existing = self.saved_as(saved, &input).await?;
+                let mut stored = existing.as_ref().map(|r| r.settings.clone()).unwrap_or_else(|| json!({}));
                 if let Some(map) = stored.as_object_mut() {
                     for f in &input.fields {
                         if f.value.as_str() != Some(SECRET_MASK) {
@@ -1743,13 +2069,27 @@ impl Indexers {
                     }
                 }
                 let built = Cardigann::new(def, cardigann_settings(&fields_from_json(&stored)));
-                let session = match &existing {
-                    Some(row) => self.session(row).await?,
-                    None => self.blank_session(),
+                // A captcha is asked for in order to sign in anew, so no session is brought to it.
+                let row = indexer_row::Model {
+                    id: existing.as_ref().map_or(0, |e| e.id),
+                    name: input.name.clone(),
+                    implementation: input.implementation.clone(),
+                    definition: self.stored_definition(&input),
+                    settings: stored,
+                    enable: input.enable,
+                    redirect: input.redirect,
+                    priority: input.priority,
+                    app_profile_id: 0,
+                    added_at: Utc::now(),
+                    capabilities: None,
                 };
+                let account = self.new_account(&row)?;
+                let session = self.session_as(&input.tags, &account, None).await?;
+                session.http.hold_next_page();
                 match built.captcha(&session).await {
                     Ok(Some((content_type, image))) => {
                         use base64::Engine as _;
+                        self.keep_captcha(&row, account);
                         Ok(
                             json!({ "captchaRequest": { "type": "image", "contentType": content_type, "imageData": base64::engine::general_purpose::STANDARD.encode(image) } }),
                         )
@@ -1773,20 +2113,30 @@ impl Indexers {
         Ok(out)
     }
 
-    fn blank_session(&self) -> Session {
-        Session {
-            http: self.http.clone(),
-            now: Utc::now(),
-            cookies: None,
-            timeout: Duration::from_secs(u64::from(self.settings().search_timeout_secs)),
+    async fn keep_session(
+        &self,
+        row: &indexer_row::Model,
+        session: &Session,
+        outcome: &TestResult,
+    ) -> Result<()> {
+        if outcome.ok {
+            self.record_success(row.id).await?;
         }
+        self.keep_cookies(row, session.cookies.clone()).await
     }
 
-    async fn keep_session(&self, id: i64, session: &Session, outcome: &TestResult) -> Result<()> {
-        if outcome.ok {
-            self.record_success(id).await?;
+    /// Stores the cookies a request of an indexer ended with, unless it was deleted or given
+    /// another site or user in the meantime.
+    async fn keep_cookies(&self, row: &indexer_row::Model, cookies: Option<String>) -> Result<()> {
+        let Some(now) = indexer_row::Entity::find_by_id(row.id).one(self.db.conn()).await? else {
+            return Ok(());
+        };
+        let of =
+            |r: &indexer_row::Model| self.account_of(&r.implementation, r.definition.as_deref(), &r.settings);
+        if of(&now) != of(row) {
+            return Ok(());
         }
-        self.store_cookies(id, session.cookies.clone()).await
+        self.store_cookies(row.id, cookies).await
     }
 
     /// Tests a saved indexer.
@@ -1796,18 +2146,21 @@ impl Indexers {
             Ok(b) => b,
             Err(e) => return Ok(TestResult { ok: false, message: e.to_string(), problems: Vec::new() }),
         };
-        let mut session = self.session(&row).await?;
-        let outcome = test_indexer(built.as_ref(), &mut session).await;
-        if outcome.ok {
-            self.record_success(id).await?;
-        } else {
-            self.record_failure(id, &outcome.message, chrono::Duration::zero(), true).await?;
+        let mut session = match self.session(&row).await {
+            Ok(session) => session,
+            Err(e) => return Ok(test_result(Err(e.to_string()))),
+        };
+        let outcome = try_indexer(built.as_ref(), &mut session).await;
+        match &outcome {
+            Ok(_) => self.record_success(id).await?,
+            Err(e) if self.refused_by_safe_mode(e) => {}
+            Err(e) => self.record_failure(id, &e.to_string(), chrono::Duration::zero(), true).await?,
         }
-        self.store_cookies(id, session.cookies.clone()).await?;
+        self.keep_cookies(&row, session.cookies.clone()).await?;
         if let Some(caps) = known_caps(built.as_ref()) {
             self.store_caps(&row, &caps).await?;
         }
-        Ok(outcome)
+        Ok(test_result(outcome.map_err(|e| e.to_string())))
     }
 
     /// Tests every enabled indexer.
@@ -1840,9 +2193,14 @@ impl Indexers {
         ))
     }
 
-    async fn save_status(&self, status: indexer_status::Model) -> Result<()> {
+    /// Writes a status row. An existing one is changed only in the `changed` columns, so that
+    /// a failure noted by one job does not undo the session another stored.
+    async fn save_status<const N: usize>(
+        &self,
+        status: indexer_status::Model,
+        changed: [indexer_status::Column; N],
+    ) -> Result<()> {
         let id = status.indexer_id;
-        let exists = indexer_status::Entity::find_by_id(id).one(self.db.conn()).await?.is_some();
         let active = indexer_status::ActiveModel {
             indexer_id: Set(id),
             initial_failure: Set(status.initial_failure),
@@ -1853,11 +2211,12 @@ impl Indexers {
             cookies: Set(status.cookies.clone()),
             cookies_expire: Set(status.cookies_expire),
         };
-        if exists {
-            active.update(self.db.conn()).await?;
-        } else {
-            active.insert(self.db.conn()).await?;
-        }
+        indexer_status::Entity::insert(active)
+            .on_conflict(
+                OnConflict::column(indexer_status::Column::IndexerId).update_columns(changed).to_owned(),
+            )
+            .exec(self.db.conn())
+            .await?;
         self.events.publish("indexerStatus", Action::Updated, Some(id), &status_resource(status));
         Ok(())
     }
@@ -1867,7 +2226,7 @@ impl Indexers {
         let mut b = backoff(&status);
         if b.success() {
             apply_backoff(&mut status, &b);
-            self.save_status(status).await?;
+            self.save_status(status, FAILURE_COLUMNS).await?;
         }
         Ok(())
     }
@@ -1884,7 +2243,7 @@ impl Indexers {
         b.failure(Utc::now(), self.started, minimum, escalate);
         apply_backoff(&mut status, &b);
         status.last_failure_message = Some(text::fitted(message, 2000));
-        self.save_status(status).await
+        self.save_status(status, FAILURE_COLUMNS).await
     }
 
     async fn store_cookies(&self, id: i64, cookies: Option<String>) -> Result<()> {
@@ -1894,7 +2253,8 @@ impl Indexers {
         }
         status.cookies_expire = cookies.as_ref().map(|_| Utc::now() + chrono::Duration::days(30));
         status.cookies = cookies;
-        self.save_status(status).await
+        let changed = [indexer_status::Column::Cookies, indexer_status::Column::CookiesExpire];
+        self.save_status(status, changed).await
     }
 
     /// Keeps what the indexer said it can do. When that is new or changed, the history gets an
@@ -1905,8 +2265,18 @@ impl Indexers {
         if row.capabilities.as_ref() == Some(&value) {
             return Ok(());
         }
-        let first = row.capabilities.is_none();
-        let mut active: indexer_row::ActiveModel = row.clone().into();
+        // While it was asked, the indexer may have been deleted or given another address, or
+        // another search may have kept the same answer.
+        let Some(current) = indexer_row::Entity::find_by_id(row.id)
+            .one(self.db.conn())
+            .await?
+            .filter(|now| same_service(&now.settings, &row.settings))
+            .filter(|now| now.capabilities.as_ref() != Some(&value))
+        else {
+            return Ok(());
+        };
+        let first = current.capabilities.is_none();
+        let mut active: indexer_row::ActiveModel = current.into();
         active.capabilities = Set(Some(value));
         active.update(self.db.conn()).await?;
         self.add_history(indexer_history::ActiveModel {
@@ -1934,6 +2304,43 @@ impl Indexers {
         .await
     }
 
+    /// Where the last check for new releases of this kind ended.
+    async fn feed_position(&self, id: i64, kind: SearchType) -> Result<Option<FeedPosition>> {
+        let in_safe_mode =
+            self.safe_mode_feeds.lock().unwrap_or_else(|e| e.into_inner()).get(&(id, kind)).cloned();
+        if in_safe_mode.is_some() {
+            return Ok(in_safe_mode);
+        }
+        Ok(indexer_feed::Entity::find_by_id((id, kind.as_str().to_string()))
+            .one(self.db.conn())
+            .await?
+            .map(|p| FeedPosition { published_at: p.published_at, guid: p.guid }))
+    }
+
+    /// Safe mode grabs nothing, so what its checks saw is still to be looked at without it: only
+    /// this run of the program goes on from where they ended.
+    async fn store_feed_position(&self, id: i64, kind: SearchType, at: &FeedPosition) -> Result<()> {
+        if self.safe_mode() {
+            let mut in_safe_mode = self.safe_mode_feeds.lock().unwrap_or_else(|e| e.into_inner());
+            in_safe_mode.insert((id, kind), at.clone());
+            return Ok(());
+        }
+        indexer_feed::Entity::insert(indexer_feed::ActiveModel {
+            indexer_id: Set(id),
+            kind: Set(kind.as_str().into()),
+            published_at: Set(at.published_at),
+            guid: Set(at.guid.as_deref().map(|g| text::fitted(g, 2000))),
+        })
+        .on_conflict(
+            OnConflict::columns([indexer_feed::Column::IndexerId, indexer_feed::Column::Kind])
+                .update_columns([indexer_feed::Column::PublishedAt, indexer_feed::Column::Guid])
+                .to_owned(),
+        )
+        .exec(self.db.conn())
+        .await?;
+        Ok(())
+    }
+
     pub async fn statuses(&self) -> Result<Vec<IndexerStatus>> {
         Ok(indexer_status::Entity::find()
             .all(self.db.conn())
@@ -1947,16 +2354,23 @@ impl Indexers {
     // ----- searching -----------------------------------------------------------------------
 
     async fn limit_reached(&self, row: &indexer_row::Model, grab: bool) -> Result<bool> {
+        Ok(self.left_of_limit(row, grab).await? == Some(0))
+    }
+
+    /// How many grabs, or requests for releases, the indexer's limit still allows in the period
+    /// it is set for. None when it has no limit.
+    async fn left_of_limit(&self, row: &indexer_row::Model, grab: bool) -> Result<Option<u64>> {
         let fields = fields_from_json(&row.settings);
         let name = if grab { "grabLimit" } else { "queryLimit" };
-        let Some(limit) = fields
-            .iter()
-            .find(|f| f.name == name)
-            .and_then(|f| f.value.as_i64().or_else(|| f.value.as_str().and_then(|s| s.parse().ok())))
-        else {
-            return Ok(false);
+        // A setting that was never stored has its tracker's default; one stored empty does not.
+        let usual = hourly_query_limit(&row.implementation);
+        let limit = match fields.iter().find(|f| f.name == name) {
+            Some(f) => f.value.as_i64().or_else(|| f.value.as_str().and_then(|s| s.parse().ok())),
+            None => usual.filter(|_| !grab),
         };
-        let period = if field_text(&fields, "limitsUnit").as_deref() == Some("hour") {
+        let Some(limit) = limit else { return Ok(None) };
+        let unit = field_text(&fields, "limitsUnit").or_else(|| usual.map(|_| "hour".to_string()));
+        let period = if unit.as_deref() == Some("hour") {
             chrono::Duration::hours(1)
         } else {
             chrono::Duration::days(1)
@@ -1969,7 +2383,7 @@ impl Indexers {
             .filter(indexer_history::Column::EventType.is_in(types.iter().copied()))
             .count(self.db.conn())
             .await?;
-        Ok(count as i64 >= limit)
+        Ok(Some(u64::try_from(limit).unwrap_or(0).saturating_sub(count)))
     }
 
     /// The indexers a search goes to, with the reason each other one is left out.
@@ -2048,24 +2462,29 @@ impl Indexers {
             .map(|p| i64::from(p.minimum_seeders)))
     }
 
-    /// Searches indexers in parallel.
+    /// Searches indexers in parallel. An indexer that does not know something the search asks by
+    /// is left out.
     pub async fn search(&self, request: SearchRequest, source: &str) -> Result<SearchResults> {
+        self.run_search(request, source, None).await
+    }
+
+    /// Searches indexers in parallel: as asked, or for the library, which asks each indexer in
+    /// the ways that one knows.
+    async fn run_search(
+        &self,
+        request: SearchRequest,
+        source: &str,
+        library: Option<LibrarySearch>,
+    ) -> Result<SearchResults> {
         let source = text::fitted(source, 100);
         let (rows, mut outcomes) = self.candidates(&request).await?;
         let mut tasks = Vec::new();
         for row in rows {
-            let query = request.query.clone();
+            let mut query = request.query.clone();
             let built = match self.live(&row) {
                 Ok(b) => b,
                 Err(e) => {
-                    outcomes.push(IndexerOutcome {
-                        indexer_id: row.id,
-                        indexer: row.name.clone(),
-                        releases: 0,
-                        elapsed_ms: 0,
-                        error: Some(e.to_string()),
-                        skipped: None,
-                    });
+                    outcomes.push(not_searched(&row, e.to_string()));
                     continue;
                 }
             };
@@ -2073,39 +2492,67 @@ impl Indexers {
             if request.query.protocol.is_some_and(|wanted| built.info().protocol != wanted) {
                 continue;
             }
-            let session = self.session(&row).await?;
+            if library.is_some() && remove_year(&fields_from_json(&row.settings)) {
+                query.year = None;
+            }
+            let mut library = library.clone();
+            if let Some(library) = library.as_mut().filter(|_| request.mode == SearchMode::Rss) {
+                library.position = self.feed_position(row.id, request.query.kind).await?;
+                library.requests_left = self.left_of_limit(&row, false).await?;
+            }
+            let session = match self.session(&row).await {
+                Ok(session) => session,
+                Err(e) => {
+                    outcomes.push(not_searched(&row, e.to_string()));
+                    continue;
+                }
+            };
             let timeout = Duration::from_secs(u64::from(self.settings().search_timeout_secs));
-            tasks.push(tokio::spawn(async move {
+            let (id, name) = (row.id, row.name.clone());
+            let task = tokio::spawn(async move {
                 let mut session = session;
                 let started = std::time::Instant::now();
                 let fetched =
-                    match tokio::time::timeout(timeout, indexer::fetch(built.as_ref(), &mut session, &query))
-                        .await
-                    {
-                        Ok(f) => f,
-                        Err(_) => FetchResult {
-                            error: Some(IndexerError::Http(crate::http::HttpError::Timeout(
-                                "the search took too long".into(),
-                            ))),
-                            ..FetchResult::default()
-                        },
-                    };
+                    indexer::fetch_within(built.as_ref(), &mut session, &query, library.as_ref(), timeout)
+                        .await;
                 (row, built, session, fetched, started.elapsed())
-            }));
+            });
+            tasks.push((id, name, task));
         }
         let mut releases = Vec::new();
-        for task in tasks {
-            let Ok((row, built, session, fetched, elapsed)) = task.await else { continue };
+        for (id, name, task) in tasks {
+            let (row, built, session, fetched, elapsed) = match task.await {
+                Ok(done) => done,
+                Err(error) => {
+                    tracing::error!(indexer = %name, %error, "the search of an indexer stopped unexpectedly");
+                    outcomes.push(self.search_broke(id, name, &request.query, &source).await);
+                    continue;
+                }
+            };
             let elapsed_ms = i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX);
             let error = fetched.error.as_ref().map(indexer_error);
-            self.after_fetch(&row, built.as_ref(), &session, &fetched, &request, &source, elapsed_ms).await?;
+            // What was found stands when it cannot be written down, such as when the indexer
+            // was deleted while it was being asked.
+            if let Err(error) = self
+                .after_fetch(&row, built.as_ref(), &session, &fetched, &request, &source, elapsed_ms)
+                .await
+            {
+                tracing::warn!(indexer = %row.name, %error, "the outcome of a search could not be saved");
+            }
+            // Sites may answer with more than the categories asked for, and an indexer none
+            // of them maps to is asked without any.
+            let mut found = fetched.releases;
+            if !request.query.categories.is_empty() {
+                let has = built.capabilities().categories;
+                found.retain(|r| categories::answers(&has, &request.query.categories, &r.categories));
+            }
             outcomes.push(IndexerOutcome {
                 indexer_id: row.id,
                 indexer: row.name.clone(),
-                releases: fetched.releases.len(),
+                releases: found.len(),
                 elapsed_ms,
                 error,
-                skipped: None,
+                skipped: fetched.skipped,
             });
             let info = built.info();
             let minimum_seeders =
@@ -2114,7 +2561,7 @@ impl Indexers {
                 } else {
                     self.minimum_seeders(&row).await?
                 };
-            for r in fetched.releases {
+            for r in found {
                 if minimum_seeders.is_some_and(|min| r.seeders.is_some_and(|s| i64::from(s) < min)) {
                     continue;
                 }
@@ -2131,6 +2578,51 @@ impl Indexers {
         Ok(SearchResults { releases, indexers: outcomes })
     }
 
+    /// Counts a search that did not come back (the code reading the answer panicked) as a
+    /// failure of the indexer, so that it is seen and backed off like any other.
+    async fn search_broke(&self, id: i64, name: String, q: &SearchQuery, source: &str) -> IndexerOutcome {
+        let message = "the indexer's answer could not be read".to_string();
+        if let Ok(mut live) = self.live.lock() {
+            live.remove(&id);
+        }
+        let kept = async {
+            self.record_failure(id, &message, chrono::Duration::zero(), true).await?;
+            self.add_history(indexer_history::ActiveModel {
+                indexer_id: Set(id),
+                date: Set(mediarr_db::now()),
+                event_type: Set(if q.is_rss() { "rss" } else { "query" }.into()),
+                successful: Set(false),
+                source: Set(source.to_string()),
+                query: Set(Some(text::fitted(&describe_query(q), 2000))),
+                query_type: Set(Some(q.kind.as_str().into())),
+                categories: Set(Some(described_categories(q))),
+                results: Set(Some(0)),
+                elapsed_ms: Set(None),
+                title: Set(None),
+                message: Set(Some(message.clone())),
+                ..Default::default()
+            })
+            .await
+        };
+        if let Err(error) = kept.await {
+            tracing::warn!(indexer = %name, %error, "the failed search could not be saved");
+        }
+        IndexerOutcome {
+            indexer_id: id,
+            indexer: name,
+            releases: 0,
+            elapsed_ms: 0,
+            error: Some(message),
+            skipped: None,
+        }
+    }
+
+    /// Whether an error is a request safe mode did not let out. It says nothing about how the
+    /// indexer is doing.
+    fn refused_by_safe_mode(&self, error: &IndexerError) -> bool {
+        self.http.safe_mode() && matches!(error, IndexerError::Http(HttpError::Refused(_)))
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn after_fetch(
         &self,
@@ -2143,12 +2635,35 @@ impl Indexers {
         elapsed_ms: i64,
     ) -> Result<()> {
         if let Some(cookies) = &fetched.session.cookies {
-            self.store_cookies(row.id, cookies.clone()).await?;
+            self.keep_cookies(row, cookies.clone()).await?;
         } else if session.cookies.is_some() {
-            self.store_cookies(row.id, session.cookies.clone()).await?;
+            self.keep_cookies(row, session.cookies.clone()).await?;
         }
         if let Some(caps) = known_caps(built) {
             self.store_caps(row, &caps).await?;
+        }
+        // An indexer nothing was asked of neither worked nor failed.
+        if let Some(why) = &fetched.skipped {
+            tracing::debug!(indexer = %row.name, query = %describe_query(&request.query), %why, "indexer not asked");
+            return Ok(());
+        }
+        if fetched.error.as_ref().is_some_and(|e| self.refused_by_safe_mode(e)) {
+            return Ok(());
+        }
+        if request.mode == SearchMode::Rss
+            && let Some(feed) = &fetched.feed
+        {
+            self.store_feed_position(row.id, request.query.kind, &feed.newest).await?;
+            if let Some((from, to)) = feed.missed {
+                tracing::warn!(
+                    indexer = %row.name,
+                    kind = request.query.kind.as_str(),
+                    "new releases published between {from} and {to} were not read; a search for the missing titles may find them"
+                );
+            }
+        }
+        if let Some(error) = &fetched.error {
+            self.forget_after(row.id, error);
         }
         match &fetched.error {
             None => self.record_success(row.id).await?,
@@ -2174,22 +2689,37 @@ impl Indexers {
         let q = &request.query;
         let event_type = if q.is_rss() { "rss" } else { "query" };
         let auth_failed = matches!(fetched.error, Some(IndexerError::Auth(_)));
-        self.add_history(indexer_history::ActiveModel {
-            indexer_id: Set(row.id),
-            date: Set(mediarr_db::now()),
-            event_type: Set(if auth_failed { "auth".into() } else { event_type.into() }),
-            successful: Set(fetched.error.is_none()),
-            source: Set(source.to_string()),
-            query: Set(Some(text::fitted(&describe_query(q), 2000))),
-            query_type: Set(Some(q.kind.as_str().into())),
-            categories: Set(Some(q.categories.iter().map(u32::to_string).collect::<Vec<_>>().join(","))),
-            results: Set(Some(i32::try_from(fetched.releases.len()).unwrap_or(i32::MAX))),
-            elapsed_ms: Set(Some(elapsed_ms)),
-            title: Set(None),
-            message: Set(fetched.error.as_ref().map(|e| text::fitted(&e.to_string(), 2000))),
-            ..Default::default()
-        })
-        .await
+        // A row for each request sent, which is what the query limit counts. A search that
+        // failed before it could send one (capabilities, sign-in) still gets its row.
+        let rows = fetched.queries.len().max(1);
+        for n in 0..rows {
+            let sent = fetched.queries.get(n);
+            // What ended the search ended its last request.
+            let error = fetched.error.as_ref().filter(|_| n + 1 == rows);
+            let elapsed =
+                sent.map_or(elapsed_ms, |s| i64::try_from(s.elapsed.as_millis()).unwrap_or(i64::MAX));
+            self.add_history(indexer_history::ActiveModel {
+                indexer_id: Set(row.id),
+                date: Set(mediarr_db::now()),
+                event_type: Set(if auth_failed && error.is_some() {
+                    "auth".into()
+                } else {
+                    event_type.into()
+                }),
+                successful: Set(error.is_none() && sent.is_none_or(|s| s.status.is_some())),
+                source: Set(source.to_string()),
+                query: Set(Some(text::fitted(&describe_query(q), 2000))),
+                query_type: Set(Some(q.kind.as_str().into())),
+                categories: Set(Some(described_categories(q))),
+                results: Set(Some(i32::try_from(sent.map_or(0, |s| s.releases)).unwrap_or(i32::MAX))),
+                elapsed_ms: Set(Some(elapsed)),
+                title: Set(None),
+                message: Set(error.map(|e| text::fitted(&e.to_string(), 2000))),
+                ..Default::default()
+            })
+            .await?;
+        }
+        Ok(())
     }
 
     async fn add_history(&self, row: indexer_history::ActiveModel) -> Result<()> {
@@ -2268,10 +2798,52 @@ impl Indexers {
         h.finalize().iter().take(16).map(|b| format!("{b:02x}")).collect()
     }
 
+    /// A key for one use, made from the kept secret.
+    fn key_for(&self, purpose: &str) -> hmac::Tag {
+        let secret = hmac::Key::new(hmac::HMAC_SHA256, self.secret().as_bytes());
+        hmac::sign(&secret, purpose.as_bytes())
+    }
+
+    fn link_cipher(&self) -> Option<aead::LessSafeKey> {
+        let key = self.key_for("link cipher");
+        aead::UnboundKey::new(&aead::AES_256_GCM, key.as_ref()).ok().map(aead::LessSafeKey::new)
+    }
+
+    /// Enciphers a link: a download address can hold the indexer's API key or a passkey. The
+    /// nonce is made from what is enciphered, so a release has the same link every time and
+    /// two links do not share a nonce.
+    fn seal(&self, indexer_id: i64, link: &str) -> Vec<u8> {
+        let owner = indexer_id.to_string();
+        let nonces = hmac::Key::new(hmac::HMAC_SHA256, self.key_for("link nonce").as_ref());
+        let tag = hmac::sign(&nonces, format!("{owner}\n{link}").as_bytes());
+        let mut nonce = [0; aead::NONCE_LEN];
+        nonce.copy_from_slice(&tag.as_ref()[..aead::NONCE_LEN]);
+        let mut data = link.as_bytes().to_vec();
+        let sealed = self.link_cipher().is_some_and(|cipher| {
+            let nonce = aead::Nonce::assume_unique_for_key(nonce);
+            cipher.seal_in_place_append_tag(nonce, aead::Aad::from(owner.as_bytes()), &mut data).is_ok()
+        });
+        // A link that could not be enciphered is one that does not open, never a plain one.
+        if !sealed {
+            data.clear();
+        }
+        [nonce.as_slice(), data.as_slice()].concat()
+    }
+
+    fn unseal(&self, indexer_id: i64, sealed: &[u8]) -> Option<String> {
+        let (nonce, data) = sealed.split_at_checked(aead::NONCE_LEN)?;
+        let nonce = aead::Nonce::try_assume_unique_for_key(nonce).ok()?;
+        let mut data = data.to_vec();
+        let owner = indexer_id.to_string();
+        let plain =
+            self.link_cipher()?.open_in_place(nonce, aead::Aad::from(owner.as_bytes()), &mut data).ok()?;
+        String::from_utf8(plain.to_vec()).ok()
+    }
+
     /// The address below the API a release's file is fetched from through Mediarr.
     pub fn proxied_link(&self, indexer_id: i64, link: &str, title: &str) -> String {
         use base64::Engine as _;
-        let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(link.as_bytes());
+        let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(self.seal(indexer_id, link));
         format!(
             "indexer/{indexer_id}/download?link={encoded}&sig={}&file={}",
             self.signature(indexer_id, link),
@@ -2282,51 +2854,103 @@ impl Indexers {
     /// Reads a link made by [`Self::proxied_link`]; a link that was not made here is refused.
     pub fn open_link(&self, indexer_id: i64, encoded: &str, sig: &str) -> Result<String> {
         use base64::Engine as _;
-        let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        let link = base64::engine::general_purpose::URL_SAFE_NO_PAD
             .decode(encoded.trim_end_matches('='))
-            .map_err(|_| Error::invalid("the link is not valid"))?;
-        let link = String::from_utf8(bytes).map_err(|_| Error::invalid("the link is not valid"))?;
-        if self.signature(indexer_id, &link) != sig {
-            return Err(Error::invalid("the link was not made by this server"));
+            .ok()
+            .and_then(|sealed| self.unseal(indexer_id, &sealed))
+            .filter(|link| self.signature(indexer_id, link) == sig);
+        link.ok_or_else(|| Error::invalid("the link was not made by this server"))
+    }
+
+    /// The address behind a link of [`Self::proxied_link`], as search answers give it.
+    fn behind(&self, indexer_id: i64, link: &str) -> Result<String> {
+        let query = link
+            .strip_prefix(&format!("indexer/{indexer_id}/download?"))
+            .ok_or_else(|| Error::invalid("the link is not one of this indexer"))?;
+        let of = |name: &str| {
+            url::form_urlencoded::parse(query.as_bytes())
+                .find(|(n, _)| n == name)
+                .map(|(_, v)| v.into_owned())
+                .unwrap_or_default()
+        };
+        self.open_link(indexer_id, &of("link"), &of("sig"))
+    }
+
+    /// Takes out of a release that is shown to others what its addresses may hold: the
+    /// indexer's API key or a passkey. An address is replaced by the link the file is fetched
+    /// through Mediarr with, which [`Self::download`] takes too, and a guid that is the address
+    /// by a name that stands for it. A magnet link stays.
+    pub fn conceal(&self, indexer_id: i64, release: &mut Release) {
+        let title = release.title.clone().unwrap_or_else(|| "release".into());
+        for address in [&mut release.download_url, &mut release.magnet_url].into_iter().flatten() {
+            if address.trim().is_empty() || address.starts_with("magnet:") {
+                continue;
+            }
+            if release.guid.as_deref() == Some(address.as_str()) {
+                release.guid = Some(format!("urn:mediarr:{}", self.signature(indexer_id, address)));
+            }
+            *address = self.proxied_link(indexer_id, address, &title);
         }
-        Ok(link)
+    }
+
+    /// The address a grab is sent on to in place of the file, for an indexer set to redirect:
+    /// the asking program then fetches the file from the site itself, and so sees what the
+    /// address holds, the indexer's key included. `None` when Mediarr is to fetch the file.
+    pub async fn redirect(
+        &self,
+        indexer_id: i64,
+        link: &str,
+        source: &str,
+        title: Option<&str>,
+    ) -> Result<Option<String>> {
+        let row = self.row(indexer_id).await?;
+        if !row.redirect {
+            return Ok(None);
+        }
+        let (address, title) = self.asked_for(indexer_id, link, title)?;
+        let Ok(url) = Url::parse(&address) else { return Ok(None) };
+        if !matches!(url.scheme(), "http" | "https") || !self.live(&row)?.info().supports_redirect {
+            return Ok(None);
+        }
+        self.check_grab(&row, &address).await?;
+        self.record_grab(row.id, source, title, None, None).await;
+        Ok(Some(url.to_string()))
     }
 
     /// Fetches a release's file through its indexer.
     pub async fn download(&self, indexer_id: i64, link: &str, source: &str) -> Result<Download> {
+        self.download_titled(indexer_id, link, source, None).await
+    }
+
+    /// [`Self::download`] of a release with this title, which the history names the grab by.
+    /// Without one it takes the title a link of Mediarr or a magnet link carries.
+    pub async fn download_titled(
+        &self,
+        indexer_id: i64,
+        link: &str,
+        source: &str,
+        title: Option<&str>,
+    ) -> Result<Download> {
         let row = self.row(indexer_id).await?;
-        if !row.enable {
-            return Err(Error::conflict(format!("indexer {} is disabled", row.name)));
-        }
-        if self.limit_reached(&row, true).await? {
-            return Err(Error::conflict(format!("the grab limit of {} is reached", row.name)));
-        }
+        let (link, title) = self.asked_for(indexer_id, link, title)?;
+        self.check_grab(&row, &link).await?;
+        let link = link.as_str();
         let built = self.live(&row)?;
         let mut session = self.session(&row).await?;
         let started = std::time::Instant::now();
         let outcome = fetch_file(built.as_ref(), &mut session, link).await;
         let elapsed_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
-        let title = crate::parse_util::query_argument(link, "dn");
-        self.add_history(indexer_history::ActiveModel {
-            indexer_id: Set(row.id),
-            date: Set(mediarr_db::now()),
-            event_type: Set("grab".into()),
-            successful: Set(outcome.is_ok()),
-            source: Set(text::fitted(source, 100)),
-            query: Set(None),
-            query_type: Set(None),
-            categories: Set(None),
-            results: Set(None),
-            elapsed_ms: Set(Some(elapsed_ms)),
-            title: Set(title.map(|t| text::fitted(&t, 500))),
-            message: Set(outcome.as_ref().err().map(|e| text::fitted(&e.to_string(), 2000))),
-            ..Default::default()
-        })
-        .await?;
+        let error = outcome.as_ref().err().map(ToString::to_string);
+        self.record_grab(row.id, source, title, Some(elapsed_ms), error).await;
         match outcome {
             Ok(d) => {
-                self.record_success(row.id).await?;
-                self.store_cookies(row.id, session.cookies.clone()).await?;
+                let kept = async {
+                    self.record_success(row.id).await?;
+                    self.keep_cookies(&row, session.cookies.clone()).await
+                };
+                if let Err(error) = kept.await {
+                    tracing::warn!(indexer = %row.name, %error, "the indexer's status could not be saved after a grab");
+                }
                 Ok(d)
             }
             Err(e) => {
@@ -2335,14 +2959,83 @@ impl Indexers {
                         .unwrap_or_else(|_| chrono::Duration::hours(1)),
                     _ => chrono::Duration::zero(),
                 };
+                self.forget_after(row.id, &e);
                 if !matches!(e, IndexerError::ReleaseUnavailable) {
-                    self.record_failure(row.id, &e.to_string(), minimum, true).await?;
+                    // The caller is told what the fetch ran into, whether or not it is kept.
+                    if let Err(error) = self.record_failure(row.id, &e.to_string(), minimum, true).await {
+                        tracing::warn!(indexer = %row.name, %error, "the indexer's status could not be saved");
+                    }
                 }
                 Err(match e {
                     IndexerError::ReleaseUnavailable => Error::not_found("the release on the indexer"),
                     other => Error::conflict(format!("the download from {} failed: {other}", row.name)),
                 })
             }
+        }
+    }
+
+    /// The address and title of what a grab asks for. A release from a search answer comes
+    /// with a link of Mediarr in place of its address, and that link names the release.
+    fn asked_for(
+        &self,
+        indexer_id: i64,
+        link: &str,
+        title: Option<&str>,
+    ) -> Result<(String, Option<String>)> {
+        let own = link.starts_with("indexer/");
+        let address = if own { self.behind(indexer_id, link)? } else { link.to_string() };
+        let title = title
+            .map(str::to_string)
+            .filter(|t| !t.trim().is_empty())
+            .or_else(|| crate::parse_util::query_argument(link, "file").filter(|_| own))
+            .or_else(|| crate::parse_util::query_argument(&address, "dn"));
+        Ok((address, title))
+    }
+
+    /// Refuses a grab the indexer may not be asked for.
+    async fn check_grab(&self, row: &indexer_row::Model, address: &str) -> Result<()> {
+        if !row.enable {
+            return Err(Error::conflict(format!("indexer {} is disabled", row.name)));
+        }
+        // To the site, fetching a file is a grab.
+        if self.http.safe_mode() && !address.starts_with("magnet:") {
+            return Err(Error::conflict(format!("safe mode is on: no release is fetched from {}", row.name)));
+        }
+        if self.limit_reached(row, true).await? {
+            return Err(Error::conflict(format!("the grab limit of {} is reached", row.name)));
+        }
+        Ok(())
+    }
+
+    /// Writes a grab into the history. A grab that happened is not failed because it could not
+    /// be written down.
+    async fn record_grab(
+        &self,
+        indexer_id: i64,
+        source: &str,
+        title: Option<String>,
+        elapsed_ms: Option<i64>,
+        error: Option<String>,
+    ) {
+        let written = self
+            .add_history(indexer_history::ActiveModel {
+                indexer_id: Set(indexer_id),
+                date: Set(mediarr_db::now()),
+                event_type: Set("grab".into()),
+                successful: Set(error.is_none()),
+                source: Set(text::fitted(source, 100)),
+                query: Set(None),
+                query_type: Set(None),
+                categories: Set(None),
+                results: Set(None),
+                elapsed_ms: Set(elapsed_ms),
+                title: Set(title.map(|t| text::fitted(&t, 500))),
+                message: Set(error.map(|e| text::fitted(&e, 2000))),
+                ..Default::default()
+            })
+            .await;
+        if let Err(error) = written {
+            tracing::warn!(indexer = indexer_id, %error, "a grab could not be written into the history");
         }
     }
 
@@ -2399,7 +3092,9 @@ impl Indexers {
 
     pub async fn clear_history(&self) -> Result<u64> {
         self.events.allow_change()?;
-        Ok(indexer_history::Entity::delete_many().exec(self.db.conn()).await?.rows_affected)
+        let cleared = indexer_history::Entity::delete_many().exec(self.db.conn()).await?.rows_affected;
+        self.history_changed();
+        Ok(cleared)
     }
 
     /// Removes history older than the retention period.
@@ -2409,11 +3104,20 @@ impl Indexers {
             return Ok(0);
         }
         let before = Utc::now() - chrono::Duration::days(i64::from(days));
-        Ok(indexer_history::Entity::delete_many()
+        let removed = indexer_history::Entity::delete_many()
             .filter(indexer_history::Column::Date.lt(before))
             .exec(self.db.conn())
             .await?
-            .rows_affected)
+            .rows_affected;
+        if removed > 0 {
+            self.history_changed();
+        }
+        Ok(removed)
+    }
+
+    /// Has the pages that show the history read it again.
+    fn history_changed(&self) {
+        self.events.publish("indexerHistory", Action::Sync, None, &Json::Null);
     }
 
     /// Removes the status and history of indexers that no longer exist.
@@ -2468,7 +3172,29 @@ impl Indexers {
         if !indexer_ids.is_empty() {
             q = q.filter(indexer_history::Column::IndexerId.is_in(indexer_ids.iter().copied()));
         }
-        let rows = q.all(self.db.conn()).await?;
+        // Without the texts, which are most of a row: a period can hold hundreds of thousands,
+        // and nothing is counted by them.
+        let none = || Expr::value(Option::<String>::None);
+        let rows = q
+            .select_only()
+            .columns([
+                indexer_history::Column::Id,
+                indexer_history::Column::IndexerId,
+                indexer_history::Column::Date,
+                indexer_history::Column::EventType,
+                indexer_history::Column::Successful,
+                indexer_history::Column::Source,
+                indexer_history::Column::ElapsedMs,
+            ])
+            .column_as(none(), "query")
+            .column_as(none(), "query_type")
+            .column_as(none(), "categories")
+            .column_as(Expr::value(Option::<i32>::None), "results")
+            .column_as(none(), "title")
+            .column_as(none(), "message")
+            .into_model::<indexer_history::Model>()
+            .all(self.db.conn())
+            .await?;
         let names: HashMap<i64, String> = indexer_row::Entity::find()
             .all(self.db.conn())
             .await?
@@ -2634,7 +3360,12 @@ impl Indexers {
         for f in &input.fields {
             text::check("a field name", &f.name, 100)?;
             let value = match &f.value {
-                Json::String(s) if s == SECRET_MASK && map.contains_key(&f.name) => continue,
+                Json::String(s) if s == SECRET_MASK => {
+                    if map.contains_key(&f.name) {
+                        continue;
+                    }
+                    return Err(nothing_to_keep(&f.name));
+                }
                 Json::String(s) => Json::String(text::line(&format!("the field {}", f.name), s, 2000)?),
                 Json::Number(_) | Json::Null | Json::Bool(_) => f.value.clone(),
                 _ => return Err(Error::invalid(format!("the field {} must be text or a number", f.name))),
@@ -2645,7 +3376,7 @@ impl Indexers {
         let fields = fields_from_json(&settings);
         if input.implementation == "FlareSolverr" {
             let host = field_text(&fields, "host").unwrap_or_default();
-            match url::Url::parse(host.trim()) {
+            match Url::parse(host.trim()) {
                 Ok(u) if matches!(u.scheme(), "http" | "https") && u.host_str().is_some() => {}
                 _ => {
                     return Err(Error::invalid(
@@ -2681,17 +3412,28 @@ impl Indexers {
     pub async fn create_proxy(&self, input: ProxyInput) -> Result<ProxyResource> {
         self.events.allow_change()?;
         let (name, settings) = Self::checked_proxy(&input, None)?;
-        let row = indexer_proxy::ActiveModel {
-            name: Set(name.clone()),
-            implementation: Set(input.implementation.clone()),
-            settings: Set(settings),
-            ..Default::default()
-        }
-        .insert(self.db.conn())
-        .await
-        .map_err(|e| conflict(e, &name))?;
-        self.tags.set_for(PROXY_RESOURCE, row.id, &input.tags).await?;
-        let p = self.proxy(row.id).await?;
+        // The proxy and its tags in one write: a tag that does not exist leaves neither.
+        let id = self
+            .db
+            .write(|txn| {
+                let (name, settings, input) = (name.clone(), settings.clone(), input.clone());
+                async move {
+                    let row = indexer_proxy::ActiveModel {
+                        name: Set(name.clone()),
+                        implementation: Set(input.implementation),
+                        settings: Set(settings),
+                        ..Default::default()
+                    }
+                    .insert(&*txn)
+                    .await
+                    .map_err(|e| conflict(e, &name))?;
+                    replace_links(&txn, PROXY_RESOURCE, row.id, &input.tags).await?;
+                    Ok::<_, Error>(row.id)
+                }
+            })
+            .await?;
+        self.tags_changed();
+        let p = self.proxy(id).await?;
         self.events.publish(PROXY_RESOURCE, Action::Created, Some(p.id), &p);
         Ok(p)
     }
@@ -2706,11 +3448,21 @@ impl Indexers {
             return Err(Error::invalid("the implementation of an indexer proxy cannot change"));
         }
         let (name, settings) = Self::checked_proxy(&input, Some(&row.settings))?;
-        let mut active: indexer_proxy::ActiveModel = row.into();
-        active.name = Set(name.clone());
-        active.settings = Set(settings);
-        active.update(self.db.conn()).await.map_err(|e| conflict(e, &name))?;
-        self.tags.set_for(PROXY_RESOURCE, id, &input.tags).await?;
+        self.db
+            .write(|txn| {
+                let (row, name, settings, tags) =
+                    (row.clone(), name.clone(), settings.clone(), input.tags.clone());
+                async move {
+                    let mut active: indexer_proxy::ActiveModel = row.into();
+                    active.name = Set(name.clone());
+                    active.settings = Set(settings);
+                    active.update(&*txn).await.map_err(|e| conflict(e, &name))?;
+                    replace_links(&txn, PROXY_RESOURCE, id, &tags).await?;
+                    Ok::<_, Error>(())
+                }
+            })
+            .await?;
+        self.tags_changed();
         let p = self.proxy(id).await?;
         self.events.publish(PROXY_RESOURCE, Action::Updated, Some(id), &p);
         Ok(p)
@@ -2727,12 +3479,24 @@ impl Indexers {
 
     /// Tests a proxy: FlareSolverr must answer as itself; an HTTP or SOCKS proxy must carry a
     /// request to the site of an indexer (one that shares a tag with it, or any enabled one).
-    pub async fn test_proxy(&self, input: ProxyInput) -> Result<TestResult> {
-        self.test_proxy_with(input, None).await
+    /// `saved` is the id of the proxy being edited, whose stored password the form's mask
+    /// stands for; without it the proxy of the form's name is taken.
+    pub async fn test_proxy(&self, input: ProxyInput, saved: Option<i64>) -> Result<TestResult> {
+        let found = match saved {
+            Some(id) => indexer_proxy::Entity::find_by_id(id),
+            None => indexer_proxy::Entity::find().filter(indexer_proxy::Column::Name.eq(input.name.trim())),
+        };
+        let found = found.one(self.db.conn()).await?.filter(|row| row.implementation == input.implementation);
+        self.test_proxy_with(input, found.as_ref().map(|row| &row.settings)).await
     }
 
     /// Tests a saved proxy with its stored settings.
     pub async fn test_saved_proxy(&self, id: i64) -> Result<TestResult> {
+        Ok(self.check_saved_proxy(id).await?.unwrap_or_else(nothing_to_test))
+    }
+
+    /// [`Self::test_saved_proxy`], with `None` when there is nothing to test the proxy against.
+    pub(crate) async fn check_saved_proxy(&self, id: i64) -> Result<Option<TestResult>> {
         let row = indexer_proxy::Entity::find_by_id(id)
             .one(self.db.conn())
             .await?
@@ -2744,14 +3508,21 @@ impl Indexers {
             fields: Vec::new(),
             tags,
         };
-        self.test_proxy_with(input, Some(&row.settings)).await
+        self.try_proxy(input, Some(&row.settings)).await
     }
 
     /// Tests a proxy given as input, over stored settings when it has them.
     pub async fn test_proxy_with(&self, input: ProxyInput, stored: Option<&Json>) -> Result<TestResult> {
+        Ok(self.try_proxy(input, stored).await?.unwrap_or_else(nothing_to_test))
+    }
+
+    /// Tries a proxy; `None` when there is nothing to try it against.
+    async fn try_proxy(&self, input: ProxyInput, stored: Option<&Json>) -> Result<Option<TestResult>> {
         let (_, settings) = match Self::checked_proxy(&input, stored) {
             Ok(v) => v,
-            Err(Error::Invalid(m)) => return Ok(TestResult { ok: false, message: m, problems: Vec::new() }),
+            Err(Error::Invalid(m)) => {
+                return Ok(Some(TestResult { ok: false, message: m, problems: Vec::new() }));
+            }
             Err(e) => return Err(e),
         };
         let fields = fields_from_json(&settings);
@@ -2760,7 +3531,7 @@ impl Indexers {
             Some(ProxyChoice::FlareSolverr(proxy)) => {
                 let mut req = HttpRequest::get(proxy.host.trim());
                 req.timeout = Some(Duration::from_secs(15));
-                Ok(match self.http.send(&req).await {
+                Ok(Some(match self.http.send(&req).await {
                     Ok(r) if r.is_success() && String::from_utf8_lossy(&r.body).contains("FlareSolverr") => {
                         TestResult { ok: true, message: "FlareSolverr answered".into(), problems: Vec::new() }
                     }
@@ -2768,49 +3539,79 @@ impl Indexers {
                         fail(format!("the address answered with status {}, not as FlareSolverr", r.status))
                     }
                     Err(e) => fail(e.to_string()),
-                })
+                }))
             }
-            Some(ProxyChoice::Outbound(proxy)) => self.test_outbound_against(&proxy, &input.tags).await,
-            None => Ok(fail("the proxy's settings are incomplete".into())),
+            Some(ProxyChoice::Outbound(proxy)) => self.check_outbound(&proxy, &input.tags).await,
+            None => Ok(Some(fail("the proxy's settings are incomplete".into()))),
         }
     }
 
-    /// Tests an HTTP or SOCKS proxy against the site of any enabled indexer.
-    pub async fn test_outbound(&self, proxy: &OutboundProxy) -> Result<TestResult> {
-        self.test_outbound_against(proxy, &[]).await
-    }
-
-    async fn test_outbound_against(&self, proxy: &OutboundProxy, tags: &[i64]) -> Result<TestResult> {
+    /// Tries an HTTP or SOCKS proxy against the sites of enabled indexers, those sharing a tag
+    /// with it first. The proxy works when one of them answers through it: a site that is down
+    /// says nothing about it. `None` when no indexer is enabled.
+    pub(crate) async fn check_outbound(
+        &self,
+        proxy: &OutboundProxy,
+        tags: &[i64],
+    ) -> Result<Option<TestResult>> {
         let fail = |message: String| TestResult { ok: false, message, problems: Vec::new() };
-        let Some(site) = self.proxy_test_site(tags).await? else {
-            return Ok(fail("there is no indexer to test the proxy against; add one first".into()));
-        };
+        let sites = self.proxy_test_sites(tags).await?;
+        if sites.is_empty() {
+            return Ok(None);
+        }
         let http = match self.http.client().via_proxy(proxy) {
             Ok(c) => self.http.with_client(c),
-            Err(e) => return Ok(fail(e.to_string())),
+            Err(e) => return Ok(Some(fail(e.to_string()))),
         };
-        let mut req = HttpRequest::get(site.clone());
-        req.timeout = Some(Duration::from_secs(20));
-        Ok(match http.send(&req).await {
-            Ok(r) if r.status == 407 => fail("the proxy refused the username and password".into()),
-            Ok(r) => TestResult {
-                ok: true,
-                message: format!("{site} answered through the proxy with status {}", r.status),
-                problems: Vec::new(),
-            },
-            Err(e) => fail(format!("{site} could not be reached through the proxy: {e}")),
-        })
+        let mut tries = tokio::task::JoinSet::new();
+        for (order, site) in sites.into_iter().enumerate() {
+            let http = http.clone();
+            tries.spawn(async move {
+                let mut req = HttpRequest::get(site.clone());
+                req.timeout = Some(Duration::from_secs(20));
+                let answer = http.send(&req).await;
+                (order, site, answer)
+            });
+        }
+        let mut failures = Vec::new();
+        while let Some(done) = tries.join_next().await {
+            let Ok((order, site, answer)) = done else { continue };
+            match answer {
+                Ok(r) if r.status == 407 => {
+                    return Ok(Some(fail("the proxy refused the username and password".into())));
+                }
+                Ok(r) => {
+                    return Ok(Some(TestResult {
+                        ok: true,
+                        message: format!("{site} answered through the proxy with status {}", r.status),
+                        problems: Vec::new(),
+                    }));
+                }
+                Err(e) => {
+                    failures.push((order, format!("{site} could not be reached through the proxy: {e}")))
+                }
+            }
+        }
+        failures.sort();
+        Ok(failures.into_iter().next().map(|(_, message)| fail(message)))
     }
 
-    /// The site of an indexer to test a proxy against: one sharing a tag with it first.
-    async fn proxy_test_site(&self, proxy_tags: &[i64]) -> Result<Option<String>> {
+    /// The sites to try a proxy against: of up to three enabled indexers.
+    async fn proxy_test_sites(&self, proxy_tags: &[i64]) -> Result<Vec<String>> {
         let list = self.list().await?;
         let tagged = list.iter().filter(|i| i.enable && i.tags.iter().any(|t| proxy_tags.contains(t)));
         let any = list.iter().filter(|i| i.enable);
-        Ok(tagged
-            .chain(any)
-            .map(|i| i.site_link.clone())
-            .find(|s| s.starts_with("http://") || s.starts_with("https://")))
+        let mut sites: Vec<String> = Vec::new();
+        for indexer in tagged.chain(any) {
+            let site = &indexer.site_link;
+            if (site.starts_with("http://") || site.starts_with("https://")) && !sites.contains(site) {
+                sites.push(site.clone());
+                if sites.len() == 3 {
+                    break;
+                }
+            }
+        }
+        Ok(sites)
     }
 
     // ----- media types -----------------------------------------------------------------------
@@ -2836,28 +3637,23 @@ impl Indexers {
         }
     }
 
-    /// The enabled indexers a media type with these categories can use.
+    /// The enabled indexers a media type with these categories can use. An indexer that has not
+    /// said yet which categories it has is one of them: it says so when it is first asked.
     pub async fn for_use(&self, usage: &IndexerUse) -> Result<Vec<IndexerResource>> {
-        let wanted: Vec<u32> = usage.categories.clone();
         Ok(self
             .list()
             .await?
             .into_iter()
             .filter(|i| i.enable)
             .filter(|i| {
-                i.capabilities.categories.iter().any(|c| {
-                    wanted.iter().any(|w| {
-                        *w == c.id
-                            || c.sub_categories.iter().any(|s| s.id == *w)
-                            || categories::parent_of(*w) == Some(c.id)
-                    })
-                })
+                capabilities_unknown(i) || categories::serve(&i.capabilities.categories, &usage.categories)
             })
             .collect())
     }
 
     /// Searches the indexers a media type can use, in its categories: each indexer in the
-    /// categories it is set to search for the media type, when it is set to any.
+    /// categories it is set to search for the media type, when it is set to any. The query says
+    /// all that is known about what is looked for; each indexer is asked by what it takes.
     pub async fn search_for(
         &self,
         usage: &IndexerUse,
@@ -2915,14 +3711,39 @@ impl Indexers {
             }
         }
         let mut out = SearchResults { releases: Vec::new(), indexers: Vec::new() };
-        for (categories, indexer_ids) in groups {
+        let library = LibrarySearch { categories: usage.categories.clone(), ..LibrarySearch::default() };
+        // The groups are asked at the same time: indexers that do not answer hold the search up
+        // for one timeout, not for one in each group.
+        let searches = groups.into_iter().map(|(categories, indexer_ids)| {
             let mut query = query.clone();
             query.categories = categories;
-            let found = self.search(SearchRequest { query, indexer_ids, mode }, source).await?;
+            let request = SearchRequest { query, indexer_ids, mode };
+            self.run_search(request, source, Some(library.clone()))
+        });
+        for found in futures_util::future::join_all(searches).await {
+            let found = found?;
             out.releases.extend(found.releases);
             out.indexers.extend(found.indexers);
         }
         Ok(out)
+    }
+}
+
+/// What of an indexer's status says how it has been doing.
+const FAILURE_COLUMNS: [indexer_status::Column; 5] = [
+    indexer_status::Column::InitialFailure,
+    indexer_status::Column::MostRecentFailure,
+    indexer_status::Column::EscalationLevel,
+    indexer_status::Column::DisabledTill,
+    indexer_status::Column::LastFailureMessage,
+];
+
+/// The answer of a proxy test that could not try anything.
+fn nothing_to_test() -> TestResult {
+    TestResult {
+        ok: false,
+        message: "there is no indexer to test the proxy against; add one first".into(),
+        problems: Vec::new(),
     }
 }
 
@@ -2989,6 +3810,7 @@ fn proxy_choice(implementation: &str, fields: &[FieldValue]) -> Option<ProxyChoi
             return Some(ProxyChoice::FlareSolverr(FlareSolverr {
                 host,
                 timeout: Duration::from_secs(timeout),
+                proxy: None,
             }));
         }
         "Http" => ProxyKind::Http,
@@ -3034,6 +3856,12 @@ pub struct BulkChange {
     pub tags: Option<Vec<i64>>,
     #[serde(default)]
     pub apply_tags: TagChange,
+}
+
+/// The refusal of a mask where nothing is stored for it to stand for: it would be saved, and
+/// sent to the site, as the value itself.
+fn nothing_to_keep(field: &str) -> Error {
+    Error::invalid(format!("{field}: enter the value; {SECRET_MASK} only stands for one that is saved"))
 }
 
 fn conflict(e: mediarr_db::sea_orm::DbErr, name: &str) -> Error {
@@ -3095,17 +3923,52 @@ pub fn newznab_settings(fields: &[FieldValue]) -> NewznabSettings {
             .unwrap_or_else(|| "/api".into()),
         api_key: field_text(fields, "apiKey").filter(|k| !k.trim().is_empty()),
         additional_parameters: field_text(fields, "additionalParameters").filter(|k| !k.trim().is_empty()),
-        remove_year: fields
-            .iter()
-            .find(|f| f.name == "removeYear")
-            .and_then(|f| f.value.as_bool())
-            .unwrap_or(false),
+        remove_year: remove_year(fields),
     }
+}
+
+/// Whether an indexer is set to leave the year out of searches by name.
+fn remove_year(fields: &[FieldValue]) -> bool {
+    fields.iter().find(|f| f.name == "removeYear").and_then(|f| f.value.as_bool()).unwrap_or(false)
+}
+
+/// Whether two states of an indexer's settings reach the same service with the same account, so
+/// that what the indexer said it can do holds for both.
+fn same_service(a: &Json, b: &Json) -> bool {
+    let of = |settings: &Json| NewznabSettings {
+        remove_year: false,
+        ..newznab_settings(&fields_from_json(settings))
+    };
+    of(a) == of(b)
+}
+
+/// Whether an indexer that reports what it can do has not been asked yet. Every report has
+/// limits, if only the usual ones.
+fn capabilities_unknown(indexer: &IndexerResource) -> bool {
+    matches!(indexer.implementation.as_str(), "Newznab" | "Torznab")
+        && indexer.capabilities.limits_max.is_none()
 }
 
 fn known_caps(indexer: &dyn Indexer) -> Option<String> {
     let any: &dyn std::any::Any = indexer.as_any();
     any.downcast_ref::<Newznab>().and_then(Newznab::caps_document)
+}
+
+/// The outcome of an indexer that could not be asked at all.
+fn not_searched(row: &indexer_row::Model, why: String) -> IndexerOutcome {
+    IndexerOutcome {
+        indexer_id: row.id,
+        indexer: row.name.clone(),
+        releases: 0,
+        elapsed_ms: 0,
+        error: Some(why),
+        skipped: None,
+    }
+}
+
+/// The categories of a search as the history keeps them.
+fn described_categories(q: &SearchQuery) -> String {
+    text::fitted(&q.categories.iter().map(u32::to_string).collect::<Vec<_>>().join(","), 500)
 }
 
 fn describe_query(q: &SearchQuery) -> String {
@@ -3137,19 +4000,30 @@ fn describe_query(q: &SearchQuery) -> String {
 /// Tests an indexer as Prowlarr does: a search that must bring back releases, and for Newznab
 /// and Torznab capabilities that allow a useful search.
 pub async fn test_indexer(built: &dyn Indexer, session: &mut Session) -> TestResult {
-    let fail = |message: String| TestResult { ok: false, message, problems: Vec::new() };
-    if let Err(e) = built.prepare(session).await {
-        return fail(e.to_string());
-    }
+    test_result(try_indexer(built, session).await.map_err(|e| e.to_string()))
+}
+
+fn test_result(outcome: std::result::Result<String, String>) -> TestResult {
+    let (ok, message) = match outcome {
+        Ok(message) => (true, message),
+        Err(message) => (false, message),
+    };
+    TestResult { ok, message, problems: Vec::new() }
+}
+
+/// Tests an indexer: what it brought back, or why it does not work.
+async fn try_indexer(
+    built: &dyn Indexer,
+    session: &mut Session,
+) -> std::result::Result<String, IndexerError> {
+    built.prepare(session).await?;
     let any: &dyn std::any::Any = built.as_any();
     if let Some(nz) = any.downcast_ref::<Newznab>() {
-        let caps = match nz.fetch_caps(session).await {
-            Ok(c) => c,
-            Err(e) => return fail(format!("the capabilities could not be read: {e}")),
-        };
-        if let Err(e) = Newznab::check_caps(&caps.capabilities) {
-            return fail(e.to_string());
-        }
+        let caps = nz.fetch_caps(session).await.map_err(|e| match e {
+            IndexerError::Http(HttpError::Refused(_)) => e,
+            e => IndexerError::Config(format!("the capabilities could not be read: {e}")),
+        })?;
+        Newznab::check_caps(&caps.capabilities)?;
     }
     let query = SearchQuery {
         kind: SearchType::Search,
@@ -3162,19 +4036,15 @@ pub async fn test_indexer(built: &dyn Indexer, session: &mut Session) -> TestRes
         session.cookies = cookies;
     }
     if let Some(e) = fetched.error {
-        return fail(e.to_string());
+        return Err(e);
     }
     if fetched.releases.is_empty() {
-        return fail(
+        return Err(IndexerError::Config(
             "the query brought back no results; check the settings and that the site works in a browser"
                 .into(),
-        );
+        ));
     }
-    TestResult {
-        ok: true,
-        message: format!("{} releases found", fetched.releases.len()),
-        problems: Vec::new(),
-    }
+    Ok(format!("{} releases found", fetched.releases.len()))
 }
 
 /// Fetches a release's file: a magnet link as it is, a link through the indexer's download
@@ -3187,8 +4057,9 @@ pub async fn fetch_file(
     if link.starts_with("magnet:") {
         return Ok(Download::Magnet(link.to_string()));
     }
+    // The address is not repeated: it can hold a key, and the message is kept in the history.
     let url = mediarr_http::Url::parse(link)
-        .map_err(|_| IndexerError::Download(format!("{link:?} is not an address")))?;
+        .map_err(|_| IndexerError::Download("the release's address is not an address".into()))?;
     built.prepare(session).await?;
     let mut request = built.download_request(session, &url).await?;
     if request.url.starts_with("magnet:") {
@@ -3199,7 +4070,10 @@ pub async fn fetch_file(
         request.timeout = Some(session.timeout);
     }
     let mut response = session.http.send(&request).await?;
-    if built.login_needed(&response) {
+    let torrent = built.info().protocol == Protocol::Torrent;
+    // A torrent is the file asked for, whatever its label says: no login is missing.
+    let is_file = |r: &HttpResponse| torrent && r.is_success() && r.body.first() == Some(&b'd');
+    if built.login_needed(&response) && !is_file(&response) {
         let login = built.login(session).await?;
         if let Some(c) = login.cookies {
             session.cookies = c;
@@ -3207,6 +4081,9 @@ pub async fn fetch_file(
         let mut again = built.download_request(session, &url).await?;
         again.timeout = again.timeout.or(Some(session.timeout));
         response = session.http.send(&again).await?;
+    }
+    if let Some(cookies) = built.renewed_session(&response) {
+        session.cookies = Some(cookies);
     }
     if (300..400).contains(&response.status)
         && let Some(location) = response.header("location").filter(|l| l.starts_with("magnet:"))
@@ -3232,14 +4109,19 @@ pub async fn fetch_file(
     if data.is_empty() {
         return Err(IndexerError::Download("the file is empty".into()));
     }
-    let html = response.content_type().is_some_and(|c| c.contains("text/html"));
-    if html || data.first() == Some(&b'<') && built.info().protocol == Protocol::Torrent {
-        return Err(IndexerError::Download(
-            "the indexer answered with a web page instead of a file; check its settings".into(),
-        ));
-    }
-    if built.info().protocol == Protocol::Torrent && data.first() != Some(&b'd') {
-        return Err(IndexerError::Download("the file is not a torrent".into()));
+    // What the file is shows in its content: sites that set no type of their own label it as
+    // a web page.
+    let labelled_page = response.content_type().is_some_and(|c| c.contains("text/html"));
+    let is_wanted = match built.info().protocol {
+        Protocol::Torrent => data.first() == Some(&b'd'),
+        Protocol::Usenet => !labelled_page || newznab::validate_nzb(&data).is_ok(),
+    };
+    if !is_wanted {
+        return Err(IndexerError::Download(if labelled_page || data.first() == Some(&b'<') {
+            "the indexer answered with a web page instead of a file; check its settings".into()
+        } else {
+            "the file is not a torrent".into()
+        }));
     }
     built.validate_download(&data)?;
     let content_type = if built.info().protocol == Protocol::Usenet {

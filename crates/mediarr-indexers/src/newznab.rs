@@ -173,7 +173,16 @@ pub fn clean_xml(text: &str) -> String {
         .collect()
 }
 
+/// Whether an XML document declares entities of its own. Every use of one is written out in
+/// full, so a small answer can grow to gigabytes; no feed needs them.
+fn declares_entities(xml: &str) -> bool {
+    xml.contains("<!DOCTYPE") && xml.contains("<!ENTITY")
+}
+
 fn parse_document(text: &str) -> Result<Document<'_>, IndexerError> {
+    if declares_entities(text) {
+        return Err(IndexerError::Parse("the answer declares XML entities, which are not read".into()));
+    }
     let options = ParsingOptions { allow_dtd: true, ..ParsingOptions::default() };
     Document::parse_with_options(text, options)
         .map_err(|e| IndexerError::Parse(format!("the answer is not XML: {e}")))
@@ -454,6 +463,12 @@ impl FeedParser<'_> {
         r.grabs = Some(self.int_attr(item, &["grabs"]) as i32);
         r.files = Some(self.int_attr(item, &["files"]) as i32);
         r.poster_url = Self::url(base, self.attr(item, "coverurl").as_deref());
+        // Usenet indexers say this way that a release was announced by the scene.
+        if self.protocol == Protocol::Usenet
+            && ["prematch", "haspretime"].iter().any(|name| self.attr(item, name).as_deref() == Some("1"))
+        {
+            r.add_flag(IndexerFlag::Scene);
+        }
 
         if self.protocol == Protocol::Torrent {
             let float =
@@ -686,6 +701,8 @@ impl Newznab {
         let mut kind = query.kind;
         // The id is sent without its "tt", seven digits at least, as the APIs expect it.
         let imdb_short = query.full_imdb_id().map(|i| i.trim_start_matches("tt").to_string());
+        // The season and episode of a search on an indexer that takes no numbers for them.
+        let mut episode_words = String::new();
 
         let mode_available = match query.kind {
             SearchType::Movie => {
@@ -725,11 +742,22 @@ impl Newznab {
                 if let Some(id) = query.rage_id.filter(|_| has(&c.tv_search, SearchParam::RId)) {
                     set(&mut params, "rid", id.to_string());
                 }
-                if let Some(season) = query.season.filter(|_| has(&c.tv_search, SearchParam::Season)) {
-                    set(&mut params, "season", if season == 0 { "00".into() } else { season.to_string() });
-                }
-                if present(&query.episode) && has(&c.tv_search, SearchParam::Ep) {
-                    set(&mut params, "ep", query.episode.clone().unwrap_or_default());
+                if (query.season.is_some() && !has(&c.tv_search, SearchParam::Season))
+                    || (present(&query.episode) && !has(&c.tv_search, SearchParam::Ep))
+                {
+                    if !query.term().trim().is_empty()
+                        || (query.is_id_search() && has(&c.tv_search, SearchParam::Q))
+                    {
+                        episode_words = query.episode_words();
+                    }
+                } else {
+                    if let Some(season) = query.season {
+                        let season = if season == 0 { "00".into() } else { season.to_string() };
+                        set(&mut params, "season", season);
+                    }
+                    if present(&query.episode) {
+                        set(&mut params, "ep", query.episode.clone().unwrap_or_default());
+                    }
                 }
                 c.tv_search_available()
             }
@@ -745,6 +773,9 @@ impl Newznab {
             SearchType::Search => !c.search.is_empty(),
         };
         let mut term = query.term().replace('+', " ");
+        if !episode_words.is_empty() {
+            term = format!("{} {episode_words}", term.trim()).trim().to_string();
+        }
         if params.is_empty() {
             // A movie searched by its name only is told apart by its year, unless the indexer
             // is set to leave it out.
@@ -755,8 +786,19 @@ impl Newznab {
             {
                 term = format!("{} {year}", term.trim());
             }
-            kind = SearchType::Search;
-            if !term.trim().is_empty() && !c.search.is_empty() {
+            // An indexer without a plain search takes the words in the one for the kind.
+            let own = match kind {
+                SearchType::Search => &c.search,
+                SearchType::Tv => &c.tv_search,
+                SearchType::Movie => &c.movie_search,
+                SearchType::Music => &c.music_search,
+                SearchType::Book => &c.book_search,
+            };
+            let own_words = c.search.is_empty() && has(own, SearchParam::Q);
+            if !own_words {
+                kind = SearchType::Search;
+            }
+            if !term.trim().is_empty() && (own_words || !c.search.is_empty()) {
                 set(&mut params, "q", term);
             }
         } else if !term.trim().is_empty() && mode_available {
@@ -808,6 +850,10 @@ impl Newznab {
 impl Indexer for Newznab {
     fn info(&self) -> &IndexerInfo {
         &self.info
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        self.current_caps().capabilities
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -867,6 +913,9 @@ fn set(params: &mut Vec<(String, String)>, key: &str, value: String) {
 /// Checks that a file is an NZB with files in it.
 pub fn validate_nzb(data: &[u8]) -> Result<(), IndexerError> {
     let text = String::from_utf8_lossy(data);
+    if declares_entities(&text) {
+        return Err(IndexerError::Download("the NZB declares XML entities, which are not read".into()));
+    }
     let doc =
         Document::parse_with_options(&text, ParsingOptions { allow_dtd: true, ..ParsingOptions::default() })
             .map_err(|e| IndexerError::Download(format!("the NZB is not valid XML: {e}")))?;

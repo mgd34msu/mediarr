@@ -25,7 +25,8 @@ pub const CUSTOM_DEFINITIONS: &str = "Definitions/Custom";
 #[derive(Debug, Default)]
 pub struct IndexersExtension;
 
-/// Reads the custom definitions: every `.yml` file of the folder.
+/// Reads the custom definitions: every `.yml` file of the folder, by its name without the
+/// ending, as the bundled ones are known.
 pub async fn custom_definitions(core: &Core) -> Vec<(String, String)> {
     let dir: PathBuf = core.fs().app_data().join(CUSTOM_DEFINITIONS);
     let mut out = Vec::new();
@@ -33,9 +34,7 @@ pub async fn custom_definitions(core: &Core) -> Vec<(String, String)> {
     for entry in entries {
         let path = entry.path.clone();
         let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_string) else { continue };
-        if !name.ends_with(".yml") {
-            continue;
-        }
+        let Some(name) = name.strip_suffix(".yml").map(str::to_string) else { continue };
         match core.fs().read_to_string(&path).await {
             Ok(text) => out.push((name, text)),
             Err(e) => {
@@ -105,12 +104,10 @@ impl Extension for IndexersExtension {
         core.commands().register(Arc::new(TestIndexers { indexers: service.clone() }))?;
         core.commands()
             .register(Arc::new(UpdateDefinitions { indexers: service.clone(), core: core.clone() }))?;
-        core.commands().register(Arc::new(ClearIndexerCache { indexers: service.clone() }))?;
         core.scheduler()
             .register(TaskDefinition::every("CleanUpIndexerHistory", Duration::from_secs(24 * 3600)))?;
         core.scheduler()
             .register(TaskDefinition::every("IndexerDefinitionUpdate", Duration::from_secs(24 * 3600)))?;
-        core.scheduler().register(TaskDefinition::every("ClearIndexerCache", Duration::from_secs(5 * 60)))?;
         core.provide(service);
         Ok(())
     }
@@ -412,7 +409,13 @@ impl HealthCheck for ProxyCheck {
         let Ok(proxies) = self.indexers.proxies().await else { return Vec::new() };
         let mut failing = Vec::new();
         for p in proxies {
-            if self.indexers.test_saved_proxy(p.id).await.is_ok_and(|r| !r.ok) {
+            // Safe mode sends nothing through an indexer's own HTTP or SOCKS proxy.
+            if p.implementation != "FlareSolverr" && self.indexers.safe_mode() {
+                continue;
+            }
+            if let Ok(Some(result)) = self.indexers.check_saved_proxy(p.id).await
+                && !result.ok
+            {
                 failing.push(p.name);
             }
         }
@@ -475,14 +478,19 @@ impl HealthCheck for GlobalProxyCheck {
     async fn check(&self) -> Vec<HealthIssue> {
         let settings = self.core.settings().get::<mediarr_core::proxy::ProxySettings>();
         let Some(proxy) = settings.outbound() else { return Vec::new() };
-        if self.core.http().policy().connect_addresses(&proxy.host).await.is_err() {
+        // Safe mode looks up no name that is not registered and tries no indexer's site.
+        if self.indexers.safe_mode() {
+            return Vec::new();
+        }
+        let address = proxy.host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_ok();
+        if !address && self.core.http().policy().connect_addresses(&proxy.host).await.is_err() {
             return vec![HealthIssue::new(
                 Level::Error,
                 format!("The address of the proxy host {} could not be resolved", proxy.host),
             )];
         }
-        match self.indexers.test_outbound(&proxy).await {
-            Ok(result) if !result.ok => {
+        match self.indexers.check_outbound(&proxy, &[]).await {
+            Ok(Some(result)) if !result.ok => {
                 vec![HealthIssue::new(Level::Error, format!("The proxy does not work: {}", result.message))]
             }
             _ => Vec::new(),
@@ -662,23 +670,5 @@ impl CommandHandler for UpdateDefinitions {
         }
         self.indexers.set_catalog(catalog);
         Ok(Some(format!("{usable} definitions read, {custom} of them custom")))
-    }
-}
-
-/// Forgets what built indexers learned while running, as upstream clears its expired caches.
-#[derive(Debug)]
-struct ClearIndexerCache {
-    indexers: Arc<Indexers>,
-}
-
-#[async_trait::async_trait]
-impl CommandHandler for ClearIndexerCache {
-    fn name(&self) -> &'static str {
-        "ClearIndexerCache"
-    }
-
-    async fn run(&self, _ctx: &CommandContext, _body: serde_json::Value) -> Result<Option<String>, String> {
-        let n = self.indexers.clear_cache();
-        Ok(Some(format!("{n} built indexers forgotten")))
     }
 }
