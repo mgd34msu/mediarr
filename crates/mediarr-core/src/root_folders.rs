@@ -513,6 +513,21 @@ impl RootFolders {
         Ok(None)
     }
 
+    /// Why nothing can be put into the recycle bin `bin` at the moment, if so: it lies in a root
+    /// folder whose disk seems to be away. Making the bin there would put what is deleted on
+    /// the disk below, out of sight once the other is back, and the root folder would no longer
+    /// look empty.
+    pub(crate) async fn recycle_bin_away(&self, bin: &Path) -> Result<Option<String>> {
+        for root in root_folder::Entity::find().all(self.db.conn()).await? {
+            if self.folders.relation(bin, Path::new(&root.path)).await == Some(Relation::IsInside)
+                && let Some(why) = self.refusal(Some(root.id), &root.path).await?
+            {
+                return Ok(Some(why));
+            }
+        }
+        Ok(None)
+    }
+
     /// What a folder that is about to be cleared must not contain, by any path: the root folders
     /// and the data directory, each with what tells it from other folders on disk. One that is
     /// not there or does not answer is left out.

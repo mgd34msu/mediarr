@@ -4,8 +4,9 @@
 //!
 //! The bin and the library are two places. Before every use the folder that is set is compared
 //! with the root folders, as they are on disk: while it is one of them or contains one, nothing
-//! is deleted, cleaned up or emptied, and the error says why. A folder that is to become the
-//! bin is checked by [`RootFolders::check_recycle_bin`].
+//! is deleted, cleaned up or emptied, and the error says why. A bin inside a root folder is not
+//! made while the disk of that root folder seems to be away. A folder that is to become the bin
+//! is checked by [`RootFolders::check_recycle_bin`].
 
 use std::collections::HashSet;
 use std::ffi::OsStr;
@@ -86,6 +87,19 @@ impl RecycleBin {
         let Some(bin) = self.root_folders.recycle_bin() else { return Ok(None) };
         match self.root_folders.recycle_bin_refusal(&bin).await? {
             Some(refusal) => Err(Error::conflict(refusal)),
+            None => Ok(Some(bin)),
+        }
+    }
+
+    /// The recycle bin, if one is set, before something is put into it. Fails also when the
+    /// disk it belongs on seems to be away.
+    async fn bin_to_fill(&self) -> Result<Option<PathBuf>> {
+        let Some(bin) = self.bin().await? else { return Ok(None) };
+        match self.root_folders.recycle_bin_away(&bin).await? {
+            Some(why) => Err(Error::conflict(format!(
+                "nothing was deleted, because the recycle bin {} cannot be used at the moment: {why}",
+                bin.display()
+            ))),
             None => Ok(Some(bin)),
         }
     }
@@ -189,7 +203,7 @@ impl RecycleBin {
     /// Deletes a file: into the recycle bin (below `subfolder`, the name of the title's
     /// folder) when one is set, else for good. Says where it went.
     pub async fn delete_file(&self, path: &Path, subfolder: Option<&str>) -> Result<Option<PathBuf>> {
-        let Some(bin) = self.bin().await? else {
+        let Some(bin) = self.bin_to_fill().await? else {
             self.fs.remove_file(path).await?;
             tracing::info!(file = %path.display(), "deleted a file");
             return Ok(None);
@@ -225,7 +239,7 @@ impl RecycleBin {
         if !self.fs.exists(path).await {
             return Ok(());
         }
-        let Some(bin) = self.bin().await? else {
+        let Some(bin) = self.bin_to_fill().await? else {
             self.fs.remove_dir_all(path).await?;
             tracing::info!(folder = %path.display(), "deleted a folder");
             return Ok(());
