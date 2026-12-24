@@ -9,7 +9,7 @@
 # Mediarr side (see docs/configuration.md, "Forward authentication"):
 #   MEDIARR_AUTH_METHOD=external
 #   MEDIARR_AUTH_USER_HEADER=X-authentik-username
-#   MEDIARR_TRUSTED_PROXIES=172.30.0.0/24  the network Traefik connects to Mediarr from
+#   MEDIARR_TRUSTED_PROXIES=172.30.0.10    Traefik's fixed address on the network they share
 #   MEDIARR_ALLOWED_HOSTS=mediarr.example.com
 
 http:

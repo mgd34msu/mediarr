@@ -4,8 +4,8 @@
 #
 # Mediarr side (environment, command line or config.toml; see docs/configuration.md):
 #   MEDIARR_ALLOWED_HOSTS=mediarr.example.com,example.com
-#   MEDIARR_TRUSTED_PROXIES=127.0.0.1   the address (or network, 172.16.0.0/12 in Docker)
-#                                       Traefik connects to Mediarr from
+#   MEDIARR_TRUSTED_PROXIES=127.0.0.1   the address Traefik connects to Mediarr from (in
+#                                       Docker, its fixed address on the shared network)
 #   MEDIARR_URL_BASE=/mediarr           only for the router under a path
 #
 # Keep one of the two routers: Mediarr either has a URL base or not. With the URL base, the

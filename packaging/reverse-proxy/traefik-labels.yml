@@ -4,7 +4,10 @@
 #   docker compose -f docker-compose.yml -f packaging/reverse-proxy/traefik-labels.yml up -d
 #
 # Traefik connects from its address on the proxy network, which Mediarr must trust. Give the
-# network a fixed subnet, as here, and name it in MEDIARR_TRUSTED_PROXIES.
+# network a fixed subnet, as here, and name it in MEDIARR_TRUSTED_PROXIES. Every container on
+# the network is then believed about who the visitor is. When other services share it, and
+# always when Traefik signs people in (MEDIARR_AUTH_METHOD=external), give Traefik a fixed
+# address on it (ipv4_address) and name only that address.
 
 services:
   mediarr:

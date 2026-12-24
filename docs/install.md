@@ -152,6 +152,8 @@ docker compose -f docker-compose.yml -f packaging/docker/docker-compose.postgres
 
 Behind Traefik, add `packaging/reverse-proxy/traefik-labels.yml` the same way. Other reverse
 proxies: [configuration.md](configuration.md#trusted-proxies) and `packaging/reverse-proxy/`.
+Behind any proxy, do not leave the port open to your whole network as the example does; see
+[Trusted proxies in Docker](configuration.md#trusted-proxies-in-docker).
 
 ## Linux with systemd
 

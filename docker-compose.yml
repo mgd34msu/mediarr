@@ -27,8 +27,10 @@ services:
       MEDIARR_ALLOWED_HOSTS: "mediarr.example.com"
       # Behind a reverse proxy under a path, for example /mediarr:
       # MEDIARR_URL_BASE: "/mediarr"
-      # The reverse proxy whose X-Forwarded-* headers are believed (an address or a network):
-      # MEDIARR_TRUSTED_PROXIES: "172.16.0.0/12"
+      # The reverse proxy whose X-Forwarded-* headers and user name are believed. Name its own
+      # address, not Docker's whole range: see "Trusted proxies in Docker" in
+      # docs/configuration.md.
+      # MEDIARR_TRUSTED_PROXIES: "172.30.0.10"
     volumes:
       # Mediarr's data directory: database, logs, caches, backups, config.toml.
       - ./config:/config
@@ -37,4 +39,7 @@ services:
       - /srv/media:/media
       - /srv/downloads:/downloads
     ports:
+      # Open to your whole network. Behind a reverse proxy, publish it to this machine only
+      # ("127.0.0.1:7979:7979"), or not at all when the proxy is a container on the same
+      # network: whoever reaches the port directly goes around the proxy and its sign-in.
       - "7979:7979"

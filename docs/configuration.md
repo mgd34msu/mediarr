@@ -42,7 +42,7 @@ environment is never combined with a SQLite path from the file.
 | `--safe-mode [BOOL]` | `MEDIARR_SAFE_MODE` | `safe-mode` | `false` | Run in safe mode. `--safe-mode` alone means `true`. See [Safe mode](#safe-mode). |
 | `--workers N` | `MEDIARR_WORKERS` | `workers` | `4` | How many background commands may run at once, 1 to 64. |
 | `--auth-method METHOD` | `MEDIARR_AUTH_METHOD` | `[auth] method` | the stored setting (`forms`) | Sign-in method: `none`, `basic`, `forms` or `external`. Overrides Settings › Users. |
-| `--trusted-proxy NETWORK` (repeatable) | `MEDIARR_TRUSTED_PROXIES` (comma-separated) | `[auth] trusted-proxies` (list) | none | Address (`192.168.1.2`) or network (`172.16.0.0/12`, `fd00::/8`) of a reverse proxy whose forwarded headers are believed. Added to the proxies named in Settings › Users. |
+| `--trusted-proxy NETWORK` (repeatable) | `MEDIARR_TRUSTED_PROXIES` (comma-separated) | `[auth] trusted-proxies` (list) | none | Address (`192.168.1.2`) or network (`172.30.0.0/24`, `fd00:30::/64`) of a reverse proxy whose forwarded headers are believed. Added to the proxies named in Settings › Users. |
 | `--auth-user-header HEADER` | `MEDIARR_AUTH_USER_HEADER` | `[auth] user-header` | the stored setting (`Remote-User`) | Header a trusted proxy names the signed-in user in, with the `external` method. |
 | `--tray` | `MEDIARR_TRAY` | | `false` | Show an icon in the desktop's system tray with Open, the status and Quit. Only in builds with the cargo feature `tray`; see [the tray icon](install.md#the-tray-icon). |
 | `--openapi` | | | | Print the description of the HTTP API (OpenAPI 3.1, JSON) and exit. |
@@ -104,7 +104,7 @@ level = "info"
 
 [auth]
 method = "external"
-trusted-proxies = ["127.0.0.1", "172.16.0.0/12"]
+trusted-proxies = ["127.0.0.1"]
 user-header = "Remote-User"
 ```
 
@@ -220,15 +220,59 @@ visitor is in headers, and Mediarr believes them only from a trusted proxy:
 From any other address these headers are ignored: a visitor cannot claim another address or
 user by sending them.
 
-Name the proxy by the address it connects to Mediarr from, or by a network:
+Name the proxy by the address it connects to Mediarr from:
 
 ```sh
 MEDIARR_TRUSTED_PROXIES=127.0.0.1                 # proxy on the same machine
-MEDIARR_TRUSTED_PROXIES=172.16.0.0/12             # a proxy container on a Docker network
+MEDIARR_TRUSTED_PROXIES=172.30.0.10               # a proxy container with a fixed address
 MEDIARR_TRUSTED_PROXIES=10.0.0.5,fd00:10::5       # two proxies
 ```
 
+A network (`172.30.0.0/24`) can be named too. Everything that connects from it is then believed,
+so name one only when nothing but the proxy is on it.
+
 Trusted proxies can also be listed in Settings › Users; both lists count.
+
+### Trusted proxies in Docker
+
+Do not name Docker's whole address range (`172.16.0.0/12`), and do not publish Mediarr's port to
+the network when a proxy signs people in. Docker relays some visitors of a published port itself:
+those who come over IPv6, and as a rule all of them with Docker Desktop or rootless Docker.
+Mediarr sees them arrive from the gateway of its Docker network. When that address is trusted,
+whoever reaches the port is believed to be the user they name. They also look like visitors from
+your own network, so do not exempt local addresses from signing in there.
+
+- **The proxy is a container too.** Put both on one network, name the proxy's address on it, and
+  publish no port of Mediarr:
+
+  ```yaml
+  services:
+    mediarr:
+      environment:
+        MEDIARR_TRUSTED_PROXIES: "172.30.0.10"
+      networks: [default, proxy]
+      ports: []                     # only the proxy reaches Mediarr
+    traefik:                        # or nginx, Caddy
+      networks:
+        proxy:
+          ipv4_address: 172.30.0.10
+  networks:
+    proxy:
+      ipam:
+        config:
+          - subnet: 172.30.0.0/24
+  ```
+
+  For Traefik, [`packaging/reverse-proxy/traefik-labels.yml`](../packaging/reverse-proxy/traefik-labels.yml)
+  has the Mediarr side of this.
+- **The proxy runs on the Docker host.** Publish the port to the host alone, with
+  `127.0.0.1:7979:7979` in place of `7979:7979`. The proxy then connects from the gateway of
+  Mediarr's network; name that one address. A fixed subnet, as above, keeps it from changing
+  when the network is made again. This prints it:
+
+  ```sh
+  docker inspect -f '{{range .NetworkSettings.Networks}}{{println .Gateway}}{{end}}' mediarr
+  ```
 
 ## Sign-in and auth modes
 
@@ -270,9 +314,13 @@ With Authelia, Authentik or another proxy that signs people in:
 
    ```sh
    MEDIARR_AUTH_METHOD=external
-   MEDIARR_TRUSTED_PROXIES=172.16.0.0/12     # where the proxy connects from
+   MEDIARR_TRUSTED_PROXIES=127.0.0.1         # the address the proxy connects from
    MEDIARR_AUTH_USER_HEADER=Remote-User      # or X-authentik-username
    ```
+
+4. Make the proxy the only way in: whoever reaches Mediarr's port directly goes around the
+   proxy's sign-in. With the proxy on the same machine, leave `MEDIARR_BIND` at `127.0.0.1`. In
+   Docker, see [Trusted proxies in Docker](#trusted-proxies-in-docker).
 
 A request from a trusted proxy without the header is not signed in; one with a user name
 Mediarr does not know is refused (unless users are created). Programs with an API key need no
