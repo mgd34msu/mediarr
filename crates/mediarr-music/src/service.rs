@@ -2453,6 +2453,12 @@ impl mediarr_importlists::AlbumAdder for ArtistService {
     async fn add(&self, album_mbid: &str, search: bool) -> Result<()> {
         let album = self.fetch_album(album_mbid, Mode::Normal).await?;
         let current = data::foreign_of(&album.ids);
+        let excluded = self.excluded_albums().await;
+        if current.as_ref().is_some_and(|id| excluded.contains(id)) {
+            // The list names it by an id that MusicBrainz merged into the one that is excluded.
+            tracing::debug!(%album_mbid, album = %album.title, "an album of an import list is excluded by another id");
+            return Ok(());
+        }
         if let Some(artist) = album.artists.iter().find_map(|a| data::foreign_of(&a.ids))
             && let Some(title_id) = self.existing(&artist).await?
             && data::albums(&self.detail(title_id).await?).iter().any(|a| a.foreign_id == current)
