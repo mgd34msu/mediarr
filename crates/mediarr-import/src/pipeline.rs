@@ -23,6 +23,8 @@ use mediarr_releases::ReleaseKind;
 use mediarr_releases::custom_formats::{CustomFormat, FileFormats, original_language_of};
 use mediarr_releases::decision::DecisionSettings;
 use mediarr_releases::language::Language;
+use mediarr_releases::naming::build::MAX_FILE_NAME_LENGTH;
+use mediarr_releases::naming::text::file_stem;
 use mediarr_releases::naming::{NamingCustomFormat, NamingFile, NamingMediaInfo, build_file_name};
 use mediarr_releases::profiles::QualityProfile;
 use mediarr_releases::quality::{QualityModel, StoredQuality};
@@ -363,6 +365,10 @@ fn record_of(
         indexer_flags: local.grab.as_ref().map(|g| g.indexer_flags.clone()).unwrap_or_default(),
     }
 }
+
+/// Bytes a name taken from a release leaves free for what the subtitles beside the file add to
+/// it, such as `.zh-Hant.forced`.
+const ROOM_FOR_SUBTITLES: usize = 24;
 
 fn extension_of(path: &Path) -> String {
     path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default()
@@ -937,7 +943,7 @@ impl Pipeline {
             .into_iter()
             .find(|definition| definition.quality == local.quality.quality.id)
             .map(|definition| definition.title);
-        let file = NamingFile {
+        let mut file = NamingFile {
             existing: local.existing_file,
             quality: Some(local.quality),
             quality_title,
@@ -961,10 +967,44 @@ impl Pipeline {
                 })
                 .collect(),
         };
-        let subject = handler.naming_subject(detail, items, file);
-        build_file_name(handler.kind(), &config, &subject, &extension_of(&local.path))
-            .map(within)
-            .map_err(|e| Error::invalid(format!("the file name could not be built: {e}")))
+        let build = |file: NamingFile| {
+            let subject = handler.naming_subject(detail, items, file);
+            build_file_name(handler.kind(), &config, &subject, &extension_of(&local.path))
+                .map_err(|e| Error::invalid(format!("the file name could not be built: {e}")))
+        };
+        let name = build(file.clone())?;
+        // Trackers give releases whole sentences for titles, which can be longer than a file
+        // name may be. The file's own name fits, since the file had it. Where the release alone
+        // makes the name, subtitles beside the file need room for what they add to it.
+        let room = if config.rename { 0 } else { ROOM_FOR_SUBTITLES };
+        let fits = name.split('/').all(|part| part.len() + room <= MAX_FILE_NAME_LENGTH);
+        let release = file.scene_name.as_deref().unwrap_or_default();
+        if !fits
+            && let Some(own) = self.name_before_import(version, local).await
+            && own.len() < release.len()
+        {
+            file.scene_name = Some(own);
+            return build(file).map(within);
+        }
+        Ok(within(name))
+    }
+
+    /// The name of a file without its extension before it came into the library, where that is
+    /// known.
+    async fn name_before_import(&self, version: &Version, local: &LocalFile) -> Option<String> {
+        use mediarr_core::entity::media_file;
+        let path = if local.existing_file {
+            let place = relative_to(&version.path, &local.path)?;
+            let recorded = media_file::Entity::find()
+                .filter(media_file::Column::VersionId.eq(version.id))
+                .filter(media_file::Column::RelativePath.eq(place))
+                .one(self.core.db().conn())
+                .await;
+            recorded.ok()??.original_path?
+        } else {
+            local.path.display().to_string()
+        };
+        Some(file_stem(&path)).filter(|name| !name.trim().is_empty())
     }
 
     /// Imports files; each is decided on, put in place and recorded on its own, and the
