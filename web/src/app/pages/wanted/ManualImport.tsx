@@ -15,7 +15,7 @@ import { Badge, EmptyState } from "@/ui/feedback";
 import { SelectField, Switch, TextField } from "@/ui/form";
 import { SearchBox } from "@/ui/SearchBox";
 import { t } from "@/lib/i18n";
-import { FileDetails, itemsText, type Picked } from "./FileDetails";
+import { FileDetails, itemsText, type Picked, type ReleaseChoice, topItem } from "./FileDetails";
 
 /** A title of the library, picked by searching for it. */
 function TitlePicker({ onPick, onClose }: { onPick: (title: Title) => void; onClose: () => void }) {
@@ -97,6 +97,16 @@ function fileRows(list: ManualImportCandidate[]): FileRow[] {
   });
 }
 
+/** The folder a file lies in. A backslash is part of a name, except on Windows. */
+function folderOf(path: string): string {
+  return path.slice(0, Math.max(path.lastIndexOf("/"), path.startsWith("/") ? -1 : path.lastIndexOf("\\"), 0));
+}
+
+/** An album as it lies in the folder of a file. */
+function albumIn(path: string, album: number): string {
+  return `${album} ${folderOf(path)}`;
+}
+
 /** Files of a folder or a download, imported by hand into the titles they are of. */
 export function ManualImportPage() {
   const view = useSearch({ from: "/wanted/manual-import" });
@@ -109,6 +119,9 @@ export function ManualImportPage() {
   const [choices, setChoices] = useState<Record<string, Choice>>({});
   const [versionChoices, setVersionChoices] = useState<Record<string, VersionChoice>>({});
   const [picks, setPicks] = useState<Record<string, Picked>>({});
+  // The files of an album in one folder are matched to one release, all of them together. So a
+  // release is not chosen for a file, but for its album as it lies in that folder.
+  const [releases, setReleases] = useState<ReadonlyMap<string, number>>(() => new Map());
   /** The files a title is being picked for, and those whose details are being set. */
   const [picking, setPicking] = useState<string[] | null>(null);
   const [setting, setSetting] = useState<string[] | null>(null);
@@ -124,6 +137,7 @@ export function ManualImportPage() {
   const titleIds = [...new Set(rows.flatMap((row) => choiceOf(row).titleId ?? []))];
   const titles = useQueries({ queries: titleIds.map((id) => titleQuery(id)) });
   const titleOf = new Map(titleIds.map((id, index) => [id, titles[index]]));
+  const itemsOf = new Map(titleIds.map((id, index) => [id, new Map((titles[index]?.data?.items ?? []).map((item) => [item.id, item]))]));
 
   /** What a file is taken to be: what a person set, else what the server read. */
   const resolve = (row: FileRow) => {
@@ -144,12 +158,17 @@ export function ManualImportPage() {
     const versionId = versions.some((version) => version.id === said) ? said : versions.length === 1 ? (versions[0]?.id ?? null) : null;
     // Never an empty list, which the server takes to be every file of the title: null has it
     // read the name, and refuse the file when the name does not say.
-    const known = picked.items !== undefined && picked.items.titleId === titleId ? picked.items.ids : sameTitle ? reading.itemIds : [];
-    const itemIds = known.length > 0 ? known : null;
+    const pickedItems = picked.items?.titleId === titleId ? picked.items?.ids : undefined;
+    const known = pickedItems ?? (sameTitle ? reading.itemIds : []);
+    const type = types.data?.find((candidate) => candidate.id === mediaType);
+    // The album a file is of, for a media type whose files are matched album by album.
+    const album = type?.itemKinds.some((kind) => kind.exclusive) && titleId !== null && known[0] !== undefined ? topItem(itemsOf.get(titleId) ?? new Map(), known[0]) : undefined;
+    const release = album && releases.get(albumIn(row.path, album.id));
+    const itemIds = album && release !== undefined ? [album.id, release] : known.length > 0 ? known : null;
     const pickedQuality = picked.quality !== undefined && picked.quality.mediaType === mediaType ? picked.quality : undefined;
     // Whether anything differs from what the server supposed when it listed the file. What it
     // said then, what the file holds and what is in its way, does not count any more.
-    const changed = !sameTitle ? titleId !== null : (versionId !== null && versionId !== reading.versionId) || Object.keys(picked).length > 0;
+    const changed = !sameTitle ? titleId !== null : (versionId !== null && versionId !== reading.versionId) || release !== undefined || Object.keys(picked).length > 0;
     return {
       path: row.path,
       name: reading.name,
@@ -158,9 +177,12 @@ export function ManualImportPage() {
       titleId,
       titleName,
       title,
-      type: types.data?.find((candidate) => candidate.id === mediaType),
+      type,
       versionId,
       itemIds,
+      /** Whether a person said what of its title the file holds, if only that its tags say it. */
+      itemsPicked: pickedItems !== undefined,
+      album,
       sameTitle,
       changed,
       picked,
@@ -178,25 +200,62 @@ export function ManualImportPage() {
   const files = rows.map(resolve);
   const ticked = files.filter((file) => selected.has(file.path));
   const chosen = ticked.filter((file) => file.titleId !== null && file.versionId !== null);
+  /**
+   * The files to import, in the requests they are sent in. The server matches the files of one
+   * folder that come in one request to a single album. So files of a folder that are of
+   * different albums go in requests of their own, and all others in the first.
+   */
+  const requests = (): Resolved[][] => {
+    const out: Resolved[][] = [];
+    const albums = new Map<string, (number | undefined)[]>();
+    for (const file of chosen) {
+      const isWith = (other: Resolved) => other.titleId === file.titleId && folderOf(other.path) === folderOf(file.path);
+      // A file nobody said anything about, and whose album is not known, stays with those it
+      // was listed with: matched without them, it could take the place of one of them.
+      const album = file.album ?? (file.itemsPicked ? undefined : files.find((other) => other.album && !other.itemsPicked && isWith(other))?.album);
+      const folder = `${file.titleId} ${folderOf(file.path)}`;
+      const seen = albums.get(folder) ?? [];
+      if (!seen.includes(album?.id)) seen.push(album?.id);
+      albums.set(folder, seen);
+      const index = seen.indexOf(album?.id);
+      (out[index] ??= []).push(file);
+    }
+    return out;
+  };
+  const send = (list: Resolved[]) =>
+    apiPost<ImportFileResult[]>("/manualimport", {
+      importMode: mode,
+      files: list.map((file) => ({
+        path: file.path,
+        folderName: file.reading.folderName,
+        titleId: file.titleId,
+        versionId: file.versionId,
+        itemIds: file.itemIds,
+        // Only what a person set. The rest the server reads again, and knows more by then:
+        // the quality of an audio file from the file itself, say.
+        quality: file.pickedQuality,
+        languages: file.picked.languages ?? null,
+        releaseGroup: file.picked.releaseGroup ?? null,
+        edition: file.reading.edition,
+        downloadId: file.reading.downloadId,
+      })),
+    });
   const run = useAction(
-    () =>
-      apiPost<ImportFileResult[]>("/manualimport", {
-        importMode: mode,
-        files: chosen.map((file) => ({
-          path: file.path,
-          folderName: file.reading.folderName,
-          titleId: file.titleId,
-          versionId: file.versionId,
-          itemIds: file.itemIds,
-          // Only what a person set. The rest the server reads again, and knows more by then:
-          // the quality of an audio file from the file itself, say.
-          quality: file.pickedQuality,
-          languages: file.picked.languages ?? null,
-          releaseGroup: file.picked.releaseGroup ?? null,
-          edition: file.reading.edition,
-          downloadId: file.reading.downloadId,
-        })),
-      }),
+    async () => {
+      const all = requests();
+      const list: ImportFileResult[] = [];
+      for (const part of all) {
+        try {
+          list.push(...(await send(part)));
+        } catch (error) {
+          if (all.length === 1) throw error;
+          // What the other requests did is done, and is shown beside what this one did not do.
+          const message = error instanceof Error ? error.message : String(error);
+          list.push(...part.map((file) => ({ path: file.path, imported: false, destination: null, fileId: null, rejections: [], errors: [message] })));
+        }
+      }
+      return list;
+    },
     {
       refresh: ["title", "mediaFile", "history", "queue"],
       done: (list) => t("{length} of {length2} imported", { length: list.filter((result) => result.imported).length, length2: list.length }),
@@ -214,7 +273,7 @@ export function ManualImportPage() {
     const all = new Set(settingFiles.map(value));
     return all.size === 1 ? [...all][0] : undefined;
   };
-  const apply = (changes: Map<string, Picked>, versionId: number | null) => {
+  const apply = (changes: Map<string, Picked>, versionId: number | null, release: ReleaseChoice | null) => {
     setPicks((all) => {
       const next = { ...all };
       for (const [path, change] of changes) {
@@ -227,6 +286,17 @@ export function ManualImportPage() {
       if (titleId !== undefined && titleId !== null) {
         setVersionChoices((all) => ({ ...all, ...Object.fromEntries(settingFiles.map((file) => [file.path, { titleId, versionId }])) }));
       }
+    }
+    if (release !== null) {
+      setReleases((all) => {
+        const next = new Map(all);
+        for (const path of changes.keys()) {
+          const key = albumIn(path, release.album);
+          if (release.release === null) next.delete(key);
+          else next.set(key, release.release);
+        }
+        return next;
+      });
     }
     setSelected((all) => new Set([...all, ...changes.keys()]));
     setSetting(null);
@@ -447,6 +517,7 @@ export function ManualImportPage() {
           }))}
           title={titleOf.get(shared((file) => file.titleId) ?? 0)?.data}
           type={shared((file) => file.type)}
+          releaseOf={(path, album) => releases.get(albumIn(path, album))}
           onApply={apply}
           onClose={() => setSetting(null)}
         />

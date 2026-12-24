@@ -10,7 +10,7 @@ import { catalogQuery } from "../settings/profiles/common";
 
 /** What a person set for a file, in place of what the server read from it. */
 export interface Picked {
-  /** The items, and the title they are of: they count only while the file has that title. */
+  /** The items, or the album, and the title they are of: they count only while the file has that title. */
   items?: { titleId: number; ids: number[] };
   quality?: { mediaType: string; id: number; name: string };
   languages?: string[];
@@ -28,6 +28,23 @@ export interface FileNow {
   releaseGroup: string | null;
 }
 
+/** The release a person said an album is; null leaves it to the match. */
+export interface ReleaseChoice {
+  album: number;
+  release: number | null;
+}
+
+/** The item at the top above an item, as the album a track is on; the item itself when it has none above it. */
+export function topItem(byId: Map<number, Item>, id: number): Item | undefined {
+  let item = byId.get(id);
+  while (item && item.parentId !== null) {
+    const parent = byId.get(item.parentId);
+    if (!parent) break;
+    item = parent;
+  }
+  return item;
+}
+
 /** What an item is called: its kind and number, as "Episode 3", or its name. */
 function itemName(item: Item, type: MediaTypeDescriptor): string {
   const kind = type.itemKinds.find((candidate) => candidate.id === item.kind);
@@ -40,13 +57,8 @@ export function itemsText(items: Item[], ids: number[], type: MediaTypeDescripto
   const groups = new Map<number, { top: Item; below: Item[] }>();
   for (const id of ids) {
     const item = byId.get(id);
-    if (!item) continue;
-    let top = item;
-    for (let parent = top.parentId; parent !== null; parent = top.parentId) {
-      const found = byId.get(parent);
-      if (!found) break;
-      top = found;
-    }
+    const top = topItem(byId, id);
+    if (!item || !top) continue;
     const group = groups.get(top.id) ?? { top, below: [] };
     if (top !== item) group.below.push(item);
     groups.set(top.id, group);
@@ -70,6 +82,7 @@ export function FileDetails({
   files,
   title,
   type,
+  releaseOf,
   onApply,
   onClose,
 }: {
@@ -78,7 +91,9 @@ export function FileDetails({
   title: TitleDetail | undefined;
   /** The media type all the files are of; undefined when they are of several. */
   type: MediaTypeDescriptor | undefined;
-  onApply: (picks: Map<string, Picked>, versionId: number | null) => void;
+  /** The release said to be the one of an album, for the file at a path. */
+  releaseOf: (path: string, album: number) => number | undefined;
+  onApply: (picks: Map<string, Picked>, versionId: number | null, release: ReleaseChoice | null) => void;
   onClose: () => void;
 }) {
   const one = files.length === 1 ? files[0] : undefined;
@@ -89,22 +104,17 @@ export function FileDetails({
   const albums = kinds.some((kind) => kind.exclusive);
   const tops = items.filter((item) => item.parentId === null).sort(byNumber);
   const belowOf = (id: number | undefined) => items.filter((item) => item.parentId === id).sort(byNumber);
-  const topOf = (id: number | undefined): Item | undefined => {
-    let item = items.find((candidate) => candidate.id === id);
-    while (item && item.parentId !== null) {
-      const parent: number = item.parentId;
-      item = items.find((candidate) => candidate.id === parent);
-    }
-    return item;
-  };
 
-  const startTop = topOf(one?.itemIds?.[0]);
+  const startTop = topItem(new Map(items.map((item) => [item.id, item])), one?.itemIds?.[0] ?? 0);
   // Null until the person chooses; "" is the choice to leave the album to the file's tags.
   const [pickedTop, setPickedTop] = useState<string | null>(null);
   const top = pickedTop === null ? (startTop ?? (albums ? undefined : (tops.find((item) => (item.number ?? 0) > 0) ?? tops[0]))) : tops.find((item) => String(item.id) === pickedTop);
   const [leaves, setLeaves] = useState<number[] | null>(null);
   const chosenLeaves = leaves ?? (albums ? [] : (one?.itemIds ?? []));
-  const [release, setRelease] = useState("");
+  // Null until the person chooses, then a release or "" for the one that fits.
+  const [pickedRelease, setRelease] = useState<string | null>(null);
+  const named = albums && top ? [...new Set(files.map((file) => releaseOf(file.path, top.id)))] : [];
+  const release = pickedRelease ?? (named.length === 1 ? String(named[0] ?? "") : "");
 
   const version = one?.versionId ?? null;
   const [versionId, setVersionId] = useState(one ? String(version ?? "") : "");
@@ -127,10 +137,7 @@ export function FileDetails({
       const picked: Picked = {};
       if (title) {
         if (albums) {
-          // The release goes with its album; an album alone leaves the release to the match.
-          if (pickedTop !== null || release !== "") {
-            picked.items = { titleId: title.id, ids: top ? [top.id, ...(release === "" ? [] : [Number(release)])] : [] };
-          }
+          if (pickedTop !== null) picked.items = { titleId: title.id, ids: top ? [top.id] : [] };
         } else if (leaves !== null) {
           if (!inTurn) picked.items = { titleId: title.id, ids: leaves };
           else if (inOrder[index]) picked.items = { titleId: title.id, ids: [inOrder[index].id] };
@@ -142,7 +149,11 @@ export function FileDetails({
       if (group !== null && group.trim() !== "") picked.releaseGroup = group.trim();
       picks.set(file.path, picked);
     });
-    onApply(picks, versionId !== "" && versionId !== String(version ?? "") ? Number(versionId) : null);
+    onApply(
+      picks,
+      versionId !== "" && versionId !== String(version ?? "") ? Number(versionId) : null,
+      pickedRelease !== null && top ? { album: top.id, release: pickedRelease === "" ? null : Number(pickedRelease) } : null,
+    );
   };
 
   return (
@@ -170,7 +181,7 @@ export function FileDetails({
                 value={String(top?.id ?? "")}
                 onChange={(event) => {
                   setPickedTop(event.target.value);
-                  setRelease("");
+                  setRelease(null);
                   setLeaves(null);
                 }}
               >
@@ -183,7 +194,12 @@ export function FileDetails({
               </SelectField>
               {albums ? (
                 top ? (
-                  <SelectField label={kinds[1]?.label ?? ""} value={release} onChange={(event) => setRelease(event.target.value)}>
+                  <SelectField
+                    label={kinds[1]?.label ?? ""}
+                    help={t("Holds for every file of this album in the same folder.")}
+                    value={release}
+                    onChange={(event) => setRelease(event.target.value)}
+                  >
                     <option value="">{t("The one that fits")}</option>
                     {belowOf(top.id).map((item) => (
                       <option key={item.id} value={item.id}>
