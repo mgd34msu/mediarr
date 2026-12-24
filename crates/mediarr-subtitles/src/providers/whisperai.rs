@@ -264,14 +264,13 @@ impl WhisperAi {
                 "-",
             ])
             .timeout(Duration::from_secs(3600));
-        let output = cx
-            .fs
-            .run_program(&ffmpeg, program)
-            .await
-            .map_err(|e| cx.err(ProviderErrorKind::Other, format!("ffmpeg did not run: {e}")))?;
+        // What fails here concerns this one file, so the provider is not paused for the others.
+        let output = cx.fs.run_program(&ffmpeg, program).await.map_err(|e| {
+            cx.err(ProviderErrorKind::SubtitleUnavailable, format!("ffmpeg did not run: {e}"))
+        })?;
         if !output.success() || output.stdout.is_empty() {
             return Err(cx.err(
-                ProviderErrorKind::Other,
+                ProviderErrorKind::SubtitleUnavailable,
                 format!("ffmpeg could not decode the audio: {}", output.stderr_text().trim()),
             ));
         }

@@ -55,9 +55,11 @@ impl Provider for Embedded {
             return Ok(Vec::new());
         }
         let ffprobe = cx.tools.ffprobe.clone().ok_or_else(|| cx.config_error("ffprobe was not found"))?;
+        // What fails here or in the download concerns this one file, so the provider is not
+        // paused for the others.
         let mut probe = embedded::probe(&cx.fs, &ffprobe, &video.path)
             .await
-            .map_err(|e| cx.err(ProviderErrorKind::Other, e))?;
+            .map_err(|e| cx.err(ProviderErrorKind::SubtitleUnavailable, e))?;
         if cx.flag("use_mediainfo")
             && let Some(mediainfo) = &cx.tools.mediainfo
         {
@@ -157,7 +159,7 @@ impl Provider for Embedded {
         let timeout = Duration::from_secs(cx.number("timeout", 600.0).max(30.0) as u64);
         embedded::extract(&cx.fs, &ffmpeg, &path, index, &codec, timeout)
             .await
-            .map_err(|e| cx.err(ProviderErrorKind::Other, e))
+            .map_err(|e| cx.err(ProviderErrorKind::SubtitleUnavailable, e))
     }
 
     async fn test(&self, cx: &Cx) -> PResult<String> {
