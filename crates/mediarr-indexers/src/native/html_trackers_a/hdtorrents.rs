@@ -274,6 +274,13 @@ impl Indexer for HdTorrents {
         response: &HttpResponse,
         now: DateTime<Utc>,
     ) -> Result<Vec<Release>, IndexerError> {
+        // A blocked account or address is answered with a page that has no rows.
+        if response.is_error() {
+            return Err(IndexerError::Status {
+                status: response.status,
+                message: "the site refused the search".into(),
+            });
+        }
         self.parse_page(&response.text(encoding_rs::UTF_8), now)
     }
 
