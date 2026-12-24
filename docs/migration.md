@@ -413,7 +413,8 @@ When Mediarr shows what you expect, hand the work over to it:
    report names under *Brought up to date*.
 2. **Stop the old installs**, or at least turn off their automation (RSS sync, searches,
    completed download handling, import lists). Two programs grabbing and importing for the
-   same library would fight over the same downloads.
+   same library would fight over the same downloads. What they still had on its way is imported by
+   Mediarr, which goes by its name, when it is in a category Mediarr uses in that download client.
 3. **Stop Mediarr.**
 4. **Remove the read-only services file**, the whole of it, and `MEDIARR_LIVE_ENV` if you set
    that. Taking out the entries of the download clients and media servers is not enough: while
