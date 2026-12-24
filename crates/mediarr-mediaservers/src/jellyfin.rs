@@ -548,8 +548,7 @@ impl ServerApi for Jellyfin {
                     let new = self.new_entries(key, &format!("{types},Episode"), since).await?;
                     // With very many series to read again, reading the library is less work.
                     if let Some(mut found) = self.series_of(&new).await? {
-                        let films =
-                            new.iter().filter(|e| text(e, "Type").as_deref() == Some("Movie"));
+                        let films = new.iter().filter(|e| text(e, "Type").as_deref() == Some("Movie"));
                         found.extend(films.filter_map(item));
                         return Ok(found);
                     }

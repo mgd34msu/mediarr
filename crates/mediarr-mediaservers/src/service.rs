@@ -896,9 +896,7 @@ impl MediaServers {
                     .one(&*txn)
                     .await?
                     .filter(|l| l.server_id == id)
-                    .ok_or_else(|| {
-                        Error::not_found(format!("library {library_id} of media server {id}"))
-                    })?;
+                    .ok_or_else(|| Error::not_found(format!("library {library_id} of media server {id}")))?;
                 if !enabled {
                     item::Entity::delete_many()
                         .filter(item::Column::ServerId.eq(id))
