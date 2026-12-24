@@ -141,6 +141,10 @@ pub struct TitleInfo {
     pub genres: Vec<String>,
     #[schema(required = true)]
     pub original_language: Option<String>,
+    /// Its three-letter code (`eng`), when the language is known.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub original_language_code: Option<String>,
     /// The labels of its tags and of the version's.
     pub tags: Vec<String>,
     /// The same tags, by id.
@@ -159,6 +163,10 @@ pub struct TitleInfo {
     /// The date that matters most for the media type (in cinemas, first aired).
     #[schema(required = true)]
     pub release_date: Option<String>,
+    /// What the library keeps of it beyond these fields, for who tells of a title that is gone
+    /// from the library by then.
+    #[serde(skip)]
+    pub data: serde_json::Value,
 }
 
 /// One item of the title an announcement is about: an episode, a track.
@@ -175,6 +183,12 @@ pub struct ItemInfo {
     pub name: String,
     #[schema(required = true)]
     pub date: Option<String>,
+    /// Its identifier at the metadata provider: of an album, the MusicBrainz id.
+    #[serde(skip)]
+    pub foreign_id: Option<String>,
+    /// What the library keeps of it beyond these fields.
+    #[serde(skip)]
+    pub data: serde_json::Value,
 }
 
 /// A release, as it was grabbed or imported.
@@ -196,6 +210,11 @@ pub struct ReleaseInfo {
     pub languages: Vec<String>,
     #[schema(required = true)]
     pub release_group: Option<String>,
+    /// Of a release of episodes, how many it says it holds: `singleEpisode`, `multiEpisode`,
+    /// `seasonPack`, `multiSeasonPack` or `unknown`.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub release_type: Option<String>,
     pub indexer_flags: Vec<String>,
     /// `torrent` or `usenet`.
     #[schema(required = true)]
@@ -255,6 +274,10 @@ pub struct FileInfo {
     /// Where it came from, for an imported file.
     #[schema(required = true)]
     pub source_path: Option<String>,
+    /// Where it lies in the recycle bin, for a file that made way for another.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub recycle_bin_path: Option<String>,
 }
 
 /// A file that was renamed.

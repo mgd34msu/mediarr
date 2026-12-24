@@ -7,9 +7,14 @@ use std::sync::Arc;
 use mediarr_core::announce::Body;
 use mediarr_core::events::{Action, Received};
 use mediarr_core::history::{HistoryEventType, NewHistory};
+use mediarr_core::media::library::{TitleDetail, Version};
+use mediarr_releases::custom_formats::{FormatInput, flag_bits_by_name, matching, original_language_of};
+use mediarr_releases::language::Language;
+use mediarr_releases::parser::model::ParsedRelease;
 use serde_json::Value;
 
 use crate::announce::{item_infos, release_info, title_info};
+use crate::local::GrabInfo;
 use crate::pipeline::Pipeline;
 
 /// The events of the download service that go into the history.
@@ -92,7 +97,8 @@ async fn grabbed(pipeline: &Pipeline, grab_id: i64) -> mediarr_core::Result<()> 
     let Some(grab) = pipeline.grab_by_id(grab_id).await else { return Ok(()) };
     let Some(title_id) = grab.title_id else {
         // A release grabbed from a search of the indexers, for no title of the library.
-        pipeline.core().events().announce(Body::ReleaseGrab { release: release_info(&grab, None, &[], 0) });
+        let release = release_info(pipeline.core(), None, &grab, None, &[], 0).await;
+        pipeline.core().events().announce(Body::ReleaseGrab { release });
         return Ok(());
     };
     let Ok(detail) = pipeline.core().library().get_title(title_id).await else { return Ok(()) };
@@ -150,8 +156,11 @@ async fn grabbed(pipeline: &Pipeline, grab_id: i64) -> mediarr_core::Result<()> 
         .await?;
     let version = detail.title.versions.iter().find(|v| Some(v.id) == version_id);
     let title = title_info(pipeline.core(), &detail.title, version).await;
-    let mut announced = release_info(&grab, None, &[], 0);
-    announced.release_group = parsed.and_then(|p| p.release_group);
+    let (formats, score) = match &parsed {
+        Some(parsed) => formats_of(pipeline, &detail, version, &grab, parsed).await,
+        None => Default::default(),
+    };
+    let mut announced = release_info(pipeline.core(), kind, &grab, None, &formats, score).await;
     announced.published_at = release.as_ref().and_then(|r| r.published_at);
     pipeline.core().events().announce(Body::Grab {
         title,
@@ -159,6 +168,36 @@ async fn grabbed(pipeline: &Pipeline, grab_id: i64) -> mediarr_core::Result<()> 
         release: announced,
     });
     Ok(())
+}
+
+/// The names of the custom formats a grabbed release matches, and its score for the version it
+/// is for.
+async fn formats_of(
+    pipeline: &Pipeline,
+    detail: &TitleDetail,
+    version: Option<&Version>,
+    grab: &GrabInfo,
+    parsed: &ParsedRelease,
+) -> (Vec<String>, i32) {
+    let media_type = &detail.title.media_type;
+    let formats = pipeline.releases().custom_formats(media_type).await.unwrap_or_default();
+    let languages: Vec<Language> = grab.languages.iter().filter_map(|name| Language::by_name(name)).collect();
+    let input = FormatInput::from_release(
+        parsed,
+        grab.size.unwrap_or(0),
+        flag_bits_by_name(parsed.kind, &grab.indexer_flags),
+        &languages,
+        original_language_of(&detail.title),
+        detail.title.year,
+    );
+    let found = matching(&formats, &input, parsed.kind);
+    let ids: Vec<i64> = found.iter().map(|format| format.id).collect();
+    let profile = match version {
+        Some(version) => pipeline.profile_of(media_type, version).await,
+        None => None,
+    };
+    let score = profile.map_or(0, |profile| profile.format_score(&ids));
+    (found.into_iter().map(|format| format.name.clone()).collect(), score)
 }
 
 /// The stored grab, for what [`Pipeline::grab_by_id`] does not tell.
@@ -251,10 +290,12 @@ async fn failed(pipeline: &Pipeline, grab_id: i64, body: &Value) -> mediarr_core
     // Upstream Lidarr's `DownloadFailedEvent` reaching the notifications.
     let version = detail.title.versions.iter().find(|v| Some(v.id) == version_id);
     let title = title_info(pipeline.core(), &detail.title, version.or(detail.title.versions.first())).await;
+    let kind = pipeline.releases().kind_of(&detail.title.media_type).ok();
+    let release = release_info(pipeline.core(), kind, &grab, grab.quality.clone(), &[], 0).await;
     pipeline.core().events().announce(Body::DownloadFailure {
         title: Some(title),
         items: item_infos(&detail.items, &grab.item_ids),
-        release: release_info(&grab, grab.quality.clone(), &[], 0),
+        release,
         message,
     });
     Ok(())
