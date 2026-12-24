@@ -411,6 +411,16 @@ impl Transmission {
             .collect()
     }
 
+    /// Whether a torrent can belong to a scope without a category: it lies in the scope's own
+    /// folder, or the scope has none and uses the client's.
+    fn without_category(&self, torrent: &Torrent, dirs: &[(String, String)]) -> bool {
+        self.settings.category.iter().filter(|(_, category)| category.is_empty()).any(|(scope, _)| {
+            dirs.iter()
+                .find(|(s, _)| s == scope)
+                .is_none_or(|(_, dir)| paths::contains(dir, &torrent.download_dir))
+        })
+    }
+
     /// Whether a torrent is Mediarr's, and if so the category it is filed under.
     fn owner(&self, torrent: &Torrent, labels: bool, dirs: &[(String, String)]) -> Option<Option<String>> {
         let categories = self.settings.category.set_values();
@@ -423,7 +433,9 @@ impl Transmission {
             } else {
                 categories.iter().find(|c| torrent.labels.iter().any(|l| l.eq_ignore_ascii_case(c))).copied()
             };
-            let category = found?;
+            let Some(category) = found else {
+                return (torrent.labels.is_empty() && self.without_category(torrent, dirs)).then_some(None);
+            };
             matched_scope = self.settings.category.scope_of(category).map(str::to_string);
             if let Some(scope) = &matched_scope
                 && let Some((_, dir)) = dirs.iter().find(|(s, _)| s == scope)
@@ -434,8 +446,13 @@ impl Transmission {
             return Some(Some(category.to_string()));
         }
         if !dirs.is_empty() {
-            let (scope, _) = dirs.iter().find(|(_, dir)| paths::contains(dir, &torrent.download_dir))?;
-            matched_scope = Some(scope.clone());
+            matched_scope = dirs
+                .iter()
+                .find(|(_, dir)| paths::contains(dir, &torrent.download_dir))
+                .map(|(scope, _)| scope.clone());
+            if matched_scope.is_none() && !self.without_category(torrent, dirs) {
+                return None;
+            }
         }
         Some(
             matched_scope

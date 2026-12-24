@@ -307,11 +307,10 @@ impl DownloadClient for NzbVortex {
     }
 
     async fn items(&self) -> Result<Vec<ClientItem>> {
-        let wanted = self.settings.category.set_values();
         let mut out = Vec::new();
         for entry in self.queue(DONE_LIMIT).await? {
             let group = text(member(&entry, "groupName"));
-            if !wanted.is_empty() && !wanted.iter().any(|w| *w == group) {
+            if !self.settings.category.takes(&group) {
                 continue;
             }
             let uuid = text(member(&entry, "addUUID"));

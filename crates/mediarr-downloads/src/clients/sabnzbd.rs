@@ -266,11 +266,15 @@ impl Sabnzbd {
         Ok(out)
     }
 
-    fn in_category(item_category: &str, wanted: &[&str]) -> bool {
-        if wanted.is_empty() {
-            return true;
-        }
-        wanted.iter().any(|c| c.eq_ignore_ascii_case(item_category))
+    /// Whether a download is filed where one of Mediarr's can be. What is sent without a
+    /// category gets SABnzbd's default one, which the queue and the history name differently.
+    fn takes(&self, category: &str) -> bool {
+        let categories = &self.settings.category;
+        let wanted = categories.set_values();
+        wanted.is_empty()
+            || wanted.iter().any(|c| c.eq_ignore_ascii_case(category))
+            || (categories.any_blank()
+                && ["", "*", "None", "Default"].iter().any(|name| name.eq_ignore_ascii_case(category)))
     }
 
     async fn queue(&self) -> Result<Vec<ClientItem>> {
@@ -436,16 +440,9 @@ impl DownloadClient for Sabnzbd {
     }
 
     async fn items(&self) -> Result<Vec<ClientItem>> {
-        let wanted = self.settings.category.set_values();
         let mut all = self.queue().await?;
         all.extend(self.history().await?);
-        Ok(all
-            .into_iter()
-            .filter(|item| {
-                let category = item.category.as_deref().unwrap_or("");
-                Self::in_category(category, &wanted) || (category == "*" && wanted.is_empty())
-            })
-            .collect())
+        Ok(all.into_iter().filter(|item| self.takes(item.category.as_deref().unwrap_or(""))).collect())
     }
 
     async fn remove(&self, item: &ClientItem, delete_data: bool) -> Result<()> {
@@ -493,7 +490,7 @@ impl DownloadClient for Sabnzbd {
             ..Default::default()
         };
         let mut wanted: Vec<&str> = self.settings.category.set_values();
-        if wanted.is_empty() {
+        if wanted.is_empty() || self.settings.category.any_blank() {
             wanted.push("*");
         }
         for name in wanted {

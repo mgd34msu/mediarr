@@ -245,18 +245,25 @@ impl Flood {
         Ok(self.get::<TorrentList>("/torrents").await?.torrents)
     }
 
-    /// The scope whose tags the torrent carries all of; with no tags set anywhere, every
-    /// torrent is Mediarr's.
+    /// The scope whose tags the torrent carries all of, or the one that has none; with no tags
+    /// set anywhere, every torrent is Mediarr's.
     fn scope_of(&self, tags: &[String]) -> Option<(String, Option<String>)> {
         let configured: Vec<(&String, &Vec<String>)> =
             self.settings.tags.iter().filter(|(_, wanted)| !wanted.is_empty()).collect();
         if configured.is_empty() {
             return Some((fields::OTHER.to_string(), tags.first().cloned()));
         }
-        configured
+        let found = configured
             .into_iter()
             .find(|(_, wanted)| wanted.iter().all(|w| tags.iter().any(|t| t == w)))
-            .map(|(scope, wanted)| (scope.clone(), wanted.first().cloned()))
+            .map(|(scope, wanted)| (scope.clone(), wanted.first().cloned()));
+        // A scope without tags of its own adds its torrents with none, but for those that say
+        // what the release is, which can be anything.
+        let described = self.settings.tag_quality || self.settings.tag_languages || self.settings.tag_indexer;
+        found.or_else(|| {
+            let (scope, _) = self.settings.tags.iter().find(|(_, wanted)| wanted.is_empty())?;
+            (tags.is_empty() || described).then(|| (scope.clone(), None))
+        })
     }
 
     fn tags_for(&self, request: &AddRequest<'_>) -> Vec<String> {

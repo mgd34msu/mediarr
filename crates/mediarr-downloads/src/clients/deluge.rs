@@ -358,6 +358,9 @@ impl Deluge {
                 out.push((Some(category.to_string()), torrent));
             }
         }
+        if self.settings.category.any_blank() {
+            out.extend(self.torrents_with(json!({ "label": "" })).await?.into_iter().map(|t| (None, t)));
+        }
         Ok(out)
     }
 

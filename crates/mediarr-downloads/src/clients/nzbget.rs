@@ -499,12 +499,11 @@ impl DownloadClient for Nzbget {
     }
 
     async fn items(&self) -> Result<Vec<ClientItem>> {
-        let wanted = self.wanted_categories();
         let mut all = self.queue().await?;
         all.extend(self.history().await?);
         Ok(all
             .into_iter()
-            .filter(|item| wanted.is_empty() || wanted.iter().any(|c| Some(*c) == item.category.as_deref()))
+            .filter(|item| self.settings.category.takes(item.category.as_deref().unwrap_or("")))
             .collect())
     }
 

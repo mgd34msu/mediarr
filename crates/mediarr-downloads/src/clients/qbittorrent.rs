@@ -375,6 +375,10 @@ impl QBittorrent {
                 self.get_json("/api/v2/torrents/info", &[("category", category)]).await?;
             out.append(&mut some);
         }
+        if self.settings.category.any_blank() {
+            // An empty category asks for the torrents without one.
+            out.append(&mut self.get_json("/api/v2/torrents/info", &[("category", "")]).await?);
+        }
         Ok(out)
     }
 
@@ -724,7 +728,7 @@ impl DownloadClient for QBittorrent {
                 any = true;
             }
         }
-        if !any && !save.is_empty() {
+        if (!any || self.settings.category.any_blank()) && !save.is_empty() {
             folders.push(self.context.remap.to_local(&self.settings.host, &save));
         }
         folders.dedup();

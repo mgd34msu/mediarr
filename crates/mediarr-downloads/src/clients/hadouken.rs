@@ -242,17 +242,15 @@ impl DownloadClient for Hadouken {
     }
 
     async fn items(&self) -> Result<Vec<ClientItem>> {
-        let categories = self.settings.category.set_values();
         let torrents = self.torrents().await?;
         let mut out = Vec::with_capacity(torrents.len());
         for torrent in torrents {
-            let category = categories.iter().find(|c| torrent.label == **c).map(|c| c.to_string());
-            if !categories.is_empty() && category.is_none() {
+            if !self.settings.category.takes(&torrent.label) {
                 continue;
             }
             let mut item =
                 ClientItem::new(torrent.hash.to_uppercase(), torrent.name.clone(), ItemStatus::Downloading);
-            item.category = category;
+            item.category = Some(torrent.label.clone()).filter(|label| !label.is_empty());
             if !torrent.save_path.trim().is_empty() {
                 let local = self.context.remap.to_local(&self.settings.host, &torrent.save_path);
                 item.output_path = Some(paths::join(&local, &torrent.name));
