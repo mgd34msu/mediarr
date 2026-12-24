@@ -230,6 +230,10 @@ mediarr_cli migrate --dry-run \
 | `--dry-run` | Read everything and report, import nothing. |
 | `--markdown` | Print the whole report as Markdown instead of a summary. |
 
+Each flag can be repeated. The summary lists, per install and kind of record, how many were
+found, imported, merged, skipped and failed, and how many settings had no place in Mediarr and
+how many credentials were not given out. The exit status is 0 when the run completed.
+
 **Keys on the command line are recorded**: `sudo` writes the commands it runs to the system log,
 and your shell keeps them in its history. To leave the keys out, use the wizard, or put the
 installs into a [read-only services file](configuration.md#read-only-services) and name its
@@ -237,10 +241,6 @@ entries: `--from RADARR --from SONARR`. For the systemd service, make it
 `/var/lib/mediarr/.env.live`, readable by `mediarr` alone (`sudo chown mediarr:mediarr` and
 `sudo chmod 600`), and add `MEDIARR_LIVE_ENV=/var/lib/mediarr/.env.live` to
 `/etc/mediarr/mediarr.env`.
-
-Each flag can be repeated. The summary lists, per install and kind of record, how many were
-found, imported, merged, skipped and failed, and how many settings had no place in Mediarr and
-how many credentials were not given out. The exit status is 0 when the run completed.
 
 ```sh
 # The full report of a dry run, to read at leisure:
