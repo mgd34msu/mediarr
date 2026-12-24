@@ -24,8 +24,10 @@ import { useLastPage } from "../useLastPage";
 
 export function Avatar({ src, className = "size-9" }: { src: string | null | undefined; className?: string }) {
   const address = localSrc(src);
-  return address ? (
-    <img src={address} alt="" className={`${className} shrink-0 rounded-full object-cover`} />
+  // A picture that cannot be had leaves the same sign as no picture at all.
+  const [failed, setFailed] = useState<string>();
+  return address && address !== failed ? (
+    <img src={address} alt="" className={`${className} shrink-0 rounded-full object-cover`} onError={() => setFailed(address)} />
   ) : (
     <span className={`${className} flex shrink-0 items-center justify-center rounded-full bg-surface-raised`}>
       <Icon name="user" className="size-5 text-ink-muted" />
