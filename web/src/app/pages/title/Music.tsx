@@ -287,7 +287,7 @@ function AlbumCard({
   const complete = figures && figures.totalTrackCount > 0 && figures.trackFileCount >= figures.totalTrackCount;
   return (
     <li className={`${card} flex flex-col overflow-hidden`}>
-      <button type="button" className="group cursor-pointer text-start" onClick={onOpen} aria-label={t("Open {name}", { name: album.name })}>
+      <button type="button" className="group cursor-pointer text-start" onClick={onOpen}>
         <div className="relative aspect-square w-full bg-line/40">
           {cover ? <img src={pictureSrc(cover, 250)} alt="" loading="lazy" className="peer size-full object-cover transition-opacity group-hover:opacity-90" /> : null}
           <div className={cn("absolute inset-0 items-center justify-center text-ink-muted", cover ? "hidden peer-data-missing:flex" : "flex")}>
@@ -637,7 +637,7 @@ export function RetagDialog({ artistId, albumId, name, onClose }: { artistId: nu
                           <span key={difference.field} className="contents">
                             <span className="text-ink-muted">{difference.field}</span>
                             <span className="wrap-anywhere line-through decoration-ink-muted">{difference.old || "—"}</span>
-                            <Icon name="forward" className="size-3 text-ink-muted" />
+                            <Icon name="chevronRight" className="size-3 text-ink-muted" />
                             <span className="wrap-anywhere">{difference.new || "—"}</span>
                           </span>
                         ))}
