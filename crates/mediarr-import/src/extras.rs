@@ -8,8 +8,8 @@ use mediarr_core::files::{ExtraKind, MediaFile, NewExtraFile, relative_to};
 use mediarr_fs::{Entry, Fs};
 use mediarr_releases::ReleaseKind;
 
-use crate::moving;
 use crate::local::{LocalFile, SUBTITLE_EXTENSIONS, is_media, is_subtitle, language_of_code};
+use crate::moving;
 use crate::pipeline::{ImportRequest, Pipeline};
 use crate::scan::is_extra_video;
 use crate::transfer::{self, ImportMode};

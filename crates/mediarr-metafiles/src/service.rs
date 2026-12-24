@@ -551,8 +551,7 @@ impl MetadataFiles {
                     }
                 }
             }
-            if let Some(rendered) =
-                one.consumer.title_metadata(&one.settings, kind, &facts, media, &contents)
+            if let Some(rendered) = one.consumer.title_metadata(&one.settings, kind, &facts, media, &contents)
                 && claimed.insert((one.consumer, rendered.relative_path.clone()))
                 && let Err(error) =
                     self.write_title_metadata(title, version, one.consumer, rendered, &extras).await
@@ -600,8 +599,8 @@ impl MetadataFiles {
             let from = Path::new(&extra.path);
             let target = join_path(&version.path, &wanted);
             let target = Path::new(&target);
-            let is_taken = inner.fs.symlink_metadata(target).await.is_ok()
-                && !inner.fs.is_one_place(from, target).await;
+            let is_taken =
+                inner.fs.symlink_metadata(target).await.is_ok() && !inner.fs.is_one_place(from, target).await;
             if is_taken || !inner.fs.exists(from).await {
                 continue;
             }
