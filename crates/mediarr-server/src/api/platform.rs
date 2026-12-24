@@ -205,7 +205,33 @@ pub async fn password_reset_finish(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Pictures for the sign-in page: backdrops of what is popular this week.
+/// The provider address of the best fanart of a title, the picture a backdrop is made from.
+fn best_fanart_source(images: &[mediarr_metadata::model::Image]) -> Option<String> {
+    images
+        .iter()
+        .filter(|image| image.kind == ImageKind::Fanart && image.season.is_none() && !image.url.is_empty())
+        .max_by(|a, b| a.score.unwrap_or(0.0).total_cmp(&b.score.unwrap_or(0.0)))
+        .map(|image| image.url.clone())
+}
+
+/// The provider addresses the sign-in backdrops are made from: the fanart of what is trending
+/// this week. The list and each picture are worked out the same way, so that a number always
+/// names the same address; the gateway's cached answer makes the repeat cheap.
+async fn backdrop_sources(core: &Core) -> Vec<String> {
+    let Some(gateway) = core.service::<mediarr_metadata::gateway::Gateway>() else {
+        return Vec::new();
+    };
+    let query = DiscoverQuery::new(None, DiscoverList::Trending { week: true }, 1);
+    // A gateway that cannot be reached leaves the page without pictures, not without a way in.
+    let Ok((page, _)) = gateway.discover(&query).await else {
+        return Vec::new();
+    };
+    page.results.iter().filter_map(|hit| best_fanart_source(&hit.images)).take(20).collect()
+}
+
+/// Pictures for the sign-in page: backdrops of what is popular this week. The addresses point
+/// back here so that a signed-out browser loads them without reaching a metadata provider and
+/// without the sign-in the picture proxy needs.
 #[utoipa::path(
     get,
     path = "/auth/backdrops",
@@ -214,21 +240,42 @@ pub async fn password_reset_finish(
     responses((status = 200, description = "Addresses of the pictures", body = Vec<String>), answers::Internal)
 )]
 pub async fn backdrops(State(core): State<Core>) -> ApiResult<Vec<String>> {
-    let Some(gateway) = core.service::<mediarr_metadata::gateway::Gateway>() else {
-        return Ok(Json(Vec::new()));
+    let count = backdrop_sources(&core).await.len();
+    Ok(Json((0..count).map(|index| format!("auth/backdrops/{index}")).collect()))
+}
+
+/// One backdrop, served from this installation: the sign-in page loads it before anyone signs
+/// in, so it may not go through the picture proxy, which needs a sign-in.
+#[utoipa::path(
+    get,
+    path = "/auth/backdrops/{index}",
+    operation_id = "getBackdrop",
+    tag = "Auth",
+    params(("index", description = "Which backdrop, as numbered by GET /auth/backdrops")),
+    responses(
+        (status = 200, description = "The picture", content_type = "image/*"),
+        answers::NotFound,
+        Unavailable,
+        answers::Internal
+    )
+)]
+pub async fn backdrop(State(core): State<Core>, Path(index): Path<usize>) -> Result<Response, ApiError> {
+    let sources = backdrop_sources(&core).await;
+    let Some(url) = sources.get(index) else {
+        return Err(ApiError::not_found("there is no backdrop with this number"));
     };
-    let query = DiscoverQuery::new(None, DiscoverList::Trending { week: true }, 1);
-    // A gateway that cannot be reached leaves the page without pictures, not without a way in.
-    let Ok((page, _)) = gateway.discover(&query).await else {
-        return Ok(Json(Vec::new()));
-    };
-    let pictures = page
-        .results
-        .iter()
-        .filter_map(|hit| mediarr_users::media::picture(&hit.images, &[ImageKind::Fanart]))
-        .take(20)
-        .collect();
-    Ok(Json(pictures))
+    let gateway = core
+        .service::<mediarr_metadata::gateway::Gateway>()
+        .ok_or_else(|| mediarr_core::Error::Internal("the metadata gateway is not running".into()))?;
+    let picture = gateway.image(url, Some(500)).await?;
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_str(picture.content_type).unwrap_or(HeaderValue::from_static("image/jpeg")),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=86400"));
+    headers.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
+    Ok((StatusCode::OK, headers, picture.bytes).into_response())
 }
 
 // ---- pictures of accounts ----
@@ -946,6 +993,7 @@ pub fn routes() -> utoipa_axum::router::OpenApiRouter<Core> {
         .routes(routes!(password_reset))
         .routes(routes!(password_reset_finish))
         .routes(routes!(backdrops))
+        .routes(routes!(backdrop))
         .routes(routes!(avatar))
         .routes(routes!(user_by_media_server_id))
         .routes(routes!(link_mine, unlink_mine))
