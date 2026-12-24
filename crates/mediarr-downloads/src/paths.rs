@@ -171,18 +171,31 @@ impl Remap {
         &self.mappings
     }
 
+    /// The mapping of `host` whose folder (the one `side` picks) lies closest to `path`, and
+    /// what is left of the path below it. Of two for one folder, the one added first.
+    fn closest<'a>(
+        &self,
+        host: &str,
+        path: &'a str,
+        side: fn(&RemotePathMapping) -> &str,
+    ) -> Option<(&RemotePathMapping, Vec<&'a str>)> {
+        self.mappings
+            .iter()
+            .filter(|m| m.host.eq_ignore_ascii_case(host.trim()))
+            .filter_map(|m| Some((m, below(side(m), path)?)))
+            .min_by_key(|(_, rest)| rest.len())
+    }
+
     /// The path on this machine of `remote`, a path on the client `host`. A path no mapping
     /// covers is given back cleaned.
     pub fn to_local(&self, host: &str, remote: &str) -> String {
         if remote.trim().is_empty() {
             return String::new();
         }
-        for mapping in self.mappings.iter().filter(|m| m.host.eq_ignore_ascii_case(host.trim())) {
-            if let Some(rest) = below(&mapping.remote_path, remote) {
-                return join(&mapping.local_path, &rest.join("/"));
-            }
+        match self.closest(host, remote, |m| &m.remote_path) {
+            Some((mapping, rest)) => join(&mapping.local_path, &rest.join("/")),
+            None => clean(remote),
         }
-        clean(remote)
     }
 
     /// The path on the client `host` of `local`, a path on this machine.
@@ -190,12 +203,10 @@ impl Remap {
         if local.trim().is_empty() {
             return String::new();
         }
-        for mapping in self.mappings.iter().filter(|m| m.host.eq_ignore_ascii_case(host.trim())) {
-            if let Some(rest) = below(&mapping.local_path, local) {
-                return join(&mapping.remote_path, &rest.join("/"));
-            }
+        match self.closest(host, local, |m| &m.local_path) {
+            Some((mapping, rest)) => join(&mapping.remote_path, &rest.join("/")),
+            None => clean(local),
         }
-        clean(local)
     }
 
     /// Whether some mapping covers `remote` on `host`.
