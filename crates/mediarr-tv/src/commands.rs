@@ -2,12 +2,13 @@
 //! queue them keep working.
 
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::Arc;
 
 use mediarr_core::commands::{CommandContext, CommandHandler, Exclusivity, Trigger};
-use mediarr_core::{Core, Error};
-use mediarr_import::Pipeline;
+use mediarr_core::{Core, Error, Result};
 use mediarr_import::transfer::ImportMode;
+use mediarr_import::{Pipeline, Work};
 use mediarr_releases::decision::DecisionSource;
 use mediarr_releases::search::{ReleaseSearch, SearchRequest};
 use serde_json::Value;
@@ -74,6 +75,11 @@ impl Tally {
         let said = found.map_or_else(|| error.to_string(), |title| format!("{}: {error}", title.name));
         tracing::warn!(id, "Not done: {said}");
         self.failed.push(said);
+    }
+
+    /// How many were done, for the closing message, of the `all` that were asked for.
+    fn count(&self, all: usize) -> String {
+        if self.done == all { all.to_string() } else { format!("{} of {all}", self.done) }
     }
 
     /// The closing message. With nothing done at all the command has failed.
@@ -150,7 +156,7 @@ impl CommandHandler for RefreshSeries {
                 Err(error) => tally.failed(self.0.core(), *id, error).await,
             }
         }
-        let message = format!("Refreshed {} series", tally.done);
+        let message = format!("Refreshed {} series", tally.count(wanted.len()));
         tally.report(message, "Not refreshed")
     }
 }
@@ -184,7 +190,7 @@ impl CommandHandler for RescanSeries {
                 Err(error) => tally.failed(&self.0, *id, error).await,
             }
         }
-        let message = format!("Scanned {} series", tally.done);
+        let message = format!("Scanned {} series", tally.count(wanted.len()));
         tally.report(message, "Not scanned")
     }
 }
@@ -273,6 +279,33 @@ impl CommandHandler for MoveSeries {
     }
 }
 
+/// The folder a version moves to when it goes to the folder `root`, whose id is given when it
+/// is a root folder: with as many levels as it has below its present one. When its files go
+/// along, it keeps apart from another version of the same title that is there already.
+async fn place_below(
+    core: &Core,
+    version_id: i64,
+    root: &str,
+    root_id: Option<i64>,
+    move_files: bool,
+) -> Result<String> {
+    if root_id.is_some() {
+        let library = core.library();
+        let held = if move_files {
+            library.hold_folder_apart(version_id, root_id, None).await?
+        } else {
+            // The files are there already, so a folder of another name would have none of them.
+            library.hold_folder(version_id, root_id, None).await?
+        };
+        // Kept only until this returns: the move asks for the folder itself.
+        return Ok(held.path().to_string());
+    }
+    // Scripts can also name a folder inside a root folder.
+    let (_, version) = core.library().version(version_id).await?;
+    let name = Path::new(&version.path).file_name().unwrap_or_default();
+    Ok(Path::new(root).join(name).display().to_string())
+}
+
 struct BulkMoveSeries(Core);
 
 #[async_trait::async_trait]
@@ -296,6 +329,8 @@ impl CommandHandler for BulkMoveSeries {
             .ok_or("BulkMoveSeries needs destinationRootFolder")?;
         let move_files = body.get("moveFiles").and_then(Value::as_bool).unwrap_or(true);
         let pipeline = pipeline(&self.0)?;
+        let roots = self.0.root_folders().list(Some(MEDIA_TYPE)).await.map_err(|e| e.to_string())?;
+        let root_id = roots.iter().find(|r| Path::new(&r.path) == Path::new(root)).map(|r| r.id);
         let series = body.get("series").and_then(Value::as_array).cloned().unwrap_or_default();
         let mut moved = HashSet::new();
         let mut left = Vec::new();
@@ -315,12 +350,11 @@ impl CommandHandler for BulkMoveSeries {
             let title = &detail.title.name;
             ctx.progress(format!("Moving {title} ({} of {})", index + 1, series.len())).await;
             for version in detail.title.versions.iter().filter(|v| only.is_none_or(|id| id == v.id)) {
-                let name = std::path::Path::new(&version.path)
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                let target = std::path::Path::new(root).join(name).display().to_string();
-                match pipeline.move_version(id, version.id, &target, move_files).await {
+                let in_turn = async {
+                    let target = place_below(&self.0, version.id, root, root_id, move_files).await?;
+                    pipeline.move_version(id, version.id, &target, move_files).await
+                };
+                match pipeline.for_title(id, Work::Moving, in_turn).await {
                     Ok(_) => {
                         moved.insert(id);
                     }
@@ -408,7 +442,7 @@ impl CommandHandler for SeriesSearch {
                 Some(error) => tally.failed(&self.0, *id, error).await,
             }
         }
-        let message = format!("Searched for {} series, grabbed {grabbed}", tally.done);
+        let message = format!("Searched for {} series, grabbed {grabbed}", tally.count(wanted.len()));
         tally.report(message, "Not searched for")
     }
 }
@@ -538,7 +572,7 @@ impl CommandHandler for EpisodeSearch {
                 }
             }
         }
-        let message = format!("Searched for {} episodes, grabbed {grabbed}", tally.done);
+        let message = format!("Searched for {} episodes, grabbed {grabbed}", tally.count(wanted.len()));
         tally.report(message, "Not searched for")
     }
 }
@@ -584,7 +618,7 @@ impl CommandHandler for DownloadedEpisodesScan {
 
     fn validate(&self, body: &Value) -> std::result::Result<(), String> {
         match body.get("path").and_then(Value::as_str) {
-            Some(path) if std::path::Path::new(path).is_absolute() => Ok(()),
+            Some(path) if Path::new(path).is_absolute() => Ok(()),
             _ => Err("DownloadedEpisodesScan needs the whole path of a folder or file".into()),
         }
     }
@@ -629,7 +663,7 @@ impl CommandHandler for UpdateSceneMapping {
                 Err(error) => tally.failed(&self.0, *id, error).await,
             }
         }
-        let message = format!("Updated the scene mappings of {} series", tally.done);
+        let message = format!("Updated the scene mappings of {} series", tally.count(wanted.len()));
         tally.report(message, "Not updated")
     }
 }

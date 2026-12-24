@@ -433,7 +433,7 @@ impl Collections {
             active.monitored = Set(monitored);
         }
         if let Some(root) = change.root_folder_id {
-            let folder = self.core.root_folders().get(root).await?;
+            let folder = self.core.root_folders().get_without_unmapped(root).await?;
             if folder.media_type != MEDIA_TYPE {
                 return Err(Error::invalid("that root folder is not for movies"));
             }
@@ -645,8 +645,10 @@ impl Collections {
         }
         let rows = entity::Entity::find().all(self.core.db().conn()).await?;
         let mut refreshed = 0;
+        let mut stopped = String::new();
         for (index, row) in rows.iter().enumerate() {
             if ctx.is_cancelled() {
+                stopped = format!(", stopped after {index} of {}", rows.len());
                 break;
             }
             if index > 0 && index.is_multiple_of(10) {
@@ -659,7 +661,7 @@ impl Collections {
                 }
             }
         }
-        Ok(format!("Refreshed {refreshed} collections, removed {removed}"))
+        Ok(format!("Refreshed {refreshed} collections, removed {removed}{stopped}"))
     }
 
     pub async fn delete(&self, id: i64) -> Result<()> {

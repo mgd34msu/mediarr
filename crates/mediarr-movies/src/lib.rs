@@ -362,7 +362,7 @@ impl HealthCheck for CollectionRootFolderCheck {
                 Some(id) => match reachable.get(&id) {
                     Some(ok) => *ok,
                     None => {
-                        let folder = self.0.core().root_folders().get(id).await;
+                        let folder = self.0.core().root_folders().get_without_unmapped(id).await;
                         let ok = folder.map(|r| r.accessible).unwrap_or(false);
                         reachable.insert(id, ok);
                         ok

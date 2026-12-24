@@ -63,9 +63,11 @@ fn gateway(core: &Core) -> Result<std::sync::Arc<Gateway>> {
 pub async fn update_all(ctx: &CommandContext, core: &Core) -> Result<String> {
     let mut updated = 0;
     let mut failed = 0;
+    let mut stopped = String::new();
     let ids = core.library().title_ids(MEDIA_TYPE).await?;
     for (index, &title_id) in ids.iter().enumerate() {
         if ctx.is_cancelled() {
+            stopped = format!(", stopped after {index} of {}", ids.len());
             break;
         }
         if index > 0 && index.is_multiple_of(10) {
@@ -81,7 +83,7 @@ pub async fn update_all(ctx: &CommandContext, core: &Core) -> Result<String> {
         }
     }
     Ok(format!(
-        "Updated the scene mappings of {updated} series{}",
+        "Updated the scene mappings of {updated} series{}{stopped}",
         if failed > 0 { format!(", {failed} could not be read") } else { String::new() }
     ))
 }

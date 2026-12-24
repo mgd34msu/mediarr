@@ -6,7 +6,6 @@
 //! existing series).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::Path;
 use std::sync::{Arc, LazyLock};
 
 use chrono::{DateTime, Duration, Utc};
@@ -117,7 +116,7 @@ pub struct EditorChange {
     pub series_type: Option<SeriesType>,
     #[schema(required = false)]
     pub season_folder: Option<bool>,
-    /// Moves every version to this root folder, keeping its folder name.
+    /// Moves the versions the change is for to this root folder. Each keeps its place below it.
     #[schema(required = false)]
     pub root_folder_id: Option<i64>,
     /// With a new root folder: move the files along. The command `BulkMoveSeries` does that once the
@@ -136,6 +135,52 @@ pub struct EditorChange {
     /// Makes those changes to every version.
     #[schema(required = false)]
     pub all_versions: bool,
+}
+
+/// What became of a bulk change.
+#[derive(Debug, Default)]
+pub struct Edited {
+    /// The series that were changed, as they are now.
+    pub titles: Vec<Title>,
+    /// The names of those that could not be changed, each with the reason.
+    pub failed: Vec<(String, Error)>,
+}
+
+/// What a bulk change does to one series.
+struct Planned {
+    title_id: i64,
+    versions: Vec<(i64, VersionChange)>,
+    series_type: Option<SeriesType>,
+    tags: Option<Vec<i64>>,
+    /// The versions whose files are to move, as the command that moves them names them.
+    to_move: Vec<Value>,
+}
+
+/// How far a bulk change is.
+#[derive(Default)]
+struct Progress {
+    changed: Vec<i64>,
+    failed: Vec<(String, Error)>,
+    to_move: Vec<Value>,
+}
+
+impl Progress {
+    /// Notes what became of one series. An error is given back, and ends the whole change, when it
+    /// is not the trouble of this one alone, as a folder that another title uses is, or files
+    /// that are being moved.
+    fn keep(&mut self, name: &str, saved: Result<Planned>) -> Result<()> {
+        match saved {
+            Ok(planned) => {
+                self.changed.push(planned.title_id);
+                self.to_move.extend(planned.to_move);
+            }
+            Err(error @ (Error::Invalid(_) | Error::Conflict(_) | Error::NotFound(_))) => {
+                self.failed.push((name.to_string(), error));
+            }
+            Err(error) => return Err(error),
+        }
+        Ok(())
+    }
 }
 
 /// One season's monitoring in the season pass.
@@ -255,7 +300,7 @@ fn read_folder(name: &str) -> (Vec<(String, String)>, String, Option<i32>) {
 }
 
 /// Series of a bulk change read from the library at a time.
-const CHANGED_AT_ONCE: usize = 100;
+const CHANGED_AT_ONCE: usize = 200;
 
 /// How long after it aired an episode the providers list only then is still searched for
 /// (upstream's `EpisodeRefreshedService`).
@@ -285,6 +330,72 @@ const NOT_A_SERIES: &str = "the metadata service answered with something that is
 /// The error of a refresh that would have brought another provider's numbers.
 fn kept_as_it_is(reason: &str) -> Error {
     Error::conflict(format!("the series stays as it is, with the episodes it has: {reason}"))
+}
+
+/// What a bulk change does to a series as it is now.
+fn plan(title: &Title, change: &EditorChange, root: Option<&RootFolder>) -> Planned {
+    let mut versions = Vec::new();
+    let mut to_move = Vec::new();
+    let default = title.versions.iter().min_by_key(|v| v.position).map(|v| v.id);
+    for version in &title.versions {
+        // Each version has settings of its own, which a change for another one of the
+        // versions must not overwrite.
+        let chosen = change.all_versions
+            || match &change.version {
+                Some(name) => same_name(&version.name, name),
+                None => default == Some(version.id),
+            };
+        if !chosen {
+            if change.version.is_none() && change.monitored == Some(false) {
+                let off = VersionChange { monitored: Some(false), ..Default::default() };
+                versions.push((version.id, off));
+            }
+            continue;
+        }
+        let mut data = json!({});
+        if let Some(new_items) = &change.monitor_new_items {
+            data["monitorNewItems"] = json!(new_items);
+        }
+        if let Some(folders) = change.season_folder {
+            data["seasonFolder"] = json!(folders);
+        }
+        let mut version_change = VersionChange {
+            monitored: change.monitored,
+            profile_id: change.profile_id,
+            data: data.as_object().is_some_and(|o| !o.is_empty()).then_some(data),
+            ..Default::default()
+        };
+        if let Some(root) = root
+            && version.root_folder_id != Some(root.id)
+        {
+            if change.move_files {
+                to_move.push(json!({ "seriesId": title.id, "versionId": version.id }));
+            } else {
+                version_change.root_folder_id = Some(root.id);
+            }
+        }
+        if version_change != VersionChange::default() {
+            versions.push((version.id, version_change));
+        }
+    }
+    let tags = change.tags.as_ref().map(|tags| {
+        let mut current = title.tags.clone();
+        match change.apply_tags.as_deref() {
+            Some("add") => current.extend(tags.iter().copied()),
+            Some("remove") => current.retain(|t| !tags.contains(t)),
+            _ => current = tags.clone(),
+        }
+        current.sort_unstable();
+        current.dedup();
+        current
+    });
+    Planned {
+        title_id: title.id,
+        versions,
+        series_type: change.series_type.filter(|wanted| SeriesType::of(title) != *wanted),
+        tags,
+        to_move,
+    }
 }
 
 /// What the library knows of series besides the core.
@@ -1138,9 +1249,11 @@ impl SeriesService {
         let mut kept = 0;
         let mut kept_because = String::new();
         let mut tvdb_tried = false;
+        let mut stopped = String::new();
         let titles = self.core.library().all_titles(MEDIA_TYPE).await?;
         for (index, title) in titles.iter().enumerate() {
             if ctx.is_cancelled() {
+                stopped = format!(", stopped after {index} of {}", titles.len());
                 break;
             }
             if index > 0 && index.is_multiple_of(10) {
@@ -1177,6 +1290,7 @@ impl SeriesService {
             tracing::warn!(count = kept, reason = %kept_because, "series stay as they are: another source may number them differently");
             message.push_str(&format!(", {kept} left as they are ({kept_because})"));
         }
+        message.push_str(&stopped);
         Ok(message)
     }
 
@@ -1281,81 +1395,132 @@ impl SeriesService {
     }
 
     /// Changes many series at once. Everything that can be refused is refused before the first
-    /// series is changed; one that cannot be changed then does not keep the others from it.
+    /// series is changed; one that cannot be changed then does not keep the others from it, and is
+    /// named in the answer.
+    pub async fn edit_many(&self, change: EditorChange) -> Result<Edited> {
+        self.core.events().allow_change()?;
+        let root = self.check_change(&change).await?;
+        if let Some(name) = &change.version {
+            self.check_version(&change.title_ids, name).await?;
+        }
+        self.change_all(&change, root).await
+    }
+
+    /// [`SeriesService::edit_many`], which fails when one of the series could not be changed. The
+    /// others are changed all the same.
+    ///
+    /// Asked for one title at a time, a title without the version keeps its versions as they
+    /// are; whoever asks that way checks the name once, with [`SeriesService::check_version`].
     pub async fn edit(&self, change: EditorChange) -> Result<Vec<Title>> {
         self.core.events().allow_change()?;
         let root = self.check_change(&change).await?;
-        let found = self.core.library().titles(&change.title_ids).await?;
-        let known: HashSet<i64> = found.iter().filter(|t| t.media_type == MEDIA_TYPE).map(|t| t.id).collect();
-        if let Some(id) = change.title_ids.iter().find(|id| !known.contains(id)) {
-            return Err(if found.iter().any(|t| t.id == *id) {
-                Error::invalid(format!("title {id} is not a series"))
-            } else {
-                Error::not_found(format!("title {id}"))
-            });
-        }
-        // Asked for one title at a time, a title without the version keeps its versions as they
-        // are; whoever asks that way checks the name once, with check_version.
         if let Some(name) = &change.version
             && change.title_ids.len() > 1
         {
             self.check_version(&change.title_ids, name).await?;
         }
-        // Moving the files may take hours, longer than anybody waits for an answer: a command
-        // does that once everything else is saved.
-        let mut to_move = Vec::new();
-        let mut changed = Vec::new();
-        let mut failed = Vec::new();
-        // Read a few at a time, shortly before each is changed: tags are added to and taken
-        // from what a title has at that moment.
-        for ids in change.title_ids.chunks(CHANGED_AT_ONCE) {
-            for title in self.core.library().titles(ids).await? {
-                match self.edit_title(&title, &change, root.as_ref(), &mut to_move).await {
-                    Ok(()) => changed.push(title.id),
-                    // The trouble of this one alone, such as a folder another title uses, or
-                    // files that are being moved.
-                    Err(error @ (Error::Invalid(_) | Error::Conflict(_) | Error::NotFound(_))) => {
-                        failed.push((title.name, error));
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
+        let Edited { titles, mut failed } = self.change_all(&change, root).await?;
+        if failed.is_empty() {
+            return Ok(titles);
         }
-        if let Some(root) = root.filter(|_| !to_move.is_empty()) {
-            let body = json!({ "destinationRootFolder": root.path, "moveFiles": true, "series": to_move });
+        if failed.len() == 1 && titles.is_empty() {
+            return Err(failed.remove(0).1);
+        }
+        const NAMED: usize = 10;
+        let mut reasons: Vec<String> =
+            failed.iter().take(NAMED).map(|(name, error)| format!("{name}: {error}")).collect();
+        if failed.len() > NAMED {
+            reasons.push(format!("and {} more", failed.len() - NAMED));
+        }
+        Err(Error::Conflict(format!(
+            "Changed {} of {} series. Not changed: {}",
+            titles.len(),
+            titles.len() + failed.len(),
+            reasons.join("; ")
+        )))
+    }
+
+    async fn change_all(&self, change: &EditorChange, root: Option<RootFolder>) -> Result<Edited> {
+        let mut progress = Progress::default();
+        let saved = self.save_all(change, root.as_ref(), &mut progress).await;
+        // Moving the files may take hours, longer than anybody waits for an answer: a command
+        // does that once everything else is saved. When an error ended the change half way,
+        // those that were changed before it are still to move.
+        if let Some(root) = root.filter(|_| !progress.to_move.is_empty()) {
+            let body =
+                json!({ "destinationRootFolder": root.path, "moveFiles": true, "series": progress.to_move });
             self.core
                 .commands()
                 .push(commands::BULK_MOVE_SERIES, body, Priority::Normal, Trigger::Manual)
                 .await?;
         }
-        if let Some((_, error)) = failed.first()
-            && change.title_ids.len() == 1
-        {
-            return Err(match error {
-                Error::Invalid(why) => Error::Invalid(why.clone()),
-                Error::NotFound(what) => Error::NotFound(what.clone()),
-                other => Error::Conflict(other.to_string()),
-            });
-        }
-        if !failed.is_empty() {
-            const NAMED: usize = 10;
-            let mut reasons: Vec<String> =
-                failed.iter().take(NAMED).map(|(name, error)| format!("{name}: {error}")).collect();
-            if failed.len() > NAMED {
-                reasons.push(format!("and {} more", failed.len() - NAMED));
-            }
-            return Err(Error::Conflict(format!(
-                "Changed {} of {} series. Not changed: {}",
-                changed.len(),
-                changed.len() + failed.len(),
-                reasons.join("; ")
-            )));
-        }
-        self.core.library().titles(&changed).await
+        saved?;
+        let titles = self.core.library().titles(&progress.changed).await?;
+        Ok(Edited { titles, failed: progress.failed })
     }
 
-    /// Refuses a change that asks for something that does not exist or makes no sense, and
-    /// gives the root folder it names.
+    /// Saves a bulk change, a few hundred series at a time: a write for each would take minutes
+    /// for a large library.
+    async fn save_all(
+        &self,
+        change: &EditorChange,
+        root: Option<&RootFolder>,
+        progress: &mut Progress,
+    ) -> Result<()> {
+        // A new folder recorded without moving the files must not come between an import's
+        // choice of the folder and its record of the file, so each series then waits for its turn.
+        let turns = self.pipeline().filter(|_| root.is_some() && !change.move_files);
+        // One that is named twice is changed, and counted, once.
+        let mut seen = HashSet::new();
+        let title_ids: Vec<i64> = change.title_ids.iter().copied().filter(|id| seen.insert(*id)).collect();
+        for ids in title_ids.chunks(CHANGED_AT_ONCE) {
+            // Read shortly before they are changed: tags are added to and taken from what a
+            // title has at that moment.
+            let titles = self.core.library().titles(ids).await?;
+            if let Some(pipeline) = &turns {
+                for title in &titles {
+                    let in_turn = async {
+                        let planned = plan(&self.stored(title.id).await?, change, root);
+                        self.save(std::slice::from_ref(&planned)).await?;
+                        Ok(planned)
+                    };
+                    let saved = pipeline.for_title(title.id, Work::Changing, in_turn).await;
+                    progress.keep(&title.name, saved)?;
+                }
+                continue;
+            }
+            let planned: Vec<Planned> = titles.iter().map(|title| plan(title, change, root)).collect();
+            let all_saved = match self.save(&planned).await {
+                Ok(()) => true,
+                // One that is refused takes the others of its write back with it. Saved one by
+                // one, only that one is left out.
+                Err(Error::Invalid(_) | Error::Conflict(_) | Error::NotFound(_)) => false,
+                Err(error) => return Err(error),
+            };
+            for (title, planned) in titles.iter().zip(planned) {
+                let saved = if all_saved { Ok(()) } else { self.save(std::slice::from_ref(&planned)).await };
+                progress.keep(&title.name, saved.map(|()| planned))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Saves what is planned for several series in as few writes as possible.
+    async fn save(&self, planned: &[Planned]) -> Result<()> {
+        let library = self.core.library();
+        let versions: Vec<_> = planned.iter().flat_map(|one| one.versions.iter().cloned()).collect();
+        library.update_versions(&versions).await?;
+        for one in planned {
+            if let Some(series_type) = one.series_type {
+                self.set_series_type(one.title_id, series_type).await?;
+            }
+        }
+        let tags: Vec<_> = planned.iter().filter_map(|one| Some((one.title_id, one.tags.clone()?))).collect();
+        library.set_tags_of_many(&tags).await
+    }
+
+    /// Refuses a change that asks for something that does not exist, a title included, or makes
+    /// no sense, and gives the root folder it names.
     async fn check_change(&self, change: &EditorChange) -> Result<Option<RootFolder>> {
         if let Some(new_items) = &change.monitor_new_items
             && !matches!(new_items.as_str(), "all" | "none")
@@ -1387,103 +1552,21 @@ impl SeriesService {
         {
             return Err(Error::invalid("that quality profile is not for series"));
         }
+        let found = self.core.library().titles(&change.title_ids).await?;
+        let known: HashSet<i64> = found.iter().filter(|t| t.media_type == MEDIA_TYPE).map(|t| t.id).collect();
+        if let Some(id) = change.title_ids.iter().find(|id| !known.contains(id)) {
+            return Err(if found.iter().any(|t| t.id == *id) {
+                Error::invalid(format!("title {id} is not a series"))
+            } else {
+                Error::not_found(format!("title {id}"))
+            });
+        }
         let Some(id) = change.root_folder_id else { return Ok(None) };
-        let folder = self.core.root_folders().get(id).await?;
+        let folder = self.core.root_folders().get_without_unmapped(id).await?;
         if folder.media_type != MEDIA_TYPE {
             return Err(Error::invalid("that root folder is not for series"));
         }
         Ok(Some(folder))
-    }
-
-    /// Changes one series of an [`EditorChange`] and notes the versions whose files are to move.
-    async fn edit_title(
-        &self,
-        title: &Title,
-        change: &EditorChange,
-        root: Option<&RootFolder>,
-        to_move: &mut Vec<Value>,
-    ) -> Result<()> {
-        // A new folder recorded without moving the files must not come between an import's
-        // choice of the folder and its record of the file.
-        if root.is_some()
-            && !change.move_files
-            && let Some(pipeline) = self.pipeline()
-        {
-            let in_turn = async {
-                let current = self.stored(title.id).await?;
-                self.save_change(&current, change, root, to_move).await
-            };
-            return pipeline.for_title(title.id, Work::Changing, in_turn).await;
-        }
-        self.save_change(title, change, root, to_move).await
-    }
-
-    async fn save_change(
-        &self,
-        title: &Title,
-        change: &EditorChange,
-        root: Option<&RootFolder>,
-        to_move: &mut Vec<Value>,
-    ) -> Result<()> {
-        let default = title.versions.iter().min_by_key(|v| v.position).map(|v| v.id);
-        for version in &title.versions {
-            // Each version has settings of its own, which a change for another one of the
-            // versions must not overwrite.
-            let chosen = change.all_versions
-                || match &change.version {
-                    Some(name) => same_name(&version.name, name),
-                    None => default == Some(version.id),
-                };
-            if !chosen {
-                if change.version.is_none() && change.monitored == Some(false) {
-                    let off = VersionChange { monitored: Some(false), ..Default::default() };
-                    self.core.library().update_version(version.id, off).await?;
-                }
-                continue;
-            }
-            let mut data = json!({});
-            if let Some(new_items) = &change.monitor_new_items {
-                data["monitorNewItems"] = json!(new_items);
-            }
-            if let Some(folders) = change.season_folder {
-                data["seasonFolder"] = json!(folders);
-            }
-            let mut version_change = VersionChange {
-                monitored: change.monitored,
-                profile_id: change.profile_id,
-                data: data.as_object().is_some_and(|o| !o.is_empty()).then_some(data),
-                ..Default::default()
-            };
-            if let Some(root) = root
-                && version.root_folder_id != Some(root.id)
-            {
-                if change.move_files {
-                    to_move.push(json!({ "seriesId": title.id, "versionId": version.id }));
-                } else {
-                    version_change.root_folder_id = Some(root.id);
-                    version_change.folder =
-                        Path::new(&version.path).file_name().map(|n| n.to_string_lossy().into_owned());
-                }
-            }
-            if version_change != VersionChange::default() {
-                self.core.library().update_version(version.id, version_change).await?;
-            }
-        }
-        if let Some(series_type) = change.series_type {
-            self.set_series_type(title.id, series_type).await?;
-        }
-        if let Some(tags) = &change.tags {
-            let mut current = title.tags.clone();
-            match change.apply_tags.as_deref() {
-                Some("add") => current.extend(tags.iter().copied()),
-                Some("remove") => current.retain(|t| !tags.contains(t)),
-                _ => current = tags.clone(),
-            }
-            current.sort_unstable();
-            current.dedup();
-            self.core.library().set_tags(title.id, &current).await?;
-        }
-        Ok(())
     }
 
     /// The season pass: seasons monitored or not in many series at once, or a monitoring
@@ -1559,7 +1642,7 @@ impl SeriesService {
 
     /// The folders of a root folder no series uses, not yet looked up.
     pub async fn import_folders(&self, root_folder_id: i64) -> Result<Vec<UnmappedFolder>> {
-        let root = self.core.root_folders().get(root_folder_id).await?;
+        let root = self.core.root_folders().get_without_unmapped(root_folder_id).await?;
         if root.media_type != MEDIA_TYPE {
             return Err(Error::invalid("that root folder is not for series"));
         }

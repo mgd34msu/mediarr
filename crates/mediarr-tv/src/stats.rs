@@ -113,6 +113,8 @@ pub fn of_title(detail: &TitleDetail, files: &[MediaFile]) -> Vec<SeriesStatisti
     let now = Utc::now();
     let episodes = data::episodes(detail);
     let seasons = data::seasons(detail);
+    let season_of: HashMap<i64, i64> =
+        episodes.iter().filter_map(|e| Some((e.item.id, e.item.parent_id?))).collect();
     let mut out = Vec::new();
     for version in &detail.title.versions {
         let version_files: Vec<&MediaFile> = files.iter().filter(|f| f.version_id == version.id).collect();
@@ -139,11 +141,7 @@ pub fn of_title(detail: &TitleDetail, files: &[MediaFile]) -> Vec<SeriesStatisti
             let mut tally = per_season.remove(&season.id).unwrap_or_default();
             tally.size = version_files
                 .iter()
-                .filter(|f| {
-                    f.item_ids.iter().any(|i| {
-                        episodes.iter().any(|e| e.item.id == *i && e.item.parent_id == Some(season.id))
-                    })
-                })
+                .filter(|f| f.item_ids.iter().any(|i| season_of.get(i) == Some(&season.id)))
                 .map(|f| f.size)
                 .sum();
             season_stats.push(SeasonStatistics {
