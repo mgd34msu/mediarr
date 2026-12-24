@@ -8,8 +8,9 @@
 
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::io::ErrorKind;
 
-use mediarr_core::files::NewMediaFile;
+use mediarr_core::files::{MediaFile, NewMediaFile};
 use mediarr_core::media::library::{
     Item, ItemChange, NewItem, NewTitle, NewVersion, TitleDetail, Version, VersionChange,
 };
@@ -967,6 +968,9 @@ struct Library<'a> {
     /// The source items each file holds, by file id.
     file_items: HashMap<i64, Vec<String>>,
     by_link: HashMap<String, i64>,
+    /// Of the files looked for below each root folder, how many are not there and how many
+    /// there are.
+    absent: BTreeMap<String, (usize, usize)>,
     /// The folders of titles that no root folder here contains, by the folder they are in.
     detached: BTreeMap<String, usize>,
     /// The versions other installs of the same application became, with their instances.
@@ -1106,6 +1110,7 @@ pub async fn library(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         files,
         file_items,
         by_link: by_link.into_iter().map(|(k, id)| (k.to_lowercase(), id)).collect(),
+        absent: Default::default(),
         detached: Default::default(),
         others: ctx.of_other_instances(src, "version"),
         taken: Default::default(),
@@ -1136,6 +1141,21 @@ pub async fn library(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 src.key
             ),
         );
+    }
+    for (root, (absent, all)) in std::mem::take(&mut lib.absent) {
+        if absent * 2 > all {
+            ctx.tally.unmapped(
+                &src.key,
+                "library",
+                root.clone(),
+                Some(format!("{absent} of {all} files are not there")),
+                format!(
+                    "most of what {} lists below {root} is not on this machine: see that the disk is mounted and \
+                     the folder mapping leads to the right level, then import again",
+                    src.key
+                ),
+            );
+        }
     }
     for ((parent, other), count) in std::mem::take(&mut lib.taken) {
         ctx.tally.unmapped(
@@ -1298,16 +1318,19 @@ async fn title(
     let data = version_data(lib.app, record);
 
     if ctx.dry_run {
-        let (title_id, version_found) = match &detail {
-            Some(d) => (d.title.id, d.title.versions.iter().any(|v| trimmed(&v.path) == trimmed(&path))),
-            None => (known.unwrap_or_else(|| ctx.placeholder()), false),
+        let title_id = match &detail {
+            Some(d) => d.title.id,
+            None => known.unwrap_or_else(|| ctx.placeholder()),
         };
+        let found = own
+            .and_then(|id| versions.iter().find(|v| v.id == id))
+            .or_else(|| versions.iter().find(|v| trimmed(&v.path) == trimmed(&path)));
         if detail.is_some() || known.is_some() {
             ctx.tally.merged(&src.key, "title");
         } else {
             ctx.tally.imported(&src.key, "title");
         }
-        if version_found || ctx.mapped(src, "version", &source_id).is_some() {
+        if found.is_some() || ctx.mapped(src, "version", &source_id).is_some() {
             ctx.tally.merged(&src.key, "version");
         } else {
             ctx.tally.imported(&src.key, "version");
@@ -1327,17 +1350,20 @@ async fn title(
         for _ in matched..item_count {
             ctx.tally.imported(&src.key, "item");
         }
-        for f in &source_files {
-            let holds_nothing = v::i(f, "id").is_none_or(|id| !lib.file_items.contains_key(&id));
-            match v::source_id(f).and_then(|id| ctx.mapped(src, "mediaFile", &id)) {
-                Some(_) => ctx.tally.merged(&src.key, "mediaFile"),
-                None if lib.kind != ReleaseKind::Movie && holds_nothing => {
-                    let file = v::s(f, "path").or_else(|| v::s(f, "relativePath")).unwrap_or_default();
-                    ctx.tally.skipped(&src.key, "mediaFile", file, belongs_to_nothing(lib.kind));
-                }
-                None => ctx.tally.imported(&src.key, "mediaFile"),
-            }
-        }
+        let mut item_of = HashMap::new();
+        sources_of(&nodes, &mut item_of);
+        // A version keeps its own folder where the install's is in no root folder here.
+        let kept = found.filter(|_| detached);
+        let adopting = Adopting {
+            title_id,
+            title: name,
+            version_id: found.map(|v| v.id),
+            root_folder_id: found.and_then(|v| v.root_folder_id),
+            rooted: !detached || kept.is_some_and(|v| v.root_folder_id.is_some()),
+            folder: kept.map_or(path.as_str(), |v| v.path.as_str()),
+            folders: Folders { named: &named, rooted: &path },
+        };
+        adopt_files(ctx, src, lib, &adopting, &source_files, &item_of).await?;
         ctx.remember(src, "title", &source_id, title_id).await?;
         lib.by_link.insert(link_value.to_lowercase(), title_id);
         return Ok(());
@@ -1487,8 +1513,24 @@ async fn title(
     ctx.remember(src, "title", &source_id, title_id).await?;
     ctx.remember(src, "version", &source_id, version.id).await?;
 
-    let folders = Folders { named: &named, rooted: &path };
-    adopt_files(ctx, src, lib, &detail, &version, folders, &source_files, &item_of).await
+    let adopting = Adopting {
+        title_id,
+        title: &detail.title.name,
+        version_id: Some(version.id),
+        root_folder_id: version.root_folder_id,
+        rooted: version.root_folder_id.is_some(),
+        folder: &version.path,
+        folders: Folders { named: &named, rooted: &path },
+    };
+    adopt_files(ctx, src, lib, &adopting, &source_files, &item_of).await
+}
+
+/// The source ids of the nodes and of everything below them.
+fn sources_of(nodes: &[Node], out: &mut HashMap<String, i64>) {
+    for node in nodes {
+        out.extend(node.source.clone().map(|s| (s, 0)));
+        sources_of(&node.children, out);
+    }
 }
 
 /// A title's folder as the install names it and as the root folders here do.
@@ -1606,43 +1648,67 @@ async fn existing_version(
     }
 }
 
+/// The version files are recorded for.
+struct Adopting<'a> {
+    title_id: i64,
+    title: &'a str,
+    /// None for a version a dry run would add.
+    version_id: Option<i64>,
+    root_folder_id: Option<i64>,
+    /// Whether it is in a root folder here. The folder of one that is not is on a disk this
+    /// machine may not have, so nothing is looked for in it.
+    rooted: bool,
+    folder: &'a str,
+    folders: Folders<'a>,
+}
+
+/// Whether a file is at `path`, as far as can be told: one that cannot be looked at counts as
+/// there.
+async fn is_there(ctx: &Ctx, path: &str) -> bool {
+    match ctx.core.fs().metadata(Path::new(path)).await {
+        Err(e) => !matches!(e.io_kind(), Some(ErrorKind::NotFound | ErrorKind::NotADirectory)),
+        Ok(_) => true,
+    }
+}
+
 /// Records the files of the source as files of the version, where they are.
-#[allow(clippy::too_many_arguments)]
 async fn adopt_files(
     ctx: &mut Ctx,
     src: &SourceData,
-    lib: &Library<'_>,
-    detail: &TitleDetail,
-    version: &Version,
-    folders: Folders<'_>,
+    lib: &mut Library<'_>,
+    version: &Adopting<'_>,
     source_files: &[&Value],
     item_of: &HashMap<String, i64>,
 ) -> Result<()> {
-    if source_files.is_empty() {
-        return Ok(());
-    }
-    let present = ctx.core.files().of_version(version.id).await?;
+    let present = match version.version_id {
+        Some(id) => ctx.core.files().of_version(id).await?,
+        None => Vec::new(),
+    };
+    let root = lib.roots.iter().find(|(root, _)| inside(root, version.folder)).map(|(root, _)| root.clone());
+    let mut listed = HashSet::new();
     for file in source_files {
         let Some(file_id) = v::source_id(file) else { continue };
+        listed.insert(file_id.clone());
         let numeric = v::i(file, "id").unwrap_or(0);
         let absolute = v::s(file, "path").or_else(|| {
             v::s(file, "relativePath")
-                .map(|r| format!("{}/{}", trimmed(folders.rooted), r.trim_start_matches(['/', '\\'])))
+                .map(|r| format!("{}/{}", trimmed(version.folders.rooted), r.trim_start_matches(['/', '\\'])))
         });
         let Some(absolute) = absolute else {
             ctx.tally.skipped(&src.key, "mediaFile", format!("#{file_id}"), "it has no path");
             continue;
         };
         // A file the install names through a link is in the folder under the install's name for it.
-        let inside = relative(&version.path, &absolute).or_else(|| {
-            relative(folders.named, &absolute).filter(|_| trimmed(&version.path) == trimmed(folders.rooted))
+        let inside_folder = relative(version.folder, &absolute).or_else(|| {
+            relative(version.folders.named, &absolute)
+                .filter(|_| trimmed(version.folder) == trimmed(version.folders.rooted))
         });
-        let Some(relative_path) = inside else {
+        let Some(relative_path) = inside_folder else {
             ctx.tally.skipped(
                 &src.key,
                 "mediaFile",
                 &absolute,
-                format!("it is not inside the folder of {} ({})", detail.title.name, version.path),
+                format!("it is not inside the folder of {} ({})", version.title, version.folder),
             );
             continue;
         };
@@ -1665,6 +1731,26 @@ async fn adopt_files(
                 }
             }
         }
+        if version.rooted {
+            let at = format!("{}/{relative_path}", trimmed(version.folder));
+            let there = is_there(ctx, &at).await;
+            if let Some(root) = &root {
+                let (absent, all) = lib.absent.entry(root.clone()).or_default();
+                *absent += usize::from(!there);
+                *all += 1;
+            }
+            if !there {
+                ctx.tally.skipped(&src.key, "mediaFile", &at, "it is not at this path on this machine");
+                continue;
+            }
+        }
+        if ctx.dry_run {
+            match existing.map(|f| f.id).or_else(|| ctx.mapped(src, "mediaFile", &file_id)) {
+                Some(_) => ctx.tally.merged(&src.key, "mediaFile"),
+                None => ctx.tally.imported(&src.key, "mediaFile"),
+            }
+            continue;
+        }
         let (quality, quality_name) = file_quality(lib.kind, file);
         let size = v::i(file, "size").unwrap_or(0);
         let mut info = media_info(src.app, v::get(file, "mediaInfo"));
@@ -1677,9 +1763,10 @@ async fn adopt_files(
         {
             info = Some(own.clone());
         }
+        let Some(version_id) = version.version_id else { continue };
         let new = NewMediaFile {
-            title_id: detail.title.id,
-            version_id: version.id,
+            title_id: version.title_id,
+            version_id,
             item_ids,
             relative_path: relative_path.clone(),
             size,
@@ -1712,6 +1799,58 @@ async fn adopt_files(
             }
             Err(e) => ctx.tally.failed(&src.key, "mediaFile", &relative_path, e.to_string()),
         }
+    }
+    drop_replaced(ctx, src, version, &present, &listed).await
+}
+
+/// Takes out of a version what this install brought before and no longer has, such as a file
+/// it has replaced with a better one since, where the file is gone from the disk as well.
+/// Nothing on disk is touched, and nothing stops being monitored.
+async fn drop_replaced(
+    ctx: &mut Ctx,
+    src: &SourceData,
+    version: &Adopting<'_>,
+    present: &[MediaFile],
+    listed: &HashSet<String>,
+) -> Result<()> {
+    if !version.rooted {
+        return Ok(());
+    }
+    let brought: HashMap<i64, String> =
+        ctx.mapped_all(src, "mediaFile").into_iter().map(|(source, id)| (id, source)).collect();
+    let unlisted: Vec<&MediaFile> = present
+        .iter()
+        .filter(|f| brought.get(&f.id).is_some_and(|source| !listed.contains(source)))
+        .collect();
+    if unlisted.is_empty() {
+        return Ok(());
+    }
+    // A disk that is away says nothing about what is on it.
+    let folder = Path::new(version.folder);
+    if ctx.core.root_folders().refusal(version.root_folder_id, version.folder).await?.is_some()
+        || !ctx.core.fs().metadata(folder).await.is_ok_and(|m| m.is_dir())
+    {
+        return Ok(());
+    }
+    let mut gone = Vec::new();
+    for file in unlisted {
+        if is_there(ctx, &format!("{}/{}", trimmed(version.folder), file.relative_path)).await {
+            continue;
+        }
+        if !ctx.dry_run {
+            ctx.core.files().remove(file.id).await?;
+        }
+        gone.push(file.relative_path.as_str());
+    }
+    if !gone.is_empty() {
+        ctx.tally.unmapped(
+            &src.key,
+            format!("library: {}", version.title),
+            "files",
+            Some(gone.join(", ")),
+            "the install no longer has this and it is not on the disk, so the library does not list it any \
+             more; no file is deleted",
+        );
     }
     Ok(())
 }
