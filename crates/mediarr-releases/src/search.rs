@@ -1562,16 +1562,8 @@ impl mediarr_downloads::service::Redownload for SearchRedownload {
 /// torrent is on the blocklist. Anything else may pass, such as an indexer that is away for an
 /// hour or whose grab limit is reached until tomorrow.
 fn gone_for_good(error: &mediarr_downloads::Error) -> bool {
-    match error {
-        mediarr_downloads::Error::ReleaseRejected(_) => true,
-        // The error is the same for every reason a file was not fetched; the text tells them
-        // apart. The first is from the indexer service, the second from a direct request.
-        mediarr_downloads::Error::ReleaseUnavailable(why) => {
-            why.ends_with(": the release on the indexer was not found")
-                || why.starts_with("the indexer no longer has ")
-        }
-        _ => false,
-    }
+    use mediarr_downloads::Error;
+    matches!(error, Error::ReleaseRejected(_) | Error::ReleaseGone(_))
 }
 
 /// What a found release is grabbed by. It names what the search was for as well: another

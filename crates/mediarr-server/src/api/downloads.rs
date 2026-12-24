@@ -10,7 +10,7 @@ use mediarr_core::Core;
 use mediarr_core::commands::{Command, Priority, Trigger};
 use mediarr_core::paging::{Page, Paging};
 use mediarr_downloads::blocklist::BlocklistItem;
-use mediarr_downloads::grab::{Fetched, GrabRequest, GrabResult, IndexerFetch};
+use mediarr_downloads::grab::{FetchError, Fetched, GrabRequest, GrabResult, IndexerFetch};
 use mediarr_downloads::mappings::RemotePathMappingInput;
 use mediarr_downloads::model::{GrabTarget, Protocol, Release, ReleaseSource, SeedConfig};
 use mediarr_downloads::paths::RemotePathMapping;
@@ -41,7 +41,8 @@ impl From<Error> for ApiError {
             Error::Unreachable { .. }
             | Error::Authentication { .. }
             | Error::Client { .. }
-            | Error::ReleaseUnavailable(_) => Self {
+            | Error::ReleaseUnavailable(_)
+            | Error::ReleaseGone(_) => Self {
                 status: StatusCode::SERVICE_UNAVAILABLE,
                 code: "unavailable",
                 message: error.to_string(),
@@ -748,11 +749,12 @@ pub struct IndexerFiles(pub Arc<Indexers>);
 
 #[async_trait::async_trait]
 impl IndexerFetch for IndexerFiles {
-    async fn fetch(&self, indexer_id: i64, link: &str) -> Result<Fetched, String> {
-        match self.0.download(indexer_id, link, "Mediarr").await {
+    async fn fetch(&self, indexer_id: i64, link: &str, title: &str) -> Result<Fetched, FetchError> {
+        match self.0.download_titled(indexer_id, link, "Mediarr", Some(title)).await {
             Ok(Download::Magnet(magnet)) => Ok(Fetched::Magnet(magnet)),
             Ok(Download::File { data, .. }) => Ok(Fetched::File(data.into())),
-            Err(error) => Err(error.to_string()),
+            Err(error @ mediarr_core::Error::NotFound(_)) => Err(FetchError::Gone(error.to_string())),
+            Err(error) => Err(FetchError::Failed(error.to_string())),
         }
     }
 

@@ -419,8 +419,12 @@ impl Downloads {
     /// Fetches a release's file from its indexer.
     async fn fetch(&self, release: &Release, url: &str) -> Result<Fetched> {
         if let (Some(indexer_id), Some(through)) = (release.indexer_id, self.indexer_fetch()) {
-            let fetched = through.fetch_release(indexer_id, url, &release.title).await.map_err(|e| {
-                Error::ReleaseUnavailable(format!("the file of {} could not be fetched: {e}", release.title))
+            let fetched = through.fetch(indexer_id, url, &release.title).await.map_err(|error| {
+                let said = |why: String| format!("the file of {} could not be fetched: {why}", release.title);
+                match error {
+                    FetchError::Gone(why) => Error::ReleaseGone(said(why)),
+                    FetchError::Failed(why) => Error::ReleaseUnavailable(said(why)),
+                }
             })?;
             if let Fetched::File(bytes) = &fetched {
                 if bytes.is_empty() {
@@ -461,7 +465,7 @@ impl Downloads {
             )));
         }
         if status.as_u16() == 404 || status.as_u16() == 410 {
-            return Err(Error::ReleaseUnavailable(format!("the indexer no longer has {}", release.title)));
+            return Err(Error::ReleaseGone(format!("the indexer no longer has {}", release.title)));
         }
         if status.as_u16() == 429 {
             return Err(Error::ReleaseUnavailable(format!(
@@ -503,22 +507,27 @@ pub enum Fetched {
     Magnet(String),
 }
 
+/// Why an indexer gave no file for a release.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FetchError {
+    /// The release, or the indexer it was found on, is no more.
+    Gone(String),
+    /// It could not be fetched this time.
+    Failed(String),
+}
+
 /// Fetches a release's file through the indexer it was found on, with that indexer's sign-in,
 /// limits and history. Set with [`Downloads::set_indexer_fetch`]; without it, or for a
 /// release that does not name its indexer, the file is fetched from its address directly.
 #[async_trait::async_trait]
 pub trait IndexerFetch: Send + Sync + 'static {
-    async fn fetch(&self, indexer_id: i64, link: &str) -> std::result::Result<Fetched, String>;
-
-    /// [`Self::fetch`] of a release with this title, for the indexer's history.
-    async fn fetch_release(
+    /// The file behind `link`. The indexer's history names the grab by `title`.
+    async fn fetch(
         &self,
         indexer_id: i64,
         link: &str,
-        _title: &str,
-    ) -> std::result::Result<Fetched, String> {
-        self.fetch(indexer_id, link).await
-    }
+        title: &str,
+    ) -> std::result::Result<Fetched, FetchError>;
 
     /// The value of one of the indexer's settings, when the indexer and the setting exist.
     async fn setting(&self, _indexer_id: i64, _name: &str) -> Option<serde_json::Value> {
