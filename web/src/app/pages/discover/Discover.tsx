@@ -210,7 +210,7 @@ function RecentRequestsRow({ title, all }: { title: string; all: boolean }) {
             <div className="flex min-w-0 flex-col justify-between">
               <div>
                 <p className="line-clamp-2 font-medium">{request.title}</p>
-                <p className="text-xs text-ink-muted">
+                <p className="line-clamp-2 text-xs text-ink-muted">
                   {[request.year, request.requestedBy.displayName].filter(Boolean).join(" · ")}
                 </p>
               </div>
