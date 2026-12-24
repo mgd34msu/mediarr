@@ -165,10 +165,10 @@ fn aggregate_quality(kind: ReleaseKind, local: &LocalFile) -> QualityModel {
         let height = info.height.unwrap_or(0);
         let width = info.width.unwrap_or(0);
         let resolution = match (width, height) {
-            (w, h) if w >= 3200 || h > 1800 => 2160,
-            (w, h) if w >= 1800 || h > 1000 => 1080,
-            (w, h) if w >= 1200 || h > 700 => 720,
-            (w, h) if w >= 1000 || h > 560 => 576,
+            (w, h) if w >= 3200 || h >= 2100 => 2160,
+            (w, h) if w >= 1800 || h >= 1000 => 1080,
+            (w, h) if w >= 1200 || h >= 700 => 720,
+            (w, h) if w >= 1000 || h >= 560 => 576,
             (w, h) if w > 0 || h > 0 => 480,
             _ => 0,
         };
