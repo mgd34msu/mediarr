@@ -12,7 +12,7 @@ Updates.
 - Option to hide adult titles, off by default
 - Cardigann indexer definitions, native indexers, Newznab and Torznab, indexer proxies and FlareSolverr
 - Indexer search and title release search limited to Usenet, torrents or both
-- Every upstream download client, with queue tracking, failed and completed download handling
+- The download clients of Sonarr, Radarr, Lidarr and Prowlarr, all but Tribler, with queue tracking, failed and completed download handling
 - Notifications, import lists, metadata files and custom scripts
 - Subtitle providers, language profiles, scoring, upgrades, synchronisation and translation
 - Users, requests, discovery and Plex, Jellyfin and Emby integration
