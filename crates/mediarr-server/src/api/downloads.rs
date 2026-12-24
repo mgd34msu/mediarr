@@ -1027,8 +1027,17 @@ pub async fn remove_many_from_queue(
     Body(ids): Body<Ids>,
 ) -> Result<StatusCode, ApiError> {
     let downloads = downloads(&core)?;
-    for id in ids.ids {
-        downloads.remove_from_queue(id, removal).await?;
-    }
+    // In a task of its own, so that a closed request does not leave the rest of them; and one
+    // that cannot be removed does not keep the others in the queue.
+    let all = tokio::spawn(async move {
+        let mut failed = Ok(());
+        for id in ids.ids {
+            let removed = downloads.remove_from_queue(id, removal).await;
+            failed = failed.and(removed);
+        }
+        failed
+    });
+    all.await
+        .map_err(|error| mediarr_core::Error::Internal(format!("the removal did not finish: {error}")))??;
     Ok(StatusCode::NO_CONTENT)
 }
