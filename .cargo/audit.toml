@@ -1,0 +1,10 @@
+# The advisories `cargo audit` passes over, each with why. Take an entry out as soon as its reason
+# is gone.
+[advisories]
+ignore = [
+    # chrono is no longer maintained. It stays until sea-orm and sqlx offer time or jiff as
+    # their main date and time types; no defect of it is reported.
+    "RUSTSEC-2026-0543",
+    # paste is no longer maintained. lofty uses it, and only while compiling.
+    "RUSTSEC-2024-0436",
+]
