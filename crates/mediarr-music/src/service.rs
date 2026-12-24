@@ -1379,7 +1379,8 @@ impl ArtistService {
             return HashSet::new();
         };
         match lists.exclusions().all(Some(MEDIA_TYPE)).await {
-            Ok(found) => found.into_iter().filter_map(|e| e.links.get("musicbrainzAlbum").cloned()).collect(),
+            // Exclusions keep the names of their identifiers in lower case.
+            Ok(found) => found.into_iter().filter_map(|mut e| e.links.remove("musicbrainzalbum")).collect(),
             Err(_) => HashSet::new(),
         }
     }
