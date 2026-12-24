@@ -370,6 +370,42 @@ function AutomaticOutcome({ result }: { result: AutomaticSearchResult }) {
   );
 }
 
+/** How many episodes of a season are searched for one by one for a list a person waits for. */
+const MOST_ONE_BY_ONE = 25;
+
+/** A value of the data of a title or an item, when it is text. */
+function textOf(data: unknown, key: string): string {
+  const value = (data as Record<string, unknown> | null)?.[key];
+  return typeof value === "string" ? value : "";
+}
+
+/**
+ * Whether a list of releases leaves episodes out. Specials and anime are searched for one by
+ * one, so a season of many of them is not covered as a whole.
+ */
+function isCut(
+  title: TitleDetail,
+  seasonId: number | undefined,
+  versionId: number | undefined,
+): boolean {
+  const anime = textOf(title.data, "seriesType") === "anime";
+  return title.items.some((season) => {
+    if (season.kind !== "season" || !(anime || season.number === 0)) return false;
+    if (seasonId !== undefined && season.id !== seasonId) return false;
+    const covered = title.items.filter((item) => {
+      if (item.kind !== "episode" || item.parentId !== season.id) return false;
+      const aired = textOf(item.data, "airDateUtc");
+      if (aired !== "" && Date.parse(aired) > Date.now()) return false;
+      // Without a season chosen, the search is for what the version monitors.
+      return (
+        seasonId !== undefined ||
+        (versionId !== undefined && item.monitoredIn.includes(versionId))
+      );
+    });
+    return covered.length > MOST_ONE_BY_ONE;
+  });
+}
+
 /** Searching the indexers for releases of a title, or of some of it, and grabbing them. */
 /** The search for releases of a title, or of one of its items when `itemId` is given. */
 export function ReleaseSearch({
@@ -546,6 +582,15 @@ function SearchPanel({
           </Button>
         </div>
       </div>
+      {kind === "episode" &&
+      isCut(title, itemId ? Number(itemId) : undefined, version?.id) ? (
+        <p className="mb-4 text-sm text-ink-muted">
+          {t(
+            "Specials and anime are searched for one episode at a time. The interactive search covers {count} episodes of a season, those without a file first; choose a single episode for any other. The automatic search covers them all.",
+            { count: MOST_ONE_BY_ONE },
+          )}
+        </p>
+      ) : null}
       {automatic.data ? <AutomaticOutcome result={automatic.data} /> : null}
       {interactive.error ? (
         <ErrorState

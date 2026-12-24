@@ -3,7 +3,7 @@
 //! season, a whole series, daily and anime episodes, and the episodes a release holds, by
 //! scene numbering, air date, absolute number and the anime-lists.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::LazyLock;
 
 use chrono::Utc;
@@ -560,14 +560,16 @@ impl SeriesPlanner {
         interactive: bool,
     ) -> Vec<SearchQuery> {
         let most = if interactive { MOST_SINGLE_SEARCHES_WHILE_WAITING } else { usize::MAX };
-        let mut out: Vec<SearchQuery> = worth_searching(members, interactive)
-            .take(most)
-            .flat_map(|e| self.episode_by(detail, e, None, interactive))
-            .collect();
+        let mut wanted: Vec<&EpisodeView<'_>> = worth_searching(members, interactive).collect();
+        // What nobody monitors comes last, where the limit cuts.
+        wanted.sort_by_key(|e| e.item.monitored_in.is_empty());
+        let mut out: Vec<SearchQuery> =
+            wanted.iter().take(most).flat_map(|e| self.episode_by(detail, e, None, interactive)).collect();
         // By the scene's names once each, by absolute number or title: with a season and
         // episode number as well it would be twice as many searches.
         out.extend(
-            worth_searching(members, interactive)
+            wanted
+                .iter()
                 .flat_map(|e| self.episode_by_scene_names(detail, e, interactive))
                 .filter(|q| q.season.is_none())
                 .take(most),
@@ -700,7 +702,11 @@ impl SearchPlanner for SeriesPlanner {
     ) -> Option<Vec<SearchQuery>> {
         let scene = scene::uses_scene_numbering(detail);
         let episodes = data::episodes(detail);
-        let chosen: Vec<&EpisodeView<'_>> = episodes.iter().filter(|e| asked.contains(&e.item.id)).collect();
+        // In the order they are asked for, which has those without a file first.
+        let place: HashMap<i64, usize> = asked.iter().enumerate().map(|(at, id)| (*id, at)).collect();
+        let mut chosen: Vec<&EpisodeView<'_>> =
+            episodes.iter().filter(|e| place.contains_key(&e.item.id)).collect();
+        chosen.sort_by_key(|e| place.get(&e.item.id));
         if chosen.is_empty() {
             return Some(vec![base(detail, interactive)]);
         }
