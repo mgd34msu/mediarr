@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { rootFolderLabel } from "@/lib/library";
 import { rootFoldersQuery } from "@/lib/queries";
 import { SelectField } from "@/ui/form";
 import { t } from "@/lib/i18n";
@@ -34,7 +35,7 @@ export function FolderField({
       {unlisted ? <option value={value}>{folders.data ? t("Root folder {id}, which was removed", { id: String(value) }) : t("Root folder {id}", { id: String(value) })}</option> : null}
       {usable.map((folder) => (
         <option key={folder.id} value={folder.id}>
-          {folder.name || folder.path}
+          {rootFolderLabel(folder, usable)}
         </option>
       ))}
     </SelectField>

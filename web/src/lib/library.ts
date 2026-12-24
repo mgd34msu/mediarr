@@ -13,6 +13,7 @@ import type {
   MovieImportCandidate,
   Page,
   RenamePreview,
+  RootFolder,
   SeriesImportCandidate,
   Title,
   TitleStats,
@@ -90,6 +91,16 @@ export const manualImportQuery = (view: ManualImportView) =>
   });
 
 export const collectionsQuery = () => queryOptions({ queryKey: ["collection", "list"], queryFn: ({ signal }) => apiGet<MovieCollection[]>("/collection", signal) });
+
+/**
+ * What a root folder is called in a list to choose from: its name, and its path beside it when
+ * another one in the list has the same name, as `/disk1/movies` and `/disk2/movies` do.
+ */
+export function rootFolderLabel(folder: RootFolder, listed: RootFolder[]): string {
+  const name = folder.name || folder.path;
+  const shared = listed.some((other) => other.id !== folder.id && other.name.toLowerCase() === name.toLowerCase());
+  return shared ? `${name} (${folder.path})` : name;
+}
 
 /** A folder of a root folder no title uses, as every media type that imports existing folders describes it. */
 export type ImportCandidate = ArtistImportCandidate | MovieImportCandidate | SeriesImportCandidate;
