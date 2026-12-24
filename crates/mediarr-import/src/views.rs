@@ -148,6 +148,15 @@ fn movie_availability(title: &Title, version: &Version) -> MovieAvailability {
     }
 }
 
+/// Whether every version that asks for something has it. What no version asks for is there when
+/// any file of it is.
+fn has_all(asking: &[i64], files: Option<&Vec<Holding>>, holds: impl Fn(&Holding) -> bool) -> bool {
+    let held_by = |version: Option<i64>| {
+        files.is_some_and(|f| f.iter().any(|f| version.is_none_or(|v| f.version_id == v) && holds(f)))
+    };
+    if asking.is_empty() { held_by(None) } else { asking.iter().all(|version| held_by(Some(*version))) }
+}
+
 /// The item kind releases are searched for, for a kind of release.
 fn searched_item(kind: ReleaseKind) -> Option<&'static str> {
     match kind {
@@ -662,7 +671,8 @@ impl Pipeline {
             let items = rows::items(db, &item_ids).await?;
             let below = rows::below(db, &item_ids).await?;
             for title in &titles {
-                let monitored = title.versions.iter().any(|v| v.monitored);
+                let on: Vec<i64> = title.versions.iter().filter(|v| v.monitored).map(|v| v.id).collect();
+                let monitored = !on.is_empty();
                 let title_files = files.get(&title.id);
                 let poster = crate::announce::images_of(&title.data)
                     .into_iter()
@@ -688,7 +698,7 @@ impl Pipeline {
                             .to_string(),
                         item: None,
                         monitored,
-                        has_file: title_files.is_some_and(|f| !f.is_empty()),
+                        has_file: has_all(&on, title_files, |_| true),
                         overview: title.overview.clone(),
                         poster: poster.clone(),
                         tags: title.tags.clone(),
@@ -698,7 +708,10 @@ impl Pipeline {
                     let ids = of_title.get(&title.id).into_iter().flatten();
                     for item in ids.filter_map(|id| items.get(id)) {
                         let Some(when) = date_of(item.data.get(&date.key)) else { continue };
-                        let item_monitored = !item.monitored_in.is_empty() && monitored;
+                        // Of the versions that are on, those that monitor the item.
+                        let asking: Vec<i64> =
+                            on.iter().copied().filter(|v| item.monitored_in.contains(v)).collect();
+                        let item_monitored = !asking.is_empty();
                         if !in_range(when) || (!item_monitored && !query.unmonitored) {
                             continue;
                         }
@@ -718,9 +731,8 @@ impl Pipeline {
                                 .to_string(),
                             item: Some(item.clone()),
                             monitored: item_monitored,
-                            has_file: title_files.is_some_and(|f| {
-                                f.iter()
-                                    .any(|f| f.item_ids.iter().any(|i| *i == item.id || below.contains(i)))
+                            has_file: has_all(&asking, title_files, |f| {
+                                f.item_ids.iter().any(|i| *i == item.id || below.contains(i))
                             }),
                             overview: title.overview.clone(),
                             poster: poster.clone(),
