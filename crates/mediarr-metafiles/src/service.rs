@@ -643,9 +643,9 @@ impl MetadataFiles {
         Ok(())
     }
 
-    /// What is stored of a film has the titles of its translations only, so the overview in the
-    /// language a writer asks for is read from the metadata service. Without an answer the
-    /// overview stays the one shown in the library.
+    /// What is stored of a film has the titles of its translations only, and none that has no
+    /// title, so the translations are read from the metadata service when a writer asks for
+    /// another language. Without an answer the overview stays the one shown in the library.
     async fn read_overviews(&self, media_type: &str, active: &[Active], facts: &mut Facts) {
         let Some(gateway) = &self.inner.gateway else { return };
         let Some(id) = facts.tmdb_id.clone() else { return };
@@ -666,23 +666,15 @@ impl MetadataFiles {
                 return;
             }
         };
-        for found in movie.translations.into_iter().filter(|t| t.overview.is_some()) {
-            let bare = found.language.clone();
-            let language = with_region(found.language, found.region);
-            let stored = |code: &str| {
-                let free = |t: &Translation| t.overview.is_none() && t.language.eq_ignore_ascii_case(code);
-                facts.translations.iter().position(free)
-            };
-            // The regions are missing in films that were stored without them.
-            match stored(&language).or_else(|| stored(&bare)) {
-                Some(at) => facts.translations[at].overview = found.overview,
-                None => facts.translations.push(Translation {
-                    language,
-                    title: found.title,
-                    overview: found.overview,
-                }),
-            }
+        if movie.translations.is_empty() {
+            return;
         }
+        let read = movie.translations.into_iter().map(|found| Translation {
+            language: with_region(found.language, found.region),
+            title: found.title,
+            overview: found.overview,
+        });
+        facts.translations = read.collect();
     }
 
     #[allow(clippy::too_many_arguments)]

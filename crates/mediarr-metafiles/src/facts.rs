@@ -299,15 +299,19 @@ impl Facts {
     }
 
     /// The translation into `language` (an ISO 639 code, with a region when it has one): the
-    /// one of exactly that language, else one of the same language in another region.
+    /// one of exactly that language, else that of the country the language is named after
+    /// (`pt` alone stands for the Portuguese of Portugal), else the first of the same language.
     pub fn translation(&self, language: &str) -> Option<&Translation> {
         let base = |code: &str| code.split(['-', '_']).next().unwrap_or_default().to_ascii_lowercase();
         // TMDB has the Spanish of Latin America as that of Mexico.
         let wanted = if language == "es-419" { "es-MX".into() } else { language.replace('_', "-") };
-        self.translations
-            .iter()
-            .find(|t| t.language.replace('_', "-").eq_ignore_ascii_case(&wanted))
-            .or_else(|| self.translations.iter().find(|t| base(&t.language) == base(&wanted)))
+        let language = base(&wanted);
+        let into = |code: &str| {
+            self.translations.iter().find(|t| t.language.replace('_', "-").eq_ignore_ascii_case(code))
+        };
+        into(&wanted)
+            .or_else(|| into(&format!("{language}-{language}")))
+            .or_else(|| self.translations.iter().find(|t| base(&t.language) == language))
     }
 }
 
