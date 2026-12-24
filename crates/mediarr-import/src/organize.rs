@@ -214,6 +214,8 @@ impl Pipeline {
             // whoever hears of it looks at once for what lies beside the file.
             crate::extras::rename_extras(self, &file, &target, &version.path).await;
             let updated = self.core().files().update(file.id, new).await?;
+            // Whatever the settings say of empty folders: a season's old name is not to stay beside
+            // its new one. The folder of the title is not touched.
             self.remove_empty_parents(Path::new(&file.path), &version.path).await;
             self.core()
                 .history()
@@ -523,12 +525,8 @@ impl Pipeline {
         }
     }
 
-    /// Removes folders left empty below a version's folder once a file went away, when the
-    /// settings say so.
+    /// Removes folders left empty below a version's folder once a file went away.
     async fn remove_empty_parents(&self, file: &Path, version_path: &str) {
-        if !self.settings().delete_empty_folders {
-            return;
-        }
         let stop = Path::new(version_path);
         let mut parent = file.parent();
         while let Some(folder) = parent {
@@ -571,8 +569,11 @@ impl Pipeline {
         }
         crate::extras::delete_extras_of(self, &file).await;
         self.core().files().remove(file.id).await?;
-        self.remove_empty_parents(path, &version.path).await;
-        if self.settings().delete_empty_folders
+        let delete_empty_folders = self.settings().delete_empty_folders;
+        if delete_empty_folders {
+            self.remove_empty_parents(path, &version.path).await;
+        }
+        if delete_empty_folders
             && !version.path.is_empty()
             && self
                 .core()
