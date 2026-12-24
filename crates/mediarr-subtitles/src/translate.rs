@@ -109,6 +109,12 @@ async fn google(http: &HttpClient, lines: &[String], to: &Language) -> Result<Ve
                 if text.trim().is_empty() {
                     return Ok((i, None));
                 }
+                // Music notes, dots and numbers stay as they are; for some of them the page
+                // gives no result.
+                if !text.chars().any(char::is_alphabetic) {
+                    return Ok((i, Some(text)));
+                }
+                let mut failure = "Google Translate kept refusing; try again later";
                 let mut wait = 1;
                 for _ in 0..6 {
                     let request = Request::get("https://translate.google.com/m")
@@ -121,21 +127,21 @@ async fn google(http: &HttpClient, lines: &[String], to: &Language) -> Result<Ve
                             let page = response.text().await.map_err(|e| e.to_string())?;
                             let doc = scraper::Html::parse_document(&page);
                             let found = doc.select(&selector).next().map(|e| e.text().collect::<String>());
-                            return match found {
-                                Some(t) if !t.trim().is_empty() => Ok((i, Some(t))),
-                                _ => Err("Google Translate returned no translation".to_string()),
-                            };
+                            if let Some(t) = found.filter(|t| !t.trim().is_empty()) {
+                                return Ok((i, Some(t)));
+                            }
+                            failure = "Google Translate returned no translation";
                         }
                         Ok(response) => {
                             return Err(format!("Google Translate answered {}", response.status()));
                         }
                         Err(error) if error.is_refused() => return Err(error.to_string()),
-                        Err(_) => {}
+                        Err(_) => failure = "Google Translate could not be reached",
                     }
                     tokio::time::sleep(Duration::from_secs(wait)).await;
                     wait *= 2;
                 }
-                Err("Google Translate kept refusing; try again later".to_string())
+                Err(failure.to_string())
             }
         });
         for result in futures_util::future::join_all(requests).await {
