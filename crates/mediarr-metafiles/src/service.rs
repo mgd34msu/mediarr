@@ -151,6 +151,12 @@ fn is_written(extra: &ExtraFile) -> bool {
         && extra.consumer.as_deref().is_some_and(|c| Consumer::from_implementation(c).is_some())
 }
 
+/// Whether a file a writer made belongs to one media file, and is of no use without it. By its
+/// name, or for a picture by its hash, which only the pictures of a media file have.
+fn is_of_a_media_file(relative_path: &str, extension: &str, hash: Option<&str>) -> bool {
+    role_of(relative_path) == FileRole::PerMediaFile || is_image(extension) && hash.is_some()
+}
+
 fn hash_of(contents: &str) -> String {
     hex::encode(Sha256::digest(contents.as_bytes()))
 }
@@ -828,11 +834,10 @@ impl MetadataFiles {
                 inner.files.remove_extra(clash.id).await?;
             }
             inner.files.move_extra(existing.id, &plan.relative_path).await?;
-            if inner.fs.exists(Path::new(&target)).await {
-                return Ok(());
-            }
         }
-        if existing.is_some_and(|e| e.relative_path == plan.relative_path)
+        // The hash also says that the picture is one media file's own: its name does not.
+        let hash = hash_of(&plan.url);
+        if existing.is_some_and(|e| e.hash.as_deref() == Some(hash.as_str()))
             && inner.fs.exists(Path::new(&target)).await
         {
             return Ok(());
@@ -856,7 +861,7 @@ impl MetadataFiles {
                 relative_path: plan.relative_path.clone(),
                 language: None,
                 language_tags: Vec::new(),
-                hash: None,
+                hash: Some(hash),
             })
             .await?;
         Ok(())
@@ -918,7 +923,7 @@ impl MetadataFiles {
             .into_iter()
             .filter(|r| {
                 r.consumer.as_deref().is_some_and(|c| Consumer::from_implementation(c).is_some())
-                    && role_of(&r.relative_path) == FileRole::PerMediaFile
+                    && is_of_a_media_file(&r.relative_path, &r.extension, r.hash.as_deref())
             })
             .collect();
         if orphans.is_empty() {
@@ -930,10 +935,9 @@ impl MetadataFiles {
                 continue;
             }
             for extra in inner.files.extras_of_version(orphan.version_id).await? {
-                let ours = extra.kind == ExtraKind::Metadata
+                let ours = is_written(&extra)
                     && extra.media_file_id.is_none()
-                    && extra.consumer.as_deref().is_some_and(|c| Consumer::from_implementation(c).is_some())
-                    && role_of(&extra.relative_path) == FileRole::PerMediaFile;
+                    && is_of_a_media_file(&extra.relative_path, &extra.extension, extra.hash.as_deref());
                 if !ours {
                     continue;
                 }
