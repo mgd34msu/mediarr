@@ -112,6 +112,20 @@ function allowsSeasonChoice(title: DiscoverTitle): boolean {
   return (title as DiscoverTitle & { partialRequests?: boolean }).partialRequests !== false;
 }
 
+/** A version of a title in the library, and whether it is the one 4K requests go to. */
+interface LibraryVersion {
+  name: string;
+  is4k: boolean;
+}
+
+/**
+ * The versions the library has of a title. The answer names them when the server can delete the
+ * files of some of them alone; undefined means that deleting takes the whole title.
+ */
+function libraryVersions(title: DiscoverTitle): LibraryVersion[] | undefined {
+  return (title as DiscoverTitle & { libraryVersions?: LibraryVersion[] }).libraryVersions;
+}
+
 /**
  * Whether a server has the title in 4K and in no other form. An answer that does not tell of
  * other forms says only that there is one in 4K.
@@ -458,8 +472,11 @@ function ManageTitle({ title, name, inLibrary }: { title: DiscoverTitle; name: s
   const [status, setStatus] = useState<MediaAvailability>("available");
   const [fourK, setFourK] = useState(false);
   const [confirm, setConfirm] = useState<"clear" | "files" | null>(null);
-  // The version the files are deleted of; without one, every version but the 4K one.
-  const version = fourK ? title.fourKVersionName : null;
+  // What deleting the files takes and leaves: every version, unless the server tells them apart.
+  const held = libraryVersions(title);
+  const namesOf = (is4k: boolean) => (held ?? []).filter((one) => one.is4k === is4k).map((one) => one.name).join(", ");
+  const going = namesOf(fourK);
+  const staying = namesOf(!fourK);
   const target = { mediaType: title.mediaType, source: title.source, foreignId: title.foreignId };
   const query = new URLSearchParams({ ...target, is4k: String(fourK) }).toString();
   const mark = useAction((to: MediaAvailability) => apiPost("/media/status", { ...target, status: to, is4k: fourK }), {
@@ -472,9 +489,9 @@ function ManageTitle({ title, name, inLibrary }: { title: DiscoverTitle; name: s
     done: () => t("What was known of {name} was cleared", { name }),
     failed: t("It was not cleared."),
   });
-  const files = useAction((of: string | null) => apiDelete(`/media/file?${new URLSearchParams({ ...target, is4k: String(of !== null) }).toString()}`), {
+  const files = useAction((of: { is4k: boolean; versions: string | null }) => apiDelete(`/media/file?${new URLSearchParams({ ...target, is4k: String(of.is4k) }).toString()}`), {
     refresh: ["discover", "mediaStatusMark"],
-    done: (_, of) => (of !== null ? t("The files of the version “{version}” of {name} were deleted", { version: of, name }) : t("The files of {name} were deleted", { name })),
+    done: (_, of) => (of.versions !== null ? t("The files of {name} ({versions}) were deleted", { name, versions: of.versions }) : t("The files of {name} were deleted", { name })),
     failed: t("The files were not deleted."),
   });
   return (
@@ -488,7 +505,7 @@ function ManageTitle({ title, name, inLibrary }: { title: DiscoverTitle; name: s
             </option>
           ))}
         </SelectField>
-        {title.fourKVersionName !== null ? (
+        {title.fourKVersionName !== null || held?.some((one) => one.is4k) ? (
           <label className="flex min-h-11 items-center gap-3">
             <input type="checkbox" className="size-5 accent-(--color-accent)" checked={fourK} onChange={(event) => setFourK(event.target.checked)} />
             {t("The 4K version")}
@@ -506,18 +523,18 @@ function ManageTitle({ title, name, inLibrary }: { title: DiscoverTitle; name: s
           {t("Clear requests and marks")}
         </Button>
         {inLibrary ? (
-          <Button variant="danger" icon="trash" busy={files.isPending} onClick={() => setConfirm("files")}>
+          <Button variant="danger" icon="trash" busy={files.isPending} disabled={held !== undefined && going === ""} onClick={() => setConfirm("files")}>
             {t("Delete the files")}
           </Button>
         ) : null}
       </div>
       <ConfirmDialog
         open={confirm !== null}
-        title={confirm !== "files" ? t("Clear requests and marks?") : version !== null ? t("Delete the files of the version “{version}”?", { version }) : t("Delete the files?")}
+        title={confirm !== "files" ? t("Clear requests and marks?") : staying !== "" ? t("Delete the files?") : t("Delete the files of every version?")}
         confirmLabel={confirm === "files" ? t("Delete") : t("Clear")}
         destructive
         onConfirm={() => {
-          if (confirm === "files") files.mutate(version);
+          if (confirm === "files") files.mutate({ is4k: held !== undefined && fourK, versions: staying !== "" ? going : null });
           else clear.mutate(undefined);
           setConfirm(null);
         }}
@@ -526,11 +543,9 @@ function ManageTitle({ title, name, inLibrary }: { title: DiscoverTitle; name: s
         <p>
           {confirm !== "files"
             ? t("Every request for {name} and every status set by hand are removed. The library and the blocklist stay.", { name })
-            : version !== null
-              ? t("The files of the version “{version}” of {name} are deleted from the library, and that version is no longer tracked.", { version, name })
-              : title.fourKVersionName !== null
-                ? t("The files of {name} are deleted from the library in every version but “{version}”, and those versions are no longer tracked.", { name, version: title.fourKVersionName })
-                : t("The files of {name} are deleted from the library and it is no longer tracked.", { name })}
+            : staying !== ""
+              ? t("This part of {name} is deleted from the library with its files and no longer tracked: {versions}. This stays: {others}.", { name, versions: going, others: staying })
+              : t("The files of {name} are deleted from the library in every version, and it is no longer tracked.", { name })}
         </p>
       </ConfirmDialog>
     </section>
