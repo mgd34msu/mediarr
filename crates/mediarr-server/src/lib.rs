@@ -52,6 +52,11 @@ pub enum StartError {
     Serve(std::io::Error),
 }
 
+/// How long open connections have to finish after stopping begins, before they are dropped so
+/// the process can go on stopping. A stalled upload or a half-sent request must not hold a
+/// stop, a restart or an in-place update open for ever.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
+
 /// The media types this application serves.
 pub fn media_modules() -> Vec<Arc<dyn MediaModule>> {
     vec![Arc::new(mediarr_movies::Movies), Arc::new(mediarr_tv::Tv), Arc::new(mediarr_music::Music)]
@@ -563,6 +568,20 @@ async fn serve_opened(
     let until_ended = |mut ended: tokio::sync::watch::Receiver<bool>| async move {
         let _ = ended.wait_for(|ended| *ended).await;
     };
+    // Once stopping has begun, a second stop signal (another Ctrl-C, or another termination
+    // signal) ends the process at once, so an operator is never left waiting on a connection
+    // that will not close. The listener for it is set up only after stopping begins, so the
+    // first signal does not trip it.
+    {
+        let begun = until_ended(ended.clone());
+        tokio::spawn(async move {
+            begun.await;
+            stop_signal().await;
+            tracing::warn!("a second stop signal arrived; ending now without waiting for open connections");
+            finish_logging().await;
+            std::process::exit(0);
+        });
+    }
     follow_console_level(&core);
     let host: mediarr_core::host::HostSettings = core.settings().get();
     let https =
@@ -575,13 +594,34 @@ async fn serve_opened(
             }
         });
     }
-    let served =
+    // Open connections are given a fixed time to finish after stopping begins; without it a
+    // stalled upload or a half-sent request (which needs no account) would hold a stop, a
+    // restart or an in-place update open with no limit, leaving Mediarr neither answering nor
+    // coming back. When the grace runs out the remaining connections are dropped and stopping
+    // goes on, so a service manager's own time-out does not have to force the process down.
+    let grace = {
+        let begun = until_ended(ended.clone());
+        async move {
+            begun.await;
+            tokio::time::sleep(SHUTDOWN_GRACE).await;
+        }
+    };
+    let http =
         axum::serve(listener, router(core.clone()).into_make_service_with_connect_info::<SocketAddr>())
-            .with_graceful_shutdown(until_ended(ended))
-            .await;
-    if let Some(https) = https {
-        let _ = https.await;
-    }
+            .with_graceful_shutdown(until_ended(ended));
+    let served = tokio::select! {
+        result = async {
+            let result = http.await;
+            if let Some(https) = https {
+                let _ = https.await;
+            }
+            result
+        } => result,
+        () = grace => {
+            tracing::warn!("open connections did not finish within the shutdown grace period; closing them");
+            Ok(())
+        }
+    };
     // Changes that outlived their request (a move or import whose caller left) run against a
     // live core; give them a moment to finish before it is stopped.
     api::wait_for_finishing_changes(Duration::from_secs(20)).await;
