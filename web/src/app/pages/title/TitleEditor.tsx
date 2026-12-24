@@ -58,6 +58,8 @@ export function TitleEditor({ type, ids, onClose, onDone }: { type: MediaTypeDes
   const [removing, setRemoving] = useState(false);
   const [deleteFiles, setDeleteFiles] = useState(false);
   const [exclude, setExclude] = useState(false);
+  // What is chosen here that each version of a title has for itself.
+  const changesVersions = [monitored, profile, root, ...type.versionFields.map((field) => chosen[field.key] ?? KEEP)].some((value) => value !== KEEP);
   const plural = type.titlePlural.toLowerCase();
   const singular = type.titleLabel.toLowerCase();
   const one = ids.length === 1;
@@ -182,6 +184,11 @@ export function TitleEditor({ type, ids, onClose, onDone }: { type: MediaTypeDes
           ))}
         </SelectField>
         {root !== KEEP ? <Switch label={t("Move the files too")} checked={moveFiles} onChange={setMoveFiles} /> : null}
+        {changesVersions ? (
+          <p role="status" className="text-sm text-ink-muted">
+            {t("A title with several versions gets this change in every one of them.")}
+          </p>
+        ) : null}
         <SelectField label={t("Tags")} value={applyTags} onChange={(event) => setApplyTags(event.target.value)}>
           <option value={KEEP}>{t("No change")}</option>
           <option value="add">{t("Add these")}</option>
