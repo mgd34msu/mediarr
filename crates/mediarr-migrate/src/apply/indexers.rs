@@ -8,11 +8,15 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use mediarr_core::events::Action;
 use mediarr_core::{Error, Result};
+use mediarr_db::sea_orm::ActiveValue::Set;
+use mediarr_db::sea_orm::{ActiveModelTrait, EntityTrait};
 use mediarr_indexers::service::{
     AppProfile, AppProfileInput, FieldValue, IndexerInput, IndexerResource, IndexerSchema, Indexers, ProxyInput,
     DOWNLOAD_CLIENT_FIELD, REQUIRED_FLAGS,
 };
+use mediarr_indexers::store::indexer;
 use mediarr_releases::ReleaseKind;
 use mediarr_releases::custom_formats::indexer_flags;
 use serde_json::{Map, Value};
@@ -512,6 +516,38 @@ fn join_fields(joining: &Joining<'_>, fields: Vec<FieldValue>) -> (Vec<FieldValu
     (out, kept)
 }
 
+/// Stores an indexer that does not pass its checks without a secret the source kept back:
+/// checked with something in its place, stored without it and, when new, switched off.
+async fn save_unfinished(
+    ctx: &Ctx,
+    service: &Indexers,
+    target: Option<&Present>,
+    mut input: IndexerInput,
+    missing: &[String],
+) -> Result<IndexerResource> {
+    input.enable = target.is_some_and(|p| p.enable);
+    input.fields.retain(|f| !missing.contains(&f.name));
+    input.fields.extend(
+        missing.iter().map(|name| FieldValue { name: name.clone(), value: Value::from(v::STAND_IN) }),
+    );
+    let id = match target {
+        Some(p) => service.update(p.id, input).await?.id,
+        None => service.create(input).await?.id,
+    };
+    let row = indexer::Entity::find_by_id(id)
+        .one(ctx.core.db().conn())
+        .await?
+        .ok_or_else(|| Error::not_found(format!("indexer {id}")))?;
+    let mut settings = row.settings.clone();
+    v::put(&mut settings, missing, "");
+    let mut active: indexer::ActiveModel = row.into();
+    active.settings = Set(settings);
+    active.update(ctx.core.db().conn()).await?;
+    let resource = service.get(id).await?;
+    ctx.core.events().publish("indexer", Action::Updated, Some(id), &resource);
+    Ok(resource)
+}
+
 pub async fn indexers_of(ctx: &mut Ctx, src: &SourceData, prowlarr: &ProwlarrSeen) -> Result<()> {
     let records = src.list("indexer");
     ctx.tally.found(&src.key, "indexer", records.len());
@@ -600,6 +636,7 @@ pub async fn indexers_of(ctx: &mut Ctx, src: &SourceData, prowlarr: &ProwlarrSee
         };
         let enable = if is_prowlarr { v::b(record, "enable").unwrap_or(true) } else { uses.any() };
         let priority = v::i32_of(record, "priority").unwrap_or(25).clamp(1, 50);
+        let fields_masked = fields.masked;
         let mut fields = fields.values;
         // Sonarr keeps this beside the indexer's settings.
         if let Some(days) = v::i(record, "seasonSearchMaximumSingleEpisodeAge").filter(|d| *d > 0) {
@@ -741,16 +778,38 @@ pub async fn indexers_of(ctx: &mut Ctx, src: &SourceData, prowlarr: &ProwlarrSee
             ctx.remember(src, "indexer", &id, stand_in).await?;
             continue;
         }
-        let outcome = match target {
-            Some(t) => service.update(t, input).await.map(|r| (r, false)),
-            None => service.create(input).await.map(|r| (r, true)),
+        let current = target.and_then(|t| existing.iter().find(|p| p.id == t)).cloned();
+        let mut settings = current.as_ref().map(|p| p.fields.clone()).unwrap_or_default();
+        settings.extend(input.fields.iter().map(|f| (f.name.clone(), f.value.clone())));
+        let missing =
+            v::unfilled(schema.fields.iter().map(|f| f.name.as_str()), &fields_masked, &settings);
+        let mut unfinished = false;
+        let mut outcome = match target {
+            Some(t) => service.update(t, input.clone()).await,
+            None => service.create(input.clone()).await,
         };
+        if outcome.is_err() && !missing.is_empty() {
+            outcome = save_unfinished(ctx, &service, current.as_ref(), input, &missing).await;
+            unfinished = true;
+        }
         match outcome {
-            Ok((resource, created)) => {
-                if created {
+            Ok(resource) => {
+                if target.is_none() {
                     ctx.tally.imported(&src.key, "indexer");
                 } else {
                     ctx.tally.merged(&src.key, "indexer");
+                }
+                if unfinished && !resource.enable {
+                    for key in &missing {
+                        ctx.tally.unmapped(
+                            &src.key,
+                            format!("indexer: {name}"),
+                            key.clone(),
+                            None,
+                            "the source kept it back, so the indexer was saved switched off; enter it and \
+                             switch the indexer on",
+                        );
+                    }
                 }
                 given.insert(resource.id);
                 ctx.remember(src, "indexer", &id, resource.id).await?;

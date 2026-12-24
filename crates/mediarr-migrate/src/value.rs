@@ -180,6 +180,32 @@ pub fn comparable(value: &Value) -> String {
     }
 }
 
+/// Stands in for a secret the source would not give out while a record is checked.
+pub const STAND_IN: &str = "x";
+
+/// Of the secrets the source kept back, those `settings` has nothing for, under the names the
+/// kind's `fields` have.
+pub fn unfilled<'a>(
+    fields: impl Iterator<Item = &'a str>,
+    masked: &[String],
+    settings: &Map<String, Value>,
+) -> Vec<String> {
+    fields
+        .filter(|field| masked.iter().any(|m| m.eq_ignore_ascii_case(field)))
+        .filter(|field| settings.get(*field).map(comparable).unwrap_or_default().is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Sets each of `keys` to `value`.
+pub fn put(settings: &mut Value, keys: &[String], value: &str) {
+    if let Some(map) = settings.as_object_mut() {
+        for key in keys {
+            map.insert(key.clone(), Value::from(value));
+        }
+    }
+}
+
 /// Whether a settings key names a secret.
 pub fn is_secret_key(key: &str) -> bool {
     let k = key.to_ascii_lowercase();

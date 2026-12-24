@@ -3,13 +3,14 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
+use mediarr_core::events::Action;
 use mediarr_core::{Error, Result};
 use mediarr_importlists::ImportLists;
 use mediarr_importlists::exclusions::ExclusionInput;
-use mediarr_importlists::store::ListInput;
+use mediarr_importlists::store::{Checked as CheckedList, ListInput, ListView, Store as ListStore};
 use mediarr_notifications::Notifications;
-use mediarr_notifications::store::Stored;
-use mediarr_notifications::types::{Input, Triggers};
+use mediarr_notifications::store::{Checked, Stored};
+use mediarr_notifications::types::{Input, Triggers, View};
 use serde_json::{Map, Value, json};
 
 use super::basics::{real, tags_of};
@@ -201,6 +202,36 @@ fn join(
     (settings, all)
 }
 
+/// Stores a notification that does not pass its checks without a secret the source kept
+/// back: checked with something in its place and stored without it.
+async fn save_unfinished_notification(
+    ctx: &Ctx,
+    service: &Notifications,
+    target: Option<i64>,
+    mut input: Input,
+    missing: &[String],
+) -> mediarr_notifications::Result<View> {
+    v::put(&mut input.settings, missing, v::STAND_IN);
+    let id = match target {
+        Some(t) => service.update(t, input).await?.id,
+        None => service.create(input).await?.id,
+    };
+    let stored = service.store().get(id).await?;
+    let mut settings = stored.row.settings.clone();
+    v::put(&mut settings, missing, "");
+    let checked = Checked {
+        name: stored.row.name.clone(),
+        implementation: stored.row.implementation.clone(),
+        settings,
+        triggers: stored.triggers(),
+        tags: stored.tags(),
+    };
+    service.store().update(id, &checked).await?;
+    let view = service.get(id).await?;
+    ctx.core.events().publish("notification", Action::Updated, Some(id), &view);
+    Ok(view)
+}
+
 pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     let Some(app) = src.app else { return Ok(()) };
     let records = src.list("notification");
@@ -293,7 +324,7 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             ctx.remember(src, "notification", &id, stand_in).await?;
             continue;
         }
-        let outcome = match &current {
+        let input = match &current {
             Some(current) => {
                 let own = before == Some(current.row.id)
                     && ctx.other_owners(src, "notification", current.row.id).is_empty();
@@ -320,32 +351,55 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                          file and once more for the whole download; turn one of the two off",
                     );
                 }
-                let input = Input {
+                Input {
                     name: current.row.name.clone(),
                     implementation: kind.id.clone(),
                     settings: Value::Object(settings),
                     triggers: both,
                     tags: all_tags,
-                };
-                service.update(current.row.id, input).await.map(|n| (n, false))
+                }
             }
-            None => {
-                let input = Input {
-                    name: new_name,
-                    implementation: kind.id.clone(),
-                    settings: Value::Object(filled.settings),
-                    triggers,
-                    tags,
-                };
-                service.create(input).await.map(|n| (n, true))
-            }
+            None => Input {
+                name: new_name,
+                implementation: kind.id.clone(),
+                settings: Value::Object(filled.settings),
+                triggers,
+                tags,
+            },
         };
+        let missing = match input.settings.as_object() {
+            Some(settings) => {
+                v::unfilled(kind.fields.iter().map(|f| f.key.as_str()), &filled.masked, settings)
+            }
+            None => Vec::new(),
+        };
+        let target = current.as_ref().map(|n| n.row.id);
+        let mut unfinished = false;
+        let mut outcome = match target {
+            Some(t) => service.update(t, input.clone()).await,
+            None => service.create(input.clone()).await,
+        };
+        if outcome.is_err() && !missing.is_empty() {
+            outcome = save_unfinished_notification(ctx, &service, target, input, &missing).await;
+            unfinished = true;
+        }
         match outcome {
-            Ok((view, created)) => {
-                if created {
+            Ok(view) => {
+                if target.is_none() {
                     ctx.tally.imported(&src.key, "notification");
                 } else {
                     ctx.tally.merged(&src.key, "notification");
+                }
+                if unfinished {
+                    for key in &missing {
+                        ctx.tally.unmapped(
+                            &src.key,
+                            format!("notification: {name}"),
+                            key.clone(),
+                            None,
+                            "the source kept it back, so nothing can be sent until it is entered",
+                        );
+                    }
                 }
                 given.insert(view.id);
                 ctx.remember(src, "notification", &id, view.id).await?;
@@ -411,6 +465,35 @@ pub fn availability(value: &Value) -> Option<&'static str> {
             _ => Some("released"),
         },
     }
+}
+
+/// Stores a list that does not pass its checks without a secret the source kept back:
+/// checked with something in its place, stored without it and, when new, switched off.
+async fn save_unfinished_list(
+    ctx: &Ctx,
+    service: &ImportLists,
+    target: Option<&ListView>,
+    mut input: ListInput,
+    missing: &[String],
+) -> mediarr_importlists::Result<ListView> {
+    input.enabled = target.is_some_and(|l| l.enabled);
+    input.enable_auto = target.is_some_and(|l| l.enable_auto);
+    let mut checked = input.clone();
+    v::put(&mut checked.settings, missing, v::STAND_IN);
+    let id = match target {
+        Some(l) => service.update(l.id, checked).await?.id,
+        None => service.create(checked).await?.id,
+    };
+    let store = ListStore::new(ctx.core.db().clone());
+    let row = store.get(id).await?.row;
+    let mut settings = row.settings;
+    v::put(&mut settings, missing, "");
+    let stored =
+        CheckedList { name: row.name, settings, monitor: row.monitor, version_data: row.version_data };
+    store.update(id, &input, stored).await?;
+    let view = service.list(id).await?;
+    ctx.core.events().publish("importList", Action::Updated, Some(id), &view);
+    Ok(view)
 }
 
 pub async fn import_lists(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
@@ -534,7 +617,7 @@ pub async fn import_lists(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             root_folder_id: root,
             profile_id: profile,
             version_data: Value::Object(version_data),
-            settings: Value::Object(filled.settings),
+            settings: Value::Object(filled.settings.clone()),
             tags: real(tags_of(ctx, src, record)),
         };
         let target = ctx
@@ -564,17 +647,42 @@ pub async fn import_lists(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             ctx.remember(src, "importList", &id, stand_in).await?;
             continue;
         }
-        let outcome = match target {
-            Some(t) => service.update(t, input).await.map(|l| (l, false)),
-            None => service.create(input).await.map(|l| (l, true)),
+        let current = target.and_then(|t| existing.iter().find(|l| l.id == t)).cloned();
+        // What the list has already counts: a change keeps the settings it is not sent.
+        let mut settings =
+            current.as_ref().and_then(|l| l.settings.as_object().cloned()).unwrap_or_default();
+        if let Value::Object(given) = &input.settings {
+            settings.extend(given.clone());
+        }
+        let missing = v::unfilled(kind.fields.iter().map(|f| f.key.as_str()), &filled.masked, &settings);
+        let mut unfinished = false;
+        let mut outcome = match target {
+            Some(t) => service.update(t, input.clone()).await,
+            None => service.create(input.clone()).await,
         };
+        if outcome.is_err() && !missing.is_empty() {
+            outcome = save_unfinished_list(ctx, &service, current.as_ref(), input, &missing).await;
+            unfinished = true;
+        }
         match outcome {
-            Ok((view, created)) => {
-                if created {
+            Ok(view) => {
+                if target.is_none() {
                     ctx.tally.imported(&src.key, "importList");
                     existing.push(view.clone());
                 } else {
                     ctx.tally.merged(&src.key, "importList");
+                }
+                if unfinished && !view.enabled {
+                    for key in &missing {
+                        ctx.tally.unmapped(
+                            &src.key,
+                            format!("import list: {name}"),
+                            key.clone(),
+                            None,
+                            "the source kept it back, so the list was saved switched off; enter it and \
+                             switch the list on",
+                        );
+                    }
                 }
                 ctx.remember(src, "importList", &id, view.id).await?;
             }

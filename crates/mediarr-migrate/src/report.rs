@@ -273,7 +273,8 @@ pub fn markdown(report: &Report) -> String {
         let _ = writeln!(out, "\n## Credentials to enter again\n");
         let _ = writeln!(
             out,
-            "The source's API shows these as `********`, so they were not imported. Enter them in Mediarr.\n"
+            "The source's API shows these as `********`, so they were not imported. Enter them in Mediarr. \
+             A download client or import list that does not work without one was saved switched off.\n"
         );
         let _ = writeln!(out, "| Source | Where | Field |");
         let _ = writeln!(out, "|---|---|---|");

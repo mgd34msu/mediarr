@@ -9,11 +9,14 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use mediarr_core::events::Action;
 use mediarr_core::{Error, Result};
 use mediarr_downloads::Downloads;
 use mediarr_downloads::fields::{Field, FieldKind};
 use mediarr_downloads::mappings::RemotePathMappingInput;
-use mediarr_downloads::store::{DownloadClientInput, DownloadClientKind, DownloadClientView};
+use mediarr_downloads::store::{
+    Checked, DownloadClientInput, DownloadClientKind, DownloadClientView, Store,
+};
 use serde_json::{Map, Value, json};
 
 use super::basics::{real, tags_of};
@@ -225,6 +228,32 @@ fn for_every_media(kind: &DownloadClientKind, scope: &str, settings: &mut Map<St
     }
 }
 
+/// Stores a client that does not pass its checks without a secret the source kept back:
+/// checked with something in its place, stored without it and, when new, switched off.
+async fn save_unfinished(
+    ctx: &Ctx,
+    service: &Downloads,
+    target: Option<&DownloadClientView>,
+    mut input: DownloadClientInput,
+    missing: &[String],
+) -> mediarr_downloads::Result<DownloadClientView> {
+    input.enable = target.is_some_and(|c| c.enable);
+    let mut checked = input.clone();
+    v::put(&mut checked.settings, missing, v::STAND_IN);
+    let client = match target {
+        Some(c) => service.update_client(c.id, checked).await?,
+        None => service.create_client(checked).await?,
+    };
+    let store = Store::new(ctx.core.db().clone());
+    let mut settings = store.get(client.id).await?.row.settings;
+    v::put(&mut settings, missing, "");
+    input.name = client.name.clone();
+    store.update(client.id, &input, Checked { name: client.name, settings }).await?;
+    let view = service.client(client.id).await?;
+    ctx.core.events().publish("downloadClient", Action::Updated, Some(view.id), &view);
+    Ok(view)
+}
+
 pub async fn clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     let mut records: Vec<&Value> = src.list("downloadClient").iter().collect();
     ctx.tally.found(&src.key, "downloadClient", records.len());
@@ -258,6 +287,7 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         let source = v::settings_of(record);
         let mut settings = Map::new();
         let mut used: Vec<String> = Vec::new();
+        let mut hidden: Vec<String> = Vec::new();
         for field in &kind.fields {
             if field.per_media {
                 let names = source_names(&field.key, scope_words(app));
@@ -291,6 +321,7 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 used.push(source_key.clone());
                 if v::is_masked(value) {
                     ctx.tally.masked(&src.key, format!("download client: {name}"), source_key.clone());
+                    hidden.push(source_key.clone());
                     continue;
                 }
                 match converted(app, &kind.id, field, value) {
@@ -480,16 +511,38 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             ctx.remember(src, "downloadClient", &id, stand_in).await?;
             continue;
         }
-        let outcome = match target {
-            Some(t) => service.update_client(t, input).await.map(|c| (c, false)),
-            None => service.create_client(input).await.map(|c| (c, true)),
+        let missing = match input.settings.as_object() {
+            Some(settings) => v::unfilled(kind.fields.iter().map(|f| f.key.as_str()), &hidden, settings),
+            None => Vec::new(),
         };
+        let mut unfinished = false;
+        let mut outcome = match target {
+            Some(t) => service.update_client(t, input.clone()).await,
+            None => service.create_client(input.clone()).await,
+        };
+        if outcome.is_err() && !missing.is_empty() {
+            let current = target.and_then(|t| existing.iter().find(|c| c.id == t));
+            outcome = save_unfinished(ctx, &service, current, input, &missing).await;
+            unfinished = true;
+        }
         match outcome {
-            Ok((client, created)) => {
-                if created {
+            Ok(client) => {
+                if target.is_none() {
                     ctx.tally.imported(&src.key, "downloadClient");
                 } else {
                     ctx.tally.merged(&src.key, "downloadClient");
+                }
+                if unfinished && !client.enable {
+                    for key in &missing {
+                        ctx.tally.unmapped(
+                            &src.key,
+                            format!("download client: {name}"),
+                            key.clone(),
+                            None,
+                            "the source kept it back, so the client was saved switched off; enter it and \
+                             switch the client on",
+                        );
+                    }
                 }
                 existing.retain(|c| c.id != client.id);
                 given.insert(client.id);
