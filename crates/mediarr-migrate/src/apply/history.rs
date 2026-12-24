@@ -148,6 +148,14 @@ fn quality_name(kind: ReleaseKind, record: &Value) -> Option<String> {
     quality::find(kind, id).map(|q| q.name.to_string())
 }
 
+/// A download or information address often holds the key of the indexer in it.
+fn without_keys(text: &str) -> String {
+    match url::Url::parse(text) {
+        Ok(url) if matches!(url.scheme(), "http" | "https") => mediarr_http::audit::redact(&url),
+        _ => text.to_string(),
+    }
+}
+
 /// The data of a record as text by name.
 fn data_of(record: &Value) -> BTreeMap<String, String> {
     match v::get(record, "data") {
@@ -157,7 +165,7 @@ fn data_of(record: &Value) -> BTreeMap<String, String> {
             .filter_map(|(k, val)| {
                 let text = match val {
                     Value::Null => return None,
-                    Value::String(s) => s.clone(),
+                    Value::String(s) => without_keys(s),
                     other => other.to_string(),
                 };
                 Some((k.clone(), text))
