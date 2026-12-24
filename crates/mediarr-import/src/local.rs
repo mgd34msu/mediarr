@@ -161,13 +161,6 @@ fn aggregate_quality(kind: ReleaseKind, local: &LocalFile) -> QualityModel {
         .collect();
     let mut chosen =
         names.iter().find(|p| parsed_quality_known(p)).map(|p| p.quality).unwrap_or(local.file_info.quality);
-    for parsed in &names {
-        if parsed.quality.quality.id == chosen.quality.id
-            && parsed.quality.revision.compare(&chosen.revision) == std::cmp::Ordering::Greater
-        {
-            chosen.revision = parsed.quality.revision;
-        }
-    }
     if let Some(info) = &local.media_info {
         let height = info.height.unwrap_or(0);
         let width = info.width.unwrap_or(0);
@@ -188,6 +181,29 @@ fn aggregate_quality(kind: ReleaseKind, local: &LocalFile) -> QualityModel {
                     chosen.resolution_detection = DetectionSource::MediaInfo;
                 }
             }
+        }
+    }
+    // Source and resolution are taken each from the name that says it: a file can name only
+    // the one, and its folder or release the other. What was measured counts before a name.
+    let named_resolution = names
+        .iter()
+        .map(|p| p.quality)
+        .find(|q| q.resolution_detection == DetectionSource::Name && q.quality.resolution > 0);
+    if kind != ReleaseKind::Music
+        && !matches!(chosen.resolution_detection, DetectionSource::Name | DetectionSource::MediaInfo)
+        && let Some(named) = named_resolution
+    {
+        let found = quality_at(kind, chosen.quality.source, named.quality.resolution, chosen.quality.modifier);
+        if found.id != 0 {
+            chosen.quality = found;
+            chosen.resolution_detection = DetectionSource::Name;
+        }
+    }
+    for parsed in &names {
+        if parsed.quality.quality.id == chosen.quality.id
+            && parsed.quality.revision.compare(&chosen.revision) == std::cmp::Ordering::Greater
+        {
+            chosen.revision = parsed.quality.revision;
         }
     }
     chosen
