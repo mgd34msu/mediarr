@@ -56,6 +56,10 @@ const BEHIND: chrono::TimeDelta = chrono::TimeDelta::days(3);
 /// counting over a million of them takes a while, and the status is asked every few seconds.
 const COUNT_LASTS: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// A copy is not written to a disk with less room left than this: the database of the
+/// application is often on the same one.
+const LEAST_FREE: u64 = 2 * 1024 * 1024 * 1024;
+
 /// The sources that can be copied, in the order they are shown.
 pub const SOURCES: [&str; 5] = ["tmdb", "tvmaze", "thexem", "animelists", "musicbrainz"];
 
@@ -340,6 +344,18 @@ impl Copies {
     fn finish(&self, source: &str) {
         self.progress.lock().unwrap_or_else(|e| e.into_inner()).remove(source);
         self.counted.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
+    /// Fails when the disk the copies are on is nearly full.
+    pub(crate) async fn room(&self) -> Result<()> {
+        let folder = self.folder(&self.settings());
+        match self.fs.disk_space(&folder).await {
+            Ok(space) if space.free < LEAST_FREE => Err(Error::invalid(format!(
+                "less than 2 GB are free on the disk of {}; the copy goes on once there is room",
+                folder.display()
+            ))),
+            _ => Ok(()),
+        }
     }
 
     /// The client for the user's MusicBrainz server: guarded like every service of the
@@ -637,6 +653,7 @@ where
         if pending.len() >= WRITE_EVERY || written.elapsed() >= std::time::Duration::from_secs(5) {
             store.write(std::mem::take(&mut pending)).await?;
             written = std::time::Instant::now();
+            run.copies.room().await?;
         }
         if run.stopped() {
             store.write(pending).await?;
@@ -727,10 +744,13 @@ impl Gateway {
             }
             let run = Run { copies, source, ctx };
             let started = Utc::now();
-            let outcome = match source {
-                "tmdb" => tmdb::sync(self, &store, &run).await,
-                "tvmaze" => tvmaze::sync(self, &store, &run).await,
-                _ => whole::sync(self, &store, &run).await,
+            let outcome = match copies.room().await {
+                Err(full) => Err(full),
+                Ok(()) => match source {
+                    "tmdb" => tmdb::sync(self, &store, &run).await,
+                    "tvmaze" => tvmaze::sync(self, &store, &run).await,
+                    _ => whole::sync(self, &store, &run).await,
+                },
             };
             copies.finish(source);
             match outcome {
