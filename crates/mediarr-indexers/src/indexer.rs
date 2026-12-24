@@ -339,7 +339,9 @@ pub async fn send_with_retry(
             return outcome.map_err(IndexerError::from);
         }
         attempt += 1;
-        tracing::warn!(url = %req.url, attempt, "indexer request failed; retrying");
+        // Not the address: keys are in its query, and some sites put them into its path.
+        let site = Url::parse(&req.url).ok().map(|u| u.origin().ascii_serialization()).unwrap_or_default();
+        tracing::warn!(indexer = %indexer.info().name, %site, attempt, "indexer request failed; retrying");
         tokio::time::sleep(delay).await;
         delay *= 2;
     }
