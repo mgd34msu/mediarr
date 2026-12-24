@@ -5,6 +5,10 @@
 //! Each install becomes one version of it, with its own root folder, quality profile and
 //! monitored state: two Radarr installs of the same movie give one movie with two versions.
 //! The files are recorded as they are on disk; nothing is moved, renamed or downloaded.
+//!
+//! A later run takes over what was changed at the install since, part by part: a new quality
+//! profile does not bring back a tag that was taken off here, nor a newly monitored episode
+//! another one. Titles, versions, albums and files that were removed here stay so.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::ErrorKind;
@@ -23,12 +27,13 @@ use mediarr_releases::language::Language;
 use mediarr_releases::quality::{self, Revision, StoredQuality};
 use serde_json::{Map, Value, json};
 
-use super::basics::{real, root_folders_here, tags_of};
+use super::basics::{real, root_folders_here, tags_for};
 use super::connect::availability;
 use super::quality::quality_id;
 use super::rank;
 use crate::ctx::{Ctx, PlannedTitle};
 use crate::model::SourceApp;
+use crate::print;
 use crate::source::SourceData;
 use crate::value as v;
 
@@ -42,6 +47,24 @@ struct Node {
     source: Option<String>,
     monitored: Option<bool>,
     children: Vec<Node>,
+    /// Its fingerprint: whether it is monitored, and where it is among the items.
+    print: String,
+    past: Past,
+}
+
+/// What an earlier run says of an item of the install.
+#[derive(Debug, Clone, Copy, Default)]
+struct Past {
+    /// The item of the title it became, while the install has it at the place it had then.
+    settled: Option<i64>,
+    /// The install says of it what it said then.
+    same: bool,
+    /// The install says of it what it said then, and what it became is not in the title any more.
+    lost: bool,
+    /// The install monitors it, or does not, as it did then.
+    same_monitored: bool,
+    /// The install says something else of it than it did then.
+    changed: bool,
 }
 
 impl Node {
@@ -49,6 +72,14 @@ impl Node {
         let mut item = self.item.clone();
         item.children = self.children.iter().map(Node::new_item).collect();
         item
+    }
+
+    /// What the report calls it below `above`.
+    fn called(&self, above: Option<&Node>) -> String {
+        match (self.item.kind.as_str(), above.and_then(|a| a.item.number), self.item.number) {
+            ("episode", Some(season), Some(episode)) => format!("S{season:02}E{episode:02}"),
+            _ => self.item.name.clone(),
+        }
     }
 
     fn count(&self) -> usize {
@@ -62,7 +93,7 @@ fn trimmed(path: &str) -> &str {
 }
 
 /// Whether `path` is `root` or inside it.
-fn inside(root: &str, path: &str) -> bool {
+pub(super) fn inside(root: &str, path: &str) -> bool {
     let (root, path) = (trimmed(root), trimmed(path));
     path == root || (path.starts_with(root) && path[root.len()..].starts_with(['/', '\\']))
 }
@@ -288,6 +319,8 @@ fn series_nodes(series: &Value, episodes: &[&Value]) -> Vec<Node> {
                         source: v::i(e, "id").map(|id| format!("episode:{id}")),
                         monitored: v::b(e, "monitored"),
                         children: Vec::new(),
+                        print: String::new(),
+                        past: Past::default(),
                     })
                 })
                 .collect();
@@ -303,6 +336,8 @@ fn series_nodes(series: &Value, episodes: &[&Value]) -> Vec<Node> {
                 source: v::i(series, "id").map(|id| format!("season:{id}:{number}")),
                 monitored: season_monitored.get(&number).copied(),
                 children,
+                print: String::new(),
+                past: Past::default(),
             }
         })
         .collect()
@@ -348,6 +383,8 @@ fn track_node(track: &Value, seen: &mut HashSet<String>) -> Node {
         source: v::i(track, "id").map(|id| format!("track:{id}")),
         monitored: None,
         children: Vec::new(),
+        print: String::new(),
+        past: Past::default(),
     }
 }
 
@@ -421,6 +458,8 @@ fn artist_nodes(albums: &[&Value], tracks: &[&Value]) -> Vec<Node> {
                         || (release_id == chosen && !releases.iter().any(|r| v::flag(r, "monitored"))),
                 ),
                 children: of_release.into_iter().map(|t| track_node(t, &mut seen)).collect(),
+                print: String::new(),
+                past: Past::default(),
             });
         }
         let mut data = Map::new();
@@ -443,14 +482,117 @@ fn artist_nodes(albums: &[&Value], tracks: &[&Value]) -> Vec<Node> {
             source: Some(format!("album:{album_id}")),
             monitored: v::b(album, "monitored"),
             children: release_nodes,
+            print: String::new(),
+            past: Past::default(),
         });
     }
     nodes
 }
 
+/// Where the items of a title are, as an earlier run and what happened here since left them.
+#[derive(Default)]
+struct Order {
+    /// The items that are known to be one of the install's.
+    claimed: HashSet<i64>,
+    /// Whether the items were put into another order here than the install has them in, which
+    /// is kept: then new ones are told by their foreign ids alone.
+    own: bool,
+}
+
+/// Notes in the nodes their fingerprints and what an earlier run says of them. `whole` is for a
+/// version that is not here yet, for which everything the install says counts.
+fn recall(
+    ctx: &Ctx,
+    src: &SourceData,
+    here: &HashSet<i64>,
+    nodes: &mut [Node],
+    above: &str,
+    whole: bool,
+    order: &mut Order,
+) {
+    for node in nodes {
+        let place = print::of(&json!([above, node.item.number, node.item.foreign_id]));
+        let monitored = match node.monitored {
+            Some(true) => "1",
+            Some(false) => "0",
+            None => "-",
+        };
+        node.print = format!("{monitored}.{place}");
+        let before = node.source.as_ref().and_then(|source| {
+            let (was, at) = ctx.print_before(src, "item", source)?.split_once('.')?;
+            Some((
+                was == monitored,
+                at == place,
+                ctx.mapped(src, "item", source).filter(|t| here.contains(t)),
+            ))
+        });
+        if let Some((same_monitored, same_place, item)) = before {
+            let same = same_monitored && same_place && !whole;
+            node.past = Past {
+                settled: item.filter(|_| same_place),
+                same,
+                lost: same && item.is_none(),
+                same_monitored: same_monitored && !whole,
+                changed: !same && !whole,
+            };
+            order.claimed.extend(node.past.settled);
+        }
+        let name = node.item.foreign_id.clone().or_else(|| node.item.number.map(|n| n.to_string()));
+        let below = format!("{above}/{}", name.unwrap_or_default());
+        recall(ctx, src, here, &mut node.children, &below, whole, order);
+    }
+}
+
+/// Whether an item an earlier run knows is somewhere else in the title than at the install.
+fn moved_here(items: &HashMap<i64, &Item>, parent: Option<i64>, nodes: &[Node]) -> bool {
+    nodes.iter().any(|node| {
+        let Some(item) = node.past.settled.and_then(|id| items.get(&id)) else { return false };
+        parent.is_some() && item.parent_id != parent
+            || node.item.number.is_some() && item.number != node.item.number
+            || moved_here(items, Some(item.id), &node.children)
+    })
+}
+
+/// Takes the nodes for the items with their foreign ids, wherever these are.
+fn settle_by_id(ids: &HashMap<(String, String), i64>, nodes: &mut [Node], order: &mut Order) {
+    for node in nodes {
+        if node.past.settled.is_none()
+            && let Some(foreign) = &node.item.foreign_id
+            && let Some(id) = ids.get(&(node.item.kind.clone(), foreign.to_lowercase()))
+            && order.claimed.insert(*id)
+        {
+            node.past.settled = Some(*id);
+        }
+        settle_by_id(ids, &mut node.children, order);
+    }
+}
+
+/// Holds the items of the install against an earlier run and the `items` of the title.
+fn recall_all(ctx: &Ctx, src: &SourceData, items: &[Item], nodes: &mut [Node], whole: bool) -> Order {
+    let mut order = Order::default();
+    let here: HashSet<i64> = items.iter().map(|i| i.id).collect();
+    recall(ctx, src, &here, nodes, "", whole, &mut order);
+    let by_id: HashMap<i64, &Item> = items.iter().map(|i| (i.id, i)).collect();
+    order.own = moved_here(&by_id, None, nodes);
+    if order.own {
+        let ids = items
+            .iter()
+            .filter_map(|i| Some(((i.kind.clone(), i.foreign_id.as_ref()?.to_lowercase()), i.id)))
+            .collect();
+        settle_by_id(&ids, nodes, &mut order);
+    }
+    order
+}
+
 /// The item of the title the node is, among those below `parent`.
-fn matching<'a>(items: &'a [Item], parent: Option<i64>, node: &NewItem) -> Option<&'a Item> {
-    let below = items.iter().filter(|i| i.parent_id == parent && i.kind == node.kind);
+fn matching<'a>(items: &'a [Item], order: &Order, parent: Option<i64>, node: &Node) -> Option<&'a Item> {
+    if let Some(id) = node.past.settled {
+        return items.iter().find(|i| i.id == id);
+    }
+    let node = &node.item;
+    let below = items
+        .iter()
+        .filter(|i| i.parent_id == parent && i.kind == node.kind && !order.claimed.contains(&i.id));
     let mut by_number = None;
     for item in below {
         if let (Some(a), Some(b)) = (&item.foreign_id, &node.foreign_id)
@@ -461,6 +603,7 @@ fn matching<'a>(items: &'a [Item], parent: Option<i64>, node: &NewItem) -> Optio
         if by_number.is_none()
             && node.number.is_some()
             && item.number == node.number
+            && !(order.own && item.foreign_id.is_some() && node.foreign_id.is_some())
             && (node.kind == "season" || node.kind == "episode" || node.kind == "track")
         {
             by_number = Some(item);
@@ -469,26 +612,98 @@ fn matching<'a>(items: &'a [Item], parent: Option<i64>, node: &NewItem) -> Optio
     by_number
 }
 
-/// What of the source's items the title lacks: the subtrees to add and below what.
-fn missing(
-    items: &[Item],
-    parent: Option<i64>,
-    nodes: &[Node],
-    out: &mut Vec<(Option<i64>, Vec<NewItem>)>,
-    matched: &mut usize,
-) {
-    let mut new_here = Vec::new();
-    for node in nodes {
-        match matching(items, parent, &node.item) {
-            Some(found) => {
-                *matched += 1;
-                missing(items, Some(found.id), &node.children, out, matched);
-            }
-            None => new_here.push(node.new_item()),
+/// The items of the install held against those of the title.
+#[derive(Default)]
+struct Sorted {
+    /// What the title lacks: the subtrees to add and below what.
+    new: Vec<(Option<i64>, Vec<NewItem>)>,
+    /// What is among these, by its id at the install.
+    made: HashSet<String>,
+    merged: usize,
+    unchanged: usize,
+    /// What the install changed since an earlier run, as the report calls it.
+    updated: Vec<String>,
+    /// What was removed here and stays so: as the report calls it, and the ids at the install.
+    lost: Vec<String>,
+    lost_sources: Vec<String>,
+}
+
+impl Sorted {
+    /// Leaves out a node with all below it.
+    fn lose(&mut self, node: &Node) {
+        self.lost_sources.extend(node.source.clone());
+        for child in &node.children {
+            self.lose(child);
         }
     }
-    if !new_here.is_empty() {
-        out.push((parent, new_here));
+
+    /// What is to be added of a node the title lacks. Something that was removed here is not,
+    /// nor what is below it; but a season comes back with the episodes that are new.
+    fn added(&mut self, node: &Node, above: Option<&Node>) -> Option<NewItem> {
+        if node.past.lost && node.item.kind != "season" {
+            self.lost.push(node.called(above));
+            self.lose(node);
+            return None;
+        }
+        let children: Vec<NewItem> =
+            node.children.iter().filter_map(|child| self.added(child, Some(node))).collect();
+        if node.past.lost && children.is_empty() {
+            self.lost.push(node.called(above));
+            self.lost_sources.extend(node.source.clone());
+            return None;
+        }
+        self.made.extend(node.source.clone());
+        let mut item = node.item.clone();
+        item.children = children;
+        Some(item)
+    }
+
+    fn sort(
+        &mut self,
+        items: &[Item],
+        order: &Order,
+        parent: Option<i64>,
+        nodes: &[Node],
+        above: Option<&Node>,
+    ) {
+        let mut new_here = Vec::new();
+        for node in nodes {
+            match matching(items, order, parent, node) {
+                Some(found) => {
+                    if node.past.same {
+                        self.unchanged += 1;
+                    } else {
+                        self.merged += 1;
+                    }
+                    if node.past.changed {
+                        self.updated.push(node.called(above));
+                    }
+                    self.sort(items, order, Some(found.id), &node.children, Some(node));
+                }
+                None => new_here.extend(self.added(node, above)),
+            }
+        }
+        if !new_here.is_empty() {
+            self.new.push((parent, new_here));
+        }
+    }
+
+    /// Reports it all but what is new, of which only `moved` items were put in already.
+    fn tell(&self, ctx: &mut Ctx, src: &SourceData, title: &str, moved: usize) {
+        for _ in 0..self.merged.saturating_sub(moved) {
+            ctx.tally.merged(&src.key, "item");
+        }
+        for name in &self.updated {
+            ctx.tally.updated(&src.key, "item", format!("{title}: {name}"));
+        }
+        for name in &self.lost {
+            ctx.tally.left_removed(&src.key, "item", format!("{title}: {name}"));
+        }
+        let below = self.lost_sources.len().saturating_sub(self.lost.len());
+        ctx.tally.left_with_theirs(&src.key, "item", below, self.unchanged);
+        for source in &self.lost_sources {
+            ctx.set_aside(src, "item", source);
+        }
     }
 }
 
@@ -537,11 +752,23 @@ fn known_as(items: &[Item], node: &NewItem) -> Option<usize> {
 /// Puts `items` where the install has them: an episode or track known by its foreign id in
 /// another season or under another number goes there, so that it is not taken for new, which
 /// its id would forbid. Changes `items` and notes in `moves` what is to be stored.
-fn follow_moves(items: &mut Vec<Item>, parent: Option<i64>, nodes: &[Node], moves: &mut Moves) {
+fn follow_moves(
+    items: &mut Vec<Item>,
+    order: &Order,
+    parent: Option<i64>,
+    nodes: &[Node],
+    moves: &mut Moves,
+) {
     for node in nodes {
-        let id = match matching(items, parent, &node.item) {
+        // One an earlier run knows at this place of the install stays where it is here.
+        let moving = |items: &[Item], child: &Node| {
+            known_as(items, &child.item)
+                .filter(|_| child.past.settled.is_none())
+                .filter(|at| !order.claimed.contains(&items[*at].id))
+        };
+        let id = match matching(items, order, parent, node) {
             Some(found) => found.id,
-            None if node.children.iter().any(|c| known_as(items, &c.item).is_some()) => {
+            None if node.children.iter().any(|c| moving(items, c).is_some()) => {
                 let stand_in = -1 - i64::try_from(moves.parents.len()).unwrap_or(0);
                 let mut bare = node.item.clone();
                 bare.children = Vec::new();
@@ -562,7 +789,7 @@ fn follow_moves(items: &mut Vec<Item>, parent: Option<i64>, nodes: &[Node], move
             None => continue,
         };
         for child in &node.children {
-            let Some(at) = known_as(items, &child.item) else { continue };
+            let Some(at) = moving(items, child) else { continue };
             let item = &mut items[at];
             let number = child.item.number.or(item.number);
             if item.parent_id != Some(id) || item.number != number {
@@ -575,7 +802,7 @@ fn follow_moves(items: &mut Vec<Item>, parent: Option<i64>, nodes: &[Node], move
                 });
             }
         }
-        follow_moves(items, Some(id), &node.children, moves);
+        follow_moves(items, order, Some(id), &node.children, moves);
     }
 }
 
@@ -649,7 +876,8 @@ async fn add_missing(
 /// The ids the source's items have in the title, with what is monitored and what is not.
 #[derive(Default)]
 struct Placed {
-    ids: Vec<(String, i64)>,
+    /// Each with its id at the install, the one here and its fingerprint.
+    ids: Vec<(String, i64, String)>,
     monitored: Vec<i64>,
     unmonitored: Vec<i64>,
     chosen_releases: Vec<i64>,
@@ -658,22 +886,107 @@ struct Placed {
     albums_off: Vec<i64>,
 }
 
-fn place(items: &[Item], parent: Option<i64>, nodes: &[Node], out: &mut Placed) {
-    for node in nodes {
-        let Some(found) = matching(items, parent, &node.item) else { continue };
-        if let Some(source) = &node.source {
-            out.ids.push((source.clone(), found.id));
+impl Placed {
+    /// Goes through the items of the install, which are in the title by now. What is monitored
+    /// is set for those that were just `made`, or that the install monitors otherwise than it
+    /// did. A new track of an album that stays as it is here follows it (`follows`).
+    fn place(
+        &mut self,
+        items: &[Item],
+        order: &Order,
+        (parent, nodes): (Option<i64>, &[Node]),
+        version: i64,
+        made: &HashSet<String>,
+        follows: Option<bool>,
+    ) {
+        for node in nodes {
+            let Some(found) = matching(items, order, parent, node) else { continue };
+            if let Some(source) = &node.source {
+                self.ids.push((source.clone(), found.id, node.print.clone()));
+            }
+            let new = node.source.as_ref().is_some_and(|source| made.contains(source));
+            let set = new || !node.past.same_monitored;
+            let album = node.item.kind == "album";
+            match (node.item.kind.as_str(), node.monitored.filter(|_| set)) {
+                ("release", Some(true)) => self.chosen_releases.push(found.id),
+                ("release", _) => {}
+                ("album", Some(true)) => self.albums_on.push(found.id),
+                ("album", Some(false)) => self.albums_off.push(found.id),
+                (_, Some(true)) => self.monitored.push(found.id),
+                (_, Some(false)) => self.unmonitored.push(found.id),
+                (_, None) => match follows.filter(|_| new) {
+                    Some(true) => self.monitored.push(found.id),
+                    Some(false) => self.unmonitored.push(found.id),
+                    None => {}
+                },
+            }
+            let follows = if album { (!set).then(|| found.monitored_in.contains(&version)) } else { follows };
+            self.place(items, order, (Some(found.id), &node.children), version, made, follows);
         }
-        match (node.item.kind.as_str(), node.monitored) {
-            ("release", Some(true)) => out.chosen_releases.push(found.id),
-            ("release", _) => {}
-            ("album", Some(true)) => out.albums_on.push(found.id),
-            ("album", Some(false)) => out.albums_off.push(found.id),
-            (_, Some(true)) => out.monitored.push(found.id),
-            (_, Some(false)) => out.unmonitored.push(found.id),
-            _ => {}
+    }
+}
+
+// ----- versions --------------------------------------------------------------------------------
+
+/// What the parts of a version's fingerprint are about, as the report names them.
+const PARTS: [&str; 5] = ["folder", "monitored", "quality profile", "settings", "tags"];
+
+/// The fingerprint of a version: one of each of [`PARTS`], and whether its folder is in a root
+/// folder here. The parts are kept apart so that a later run writes only what was changed.
+fn version_print(app: SourceApp, src: &SourceData, record: &Value, path: &str, detached: bool) -> String {
+    let parts = [
+        json!(path),
+        json!(v::b(record, "monitored").unwrap_or(true)),
+        json!(v::i(record, "qualityProfileId")),
+        version_data(app, record),
+        json!(print::tags(src, record)),
+    ];
+    let mut prints: Vec<String> = parts.iter().map(print::of).collect();
+    prints.push(if detached { "0" } else { "1" }.into());
+    prints.join(".")
+}
+
+/// Which parts of a version were changed at its install since `before`.
+#[derive(Debug, Clone, Copy)]
+struct Changes {
+    folder: bool,
+    /// The folder is in a root folder here now and was not, or the other way round.
+    rooted: bool,
+    monitored: bool,
+    profile: bool,
+    data: bool,
+    tags: bool,
+}
+
+impl Changes {
+    /// All of them when nothing is known from before.
+    fn since(before: Option<&str>, now: &str) -> Self {
+        let before: Vec<&str> = before.map(|b| b.split('.').collect()).unwrap_or_default();
+        let now: Vec<&str> = now.split('.').collect();
+        let differs = |part: usize| before.get(part) != now.get(part);
+        Self {
+            folder: differs(0),
+            monitored: differs(1),
+            profile: differs(2),
+            data: differs(3),
+            tags: differs(4),
+            rooted: differs(5),
         }
-        place(items, Some(found.id), &node.children, out);
+    }
+
+    fn at_install(self) -> [bool; 5] {
+        [self.folder, self.monitored, self.profile, self.data, self.tags]
+    }
+
+    /// Whether the install changed anything.
+    fn any(self) -> bool {
+        self.at_install().contains(&true)
+    }
+
+    /// What the install changed, as the report names it.
+    fn named(self) -> String {
+        let parts = PARTS.iter().zip(self.at_install());
+        parts.filter(|(_, changed)| *changed).map(|(part, _)| *part).collect::<Vec<_>>().join(", ")
     }
 }
 
@@ -1290,22 +1603,20 @@ async fn title(
         return Ok(());
     };
     let path = as_rooted(ctx, lib, &named).await;
-    // The title, as imported before or as Mediarr has it already.
-    let known = match ctx.mapped(src, "title", &source_id) {
-        Some(t) if t > 0 => Some(t),
-        Some(t) if ctx.dry_run => Some(t),
-        _ => lib.by_link.get(&link_value.to_lowercase()).copied(),
-    };
+    // The title, as imported before or as Mediarr has it already: one that was removed and added
+    // again is here under another id.
+    let linked = lib.by_link.get(&link_value.to_lowercase()).copied();
     let key = (lib.media_type.to_string(), link_value.to_lowercase());
     let planned = ctx.planned_titles.get(&key).cloned();
-    let detail = match known.filter(|t| *t > 0) {
-        Some(t) => match ctx.core.library().get_title(t).await {
+    let mut detail = None;
+    for known in [ctx.mapped(src, "title", &source_id), linked].into_iter().flatten().filter(|t| *t > 0) {
+        detail = match ctx.core.library().get_title(known).await {
             Ok(detail) => Some(detail),
-            Err(Error::NotFound(_)) => None,
+            Err(Error::NotFound(_)) => continue,
             Err(e) => return Err(e),
-        },
-        None => None,
-    };
+        };
+        break;
+    }
 
     // Two installs in containers can call two folders by one name: the second one's titles are
     // not the version in the first one's folder.
@@ -1315,6 +1626,58 @@ async fn title(
         (None, Some(detail)) => detail.title.versions.as_slice(),
         (None, None) => &[],
     };
+    // A folder no root folder here contains, such as one on a disk of the install's machine,
+    // still brings the title over: its version is kept at that path without a root folder.
+    let placement = root_for(lib, &path);
+    let detached = placement.is_none();
+    let print = version_print(lib.app, src, record, &path, detached);
+    // One it became together with an install that goes before it is that one's.
+    let shared = own.is_some_and(|id| lib.goes_before(src, id, true).is_some());
+    let found = own
+        .filter(|_| !shared)
+        .and_then(|id| versions.iter().find(|v| v.id == id))
+        .or_else(|| versions.iter().find(|v| trimmed(&v.path) == trimmed(&path)))
+        .map(|v| v.id);
+    let before = ctx.print_before(src, "version", &source_id).filter(|_| !shared).map(str::to_string);
+    let changes = Changes::since(before.as_deref(), &print);
+    let source_numeric = v::i(record, "id").unwrap_or(0);
+    let mut nodes = match lib.app {
+        SourceApp::Sonarr => {
+            series_nodes(record, lib.children.get(&source_numeric).map(Vec::as_slice).unwrap_or(&[]))
+        }
+        SourceApp::Lidarr => artist_nodes(
+            lib.children.get(&source_numeric).map(Vec::as_slice).unwrap_or(&[]),
+            lib.tracks.get(&source_numeric).map(Vec::as_slice).unwrap_or(&[]),
+        ),
+        _ => Vec::new(),
+    };
+    let item_count: usize = nodes.iter().map(Node::count).sum();
+    let source_files: Vec<&Value> = lib.files.get(&source_numeric).cloned().unwrap_or_default();
+    if own.is_some() && found.is_none() && before.is_some() && !changes.any() {
+        // The title, or the version of it this install is, was removed here and stays so.
+        ctx.tally.found(&src.key, "version", 1);
+        ctx.tally.found(&src.key, "item", item_count);
+        ctx.tally.found(&src.key, "mediaFile", source_files.len());
+        // Its folder is this install's all the same: what another one has there stays left out.
+        ctx.folders.entry((lib.app, trimmed(&path).to_string())).or_insert_with(|| src.instance.clone());
+        let title = planned.as_ref().map(|p| p.id).or_else(|| detail.as_ref().map(|d| d.title.id));
+        if let Some(title) = title {
+            ctx.tally.unchanged(&src.key, "title");
+            ctx.remember(src, "title", &source_id, title).await?;
+            let version = version_name(src, &lib.default_version);
+            ctx.tally.left_removed(&src.key, "version", format!("{name}: {version}"));
+            ctx.tally.left_with_theirs(&src.key, "item", 0, item_count);
+        } else {
+            ctx.tally.left_removed(&src.key, "title", name);
+            ctx.tally.left_with_theirs(&src.key, "version", 1, 0);
+            ctx.tally.left_with_theirs(&src.key, "item", item_count, 0);
+            ctx.removed_titles.insert(Ctx::key(src, "title", &source_id), path.clone());
+            ctx.set_aside(src, "title", &source_id);
+        }
+        ctx.tally.left_with_theirs(&src.key, "mediaFile", source_files.len(), 0);
+        ctx.set_aside(src, "version", &source_id);
+        return Ok(());
+    }
     if let Some(other) = taken_by(ctx, src, lib, versions, own, &path) {
         let other = crate::source::key_of(lib.app, &other);
         ctx.tally.skipped(&src.key, "title", name, format!("{other} has it in the same folder, {path}"));
@@ -1334,32 +1697,27 @@ async fn title(
         ctx.set_aside(src, "title", &source_id);
         return Ok(());
     }
-    // A folder no root folder here contains, such as one on a disk of the install's machine,
-    // still brings the title over: its version is kept at that path without a root folder.
-    let placement = root_for(lib, &path);
-    let detached = placement.is_none();
     let (root_id, folder) = placement.unwrap_or((0, String::new()));
     if detached {
         *lib.detached.entry(parent_folder(&path)).or_default() += 1;
     }
-    let source_numeric = v::i(record, "id").unwrap_or(0);
-    let nodes = match lib.app {
-        SourceApp::Sonarr => {
-            series_nodes(record, lib.children.get(&source_numeric).map(Vec::as_slice).unwrap_or(&[]))
-        }
-        SourceApp::Lidarr => artist_nodes(
-            lib.children.get(&source_numeric).map(Vec::as_slice).unwrap_or(&[]),
-            lib.tracks.get(&source_numeric).map(Vec::as_slice).unwrap_or(&[]),
-        ),
-        _ => Vec::new(),
-    };
-    let item_count: usize = nodes.iter().map(Node::count).sum();
-    let source_files: Vec<&Value> = lib.files.get(&source_numeric).cloned().unwrap_or_default();
     ctx.tally.found(&src.key, "version", 1);
     ctx.tally.found(&src.key, "item", item_count);
     ctx.tally.found(&src.key, "mediaFile", source_files.len());
 
-    let profile = match v::i(record, "qualityProfileId").filter(|p| *p > 0) {
+    let items = match (&planned, &detail) {
+        (Some(planned), _) => planned.items.as_slice(),
+        (None, Some(detail)) => detail.items.as_slice(),
+        (None, None) => &[],
+    };
+    let order = recall_all(ctx, src, items, &mut nodes, found.is_none() || shared);
+    if before.is_some() && changes.any() {
+        ctx.tally.updated(&src.key, "title", format!("{name} ({})", changes.named()));
+    }
+    // A version that is not here is added with all there is to it.
+    let changes = if found.is_some() { changes } else { Changes::since(None, &print) };
+
+    let profile = match v::i(record, "qualityProfileId").filter(|p| *p > 0 && changes.profile) {
         Some(p) => match ctx.mapped(src, "qualityProfile", &p.to_string()) {
             Some(target) => Some(target),
             None => {
@@ -1368,23 +1726,25 @@ async fn title(
                     "library",
                     format!("quality profile #{p}"),
                     None,
-                    "the quality profile was not imported; its titles use the media type's first profile",
+                    "the quality profile is not in Mediarr; a title that is added gets the media type's first",
                 );
                 None
             }
         },
         None => None,
     };
-    let tags = tags_of(ctx, src, record);
+    let tags = if changes.tags { tags_for(ctx, src, record).await? } else { Vec::new() };
     let monitored = v::b(record, "monitored").unwrap_or(true);
     let data = version_data(lib.app, record);
 
     if ctx.dry_run {
         // What was remembered of a title that is gone since counts for nothing.
-        if detail.is_some() || planned.is_some() {
+        if detail.is_none() && planned.is_none() {
+            ctx.tally.imported(&src.key, "title");
+        } else if changes.any() {
             ctx.tally.merged(&src.key, "title");
         } else {
-            ctx.tally.imported(&src.key, "title");
+            ctx.tally.unchanged(&src.key, "title");
         }
         let mut here = match (planned, detail) {
             (Some(planned), _) => planned,
@@ -1404,34 +1764,33 @@ async fn title(
             },
         };
         let title_id = here.id;
-        let found = own
-            .and_then(|id| here.versions.iter().position(|v| v.id == id))
-            .or_else(|| here.versions.iter().position(|v| trimmed(&v.path) == trimmed(&path)));
-        if found.is_some() {
+        let found = found.and_then(|id| here.versions.iter().position(|v| v.id == id));
+        if found.is_none() {
+            ctx.tally.imported(&src.key, "version");
+        } else if changes.any() {
             ctx.tally.merged(&src.key, "version");
         } else {
-            ctx.tally.imported(&src.key, "version");
+            ctx.tally.unchanged(&src.key, "version");
         }
         let mut moves = Moves::default();
-        follow_moves(&mut here.items, None, &nodes, &mut moves);
-        let mut new_items = Vec::new();
-        let mut matched = 0;
-        missing(&here.items, None, &nodes, &mut new_items, &mut matched);
-        let matched = matched.saturating_sub(moves.parents.len());
-        for _ in 0..matched {
-            ctx.tally.merged(&src.key, "item");
-        }
-        for _ in matched..item_count {
-            ctx.tally.imported(&src.key, "item");
-        }
-        for (parent, new) in new_items {
+        follow_moves(&mut here.items, &order, None, &nodes, &mut moves);
+        let mut sorted = Sorted::default();
+        sorted.sort(&here.items, &order, None, &nodes, None);
+        sorted.tell(ctx, src, name, moves.parents.len());
+        for (parent, new) in std::mem::take(&mut sorted.new) {
+            for _ in 0..new.iter().map(count_items).sum() {
+                ctx.tally.imported(&src.key, "item");
+            }
             plan_items(ctx, &mut here.items, title_id, parent, new);
+        }
+        for _ in &moves.parents {
+            ctx.tally.imported(&src.key, "item");
         }
         let version = match found {
             Some(at) => {
                 // A version keeps its own folder where the install's is in no root folder here.
                 let version = &mut here.versions[at];
-                if !detached {
+                if !detached && (changes.folder || changes.rooted && version.root_folder_id.is_none()) {
                     version.path.clone_from(&path);
                 }
                 version.clone()
@@ -1458,6 +1817,7 @@ async fn title(
         };
         let mut item_of = HashMap::new();
         sources_of(&nodes, &mut item_of);
+        item_of.retain(|source, _| !sorted.lost_sources.contains(source));
         let adopting = Adopting {
             title_id,
             title: name,
@@ -1469,7 +1829,7 @@ async fn title(
         };
         adopt_files(ctx, src, lib, &adopting, &source_files, &item_of).await?;
         ctx.remember(src, "title", &source_id, title_id).await?;
-        ctx.remember(src, "version", &source_id, version.id).await?;
+        ctx.remember_quietly(src, "version", &source_id, version.id, &print).await?;
         ctx.planned_titles.insert(key, here);
         lib.by_link.insert(link_value.to_lowercase(), title_id);
         return Ok(());
@@ -1477,6 +1837,8 @@ async fn title(
 
     let single_folder = !folder.contains(['/', '\\']);
     let version_name_wanted = version_name(src, &lib.default_version);
+    // What of the items was put in just now.
+    let mut made = HashSet::new();
     let (detail, version) = match detail {
         None => {
             let year = v::i32_of(record, "year").filter(|y| (1..=9999).contains(y));
@@ -1544,14 +1906,17 @@ async fn title(
             (detail, version)
         }
         Some(detail) => {
-            ctx.tally.merged(&src.key, "title");
-            // One it became together with an install that goes before it is that one's.
-            let own = own.filter(|id| lib.goes_before(src, *id, true).is_none());
+            if changes.any() {
+                ctx.tally.merged(&src.key, "title");
+            } else {
+                ctx.tally.unchanged(&src.key, "title");
+            }
             let version = existing_version(
                 ctx,
                 src,
                 &detail,
-                own,
+                found,
+                changes,
                 &path,
                 &version_name_wanted,
                 (!detached).then_some(root_id),
@@ -1565,27 +1930,26 @@ async fn title(
             .await?;
             let mut items = detail.items.clone();
             let mut moves = Moves::default();
-            follow_moves(&mut items, None, &nodes, &mut moves);
+            follow_moves(&mut items, &order, None, &nodes, &mut moves);
             let mut added = moves.parents.len();
-            store_moves(ctx, detail.title.id, moves).await;
-            let items = ctx.core.library().get_title(detail.title.id).await?.items;
-            let mut out = Vec::new();
-            let mut matched = 0;
-            missing(&items, None, &nodes, &mut out, &mut matched);
-            matched = matched.saturating_sub(added);
-            for (parent, items) in out {
+            if !moves.parents.is_empty() || !moves.changes.is_empty() {
+                store_moves(ctx, detail.title.id, moves).await;
+                items = ctx.core.library().get_title(detail.title.id).await?.items;
+            }
+            let mut sorted = Sorted::default();
+            sorted.sort(&items, &order, None, &nodes, None);
+            sorted.tell(ctx, src, name, added);
+            for (parent, items) in std::mem::take(&mut sorted.new) {
                 let (count, failed) = add_missing(ctx, detail.title.id, parent, items).await;
                 added += count;
                 for why in failed {
                     ctx.tally.failed(&src.key, "item", name, why);
                 }
             }
-            for _ in 0..matched {
-                ctx.tally.merged(&src.key, "item");
-            }
             for _ in 0..added {
                 ctx.tally.imported(&src.key, "item");
             }
+            made = std::mem::take(&mut sorted.made);
             let detail = ctx.core.library().get_title(detail.title.id).await?;
             (detail, version)
         }
@@ -1599,7 +1963,7 @@ async fn title(
 
     // Mapping and monitoring of the items in this version.
     let mut placed = Placed::default();
-    place(&detail.items, None, &nodes, &mut placed);
+    placed.place(&detail.items, &order, (None, &nodes), version.id, &made, None);
     let library = ctx.core.library();
     if !placed.chosen_releases.is_empty() {
         library.set_items_monitored(version.id, &placed.chosen_releases, true, false).await?;
@@ -1616,12 +1980,12 @@ async fn title(
     if !placed.unmonitored.is_empty() {
         library.set_items_monitored(version.id, &placed.unmonitored, false, false).await?;
     }
-    let item_of: HashMap<String, i64> = placed.ids.iter().cloned().collect();
-    for (source, id) in &placed.ids {
-        ctx.remember(src, "item", source, *id).await?;
+    let item_of: HashMap<String, i64> = placed.ids.iter().map(|(s, id, _)| (s.clone(), *id)).collect();
+    for (source, id, print) in &placed.ids {
+        ctx.remember_quietly(src, "item", source, *id, print).await?;
     }
     ctx.remember(src, "title", &source_id, title_id).await?;
-    ctx.remember(src, "version", &source_id, version.id).await?;
+    ctx.remember_quietly(src, "version", &source_id, version.id, &print).await?;
 
     let adopting = Adopting {
         title_id,
@@ -1683,14 +2047,15 @@ fn count_items(item: &NewItem) -> usize {
     1 + item.children.iter().map(count_items).sum::<usize>()
 }
 
-/// The version of an existing title this install is: the one it became before, the one in
-/// the same folder, or a new one.
+/// The version of an existing title this install is: the one of the id `found`, of which only
+/// what the install changed is written, or a new one.
 #[allow(clippy::too_many_arguments)]
 async fn existing_version(
     ctx: &mut Ctx,
     src: &SourceData,
     detail: &TitleDetail,
-    own: Option<i64>,
+    found: Option<i64>,
+    changes: Changes,
     path: &str,
     wanted_name: &str,
     root_id: Option<i64>,
@@ -1702,23 +2067,29 @@ async fn existing_version(
     single_folder: bool,
 ) -> Result<Version> {
     let versions = &detail.title.versions;
-    let found = own
-        .and_then(|id| versions.iter().find(|v| v.id == id))
-        .or_else(|| versions.iter().find(|v| trimmed(&v.path) == trimmed(path)));
     let library = ctx.core.library();
-    match found {
+    match found.and_then(|id| versions.iter().find(|v| v.id == id)) {
         Some(version) => {
-            ctx.tally.merged(&src.key, "version");
+            if changes.any() {
+                ctx.tally.merged(&src.key, "version");
+            } else {
+                ctx.tally.unchanged(&src.key, "version");
+            }
+            // A root folder that contains it now is for a version that has none yet.
+            let elsewhere = (changes.folder || changes.rooted && version.root_folder_id.is_none())
+                && trimmed(&version.path) != trimmed(path);
             let change = VersionChange {
                 profile_id: profile.filter(|p| *p > 0),
-                monitored: Some(monitored),
-                data: Some(data.clone()),
-                tags: Some(real(tags.to_vec())),
+                monitored: changes.monitored.then_some(monitored),
+                data: changes.data.then(|| data.clone()),
+                tags: changes.tags.then(|| real(tags.to_vec())),
                 // A folder no root folder contains cannot be given to a version that has one.
-                folder: (root_id.is_some() && trimmed(&version.path) != trimmed(path))
-                    .then(|| path.to_string()),
+                folder: (root_id.is_some() && elsewhere).then(|| path.to_string()),
                 ..Default::default()
             };
+            if change == VersionChange::default() {
+                return Ok(version.clone());
+            }
             library.update_version(version.id, change).await
         }
         None => {
@@ -1781,6 +2152,30 @@ async fn is_there(ctx: &Ctx, path: &str) -> bool {
     }
 }
 
+/// The fingerprint of a file: where it is, what it is of and what the install knows of it,
+/// but not what an analysis of it said.
+fn file_print(lib: &Library<'_>, file: &Value, absolute: &str) -> String {
+    let mut items = v::i(file, "id").and_then(|id| lib.file_items.get(&id)).cloned().unwrap_or_default();
+    items.sort();
+    let named = [
+        "size",
+        "releaseGroup",
+        "edition",
+        "sceneName",
+        "originalFilePath",
+        "indexerFlags",
+        "releaseType",
+        "dateAdded",
+    ];
+    print::of(&json!([
+        absolute,
+        items,
+        file_quality(lib.kind, file),
+        languages(lib.kind, file),
+        print::picked(file, &named),
+    ]))
+}
+
 /// Records the files of the source as files of the version, where they are.
 async fn adopt_files(
     ctx: &mut Ctx,
@@ -1808,12 +2203,33 @@ async fn adopt_files(
             ctx.tally.skipped(&src.key, "mediaFile", format!("#{file_id}"), "it has no path");
             continue;
         };
+        let print = file_print(lib, file, &absolute);
+        let settled = ctx.same(src, "mediaFile", &file_id, &print);
+        let kept = settled.and_then(|id| present.iter().find(|f| f.id == id));
+        if let Some(kept) = kept {
+            ctx.tally.unchanged(&src.key, "mediaFile");
+            let at = format!("{}/{}", trimmed(version.folder), kept.relative_path);
+            if version.rooted
+                && let Some(root) = &root
+            {
+                lib.absent.entry(root.clone()).or_default().1 += 1;
+            }
+            if ctx.dry_run {
+                ctx.planned_files.insert(at);
+            }
+            continue;
+        }
         // A file the install names through a link is in the folder under the install's name for it.
         let inside_folder = relative(version.folder, &absolute).or_else(|| {
             relative(version.folders.named, &absolute)
                 .filter(|_| trimmed(version.folder) == trimmed(version.folders.rooted))
         });
         let Some(relative_path) = inside_folder else {
+            // One that was deleted or replaced here after its title was moved here.
+            if settled.is_some() {
+                ctx.tally.left_removed(&src.key, "mediaFile", &absolute);
+                continue;
+            }
             ctx.tally.skipped(
                 &src.key,
                 "mediaFile",
@@ -1822,6 +2238,20 @@ async fn adopt_files(
             );
             continue;
         };
+        if settled.is_some() {
+            // One a scan recorded again since is here under another id.
+            if let Some(again) = present.iter().find(|f| f.relative_path == relative_path) {
+                ctx.tally.unchanged(&src.key, "mediaFile");
+                ctx.remember_quietly(src, "mediaFile", &file_id, again.id, &print).await?;
+                continue;
+            }
+            // One that was deleted or replaced here is not at its place any more, and stays away.
+            let at = format!("{}/{relative_path}", trimmed(version.folder));
+            if !version.rooted || !is_there(ctx, &at).await {
+                ctx.tally.left_removed(&src.key, "mediaFile", &relative_path);
+                continue;
+            }
+        }
         let mut item_ids: Vec<i64> = lib
             .file_items
             .get(&numeric)
@@ -1859,6 +2289,9 @@ async fn adopt_files(
             match existing {
                 Some(_) => ctx.tally.merged(&src.key, "mediaFile"),
                 None => ctx.tally.imported(&src.key, "mediaFile"),
+            }
+            if ctx.changed(src, "mediaFile", &file_id, &print) {
+                ctx.tally.updated(&src.key, "mediaFile", &relative_path);
             }
             continue;
         }
@@ -1916,7 +2349,7 @@ async fn adopt_files(
                 } else {
                     ctx.tally.merged(&src.key, "mediaFile");
                 }
-                ctx.remember(src, "mediaFile", &file_id, stored.id).await?;
+                ctx.remember_as(src, "mediaFile", &file_id, stored.id, &relative_path, &print).await?;
                 lib.brought.entry(stored.id).or_default().push(file_id);
             }
             Err(e) => ctx.tally.failed(&src.key, "mediaFile", &relative_path, e.to_string()),

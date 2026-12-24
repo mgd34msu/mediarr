@@ -1,13 +1,13 @@
 //! Bazarr: its settings, language profiles, providers and the subtitle history of each file.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use chrono::{DateTime, NaiveDateTime, Utc};
 use mediarr_core::settings::Section;
 use mediarr_core::{Error, Result};
-use mediarr_db::sea_orm::ActiveModelTrait;
 use mediarr_db::sea_orm::ActiveValue::Set;
+use mediarr_db::sea_orm::{ActiveModelTrait, EntityTrait, QuerySelect};
 use mediarr_subtitles::Subtitles;
 use mediarr_subtitles::entity::history as history_row;
 use mediarr_subtitles::model::SubtitleProviderInput;
@@ -16,9 +16,11 @@ use mediarr_subtitles::providers::FieldKind;
 use mediarr_subtitles::settings::SubtitleSettings;
 use serde_json::{Map, Value, json};
 
+use super::library::inside;
 use super::one_by_one;
-use crate::ctx::{Ctx, MapKey, upsert};
+use crate::ctx::{Ctx, MapKey, Since, upsert};
 use crate::model::SourceApp;
+use crate::print;
 use crate::source::SourceData;
 use crate::value as v;
 
@@ -195,13 +197,25 @@ struct Change {
     /// Where it goes in Mediarr's subtitle settings.
     target: String,
     value: Value,
+    /// What Bazarr said, by which a later run tells whether it was changed there.
+    said: Value,
     shown: Option<String>,
 }
 
 fn change(name: impl Into<String>, target: impl Into<String>, value: Value) -> Change {
     let (name, target) = (name.into(), target.into());
     let shown = v::shown(&name, &value);
-    Change { name, target, value, shown }
+    Change { name, target, said: value.clone(), value, shown }
+}
+
+/// What Bazarr's settings are remembered under, by where they go here.
+const SETTINGS: &str = "subtitleSettings";
+
+/// Reports a setting of Bazarr's that has no place here, once for each value it has.
+fn not_here(ctx: &mut Ctx, src: &SourceData, name: String, said: &Value, shown: Option<String>, why: &str) {
+    if !ctx.said(src, SETTINGS, &format!("elsewhere:{name}"), said) {
+        ctx.tally.unmapped(&src.key, "subtitle settings", name, shown, why);
+    }
 }
 
 fn on(doc: &Value, section: &str, key: &str) -> bool {
@@ -287,10 +301,11 @@ fn changes(ctx: &mut Ctx, src: &SourceData, doc: &Value, current: &SubtitleSetti
                 if (section, key.as_str(), raw.as_str(), value.as_str())
                     == ("subsync", "engine", Some("lapse"), Some("builtin"))
                 {
-                    ctx.tally.unmapped(
-                        &src.key,
-                        "subtitle settings",
+                    not_here(
+                        ctx,
+                        src,
                         name.clone(),
+                        raw,
                         Some("lapse".into()),
                         "Bazarr's own copy of lapse cannot be used from here, so Mediarr's aligner is; \
                          give the path or address of a lapse in the subtitle settings",
@@ -301,13 +316,7 @@ fn changes(ctx: &mut Ctx, src: &SourceData, doc: &Value, current: &SubtitleSetti
                 && !SECRETS.iter().any(|(s, k, _)| *s == section && k == key)
                 && !(section == "subsync" && key == "checker")
             {
-                ctx.tally.unmapped(
-                    &src.key,
-                    "subtitle settings",
-                    name,
-                    v::shown(key, raw),
-                    "Mediarr has no such subtitle setting",
-                );
+                not_here(ctx, src, name, raw, v::shown(key, raw), "Mediarr has no such subtitle setting");
             }
         }
         let used = |switch: &str| on(doc, "general", switch);
@@ -347,7 +356,7 @@ fn changes(ctx: &mut Ctx, src: &SourceData, doc: &Value, current: &SubtitleSetti
                 .then_some("Mediarr has nothing that these settings are for"),
         };
         if let Some(why) = why {
-            ctx.tally.unmapped(&src.key, "subtitle settings", format!("section {section}"), None, why);
+            not_here(ctx, src, format!("section {section}"), &json!(why), None, why);
         }
     }
 
@@ -386,10 +395,11 @@ fn changes(ctx: &mut Ctx, src: &SourceData, doc: &Value, current: &SubtitleSetti
         let monitored = sides.iter().filter(|side| on(doc, side, "only_monitored")).count();
         out.push(change("only_monitored", "onlyMonitored", json!(monitored == sides.len())));
         if monitored > 0 && monitored < sides.len() {
-            ctx.tally.unmapped(
-                &src.key,
-                "subtitle settings",
-                "only_monitored",
+            not_here(
+                ctx,
+                src,
+                "only_monitored".into(),
+                &json!(monitored),
                 None,
                 "Bazarr had it on for series or for movies only; Mediarr has one switch, which was left off",
             );
@@ -421,14 +431,17 @@ fn changes(ctx: &mut Ctx, src: &SourceData, doc: &Value, current: &SubtitleSetti
             let rest: i32 = points.iter().filter(|(k, _)| *k != "hash").map(|(_, v)| *v).sum();
             points.insert("hash".into(), rest - 1);
         }
-        out.push(change(section, format!("scores.{table}"), json!(points)));
+        // What is compared is what Bazarr gave, not the points here it was put among.
+        let points = change(section, format!("scores.{table}"), json!(points));
+        out.push(Change { said: json!(given), ..points });
     }
     out
 }
 
 /// Takes over the keys and passwords Bazarr gives out with its settings.
-async fn secrets(ctx: &mut Ctx, src: &SourceData, service: &Subtitles, doc: &Value) -> Result<()> {
+async fn secrets(ctx: &mut Ctx, src: &SourceData, service: &Subtitles, doc: &Value) -> Result<bool> {
     let mut given = Map::new();
+    let mut taken = Vec::new();
     for (section, key, field) in SECRETS {
         let Some(value) = v::at(doc, &[section, key]) else { continue };
         let filled = match value {
@@ -439,20 +452,32 @@ async fn secrets(ctx: &mut Ctx, src: &SourceData, service: &Subtitles, doc: &Val
         if !filled {
             continue;
         }
+        let (place, print) = (format!("secret:{field}"), print::of(value));
+        if ctx.same(src, SETTINGS, &place, &print).is_some() {
+            continue;
+        }
         if v::is_masked(value) {
+            ctx.said(src, SETTINGS, &place, value);
             ctx.tally.masked(&src.key, "subtitle settings", format!("{section}.{key}"));
             continue;
         }
+        taken.push((place, format!("{section}.{key}"), print));
         given.insert((*field).to_string(), value.clone());
     }
-    if given.is_empty() || ctx.dry_run {
-        return Ok(());
+    if given.is_empty() {
+        return Ok(false);
     }
-    let change = serde_json::from_value(Value::Object(given)).map_err(ext)?;
-    if let Err(e) = service.save_secrets(change).await {
-        ctx.tally.failed(&src.key, "subtitleSettings", "keys and passwords", e.to_string());
+    if !ctx.dry_run {
+        let change = serde_json::from_value(Value::Object(given)).map_err(ext)?;
+        if let Err(e) = service.save_secrets(change).await {
+            ctx.tally.failed(&src.key, "subtitleSettings", "keys and passwords", e.to_string());
+            return Ok(true);
+        }
     }
-    Ok(())
+    for (place, name, print) in taken {
+        ctx.remember_set(src, SETTINGS, &place, &name, &print).await?;
+    }
+    Ok(true)
 }
 
 pub async fn settings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
@@ -462,7 +487,11 @@ pub async fn settings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     let current = service.settings();
     let mut out = serde_json::to_value(&current).map_err(ext)?;
     let general = v::get(doc, "general").cloned().unwrap_or(Value::Null);
-    let wanted = changes(ctx, src, doc, &current);
+    // What Bazarr still says as it did stays as it is here.
+    let mut wanted = changes(ctx, src, doc, &current);
+    wanted.retain(|c| ctx.same(src, SETTINGS, &c.target, &print::of(&c.said)).is_none());
+    let mut taken: Vec<(String, String, String)> =
+        wanted.iter().map(|c| (c.target.clone(), c.name.clone(), print::of(&c.said))).collect();
     let refused = one_by_one(&mut out, wanted, |candidate, change| {
         if !set_path(candidate, &change.target, change.value.clone()) {
             return Err("Mediarr has no such subtitle setting".into());
@@ -472,9 +501,10 @@ pub async fn settings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             .validate()
     });
     for (change, why) in refused {
+        taken.retain(|(target, _, _)| *target != change.target);
         ctx.tally.unmapped(&src.key, "subtitle settings", change.name, change.shown, why);
     }
-    secrets(ctx, src, &service, doc).await?;
+    let any_secret = secrets(ctx, src, &service, doc).await?;
     let mut settings: SubtitleSettings = serde_json::from_value(out).map_err(ext)?;
     // The default profiles, by the ids the profiles get in Mediarr.
     for (media_type, enabled, profile) in [
@@ -483,6 +513,11 @@ pub async fn settings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     ] {
         let on = v::get(&general, enabled).map(loose).and_then(|v| v.as_bool()).unwrap_or(false);
         let source = v::get(&general, profile).and_then(v::as_i64);
+        let (place, print) = (format!("defaultProfile:{media_type}"), print::of(&json!([on, source])));
+        if ctx.same(src, SETTINGS, &place, &print).is_some() {
+            continue;
+        }
+        taken.push((place, profile.to_string(), print));
         let target =
             source.and_then(|p| ctx.mapped(src, "subtitleProfile", &p.to_string())).filter(|p| *p > 0);
         if on && source.is_some() && target.is_none() && !ctx.dry_run {
@@ -491,20 +526,27 @@ pub async fn settings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 "subtitle settings",
                 profile,
                 source.map(|s| s.to_string()),
-                "the profile was not imported",
+                "the profile is not in Mediarr",
             );
         }
         let entry = settings.default_profiles.entry(media_type.to_string()).or_default();
         entry.enabled = on && (target.is_some() || ctx.dry_run);
         entry.profile_id = target;
     }
-    if ctx.dry_run {
-        ctx.tally.merged(&src.key, "subtitleSettings");
+    if taken.is_empty() && !any_secret {
+        ctx.tally.unchanged(&src.key, "subtitleSettings");
         return Ok(());
     }
-    match service.save_settings(settings).await {
-        Ok(_) => ctx.tally.merged(&src.key, "subtitleSettings"),
-        Err(e) => ctx.tally.failed(&src.key, "subtitleSettings", "settings", e.to_string()),
+    if !ctx.dry_run
+        && !taken.is_empty()
+        && let Err(e) = service.save_settings(settings).await
+    {
+        ctx.tally.failed(&src.key, "subtitleSettings", "settings", e.to_string());
+        return Ok(());
+    }
+    ctx.tally.merged(&src.key, "subtitleSettings");
+    for (target, name, print) in taken {
+        ctx.remember_set(src, SETTINGS, &target, &name, &print).await?;
     }
     Ok(())
 }
@@ -531,6 +573,12 @@ pub async fn profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             continue;
         };
         let name = v::name_of(record);
+        let named = ["name", "items", "cutoff", "originalFormat", "mustContain", "mustNotContain", "tag"];
+        let print = print::of(&print::picked(record, &named));
+        let here: Vec<(i64, &str)> = existing.iter().map(|p| (p.id, p.name.as_str())).collect();
+        if ctx.since_named(src, "subtitleProfile", &id, &name, &print, &here) != Since::Take {
+            continue;
+        }
         let items: Vec<SubtitleProfileItem> = v::arr(record, "items")
             .iter()
             .enumerate()
@@ -602,7 +650,7 @@ pub async fn profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     ctx.placeholder()
                 }
             };
-            ctx.remember(src, "subtitleProfile", &id, stand_in).await?;
+            ctx.remember_as(src, "subtitleProfile", &id, stand_in, &name, &print).await?;
             ctx.plan_name("subtitleProfile", &name, stand_in);
             continue;
         }
@@ -617,7 +665,7 @@ pub async fn profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 } else {
                     ctx.tally.merged(&src.key, "subtitleProfile");
                 }
-                ctx.remember(src, "subtitleProfile", &id, profile.id).await?;
+                ctx.remember_as(src, "subtitleProfile", &id, profile.id, &name, &print).await?;
             }
             Err(e) => ctx.tally.failed(&src.key, "subtitleProfile", &name, e.to_string()),
         }
@@ -652,6 +700,13 @@ pub async fn providers(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             continue;
         };
         let section = v::get(doc, &provider.key).cloned().unwrap_or(Value::Null);
+        // Its place among the others is no change of its own.
+        let named: Vec<&str> = provider.fields.iter().map(|f| f.key.as_str()).collect();
+        let on = enabled.contains(&provider.key);
+        let print = print::of(&json!([on, print::picked(&section, &named)]));
+        if ctx.since(src, "subtitleProvider", key, &provider.name, &print, |_| true) != Since::Take {
+            continue;
+        }
         let mut values = Map::new();
         for field in &provider.fields {
             let Some(raw) = v::get(&section, &field.key).filter(|r| !r.is_null()) else { continue };
@@ -688,7 +743,6 @@ pub async fn providers(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 ),
             }
         }
-        let on = enabled.contains(&provider.key);
         let input = SubtitleProviderInput { enabled: on, priority: i32::try_from(n).unwrap_or(0), values };
         // One that was set up here already is written over, not added.
         let set_up = provider.enabled || !provider.values.is_empty();
@@ -701,21 +755,24 @@ pub async fn providers(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         };
         if ctx.dry_run {
             tallied(ctx);
+            ctx.remember_set(src, "subtitleProvider", key, &provider.name, &print).await?;
             continue;
         }
         match service.save_provider(&provider.key, input.clone()).await {
-            Ok(_) => tallied(ctx),
+            Ok(_) => {
+                tallied(ctx);
+                ctx.remember_set(src, "subtitleProvider", key, &provider.name, &print).await?;
+            }
             Err(e) if on => {
                 // Saved switched off, so that its settings are kept for when the rest is filled in.
                 let mut off = input;
                 off.enabled = false;
                 match service.save_provider(&provider.key, off).await {
-                    Ok(_) => ctx.tally.skipped(
-                        &src.key,
-                        "subtitleProvider",
-                        &provider.name,
-                        format!("saved switched off: {e}"),
-                    ),
+                    Ok(_) => {
+                        let why = format!("saved switched off: {e}");
+                        ctx.tally.skipped(&src.key, "subtitleProvider", &provider.name, why);
+                        ctx.remember_set(src, "subtitleProvider", key, &provider.name, &print).await?;
+                    }
                     Err(e) => ctx.tally.failed(&src.key, "subtitleProvider", &provider.name, e.to_string()),
                 }
             }
@@ -869,6 +926,7 @@ pub async fn title_profiles(ctx: &mut Ctx, src: &SourceData, all: &[&SourceData]
     let titles = titles_by_id(ctx, all).await?;
     let here = service.chosen_profiles().await.map_err(ext)?;
     let mut new: BTreeMap<i64, Option<i64>> = BTreeMap::new();
+    let mut chosen: Vec<(String, i64, String, String)> = Vec::new();
     for record in records {
         let name = v::name_of(record);
         let (media_type, schemes) = match v::text(record, "_of").as_str() {
@@ -879,7 +937,21 @@ pub async fn title_profiles(ctx: &mut Ctx, src: &SourceData, all: &[&SourceData]
             let id = v::s(record, &format!("{scheme}Id"))?;
             titles.get(&(media_type, (*scheme).to_string(), id)).copied()
         });
+        let wanted = v::i(record, "profileId").filter(|p| *p > 0);
+        let known_as = schemes
+            .iter()
+            .find_map(|scheme| {
+                Some(format!("{media_type}:{scheme}:{}", v::s(record, &format!("{scheme}Id"))?))
+            })
+            .unwrap_or_default();
+        let print = print::of(&json!([wanted]));
+        let settled = ctx.same(src, "subtitleTitle", &known_as, &print);
         let Some(title) = title else {
+            // Its title was removed here.
+            if settled.is_some() {
+                ctx.tally.left_with_theirs(&src.key, "subtitleTitle", 1, 0);
+                continue;
+            }
             ctx.tally.skipped(
                 &src.key,
                 "subtitleTitle",
@@ -888,19 +960,29 @@ pub async fn title_profiles(ctx: &mut Ctx, src: &SourceData, all: &[&SourceData]
             );
             continue;
         };
-        let wanted = v::i(record, "profileId").filter(|p| *p > 0);
+        if settled == Some(title) {
+            ctx.tally.unchanged(&src.key, "subtitleTitle");
+            continue;
+        }
         let profile = wanted.and_then(|p| ctx.mapped(src, "subtitleProfile", &p.to_string()));
         if wanted.is_some() && profile.is_none() {
-            ctx.tally.skipped(&src.key, "subtitleTitle", &name, "its profile was not imported");
+            ctx.tally.skipped(&src.key, "subtitleTitle", &name, "its profile is not in Mediarr");
             continue;
         }
         // The film may have come from a Bazarr for another Radarr in this run too.
         let Some(own) = here.get(&title).or_else(|| new.get(&title)) else {
             new.insert(title, profile);
             ctx.tally.imported(&src.key, "subtitleTitle");
+            chosen.push((known_as, title, name, print));
             continue;
         };
         ctx.tally.merged(&src.key, "subtitleTitle");
+        if *own != profile && (ctx.overwrite || ctx.changed(src, "subtitleTitle", &known_as, &print)) {
+            new.insert(title, profile);
+            chosen.push((known_as, title, name, print));
+            continue;
+        }
+        ctx.remember_quietly(src, "subtitleTitle", &known_as, title, &print).await?;
         if *own != profile {
             ctx.tally.unmapped(
                 &src.key,
@@ -913,6 +995,9 @@ pub async fn title_profiles(ctx: &mut Ctx, src: &SourceData, all: &[&SourceData]
     }
     if !ctx.dry_run && !new.is_empty() {
         service.choose_profiles(&new).await.map_err(ext)?;
+    }
+    for (known_as, title, name, print) in chosen {
+        ctx.remember_as(src, "subtitleTitle", &known_as, title, &name, &print).await?;
     }
     Ok(())
 }
@@ -948,6 +1033,14 @@ pub async fn history(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     for path in &ctx.planned_files {
         by_path.entry(path_key(path)).or_insert((0, 0));
     }
+    let here: HashSet<i64> = history_row::Entity::find()
+        .select_only()
+        .column(history_row::Column::Id)
+        .into_tuple::<i64>()
+        .all(ctx.core.db().conn())
+        .await?
+        .into_iter()
+        .collect();
     let tables = ctx.core.service::<Subtitles>().map(|s| s.settings().scores).unwrap_or_default();
     let mut batch: Vec<(MapKey, history_row::ActiveModel)> = Vec::new();
     let mut written: Vec<i64> = Vec::new();
@@ -956,14 +1049,23 @@ pub async fn history(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         let movie = of == "movie";
         let id = format!("{of}:{}", line_id(record));
         let video = v::s(record, "video_path").or_else(|| v::s(record, "path")).unwrap_or_default();
-        if ctx.mapped(src, "subtitleHistory", &id).is_some() {
-            ctx.tally.merged(&src.key, "subtitleHistory");
-            continue;
-        }
         let label = v::s(record, "seriesTitle")
             .or_else(|| v::s(record, "title"))
             .unwrap_or_else(|| video.rsplit(['/', '\\']).next().unwrap_or("").to_string());
+        // What happened once does not change.
+        if let Some(target) = ctx.mapped(src, "subtitleHistory", &id) {
+            if here.contains(&target) {
+                ctx.tally.unchanged(&src.key, "subtitleHistory");
+            } else {
+                ctx.tally.left_removed(&src.key, "subtitleHistory", &label);
+            }
+            continue;
+        }
         let Some((file_id, title_id)) = by_path.get(&path_key(&video)).copied() else {
+            if ctx.removed_titles.values().any(|folder| inside(folder, &video)) {
+                ctx.tally.left_with_theirs(&src.key, "subtitleHistory", 1, 0);
+                continue;
+            }
             ctx.tally.skipped(
                 &src.key,
                 "subtitleHistory",
@@ -1043,7 +1145,7 @@ async fn write(ctx: &mut Ctx, batch: Vec<(MapKey, history_row::ActiveModel)>) ->
             let mut out = Vec::new();
             for (key, row) in rows {
                 let stored = row.clone().insert(&*txn).await?;
-                upsert(&txn, key, stored.id).await?;
+                upsert(&txn, key, stored.id, None).await?;
                 out.push((key.clone(), stored.id));
             }
             Ok::<_, Error>(out)
@@ -1051,7 +1153,7 @@ async fn write(ctx: &mut Ctx, batch: Vec<(MapKey, history_row::ActiveModel)>) ->
         .await?;
     let ids = written.iter().map(|(_, id)| *id).collect();
     for (key, id) in written {
-        ctx.note_key(key, id);
+        ctx.note_key(key, id, None);
     }
     Ok(ids)
 }

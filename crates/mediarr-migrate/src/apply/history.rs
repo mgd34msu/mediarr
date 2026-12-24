@@ -1,16 +1,17 @@
 //! History and the blocklist, kept with their dates, for the titles that were imported.
+//! What happened once does not change, so a later run brings what is new alone.
 //!
 //! Records are written in batches, each batch with its records in the importer's memory in
 //! the same transaction, so that a run that stops part way never writes one twice.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use mediarr_core::entity::history as history_row;
 use mediarr_core::history::HistoryEventType;
 use mediarr_core::{Error, Result};
 use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::sea_query::Expr;
-use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter};
+use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QuerySelect};
 use mediarr_downloads::entity::blocklist as block_row;
 use mediarr_releases::ReleaseKind;
 use mediarr_releases::quality;
@@ -176,6 +177,14 @@ pub async fn history(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         return Ok(());
     }
     let kind = kind_of(app);
+    let here: HashSet<i64> = history_row::Entity::find()
+        .select_only()
+        .column(history_row::Column::Id)
+        .into_tuple::<i64>()
+        .all(ctx.core.db().conn())
+        .await?
+        .into_iter()
+        .collect();
     let indexers = NamesHere::of(ctx, src).await?;
     let total = records.len() as u64;
     let mut batch: Vec<(MapKey, history_row::ActiveModel)> = Vec::new();
@@ -185,8 +194,8 @@ pub async fn history(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         }
         let Some(id) = v::source_id(record) else { continue };
         let label = v::text(record, "sourceTitle");
-        if ctx.mapped(src, "history", &id).is_some() {
-            ctx.tally.merged(&src.key, "history");
+        if let Some(target) = ctx.mapped(src, "history", &id) {
+            count_known(ctx, src, "history", &label, here.contains(&target));
             continue;
         }
         let Some(owner) = v::i(record, owner_key(app)).filter(|i| *i > 0) else {
@@ -194,6 +203,10 @@ pub async fn history(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             continue;
         };
         let owner = owner.to_string();
+        if ctx.removed_titles.contains_key(&Ctx::key(src, "title", &owner)) {
+            ctx.tally.left_with_theirs(&src.key, "history", 1, 0);
+            continue;
+        }
         let Some(title_id) = ctx.mapped(src, "title", &owner) else {
             ctx.tally.skipped(&src.key, "history", &label, "its title was not imported");
             continue;
@@ -249,6 +262,15 @@ pub async fn history(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     Ok(())
 }
 
+/// Counts a record an earlier run brought: it is still here, or it was deleted here and stays so.
+fn count_known(ctx: &mut Ctx, src: &SourceData, kind: &str, label: &str, here: bool) {
+    if here {
+        ctx.tally.unchanged(&src.key, kind);
+    } else {
+        ctx.tally.left_removed(&src.key, kind, label);
+    }
+}
+
 /// Writes a batch of history records. When the database refuses the batch they are written
 /// one by one, so that one it cannot hold does not keep the others out.
 async fn write_history(ctx: &mut Ctx, src: &SourceData, batch: Vec<(MapKey, history_row::ActiveModel)>) {
@@ -271,14 +293,14 @@ async fn insert_history(ctx: &mut Ctx, rows: &[(MapKey, history_row::ActiveModel
             let mut out = Vec::new();
             for (key, row) in rows {
                 let stored = row.clone().insert(&*txn).await?;
-                upsert(&txn, key, stored.id).await?;
+                upsert(&txn, key, stored.id, None).await?;
                 out.push((key.clone(), stored.id));
             }
             Ok::<_, Error>(out)
         })
         .await?;
     for (key, id) in written {
-        ctx.note_key(key, id);
+        ctx.note_key(key, id, None);
     }
     Ok(())
 }
@@ -300,6 +322,14 @@ pub async fn blocklist(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         return Ok(());
     }
     let kind = kind_of(app);
+    let here: HashSet<i64> = block_row::Entity::find()
+        .select_only()
+        .column(block_row::Column::Id)
+        .into_tuple::<i64>()
+        .all(ctx.core.db().conn())
+        .await?
+        .into_iter()
+        .collect();
     let indexers = NamesHere::of(ctx, src).await?;
     // The entries of an import that kept a name of the install, by that name and the one here.
     let mut misnamed: BTreeMap<(String, String), Vec<i64>> = BTreeMap::new();
@@ -310,7 +340,7 @@ pub async fn blocklist(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         let there = v::s(record, "indexer").filter(|s| !s.is_empty());
         let indexer = there.as_deref().map(|name| indexers.name(name));
         if let Some(target) = ctx.mapped(src, "blocklist", &id) {
-            ctx.tally.merged(&src.key, "blocklist");
+            count_known(ctx, src, "blocklist", &label, here.contains(&target));
             if let (Some(there), Some(here)) = (there, indexer)
                 && there != here
             {
@@ -319,6 +349,10 @@ pub async fn blocklist(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             continue;
         }
         let owner = v::i(record, owner_key(app)).filter(|i| *i > 0).map(|i| i.to_string());
+        if owner.as_ref().is_some_and(|o| ctx.removed_titles.contains_key(&Ctx::key(src, "title", o))) {
+            ctx.tally.left_with_theirs(&src.key, "blocklist", 1, 0);
+            continue;
+        }
         let title_id = owner.as_deref().and_then(|o| ctx.mapped(src, "title", o));
         if owner.is_some() && title_id.is_none() {
             ctx.tally.skipped(&src.key, "blocklist", &label, "its title was not imported");
@@ -397,14 +431,14 @@ async fn insert_blocks(ctx: &mut Ctx, rows: &[(MapKey, block_row::ActiveModel)])
             let mut out = Vec::new();
             for (key, row) in rows {
                 let stored = row.clone().insert(&*txn).await?;
-                upsert(&txn, key, stored.id).await?;
+                upsert(&txn, key, stored.id, None).await?;
                 out.push((key.clone(), stored.id));
             }
             Ok::<_, Error>(out)
         })
         .await?;
     for (key, id) in written {
-        ctx.note_key(key, id);
+        ctx.note_key(key, id, None);
     }
     Ok(())
 }

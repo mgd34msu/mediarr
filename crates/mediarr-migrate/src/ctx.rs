@@ -2,8 +2,10 @@
 //! it grows, and the importer's memory of what each source record became.
 //!
 //! The memory is the `migration_map` table: one row per source record, keyed by application,
-//! instance, kind and the record's id at the source. A record found there is updated in place
-//! and counted as merged; nothing is made twice. In a dry run nothing is written, and a record
+//! instance, kind and the record's id at the source, with the fingerprint of what the source
+//! said of it (see [`crate::print`]). A record found there is not made twice: when the source
+//! still says the same, it stays as it is here, or stays removed; when the source changed it,
+//! it is updated in place and counted as merged. In a dry run nothing is written, and a record
 //! that would be made gets a stand-in id below zero, so that what refers to it (a version to
 //! its profile, a title to its tags) is judged as it would be in a real run. What it would have
 //! stored is kept here as well, so that the next install finds it as it would in the database.
@@ -17,6 +19,7 @@ use mediarr_core::{Core, Error, Result};
 use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::sea_query::Expr;
 use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseTransaction, EntityTrait, QueryFilter};
+use serde_json::Value;
 
 use crate::entity::map;
 use crate::model::{Progress, SourceApp};
@@ -33,6 +36,42 @@ pub struct MapKey {
     pub instance: String,
     pub kind: String,
     pub source_id: String,
+}
+
+/// What is remembered of a source record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Kept {
+    /// The id of what it became.
+    target: i64,
+    /// What it said when it was last imported.
+    print: Option<String>,
+}
+
+/// What is remembered of a setting Mediarr has once, in place of an id: the install set it, or
+/// the value of another one was kept.
+const SET: i64 = 1;
+const LEFT: i64 = 2;
+
+/// Whether an install sets a setting Mediarr has once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Turn {
+    /// It does.
+    Sets,
+    /// Its value is the one it had when it was last imported, so the setting stays as it is.
+    Unchanged,
+    /// Another install does.
+    Others,
+}
+
+/// What a record of a source is to this run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Since {
+    /// It is new, or the source changed it since it was imported: it is taken in.
+    Take,
+    /// The source says the same as last time, and what it became is still here.
+    Same(i64),
+    /// The source says the same as last time, and what it became was removed here.
+    Removed,
 }
 
 /// How many remembered records are written together.
@@ -52,10 +91,18 @@ pub struct PlannedTitle {
 pub struct Ctx {
     pub core: Core,
     pub dry_run: bool,
+    /// Whether records are taken in again that the source has not changed since they were
+    /// imported, over what was changed or removed here.
+    pub overwrite: bool,
     pub run_id: i64,
     pub tally: Tally,
-    maps: HashMap<MapKey, i64>,
-    pending: Vec<(MapKey, i64)>,
+    maps: HashMap<MapKey, Kept>,
+    pending: Vec<(MapKey, Kept)>,
+    /// The labels of the tags that stay removed here, for the records that turn out to need one.
+    pub removed_tags: HashMap<MapKey, String>,
+    /// The titles that stay removed here, and with them what the installs have of them, each
+    /// with its folder.
+    pub removed_titles: HashMap<MapKey, String>,
     next_placeholder: i64,
     /// The addresses of the installs read over their API, by the install's key.
     pub addresses: HashMap<String, String>,
@@ -75,24 +122,27 @@ pub struct Ctx {
 }
 
 impl Ctx {
-    pub async fn load(core: Core, dry_run: bool, run_id: i64) -> Result<Self> {
+    pub async fn load(core: Core, dry_run: bool, overwrite: bool, run_id: i64) -> Result<Self> {
         let rows = map::Entity::find().all(core.db().conn()).await?;
         let maps = rows
             .into_iter()
             .map(|r| {
                 (
                     MapKey { app: r.app, instance: r.instance, kind: r.kind, source_id: r.source_id },
-                    r.target_id,
+                    Kept { target: r.target_id, print: r.fingerprint },
                 )
             })
             .collect();
         Ok(Self {
             core,
             dry_run,
+            overwrite,
             run_id,
             tally: Tally::default(),
             maps,
             pending: Vec::new(),
+            removed_tags: Default::default(),
+            removed_titles: Default::default(),
             next_placeholder: -1,
             addresses: Default::default(),
             marks: Default::default(),
@@ -115,7 +165,74 @@ impl Ctx {
 
     /// What a source record became, when it was imported before (or earlier in this run).
     pub fn mapped(&self, src: &SourceData, kind: &str, source_id: &str) -> Option<i64> {
-        self.maps.get(&Self::key(src, kind, source_id)).copied()
+        self.maps.get(&Self::key(src, kind, source_id)).map(|kept| kept.target)
+    }
+
+    /// What a source record became, when the source still says of it what it said when it was
+    /// imported. Nothing when the run is to import such records again.
+    pub fn same(&self, src: &SourceData, kind: &str, source_id: &str, print: &str) -> Option<i64> {
+        let kept = self.maps.get(&Self::key(src, kind, source_id)).filter(|_| !self.overwrite)?;
+        (kept.print.as_deref() == Some(print)).then_some(kept.target)
+    }
+
+    /// The fingerprint a source record had when it was imported. Nothing when the run is to
+    /// import such records again.
+    pub fn print_before(&self, src: &SourceData, kind: &str, source_id: &str) -> Option<&str> {
+        let kept = self.maps.get(&Self::key(src, kind, source_id)).filter(|_| !self.overwrite)?;
+        kept.print.as_deref()
+    }
+
+    /// Whether the source says something else of a record than when it was imported.
+    pub fn changed(&self, src: &SourceData, kind: &str, source_id: &str, print: &str) -> bool {
+        let kept = self.maps.get(&Self::key(src, kind, source_id));
+        kept.and_then(|kept| kept.print.as_deref()).is_some_and(|before| before != print)
+    }
+
+    /// What a record is to this run, counted unless it is taken in. `here` tells whether what
+    /// it became is still here. One that was removed is left out for the rest of the run, so
+    /// that nothing else is brought in for it.
+    pub fn since(
+        &mut self,
+        src: &SourceData,
+        kind: &str,
+        source_id: &str,
+        name: &str,
+        print: &str,
+        here: impl FnOnce(i64) -> bool,
+    ) -> Since {
+        match self.same(src, kind, source_id, print) {
+            Some(target) if here(target) => {
+                self.tally.unchanged(&src.key, kind);
+                Since::Same(target)
+            }
+            Some(_) => {
+                self.tally.left_removed(&src.key, kind, name);
+                self.set_aside(src, kind, source_id);
+                Since::Removed
+            }
+            None => Since::Take,
+        }
+    }
+
+    /// [`Ctx::since`] for records others refer to, with the ids and names of those that are here.
+    /// One that was removed and made again under its name is here, under another id.
+    pub fn since_named(
+        &mut self,
+        src: &SourceData,
+        kind: &str,
+        source_id: &str,
+        name: &str,
+        print: &str,
+        here: &[(i64, &str)],
+    ) -> Since {
+        let gone = self.same(src, kind, source_id, print).filter(|t| !here.iter().any(|(id, _)| id == t));
+        let again = here.iter().find(|(_, label)| label.eq_ignore_ascii_case(name));
+        if let Some((again, _)) = again.filter(|_| gone.is_some()) {
+            self.tally.unchanged(&src.key, kind);
+            self.hold(Self::key(src, kind, source_id), Kept { target: *again, print: Some(print.into()) });
+            return Since::Same(*again);
+        }
+        self.since(src, kind, source_id, name, print, |t| here.iter().any(|(id, _)| *id == t))
     }
 
     /// Whether what a record became is as the import left it: `updated_at` of it is no later
@@ -144,7 +261,7 @@ impl Ctx {
         self.maps
             .iter()
             .filter(|(k, _)| k.app == app && k.instance == src.instance && k.kind == kind)
-            .map(|(k, id)| (k.source_id.clone(), *id))
+            .map(|(k, kept)| (k.source_id.clone(), kept.target))
             .collect()
     }
 
@@ -154,7 +271,9 @@ impl Ctx {
         let app = src.app.map(|a| a.as_str()).unwrap_or_default();
         self.maps
             .iter()
-            .find(|(k, id)| **id == target && k.kind == kind && !(k.app == app && k.instance == src.instance))
+            .find(|(k, kept)| {
+                kept.target == target && k.kind == kind && !(k.app == app && k.instance == src.instance)
+            })
             .map(|(k, _)| crate::source::key_of_raw(&k.app, &k.instance))
     }
 
@@ -169,8 +288,8 @@ impl Ctx {
         let app = src.app.map(|a| a.as_str()).unwrap_or_default();
         self.maps
             .iter()
-            .filter(|(k, id)| {
-                **id == target && k.kind == kind && !(k.app == app && k.instance == src.instance)
+            .filter(|(k, kept)| {
+                kept.target == target && k.kind == kind && !(k.app == app && k.instance == src.instance)
             })
             .filter_map(|(k, _)| Some((SourceApp::parse(&k.app)?, k.instance.clone(), k.source_id.clone())))
             .collect()
@@ -194,9 +313,9 @@ impl Ctx {
     pub fn of_other_instances(&self, src: &SourceData, kind: &str) -> HashMap<i64, Vec<String>> {
         let app = src.app.map(|a| a.as_str()).unwrap_or_default();
         let mut out: HashMap<i64, Vec<String>> = HashMap::new();
-        for (key, id) in &self.maps {
+        for (key, kept) in &self.maps {
             if key.kind == kind && key.app == app && key.instance != src.instance {
-                out.entry(*id).or_default().push(key.instance.clone());
+                out.entry(kept.target).or_default().push(key.instance.clone());
             }
         }
         out
@@ -216,29 +335,136 @@ impl Ctx {
         source_id: &str,
         target: i64,
     ) -> Result<()> {
-        let key = Self::key(src, kind, source_id);
-        if self.maps.get(&key) == Some(&target) {
+        self.keep(Self::key(src, kind, source_id), target, None).await
+    }
+
+    /// Remembers what a source record became, and what the source says of it. When the source
+    /// said something else before, the report names the record as brought up to date.
+    pub async fn remember_as(
+        &mut self,
+        src: &SourceData,
+        kind: &str,
+        source_id: &str,
+        target: i64,
+        name: &str,
+        print: &str,
+    ) -> Result<()> {
+        if self.changed(src, kind, source_id, print) {
+            self.tally.updated(&src.key, kind, name);
+        }
+        self.keep(Self::key(src, kind, source_id), target, Some(print.to_string())).await
+    }
+
+    /// Remembers what a source record became and what the source says of it, without naming it
+    /// in the report.
+    pub async fn remember_quietly(
+        &mut self,
+        src: &SourceData,
+        kind: &str,
+        source_id: &str,
+        target: i64,
+        print: &str,
+    ) -> Result<()> {
+        self.keep(Self::key(src, kind, source_id), target, Some(print.to_string())).await
+    }
+
+    /// The settings of a kind Mediarr has once, by their key, that another install set in this
+    /// run or an earlier one.
+    pub fn set_by_others(&self, src: &SourceData, kind: &str) -> HashSet<String> {
+        let app = src.app.map(|a| a.as_str()).unwrap_or_default();
+        self.maps
+            .iter()
+            .filter(|(k, kept)| k.kind == kind && kept.target == SET && kept.print.is_some())
+            .filter(|(k, _)| !(k.app == app && k.instance == src.instance))
+            .map(|(k, _)| k.source_id.clone())
+            .collect()
+    }
+
+    /// Whether an install sets a setting Mediarr has once, which every install has its own value
+    /// of. The first one does, and goes on doing so when its value changes; the value of another
+    /// one is not taken. `first` tells whether no other one of this run came before, and
+    /// `others` are the keys of [`Ctx::set_by_others`].
+    pub fn turn(
+        &self,
+        src: &SourceData,
+        kind: &str,
+        key: &str,
+        print: &str,
+        first: bool,
+        others: &HashSet<String>,
+    ) -> Turn {
+        if self.same(src, kind, key, print).is_some() {
+            return Turn::Unchanged;
+        }
+        let kept = self.maps.get(&Self::key(src, kind, key)).filter(|_| !self.overwrite);
+        match kept {
+            Some(kept) if kept.target == SET && kept.print.is_some() => Turn::Sets,
+            _ if !self.overwrite && others.contains(key) => Turn::Others,
+            _ if first => Turn::Sets,
+            _ => Turn::Others,
+        }
+    }
+
+    /// Remembers that an install set a setting Mediarr has once.
+    pub async fn remember_set(
+        &mut self,
+        src: &SourceData,
+        kind: &str,
+        key: &str,
+        name: &str,
+        print: &str,
+    ) -> Result<()> {
+        self.remember_as(src, kind, key, SET, name, print).await
+    }
+
+    /// Remembers that the value of an install for a setting Mediarr has once was not taken,
+    /// because another install set it: said once, and again when it changes.
+    pub async fn remember_left(
+        &mut self,
+        src: &SourceData,
+        kind: &str,
+        key: &str,
+        print: &str,
+    ) -> Result<()> {
+        self.remember_quietly(src, kind, key, LEFT, print).await
+    }
+
+    /// Whether the source says of a setting that is not taken what it said in an earlier run,
+    /// which reported it; remembers what it says now.
+    pub fn said(&mut self, src: &SourceData, kind: &str, key: &str, value: &Value) -> bool {
+        let print = crate::print::of(value);
+        if self.same(src, kind, key, &print).is_some() {
+            return true;
+        }
+        self.hold(Self::key(src, kind, key), Kept { target: LEFT, print: Some(print) });
+        false
+    }
+
+    /// Remembers something, which is written with the next batch.
+    fn hold(&mut self, key: MapKey, kept: Kept) {
+        self.maps.insert(key.clone(), kept.clone());
+        if !self.dry_run && kept.target > 0 {
+            self.pending.push((key, kept));
+        }
+    }
+
+    async fn keep(&mut self, key: MapKey, target: i64, print: Option<String>) -> Result<()> {
+        let before = self.maps.get(&key);
+        let kept = Kept { target, print: print.or_else(|| before.and_then(|b| b.print.clone())) };
+        if before == Some(&kept) {
             return Ok(());
         }
-        self.maps.insert(key.clone(), target);
-        if !self.dry_run && target > 0 {
-            self.pending.push((key, target));
-            if self.pending.len() >= FLUSH_AT {
-                self.flush().await?;
-            }
+        self.hold(key, kept);
+        if self.pending.len() >= FLUSH_AT {
+            self.flush().await?;
         }
         Ok(())
     }
 
-    /// Notes in memory only what a record became: for records whose row and memory are
-    /// written together by the caller.
-    pub fn note(&mut self, src: &SourceData, kind: &str, source_id: &str, target: i64) {
-        self.maps.insert(Self::key(src, kind, source_id), target);
-    }
-
-    /// Notes in memory what a record became, by its key.
-    pub fn note_key(&mut self, key: MapKey, target: i64) {
-        self.maps.insert(key, target);
+    /// Notes in memory only what a record became, by its key: for records whose row and memory
+    /// are written together by the caller.
+    pub fn note_key(&mut self, key: MapKey, target: i64, print: Option<&str>) {
+        self.maps.insert(key, Kept { target, print: print.map(str::to_string) });
     }
 
     /// Writes what was remembered and not written yet.
@@ -251,8 +477,8 @@ impl Ctx {
         self.core
             .db()
             .write(|txn| async move {
-                for (key, target) in batch {
-                    upsert(&txn, key, *target).await?;
+                for (key, kept) in batch {
+                    upsert(&txn, key, kept.target, kept.print.as_deref()).await?;
                 }
                 Ok::<_, Error>(())
             })
@@ -351,8 +577,9 @@ pub async fn touch(txn: &DatabaseTransaction, key: &MapKey) -> Result<()> {
     Ok(())
 }
 
-/// Writes one remembered record inside a transaction.
-pub async fn upsert(txn: &DatabaseTransaction, key: &MapKey, target: i64) -> Result<()> {
+/// Writes one remembered record inside a transaction. A new fingerprint alone says nothing of
+/// what the record became, so it leaves the time of the last import as it is.
+pub async fn upsert(txn: &DatabaseTransaction, key: &MapKey, target: i64, print: Option<&str>) -> Result<()> {
     let now = mediarr_db::now();
     let existing = map::Entity::find()
         .filter(map::Column::App.eq(key.app.clone()))
@@ -362,11 +589,18 @@ pub async fn upsert(txn: &DatabaseTransaction, key: &MapKey, target: i64) -> Res
         .one(txn)
         .await?;
     match existing {
-        Some(row) if row.target_id == target => {}
+        Some(row)
+            if row.target_id == target && print.is_none_or(|p| row.fingerprint.as_deref() == Some(p)) => {}
         Some(row) => {
+            let moved = row.target_id != target;
             let mut active: map::ActiveModel = row.into();
-            active.target_id = Set(target);
-            active.updated_at = Set(now);
+            if moved {
+                active.target_id = Set(target);
+                active.updated_at = Set(now);
+            }
+            if let Some(print) = print {
+                active.fingerprint = Set(Some(print.to_string()));
+            }
             active.update(txn).await?;
         }
         None => {
@@ -376,6 +610,7 @@ pub async fn upsert(txn: &DatabaseTransaction, key: &MapKey, target: i64) -> Res
                 kind: Set(key.kind.clone()),
                 source_id: Set(key.source_id.clone()),
                 target_id: Set(target),
+                fingerprint: Set(print.map(str::to_string)),
                 created_at: Set(now),
                 updated_at: Set(now),
                 ..Default::default()

@@ -23,12 +23,13 @@ use mediarr_downloads::store::{
 };
 use serde_json::{Map, Value, json};
 
-use super::basics::tags_of;
+use super::basics::{tags_for, tags_of};
 use super::fields::{Numbered, numbered};
 use super::{free_name, rank};
-use crate::ctx::Ctx;
+use crate::ctx::{Ctx, Since};
 use crate::model::SourceApp;
 use crate::paths::CLIENT_FOLDERS;
+use crate::print;
 use crate::source::SourceData;
 use crate::value as v;
 
@@ -492,6 +493,35 @@ pub async fn report_wider_clients(ctx: &mut Ctx, src: &SourceData, all: &[&Sourc
     Ok(())
 }
 
+/// The fingerprint of a download client.
+fn client_print(src: &SourceData, record: &Value) -> String {
+    let named =
+        ["name", "implementation", "enable", "priority", "removeCompletedDownloads", "removeFailedDownloads"];
+    print::provider(src, record, &named)
+}
+
+/// The installs of the run whose record of the client `target` is the same client, the first of
+/// all first, and whether the record of `src` with these tags stays with it. One client cannot
+/// do for two installs whose titles have different tags: the install that comes first keeps it,
+/// and the others leave it for one of their own.
+fn sharing(
+    ctx: &Ctx,
+    src: &SourceData,
+    all: &[&SourceData],
+    target: i64,
+    tags: &[i64],
+) -> (Vec<Sharer>, bool) {
+    let mut sharing = sharers(ctx, src, all, target);
+    sharing.sort_by(|a, b| rank(a.app, &a.instance).cmp(&rank(b.app, &b.instance)));
+    let first = sharing
+        .first()
+        .filter(|s| src.app.is_some_and(|app| rank(s.app, &s.instance) < rank(app, &src.instance)));
+    let stays = first.is_none_or(|first| {
+        sharing.iter().any(|s| s.is_of(first.app, &first.instance) && same_tags(&s.tags, tags))
+    });
+    (sharing, stays)
+}
+
 /// Brings over the download clients of an install. `all` are the installs of the run.
 pub async fn clients(ctx: &mut Ctx, src: &SourceData, all: &[&SourceData]) -> Result<()> {
     let mut records: Vec<&Value> = src.list("downloadClient").iter().collect();
@@ -512,8 +542,14 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData, all: &[&SourceData]) -> Re
         None => service.clients().await?,
     };
     let tag_labels = ctx.core.tags().list().await?;
-    // The clients records of this install became in this run.
-    let mut given: HashSet<i64> = HashSet::new();
+    // The clients that are taken by records of this install, those it has not changed first.
+    let mut given: HashSet<i64> = records
+        .iter()
+        .filter_map(|r| {
+            let target = ctx.same(src, "downloadClient", &v::source_id(r)?, &client_print(src, r))?;
+            sharing(ctx, src, all, target, &tags_of(ctx, src, r)).1.then_some(target)
+        })
+        .collect();
     for record in records {
         let Some(id) = v::source_id(record) else { continue };
         let name = v::name_of(record);
@@ -527,6 +563,15 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData, all: &[&SourceData]) -> Re
             );
             continue;
         };
+        let print = client_print(src, record);
+        // One that another install has too may have to be taken out of that one again, because
+        // the tags of the other changed.
+        let shared = ctx.mapped(src, "downloadClient", &id);
+        let kept = shared.is_none_or(|t| sharing(ctx, src, all, t, &tags_of(ctx, src, record)).1);
+        let here = |t| existing.iter().any(|c| c.id == t);
+        if kept && ctx.since(src, "downloadClient", &id, &name, &print, here) != Since::Take {
+            continue;
+        }
         let mut source = v::settings_of(record);
         renamed(app, &kind.id, &mut source);
         let mut settings = Map::new();
@@ -595,26 +640,20 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData, all: &[&SourceData]) -> Re
             }
         }
         let wanted_place = place(&Value::Object(settings.clone()));
-        let tags = tags_of(ctx, src, record);
+        let tags = tags_for(ctx, src, record).await?;
         // What this record became before, unless an earlier record of the install has it.
         let before = ctx
             .mapped(src, "downloadClient", &id)
             .filter(|t| !given.contains(t) && existing.iter().any(|c| c.id == *t));
-        // One client cannot do for two installs whose titles have different tags. The install that
-        // comes first keeps it, and the others leave it for one of their own.
-        let mut sharing = before.map(|t| sharers(ctx, src, all, t)).unwrap_or_default();
-        sharing.sort_by(|a, b| rank(a.app, &a.instance).cmp(&rank(b.app, &b.instance)));
-        let first = sharing.first().map(|s| (s.app, s.instance.clone()));
-        let first = first.filter(|(a, instance)| rank(*a, instance) < rank(app, &src.instance));
-        let stays = first
-            .as_ref()
-            .is_none_or(|(a, i)| sharing.iter().any(|s| s.is_of(*a, i) && same_tags(&s.tags, &tags)));
+        let (mut sharing, stays) =
+            before.map_or_else(|| (Vec::new(), true), |t| sharing(ctx, src, all, t, &tags));
+        let goes_first = sharing.first().is_none_or(|s| rank(app, &src.instance) < rank(s.app, &s.instance));
         if !stays {
             sharing.clear();
         }
         let before = before.filter(|_| stays);
         let leaving: Vec<&Sharer> =
-            sharing.iter().filter(|s| first.is_none() && !same_tags(&s.tags, &tags)).collect();
+            sharing.iter().filter(|s| goes_first && !same_tags(&s.tags, &tags)).collect();
         // A client with other tags is offered to other titles, and a client another record of
         // this install became is the other one's: neither can stand for this record.
         let fits_here = |c: &DownloadClientView| {
@@ -834,7 +873,7 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData, all: &[&SourceData]) -> Re
                 }
             };
             given.insert(stand_in);
-            ctx.remember(src, "downloadClient", &id, stand_in).await?;
+            ctx.remember_as(src, "downloadClient", &id, stand_in, &name, &print).await?;
             if by_name {
                 ctx.remember(src, BY_NAME, &id, stand_in).await?;
             }
@@ -873,7 +912,7 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData, all: &[&SourceData]) -> Re
                 }
                 existing.retain(|c| c.id != client.id);
                 given.insert(client.id);
-                ctx.remember(src, "downloadClient", &id, client.id).await?;
+                ctx.remember_as(src, "downloadClient", &id, client.id, &name, &print).await?;
                 if by_name {
                     ctx.remember(src, BY_NAME, &id, client.id).await?;
                 }
@@ -909,10 +948,26 @@ pub async fn mappings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         let remote = v::text(record, "remotePath");
         let local = v::text(record, "localPath");
         let label = format!("{host}: {remote} → {local}");
+        let print = print::of(&json!([host, remote, local]));
+        let here = |id| {
+            existing.iter().any(|m| {
+                m.id == id || m.host.eq_ignore_ascii_case(&host) && same_folder(&m.remote_path, &remote)
+            })
+        };
+        if ctx.since(src, "remotePathMapping", &id, &label, &print, here) != Since::Take {
+            continue;
+        }
         let same = existing
             .iter()
             .find(|m| m.host.eq_ignore_ascii_case(&host) && same_folder(&m.remote_path, &remote));
-        if let Some(found) = same {
+        // One the install changed the local folder of follows it, unless another install has it too.
+        let moved = same
+            .filter(|m| !same_folder(&m.local_path, &local))
+            .filter(|m| ctx.mapped(src, "remotePathMapping", &id) == Some(m.id))
+            .filter(|_| ctx.changed(src, "remotePathMapping", &id, &print))
+            .filter(|m| ctx.other_owners(src, "remotePathMapping", m.id).is_empty())
+            .map(|m| m.id);
+        if let Some(found) = same.filter(|_| moved.is_none()) {
             // A client's folder is in one place here, so the second place cannot be kept.
             if !same_folder(&found.local_path, &local) {
                 ctx.tally.unmapped(
@@ -928,15 +983,24 @@ pub async fn mappings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 );
             }
             ctx.tally.merged(&src.key, "remotePathMapping");
-            ctx.remember(src, "remotePathMapping", &id, found.id).await?;
+            ctx.remember_as(src, "remotePathMapping", &id, found.id, &label, &print).await?;
             continue;
         }
         if ctx.dry_run {
             match ctx.core.fs().metadata(std::path::Path::new(&local)).await {
                 Ok(meta) if meta.is_dir() => {
-                    ctx.tally.imported(&src.key, "remotePathMapping");
-                    let stand_in = ctx.placeholder();
-                    ctx.remember(src, "remotePathMapping", &id, stand_in).await?;
+                    let stand_in = match moved {
+                        Some(id) => {
+                            ctx.tally.merged(&src.key, "remotePathMapping");
+                            id
+                        }
+                        None => {
+                            ctx.tally.imported(&src.key, "remotePathMapping");
+                            ctx.placeholder()
+                        }
+                    };
+                    ctx.remember_as(src, "remotePathMapping", &id, stand_in, &label, &print).await?;
+                    existing.retain(|m| m.id != stand_in);
                     existing.push(RemotePathMapping {
                         id: stand_in,
                         host,
@@ -953,13 +1017,19 @@ pub async fn mappings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             }
             continue;
         }
-        match service
-            .add_mapping(RemotePathMappingInput { host, remote_path: remote, local_path: local })
-            .await
-        {
+        let input = RemotePathMappingInput { host, remote_path: remote, local_path: local };
+        let outcome = match moved {
+            Some(id) => service.update_mapping(id, input).await,
+            None => service.add_mapping(input).await,
+        };
+        match outcome {
             Ok(mapping) => {
-                ctx.tally.imported(&src.key, "remotePathMapping");
-                ctx.remember(src, "remotePathMapping", &id, mapping.id).await?;
+                match moved {
+                    Some(_) => ctx.tally.merged(&src.key, "remotePathMapping"),
+                    None => ctx.tally.imported(&src.key, "remotePathMapping"),
+                }
+                ctx.remember_as(src, "remotePathMapping", &id, mapping.id, &label, &print).await?;
+                existing.retain(|m| m.id != mapping.id);
                 existing.push(mapping);
             }
             Err(e) => ctx.tally.skipped(&src.key, "remotePathMapping", &label, e.to_string()),

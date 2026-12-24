@@ -325,7 +325,11 @@ impl Migrator {
             .commands()
             .push(
                 COMMAND,
-                json!({ "planId": request.plan_id, "dryRun": request.dry_run }),
+                json!({
+                    "planId": request.plan_id,
+                    "dryRun": request.dry_run,
+                    "overwrite": request.overwrite,
+                }),
                 Priority::High,
                 Trigger::Manual,
             )
@@ -334,8 +338,8 @@ impl Migrator {
     }
 
     /// Runs a plan to the end and stores its report. `command` is the command it runs as.
-    pub async fn execute(&self, plan_id: &str, dry_run: bool, command: Option<i64>) -> Result<RunDetail> {
-        let stored = self.stored(plan_id)?;
+    pub async fn execute(&self, request: &RunRequest, command: Option<i64>) -> Result<RunDetail> {
+        let stored = self.stored(&request.plan_id)?;
         {
             let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
             if running.is_some() && command.is_none() {
@@ -343,13 +347,14 @@ impl Migrator {
             }
             *running = Some(command.unwrap_or(0));
         }
-        let outcome = self.execute_inner(&stored, dry_run).await;
+        let outcome = self.execute_inner(&stored, request).await;
         *self.running.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *self.progress.lock().unwrap_or_else(|e| e.into_inner()) = None;
         outcome
     }
 
-    async fn execute_inner(&self, stored: &StoredPlan, dry_run: bool) -> Result<RunDetail> {
+    async fn execute_inner(&self, stored: &StoredPlan, request: &RunRequest) -> Result<RunDetail> {
+        let dry_run = request.dry_run;
         let started_at = mediarr_db::now();
         let keys: Vec<String> = stored.sources.iter().map(|s| s.key.clone()).collect();
         let row = run::ActiveModel {
@@ -362,6 +367,8 @@ impl Migrator {
             merged: Set(0),
             skipped: Set(0),
             failed: Set(0),
+            unchanged: Set(0),
+            left_removed: Set(0),
             message: Set(String::new()),
             report: Set(json!({})),
             ..Default::default()
@@ -529,7 +536,7 @@ impl Migrator {
             .filter(|s| s.app == SourceApp::Prowlarr)
             .filter_map(|s| s.url.as_deref().and_then(host_port))
             .collect();
-        let mut ctx = match Ctx::load(self.core.clone(), dry_run, run_id).await {
+        let mut ctx = match Ctx::load(self.core.clone(), dry_run, request.overwrite, run_id).await {
             Ok(ctx) => ctx,
             Err(e) => {
                 report.status = "failed".into();
@@ -542,6 +549,7 @@ impl Migrator {
         let applied = apply::apply(&mut ctx, &data, prowlarr_hosts).await;
         let tally = std::mem::take(&mut ctx.tally);
         let (imported, merged, skipped, failed) = tally.totals();
+        let (unchanged, left_removed) = tally.left_alone();
         match applied {
             Ok(()) => {
                 report.status = "completed".into();
@@ -549,6 +557,12 @@ impl Migrator {
                     "{}{imported} imported, {merged} merged, {skipped} skipped, {failed} failed",
                     if dry_run { "Dry run: " } else { "" }
                 );
+                if unchanged > 0 {
+                    report.message.push_str(&format!(", {unchanged} unchanged"));
+                }
+                if left_removed > 0 {
+                    report.message.push_str(&format!(", {left_removed} left removed"));
+                }
                 if !unread.is_empty() {
                     report.message.push_str(&format!("; nothing was read of {unread}"));
                 }
@@ -582,6 +596,7 @@ impl Migrator {
 
     async fn finish(&self, run_id: i64, mut report: Report, tally: Tally) -> Result<RunDetail> {
         let (imported, merged, skipped, failed) = tally.totals();
+        let (unchanged, left_removed) = tally.left_alone();
         let (counts, unmapped, masked) = tally.into_parts();
         report.counts = counts;
         report.unmapped = unmapped;
@@ -598,6 +613,8 @@ impl Migrator {
         active.merged = Set(merged as i64);
         active.skipped = Set(skipped as i64);
         active.failed = Set(failed as i64);
+        active.unchanged = Set(unchanged as i64);
+        active.left_removed = Set(left_removed as i64);
         active.message = Set(report.message.chars().take(2000).collect());
         active.report = Set(serde_json::to_value(&report).map_err(|e| Error::Internal(e.to_string()))?);
         let saved = active.update(self.core.db().conn()).await?;
@@ -715,6 +732,8 @@ fn summary_of(row: &run::Model) -> RunSummary {
         merged: row.merged,
         skipped: row.skipped,
         failed: row.failed,
+        unchanged: row.unchanged,
+        left_removed: row.left_removed,
         message: row.message.clone(),
     }
 }

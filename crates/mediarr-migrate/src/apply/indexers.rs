@@ -23,10 +23,11 @@ use mediarr_releases::custom_formats::indexer_flags;
 use mediarr_releases::language::Language;
 use serde_json::{Map, Value};
 
-use super::basics::{real, tags_of};
+use super::basics::{real, tags_for};
 use super::{free_name, rank};
-use crate::ctx::Ctx;
+use crate::ctx::{Ctx, Since};
 use crate::model::SourceApp;
+use crate::print;
 use crate::source::SourceData;
 use crate::value as v;
 
@@ -279,6 +280,13 @@ pub async fn app_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     for record in records {
         let Some(id) = v::source_id(record) else { continue };
         let name = v::name_of(record);
+        let named =
+            ["name", "enableRss", "enableAutomaticSearch", "enableInteractiveSearch", "minimumSeeders"];
+        let print = print::of(&print::picked(record, &named));
+        let here: Vec<(i64, &str)> = existing.iter().map(|p| (p.id, p.name.as_str())).collect();
+        if ctx.since_named(src, "appProfile", &id, &name, &print, &here) != Since::Take {
+            continue;
+        }
         let input = AppProfileInput {
             name: name.clone(),
             enable_rss: v::b(record, "enableRss").unwrap_or(true),
@@ -302,7 +310,7 @@ pub async fn app_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     ctx.placeholder()
                 }
             };
-            ctx.remember(src, "appProfile", &id, stand_in).await?;
+            ctx.remember_as(src, "appProfile", &id, stand_in, &name, &print).await?;
             ctx.plan_name("appProfile", &name, stand_in);
             continue;
         }
@@ -317,7 +325,7 @@ pub async fn app_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 } else {
                     ctx.tally.merged(&src.key, "appProfile");
                 }
-                ctx.remember(src, "appProfile", &id, profile.id).await?;
+                ctx.remember_as(src, "appProfile", &id, profile.id, &name, &print).await?;
             }
             Err(e) => ctx.tally.failed(&src.key, "appProfile", &name, e.to_string()),
         }
@@ -337,6 +345,11 @@ pub async fn proxies(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         let Some(id) = v::source_id(record) else { continue };
         let name = v::name_of(record);
         let implementation = v::text(record, "implementation");
+        let print = print::provider(src, record, &["name", "implementation"]);
+        let here: Vec<(i64, &str)> = existing.iter().map(|p| (p.id, p.name.as_str())).collect();
+        if ctx.since_named(src, "indexerProxy", &id, &name, &print, &here) != Since::Take {
+            continue;
+        }
         let settings = flatten(&v::settings_of(record));
         let mut values = Vec::new();
         for (field, value) in &settings {
@@ -348,12 +361,8 @@ pub async fn proxies(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 values.push(FieldValue { name: field.clone(), value: value.clone() });
             }
         }
-        let input = ProxyInput {
-            name: name.clone(),
-            implementation,
-            fields: values,
-            tags: real(tags_of(ctx, src, record)),
-        };
+        let tags = real(tags_for(ctx, src, record).await?);
+        let input = ProxyInput { name: name.clone(), implementation, fields: values, tags };
         let target = ctx
             .mapped(src, "indexerProxy", &id)
             .filter(|t| existing.iter().any(|p| p.id == *t))
@@ -370,7 +379,7 @@ pub async fn proxies(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     ctx.placeholder()
                 }
             };
-            ctx.remember(src, "indexerProxy", &id, stand_in).await?;
+            ctx.remember_as(src, "indexerProxy", &id, stand_in, &name, &print).await?;
             ctx.plan_name("indexerProxy", &name, stand_in);
             continue;
         }
@@ -385,7 +394,7 @@ pub async fn proxies(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 } else {
                     ctx.tally.merged(&src.key, "indexerProxy");
                 }
-                ctx.remember(src, "indexerProxy", &id, proxy.id).await?;
+                ctx.remember_as(src, "indexerProxy", &id, proxy.id, &name, &print).await?;
             }
             Err(e) => ctx.tally.failed(&src.key, "indexerProxy", &name, e.to_string()),
         }
@@ -719,6 +728,24 @@ async fn refusal(
     service.check(&input, stored).await.err().map(|e| e.to_string())
 }
 
+/// The fingerprint of an indexer.
+fn indexer_print(src: &SourceData, record: &Value) -> String {
+    let named = [
+        "name",
+        "implementation",
+        "definitionName",
+        "enable",
+        "enableRss",
+        "enableAutomaticSearch",
+        "enableInteractiveSearch",
+        "appProfileId",
+        "priority",
+        "redirect",
+        "seasonSearchMaximumSingleEpisodeAge",
+    ];
+    print::provider(src, record, &named)
+}
+
 pub async fn indexers_of(ctx: &mut Ctx, src: &SourceData, prowlarr: &ProwlarrSeen) -> Result<()> {
     let records = src.list("indexer");
     ctx.tally.found(&src.key, "indexer", records.len());
@@ -734,8 +761,11 @@ pub async fn indexers_of(ctx: &mut Ctx, src: &SourceData, prowlarr: &ProwlarrSee
         Some(present) => present,
         None => service.list().await?.into_iter().map(|r| Present::new(r, &profiles)).collect(),
     };
-    // The indexers records of this install became in this run.
-    let mut given: HashSet<i64> = HashSet::new();
+    // The indexers that are taken by records of this install, those it has not changed first.
+    let mut given: HashSet<i64> = records
+        .iter()
+        .filter_map(|r| ctx.same(src, "indexer", &v::source_id(r)?, &indexer_print(src, r)))
+        .collect();
     for record in records {
         let Some(id) = v::source_id(record) else { continue };
         let name = v::name_of(record);
@@ -793,6 +823,11 @@ pub async fn indexers_of(ctx: &mut Ctx, src: &SourceData, prowlarr: &ProwlarrSee
             ctx.tally.skipped(&src.key, "indexer", &name, format!("Mediarr has no {what}"));
             continue;
         };
+        let print = indexer_print(src, record);
+        let here = |t| existing.iter().any(|p| p.id == t);
+        if ctx.since(src, "indexer", &id, &name, &print, here) != Since::Take {
+            continue;
+        }
         let mut fields = fields_for(Some(schema), &settings);
         if unbundled.is_some() {
             own_settings(&mut fields);
@@ -836,7 +871,7 @@ pub async fn indexers_of(ctx: &mut Ctx, src: &SourceData, prowlarr: &ProwlarrSee
         if let Some(days) = v::i(record, "seasonSearchMaximumSingleEpisodeAge").filter(|d| *d > 0) {
             fields.push(FieldValue { name: SINGLE_EPISODE_AGE.into(), value: Value::from(days) });
         }
-        let tags = tags_of(ctx, src, record);
+        let tags = tags_for(ctx, src, record).await?;
         let mut input = IndexerInput {
             name: name.clone(),
             implementation: schema.implementation.clone(),
@@ -992,7 +1027,7 @@ pub async fn indexers_of(ctx: &mut Ctx, src: &SourceData, prowlarr: &ProwlarrSee
                 }
             };
             given.insert(stand_in);
-            ctx.remember(src, "indexer", &id, stand_in).await?;
+            ctx.remember_as(src, "indexer", &id, stand_in, &name, &print).await?;
             let present = Present::would_be(schema, current.as_ref(), stand_in, input, joined_uses);
             existing.retain(|p| p.id != stand_in);
             existing.push(present);
@@ -1027,7 +1062,7 @@ pub async fn indexers_of(ctx: &mut Ctx, src: &SourceData, prowlarr: &ProwlarrSee
                     }
                 }
                 given.insert(resource.id);
-                ctx.remember(src, "indexer", &id, resource.id).await?;
+                ctx.remember_as(src, "indexer", &id, resource.id, &name, &print).await?;
                 let mut present = Present::new(resource, &profiles);
                 // A profile made just now is not among those read above.
                 present.uses = joined_uses;
@@ -1043,6 +1078,9 @@ pub async fn indexers_of(ctx: &mut Ctx, src: &SourceData, prowlarr: &ProwlarrSee
     ctx.plan("indexer", existing);
     Ok(())
 }
+
+/// What is remembered of the download client an indexer is pinned to.
+const PIN: &str = "indexerPin";
 
 /// An indexer pinned to one download client, pinned to what that client became. This comes
 /// after the download clients, which the indexers are imported before.
@@ -1067,6 +1105,11 @@ pub async fn download_clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         let name = v::name_of(record);
         let area = format!("indexer: {name}");
         let own = ctx.mapped(src, "indexer", &id);
+        // A pin the install has not changed stays as it is here, unless its indexer is a new one.
+        let print = print::of(&Value::from(wanted));
+        if ctx.same(src, PIN, &id, &print).is_some_and(|kept| own.is_none_or(|own| own == kept)) {
+            continue;
+        }
         // One Prowlarr synced into this install is here under Prowlarr's name for it.
         let synced = || {
             let plain = v::fold(name.trim_end_matches("(Prowlarr)"));
@@ -1078,7 +1121,7 @@ pub async fn download_clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 area,
                 DOWNLOAD_CLIENT_FIELD,
                 Some(wanted.to_string()),
-                "the indexer was not imported, so neither was its download client",
+                "the indexer is not in Mediarr, so its download client was not set either",
             );
             continue;
         };
@@ -1088,13 +1131,13 @@ pub async fn download_clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 area,
                 DOWNLOAD_CLIENT_FIELD,
                 Some(wanted.to_string()),
-                "its download client was not imported, so its releases go to a client picked as usual",
+                "its download client is not in Mediarr, so its releases go to a client picked as usual",
             );
             continue;
         };
         let current = existing.iter().find(|r| r.id == indexer);
         let pinned_to = indexer.to_string();
-        let now = ctx.planned_named("indexerPin", &pinned_to).or_else(|| {
+        let now = ctx.planned_named(PIN, &pinned_to).or_else(|| {
             current?
                 .fields
                 .iter()
@@ -1103,6 +1146,7 @@ pub async fn download_clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 .filter(|c| *c > 0)
         });
         if now == Some(client) {
+            ctx.remember_quietly(src, PIN, &id, indexer, &print).await?;
             continue;
         }
         // Where another install shares the indexer, the pin it got first stays.
@@ -1114,10 +1158,11 @@ pub async fn download_clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 Some(wanted.to_string()),
                 "another install pins this indexer to another download client, which was kept",
             );
+            ctx.remember_quietly(src, PIN, &id, indexer, &print).await?;
             continue;
         }
         if ctx.dry_run {
-            ctx.plan_name("indexerPin", &pinned_to, client);
+            ctx.plan_name(PIN, &pinned_to, client);
             continue;
         }
         let Some(current) = current else { continue };
@@ -1135,14 +1180,15 @@ pub async fn download_clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             }],
             tags: current.tags.clone(),
         };
-        if let Err(e) = service.update(indexer, input).await {
-            ctx.tally.unmapped(
+        match service.update(indexer, input).await {
+            Ok(_) => ctx.remember_quietly(src, PIN, &id, indexer, &print).await?,
+            Err(e) => ctx.tally.unmapped(
                 &src.key,
                 area,
                 DOWNLOAD_CLIENT_FIELD,
                 Some(wanted.to_string()),
                 e.to_string(),
-            );
+            ),
         }
     }
     Ok(())

@@ -3,7 +3,8 @@
 //!
 //! Mediarr keeps naming per media type and the other settings once for all. The first install
 //! of a media type (the default one first) sets them; a later install whose value differs is
-//! reported, with the value that was kept.
+//! reported, with the value that was kept. A later run writes only the settings that were
+//! changed at the install that set them.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -14,8 +15,9 @@ use mediarr_releases::service::Releases;
 use serde_json::{Map, Value, json};
 
 use super::library::int_choice;
-use crate::ctx::Ctx;
+use crate::ctx::{Ctx, Turn};
 use crate::model::SourceApp;
+use crate::print;
 use crate::source::SourceData;
 use crate::value as v;
 
@@ -87,27 +89,28 @@ pub async fn naming(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     };
     let mut doc = serde_json::to_value(&current).map_err(|e| Error::Internal(e.to_string()))?;
     let Some(obj) = doc.as_object_mut() else { return Ok(()) };
+    let mut wanted: Vec<(&'static str, Value)> = Vec::new();
     let rename_key = match app {
         SourceApp::Radarr => "renameMovies",
         SourceApp::Sonarr => "renameEpisodes",
         _ => "renameTracks",
     };
     if let Some(rename) = v::b(source, rename_key) {
-        obj.insert("rename".into(), json!(rename));
+        wanted.push(("rename", json!(rename)));
     }
     if let Some(replace) = v::b(source, "replaceIllegalCharacters") {
-        obj.insert("replaceIllegalCharacters".into(), json!(replace));
+        wanted.push(("replaceIllegalCharacters", json!(replace)));
     }
     if let Some(c) = v::get(source, "colonReplacementFormat").and_then(colon) {
-        obj.insert("colonReplacement".into(), json!(c));
+        wanted.push(("colonReplacement", json!(c)));
     }
     if let Some(custom) = v::s(source, "customColonReplacementFormat") {
-        obj.insert("customColonReplacement".into(), json!(custom));
+        wanted.push(("customColonReplacement", json!(custom)));
     }
     if let Some(style) = v::get(source, "multiEpisodeStyle").and_then(multi_episode) {
-        obj.insert("multiEpisodeStyle".into(), json!(style));
+        wanted.push(("multiEpisodeStyle", json!(style)));
     }
-    let formats: &[&str] = match app {
+    let formats: &[&'static str] = match app {
         SourceApp::Radarr => &["standardMovieFormat", "movieFolderFormat"],
         SourceApp::Sonarr => &[
             "standardEpisodeFormat",
@@ -121,8 +124,55 @@ pub async fn naming(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     };
     for key in formats {
         if let Some(format) = v::s(source, key) {
-            obj.insert((*key).to_string(), json!(format));
+            wanted.push((*key, json!(format)));
         }
+    }
+    let first = ctx.marks.insert(sort.clone());
+    let others = ctx.set_by_others(src, "naming");
+    let (mut set, mut left, mut differs) = (Vec::new(), Vec::new(), false);
+    for (to, value) in wanted {
+        let key = format!("{media_type}:{to}");
+        let print = print::of(&value);
+        match ctx.turn(src, "naming", &key, &print, first, &others) {
+            Turn::Unchanged => {}
+            Turn::Sets => {
+                obj.insert(to.into(), value);
+                set.push((key, to, print));
+            }
+            Turn::Others => {
+                differs |= obj.get(to) != Some(&value);
+                left.push((key, print));
+            }
+        }
+    }
+    if set.is_empty() && left.is_empty() {
+        ctx.tally.unchanged(&src.key, "naming");
+        return Ok(());
+    }
+    if differs {
+        ctx.tally.unmapped(
+            &src.key,
+            "naming",
+            "file and folder formats",
+            None,
+            "naming is kept once per media type; that of the install imported first was kept",
+        );
+    }
+    for (key, print) in left {
+        ctx.remember_left(src, "naming", &key, &print).await?;
+    }
+    if set.is_empty() {
+        if differs {
+            ctx.tally.skipped(
+                &src.key,
+                "naming",
+                "naming",
+                "another install of the same media type was imported first",
+            );
+        } else {
+            ctx.tally.merged(&src.key, "naming");
+        }
+        return Ok(());
     }
     let config: NamingConfig = match serde_json::from_value(doc) {
         Ok(config) => config,
@@ -131,47 +181,25 @@ pub async fn naming(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             return Ok(());
         }
     };
-    let first = ctx.marks.insert(format!("naming:{media_type}"));
-    if !first {
-        if config != current {
-            ctx.tally.skipped(
-                &src.key,
-                "naming",
-                "naming",
-                "another install of the same media type was imported first",
-            );
-            ctx.tally.unmapped(
-                &src.key,
-                "naming",
-                "file and folder formats",
-                None,
-                "naming is kept once per media type; that of the install imported first was kept",
-            );
-        } else {
-            ctx.tally.merged(&src.key, "naming");
-        }
-        return Ok(());
-    }
-    // Nothing to store, so nothing to check either.
     if config == current {
-        ctx.tally.merged(&src.key, "naming");
-        return Ok(());
-    }
-    if ctx.dry_run {
+        // Nothing to store, so nothing to check either.
+    } else if ctx.dry_run {
         let kind = releases.kind_of(media_type)?;
         let config = config.completed(kind);
         match config.validate(kind) {
-            Ok(()) => {
-                ctx.tally.merged(&src.key, "naming");
-                ctx.plan(sort, vec![config]);
+            Ok(()) => ctx.plan(sort, vec![config]),
+            Err(e) => {
+                ctx.tally.failed(&src.key, "naming", "naming", e);
+                return Ok(());
             }
-            Err(e) => ctx.tally.failed(&src.key, "naming", "naming", e),
         }
+    } else if let Err(e) = releases.set_naming(media_type, config).await {
+        ctx.tally.failed(&src.key, "naming", "naming", e.to_string());
         return Ok(());
     }
-    match releases.set_naming(media_type, config).await {
-        Ok(_) => ctx.tally.merged(&src.key, "naming"),
-        Err(e) => ctx.tally.failed(&src.key, "naming", "naming", e.to_string()),
+    ctx.tally.merged(&src.key, "naming");
+    for (key, to, print) in set {
+        ctx.remember_set(src, "naming", &key, to, &print).await?;
     }
     Ok(())
 }
@@ -487,20 +515,21 @@ const ELSEWHERE: &[(&str, &str)] = &[
 /// Saves the changes to a settings section: all together, and one by one when that is
 /// refused, so that a value Mediarr does not take is reported alone and the rest is kept. What
 /// is refused is tried again once the others are in, as some settings need another beside them.
+/// Returns the settings that were refused.
 async fn store(
     ctx: &mut Ctx,
     src: &SourceData,
     section: &str,
     mut doc: Map<String, Value>,
     mut changes: Vec<(&'static str, Value)>,
-) -> Result<()> {
+) -> Result<Vec<&'static str>> {
     if changes.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let mut all = doc.clone();
     all.extend(changes.iter().map(|(key, value)| ((*key).to_string(), value.clone())));
     match ctx.core.settings().set_named(section, Value::Object(all)).await {
-        Ok(_) => return Ok(()),
+        Ok(_) => return Ok(Vec::new()),
         Err(Error::Invalid(_)) => {}
         Err(e) => return Err(e),
     }
@@ -517,6 +546,7 @@ async fn store(
             }
         }
         if refused.is_empty() || refused.len() == count {
+            let keys = refused.iter().map(|(key, _, _)| *key).collect();
             for (key, value, why) in refused {
                 ctx.tally.unmapped(
                     &src.key,
@@ -526,7 +556,7 @@ async fn store(
                     format!("Mediarr does not take this value: {why}"),
                 );
             }
-            return Ok(());
+            return Ok(keys);
         }
         changes = refused.into_iter().map(|(key, value, _)| (key, value)).collect();
     }
@@ -542,15 +572,19 @@ async fn recycle_bin(ctx: &mut Ctx, src: &SourceData, wanted: &mut Vec<(&'static
     }
     if let Err(e) = ctx.core.root_folders().check_recycle_bin(&path).await {
         wanted.remove(at);
+        let own = ctx.core.settings().get_named(MEDIA).ok().and_then(|here| v::s(&here, "recycleBin"));
         ctx.tally.unmapped(
             &src.key,
             "settings",
             "recycleBin",
             Some(path),
-            format!(
-                "Mediarr cannot use this folder, so no recycle bin was set and what is replaced or deleted \
-                 is gone; set one before safe mode is lifted: {e}"
-            ),
+            match own {
+                Some(own) => format!("Mediarr cannot use this folder, so {own} was kept: {e}"),
+                None => format!(
+                    "Mediarr cannot use this folder, so no recycle bin was set and what is replaced or deleted \
+                     is gone; set one before safe mode is lifted: {e}"
+                ),
+            },
         );
         return;
     }
@@ -570,6 +604,15 @@ async fn recycle_bin(ctx: &mut Ctx, src: &SourceData, wanted: &mut Vec<(&'static
              give a folder mapping or change it in the media management settings",
         );
     }
+}
+
+/// What the settings Mediarr has once are remembered under, by section and key. Those it has
+/// elsewhere are kept there too, so that they are reported once.
+const SETTING: &str = "mediaManagement";
+
+/// The key a setting is remembered under.
+fn setting_key(section: &str, key: &str) -> String {
+    format!("{section}:{key}")
 }
 
 pub async fn configuration(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
@@ -600,9 +643,21 @@ pub async fn configuration(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     if src.app == Some(SourceApp::Lidarr) && !wanted.iter().any(|(_, key, _)| *key == WATCH) {
         wanted.push((MEDIA, WATCH, json!(true)));
     }
+    // What the install still says as it did stays as it is here.
+    let count = wanted.len();
+    wanted.retain(|(section, key, value)| {
+        ctx.same(src, SETTING, &setting_key(section, key), &print::of(value)).is_none()
+    });
+    // A recycle bin that cannot be used is tried again each time, and said again.
     recycle_bin(ctx, src, &mut wanted).await;
+    let settled = wanted.is_empty() && count > 0;
+    if settled {
+        ctx.tally.unchanged(&src.key, "mediaManagement");
+    }
     for (key, why) in ELSEWHERE {
-        if let Some(value) = documents.iter().find_map(|doc| v::get(doc, key)).filter(|v| !v.is_null()) {
+        if let Some(value) = documents.iter().find_map(|doc| v::get(doc, key)).filter(|v| !v.is_null())
+            && !ctx.said(src, SETTING, &setting_key("elsewhere", key), value)
+        {
             ctx.tally.unmapped(&src.key, "settings", *key, v::shown(key, value), *why);
         }
     }
@@ -611,7 +666,9 @@ pub async fn configuration(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         let choice = int_choice(v::get(doc, "seasonPackUpgrade"), &["all", "threshold", "any"])?;
         Some((choice, v::f(doc, "seasonPackUpgradeThreshold")))
     });
-    if let Some((choice, threshold)) = packs.filter(|(choice, _)| *choice != "all") {
+    if let Some((choice, threshold)) = packs.filter(|(choice, _)| *choice != "all")
+        && !ctx.said(src, SETTING, "elsewhere:seasonPackUpgrade", &json!([choice, threshold]))
+    {
         ctx.tally.unmapped(
             &src.key,
             "settings",
@@ -626,6 +683,7 @@ pub async fn configuration(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     let mut sections: Vec<&'static str> = wanted.iter().map(|(s, _, _)| *s).collect();
     sections.sort_unstable();
     sections.dedup();
+    let others = ctx.set_by_others(src, SETTING);
     let mut failed = false;
     for section in sections {
         let sort = format!("settings:{section}");
@@ -645,13 +703,21 @@ pub async fn configuration(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         let mut doc: Map<String, Value> = stored.as_object().cloned().unwrap_or_default();
         let first = ctx.marks.insert(sort.clone());
         let mut changes = Vec::new();
+        let mut set = Vec::new();
         for (_, key, value) in wanted.iter().filter(|(s, _, _)| *s == section) {
             // Only one of the applications has this one, so the others cannot have set it.
             let first = if *key == WATCH { ctx.marks.insert(format!("{sort}:{key}")) } else { first };
+            let (place, print) = (setting_key(section, key), print::of(value));
+            let sets = ctx.turn(src, SETTING, &place, &print, first, &others) == Turn::Sets;
+            if sets {
+                set.push((*key, place, print));
+            } else {
+                ctx.remember_left(src, SETTING, &place, &print).await?;
+            }
             if doc.get(*key) == Some(value) {
                 continue;
             }
-            if first {
+            if sets {
                 changes.push((*key, value.clone()));
             } else {
                 ctx.tally.unmapped(
@@ -663,15 +729,30 @@ pub async fn configuration(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 );
             }
         }
+        let mut refused = Vec::new();
         if ctx.dry_run {
             doc.extend(changes.into_iter().map(|(key, value)| (key.to_string(), value)));
             ctx.plan(sort, vec![Value::Object(doc)]);
-        } else if let Err(e) = store(ctx, src, section, doc, changes).await {
-            failed = true;
-            ctx.tally.failed(&src.key, "mediaManagement", format!("settings: {section}"), e.to_string());
+        } else {
+            match store(ctx, src, section, doc, changes).await {
+                Ok(keys) => refused = keys,
+                Err(e) => {
+                    failed = true;
+                    let what = format!("settings: {section}");
+                    ctx.tally.failed(&src.key, "mediaManagement", what, e.to_string());
+                    continue;
+                }
+            }
+        }
+        for (key, place, print) in set {
+            if refused.contains(&key) {
+                ctx.remember_left(src, SETTING, &place, &print).await?;
+            } else {
+                ctx.remember_set(src, SETTING, &place, key, &print).await?;
+            }
         }
     }
-    if !failed {
+    if !failed && !settled {
         ctx.tally.merged(&src.key, "mediaManagement");
     }
     Ok(())

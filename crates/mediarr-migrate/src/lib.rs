@@ -4,7 +4,8 @@
 //!
 //! Files are adopted where they are, never moved, renamed or downloaded again. Two installs
 //! of one application become two versions of the same titles. What was imported is
-//! remembered, so that a second run brings things up to date instead of making them twice.
+//! remembered with what the install said, so that a later run brings over what is new or was
+//! changed there, and leaves alone what was corrected or removed here meanwhile.
 //! Every run, dry or real, leaves a reconciliation report.
 
 pub mod apply;
@@ -13,6 +14,7 @@ pub mod entity;
 pub mod migrations;
 pub mod model;
 pub mod paths;
+pub mod print;
 pub mod report;
 pub mod service;
 pub mod source;
@@ -23,6 +25,8 @@ use std::sync::Arc;
 use mediarr_core::commands::{CommandContext, CommandHandler, Exclusivity};
 use mediarr_core::{Core, Extension};
 use mediarr_db::sea_orm_migration::MigrationTrait;
+
+use crate::model::RunRequest;
 
 pub use service::{COMMAND, Migrator};
 
@@ -82,10 +86,14 @@ impl CommandHandler for MigrateCommand {
     }
 
     async fn run(&self, ctx: &CommandContext, body: serde_json::Value) -> Result<Option<String>, String> {
-        let plan_id = body.get("planId").and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
-        let dry_run = body.get("dryRun").and_then(serde_json::Value::as_bool).unwrap_or(false);
-        ctx.progress(if dry_run { "Dry run of the import" } else { "Importing" }).await;
-        let detail = self.0.execute(&plan_id, dry_run, Some(ctx.id)).await.map_err(|e| e.to_string())?;
+        let flag = |name: &str| body.get(name).and_then(serde_json::Value::as_bool).unwrap_or(false);
+        let request = RunRequest {
+            plan_id: body.get("planId").and_then(serde_json::Value::as_str).unwrap_or_default().to_string(),
+            dry_run: flag("dryRun"),
+            overwrite: flag("overwrite"),
+        };
+        ctx.progress(if request.dry_run { "Dry run of the import" } else { "Importing" }).await;
+        let detail = self.0.execute(&request, Some(ctx.id)).await.map_err(|e| e.to_string())?;
         match detail.report.status.as_str() {
             "completed" => Ok(Some(detail.report.message)),
             _ => Err(detail.report.message),

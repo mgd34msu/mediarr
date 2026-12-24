@@ -7,10 +7,11 @@ use mediarr_music::profiles::{
     MetadataProfile, MetadataProfileInput, MetadataProfiles, PRIMARY_TYPES, ProfileEntry, RELEASE_STATUSES,
     SECONDARY_TYPES,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::{counterpart, name_for};
-use crate::ctx::Ctx;
+use crate::ctx::{Ctx, Since};
+use crate::print;
 use crate::source::SourceData;
 use crate::value as v;
 
@@ -36,6 +37,23 @@ fn entries(record: &Value, key: &str, inner: &[&str], all: &[&str]) -> Vec<Profi
         .collect()
 }
 
+fn primary_types(record: &Value) -> Vec<ProfileEntry> {
+    entries(record, "primaryAlbumTypes", &["albumType", "primaryAlbumType"], &PRIMARY_TYPES)
+}
+
+fn secondary_types(record: &Value) -> Vec<ProfileEntry> {
+    entries(record, "secondaryAlbumTypes", &["albumType", "secondaryAlbumType"], &SECONDARY_TYPES)
+}
+
+fn statuses(record: &Value) -> Vec<ProfileEntry> {
+    entries(record, "releaseStatuses", &["releaseStatus"], &RELEASE_STATUSES)
+}
+
+/// The fingerprint of a metadata profile.
+fn print_of(record: &Value) -> String {
+    print::of(&json!([v::name_of(record), primary_types(record), secondary_types(record), statuses(record)]))
+}
+
 pub async fn metadata_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     let records = src.list("metadataProfile");
     ctx.tally.found(&src.key, "metadataProfile", records.len());
@@ -47,26 +65,24 @@ pub async fn metadata_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         Some(here) => here,
         None => profiles.list().await?,
     };
-    // The profiles records of this install became in this run.
-    let mut given: HashSet<i64> = HashSet::new();
+    // The profiles that are taken by records of this install, those it has not changed first.
+    let mut given: HashSet<i64> = records
+        .iter()
+        .filter_map(|r| ctx.same(src, "metadataProfile", &v::source_id(r)?, &print_of(r)))
+        .collect();
     for record in records {
         let Some(id) = v::source_id(record) else { continue };
         let name = v::name_of(record);
+        let print = print_of(record);
+        let here: Vec<(i64, &str)> = existing.iter().map(|p| (p.id, p.name.as_str())).collect();
+        if ctx.since_named(src, "metadataProfile", &id, &name, &print, &here) != Since::Take {
+            continue;
+        }
         let mut input = MetadataProfileInput {
             name: name.clone(),
-            primary_album_types: entries(
-                record,
-                "primaryAlbumTypes",
-                &["albumType", "primaryAlbumType"],
-                &PRIMARY_TYPES,
-            ),
-            secondary_album_types: entries(
-                record,
-                "secondaryAlbumTypes",
-                &["albumType", "secondaryAlbumType"],
-                &SECONDARY_TYPES,
-            ),
-            release_statuses: entries(record, "releaseStatuses", &["releaseStatus"], &RELEASE_STATUSES),
+            primary_album_types: primary_types(record),
+            secondary_album_types: secondary_types(record),
+            release_statuses: statuses(record),
         };
         // Lidarr's None profile is Mediarr's: both are fixed, and the same.
         let none = name.eq_ignore_ascii_case("None");
@@ -100,7 +116,7 @@ pub async fn metadata_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         {
             ctx.tally.merged(&src.key, "metadataProfile");
             given.insert(kept);
-            ctx.remember(src, "metadataProfile", &id, kept).await?;
+            ctx.remember_as(src, "metadataProfile", &id, kept, &name, &print).await?;
             continue;
         }
         if ctx.dry_run {
@@ -115,7 +131,7 @@ pub async fn metadata_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 }
             };
             given.insert(stand_in);
-            ctx.remember(src, "metadataProfile", &id, stand_in).await?;
+            ctx.remember_as(src, "metadataProfile", &id, stand_in, &name, &print).await?;
             existing.retain(|p| p.id != stand_in);
             existing.push(MetadataProfile {
                 id: stand_in,
@@ -138,7 +154,7 @@ pub async fn metadata_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     ctx.tally.merged(&src.key, "metadataProfile");
                 }
                 given.insert(profile.id);
-                ctx.remember(src, "metadataProfile", &id, profile.id).await?;
+                ctx.remember_as(src, "metadataProfile", &id, profile.id, &name, &print).await?;
                 existing.retain(|p| p.id != profile.id);
                 existing.push(profile);
             }
