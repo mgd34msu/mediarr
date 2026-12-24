@@ -124,7 +124,9 @@ export function ManualImportPage() {
           folderName: candidate.folderName,
           titleId: choiceOf(candidate).titleId,
           versionId: versionOf(candidate),
-          itemIds: changed(candidate) ? null : candidate.itemIds,
+          // Never an empty list, which the server takes to be every file of the title: null has
+          // it read the name, and refuse the file when the name does not say.
+          itemIds: changed(candidate) || candidate.itemIds.length === 0 ? null : candidate.itemIds,
           quality: candidate.quality,
           languages: candidate.languages,
           releaseGroup: candidate.releaseGroup,
