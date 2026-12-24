@@ -1388,7 +1388,8 @@ impl Xbmc {
         Ok(())
     }
 
-    /// The folder above what Kodi's video library has of the title.
+    /// The folder a scan of the title looks in. Kodi lists a show by its folder and a movie
+    /// by its video file, and its paths are those of its own system, with either slash.
     async fn video_folder(&self, ctx: &Ctx, kodi: KodiLibrary, title: &TitleInfo) -> Result<Option<String>> {
         let Some(wanted) = title.links.get(kodi.source) else { return Ok(None) };
         let listed = self.rpc(ctx, kodi.method, json!({ "properties": [kodi.identifier, "file"] })).await?;
@@ -1398,7 +1399,13 @@ impl Xbmc {
             .flatten()
             .find(|entry| entry[kodi.identifier].as_str() == Some(wanted.as_str()))
             .and_then(|entry| entry["file"].as_str())
-            .and_then(|file| Path::new(file).parent().and_then(Path::to_str).map(str::to_string)))
+            .and_then(|file| {
+                if kodi.method == "VideoLibrary.GetTvShows" {
+                    Some(file.to_string())
+                } else {
+                    file.rfind(['/', '\\']).map(|at| file[..=at].to_string())
+                }
+            }))
     }
 
     /// The source of Kodi's music library that holds the artist. Artists have no folder of
