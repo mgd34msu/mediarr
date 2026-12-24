@@ -63,7 +63,8 @@ pub struct SystemStatus {
     /// Set when the application has to be restarted before it changes anything again, with
     /// the reason: a backup was restored into the database it runs on (PostgreSQL). While it
     /// is set the command queue and the scheduler are stopped, and every request that would
-    /// change something is answered with `409`, code `conflict`, and a message that says so.
+    /// change something is answered with `409`, code `conflict`, and a message that says so;
+    /// restarting, shutting down, signing in and signing out still work.
     /// The moment it becomes set is announced on the realtime channel as an event for the
     /// resource `system`, whose body is this value.
     // Written as null when no restart is required, never left out.
@@ -75,16 +76,30 @@ pub struct SystemStatus {
 /// a backup is being loaded into the database, and from then until the application is
 /// restarted. Reading goes on. The services refuse the same on their own; this is the one
 /// place that holds for every operation there is and will be.
+///
+/// While a restart is what everything waits for, the way to it stays open; see
+/// [`leads_to_a_restart`].
 pub async fn refuse_changes_when_none_are_accepted(
     State(core): State<Core>,
     request: Request,
     next: Next,
 ) -> Response {
     let reads = matches!(*request.method(), Method::GET | Method::HEAD | Method::OPTIONS);
-    if !reads && let Err(refusal) = core.events().allow_change() {
+    if !reads
+        && let Err(refusal) = core.events().allow_change()
+        && !(core.events().restart_required().is_some() && leads_to_a_restart(request.uri().path()))
+    {
         return ApiError::from(refusal).into_response();
     }
     next.run(request).await
+}
+
+/// Whether a request to this address is needed to restart the application, or to stop it: the
+/// two themselves, and signing in and out. A restored backup brought the sessions of its own
+/// moment with it, so whoever restored it may have to sign in again before they can restart.
+fn leads_to_a_restart(path: &str) -> bool {
+    matches!(path, "/system/restart" | "/system/shutdown" | "/auth/logout" | "/auth/plex/pin")
+        || path.starts_with("/auth/login/")
 }
 
 /// What is running: version, platform, database, safe mode and the media types.
