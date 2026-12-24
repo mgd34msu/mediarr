@@ -257,6 +257,27 @@ impl Users {
         Ok(Some(Identity { user, via: "session", session: Some(id) }))
     }
 
+    /// For a browser session kept across visits (a "remember me" sign-in), how long its cookie
+    /// should still live: the session's own remaining life, so the cookie can be re-sent with a
+    /// `Max-Age` that keeps pace with the session as each visit extends it. `None` for a short,
+    /// browser-session cookie, for a caller not recognised by a session, or for a session that
+    /// is gone; none of those gets a `Max-Age`.
+    pub async fn session_max_age(&self, identity: &Identity) -> Result<Option<Duration>> {
+        let Some(id) = identity.session.as_deref() else {
+            return Ok(None);
+        };
+        let Some(row) = session::Entity::find_by_id(id.to_string()).one(self.conn()).await? else {
+            return Ok(None);
+        };
+        // A session not remembered lasts SHORT_SESSION_HOURS and stays a session cookie; a
+        // remembered one lasts at least a day. The life chosen at sign-in is kept as the session
+        // is extended, so the two never overlap and the length tells them apart.
+        if row.expires_at - row.last_seen_at <= chrono::Duration::hours(SHORT_SESSION_HOURS) {
+            return Ok(None);
+        }
+        Ok((row.expires_at - Utc::now()).to_std().ok())
+    }
+
     async fn by_external(&self, name: &str, create: bool) -> Result<Option<Identity>> {
         // The identifier a trusted proxy sends is matched against the user name first, which is
         // unique, and only then against the email address, and that only when exactly one
