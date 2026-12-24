@@ -931,14 +931,19 @@ fn check_samples(kind: ReleaseKind, config: &crate::naming::NamingConfig) -> Res
             }
             continue;
         };
-        let season_ok = check.season_number.is_none_or(|s| s == episode.season_number);
-        let episodes_ok =
-            check.episode_numbers.is_empty() || check.episode_numbers == episode.episode_numbers;
-        let date_ok = check.air_date.is_none() || check.air_date == episode.air_date;
-        let absolute_ok = check.absolute_episode_number.is_none_or(|a| {
-            episode.absolute_episode_numbers.contains(&a) || !episode.episode_numbers.is_empty()
-        });
-        if !(season_ok && episodes_ok && date_ok && absolute_ok) {
+        // Only what is read from the name can be compared: for a daily series the air date, for
+        // anime the absolute number, and season and episode where there is neither.
+        let same = match check.format {
+            "dailyEpisodeFormat" if episode.air_date.is_some() => episode.air_date == check.air_date,
+            "animeEpisodeFormat" if !episode.absolute_episode_numbers.is_empty() => {
+                episode.absolute_episode_numbers.first().copied() == check.absolute_episode_number
+            }
+            _ => {
+                check.season_number.is_none_or(|s| s == episode.season_number)
+                    && check.episode_numbers == episode.episode_numbers
+            }
+        };
+        if !same {
             return Err(Error::invalid(format!(
                 "the {} makes names that are read back as other episodes, for example {}",
                 check.format, check.file_name
