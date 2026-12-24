@@ -10,6 +10,7 @@ import type {
   DiscoverMediaStatus,
   DiscoverNamed,
   DiscoverOption,
+  DiscoverPartStatus,
   DiscoverRecent,
   DiscoverResults,
   DiscoverSlider,
@@ -279,10 +280,20 @@ export const AVAILABILITY_TONE: Record<MediaAvailability, Tone> = {
   deleted: "neutral",
 };
 
-/** Whether a title can still be asked for: nothing of it, or only some of it, is there or on its way. */
-export function requestable(status: DiscoverMediaStatus, fourK = false): boolean {
+/**
+ * Whether a title can still be asked for. With `parts`, the seasons or albums of the title,
+ * they decide: one that is there or on its way says nothing of the others, and with none left
+ * there is nothing to choose. When only the specials are left, the status of the title decides
+ * as it does without parts: the server takes requests for them only where the settings say so.
+ */
+export function requestable(status: DiscoverMediaStatus, fourK = false, parts: readonly DiscoverPartStatus[] = []): boolean {
   const availability = fourK ? status.availability4k : status.availability;
-  return availability === "unknown" || availability === "partiallyAvailable";
+  if (parts.length > 0 && availability !== "blocklisted") {
+    const left = parts.filter((part) => (fourK ? part.availability4k : part.availability) === "unknown");
+    if (left.length === 0) return false;
+    if (left.some((part) => part.number !== 0)) return true;
+  }
+  return availability === "unknown" || availability === "partiallyAvailable" || availability === "deleted";
 }
 
 /** The media type a Discover entry is requested as, from the kind of entry. */
