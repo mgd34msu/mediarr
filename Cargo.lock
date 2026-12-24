@@ -2914,6 +2914,7 @@ dependencies = [
  "mediarr-fs",
  "mediarr-http",
  "mediarr-mediaservers",
+ "mediarr-metafiles",
  "mediarr-releases",
  "nix",
  "regex",

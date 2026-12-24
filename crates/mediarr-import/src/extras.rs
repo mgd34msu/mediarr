@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use mediarr_core::files::{ExtraKind, MediaFile, NewExtraFile, relative_to};
 use mediarr_core::media::library::Version;
 use mediarr_fs::{Entry, Fs};
+use mediarr_metafiles::MetadataFiles;
 use mediarr_releases::ReleaseKind;
 use mediarr_releases::parser::model::ParsedEpisode;
 
@@ -80,6 +81,19 @@ fn is_text_subtitle(stem: &str, name: &str, ext: &str) -> bool {
         && suffix_after(stem, name).is_some_and(|suffix| {
             parts_of(&suffix).all(says_which_subtitle) && subtitle_language(&suffix).0.is_some()
         })
+}
+
+/// Whether a file can be one that Kodi and other players read about the video with this stem, by
+/// its name: `Film.nfo`, `Film-thumb.jpg`, or `movie.nfo` for the only one of a folder.
+fn may_describe(stem: &str, name: &str, ext: &str) -> bool {
+    let is_picture = matches!(ext, "jpg" | "jpeg" | "png");
+    let of_folder = ["movie.nfo", "movie.xml"].iter().any(|n| name.eq_ignore_ascii_case(n));
+    match rest_after(stem, name) {
+        _ if of_folder => true,
+        Some("") => is_picture || matches!(ext, "nfo" | "xml" | "metathumb"),
+        Some("-thumb") => is_picture,
+        _ => false,
+    }
 }
 
 /// The folders releases keep their subtitles in.
@@ -460,7 +474,10 @@ pub(crate) async fn record_beside(pipeline: &Pipeline, version: &Version, folder
             let name = entry.file_name.to_string_lossy();
             is_media(ReleaseKind::Movie, &entry.path)
                 || is_media(ReleaseKind::Music, &entry.path)
-                || stems.iter().any(|stem| suffix_after(stem, &name).is_some())
+                || stems.iter().any(|stem| {
+                    let ext = entry.path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase());
+                    suffix_after(stem, &name).is_some() || may_describe(stem, &name, &ext.unwrap_or_default())
+                })
         })
         .map(|entry| entry.path)
         .collect();
@@ -588,6 +605,18 @@ pub(crate) async fn discover_extras(
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let subtitle = SUBTITLE_EXTENSIONS.contains(&ext.as_str()) && ext != "txt"
             || files.iter().any(|f| is_text_subtitle(&stem_of(Path::new(&f.path)), &name, &ext));
+        if !subtitle
+            && files.iter().any(|f| may_describe(&stem_of(Path::new(&f.path)), &name, &ext))
+            && let Some(new) =
+                MetadataFiles::recognise(pipeline.core(), version.title_id, version.id, path).await
+        {
+            if new.media_file_id.is_some()
+                && let Err(error) = store.put_extra(new).await
+            {
+                tracing::debug!(%error, "a metadata file found on disk could not be recorded");
+            }
+            continue;
+        }
         if !subtitle && !wanted.contains(&ext) {
             continue;
         }
