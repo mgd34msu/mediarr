@@ -120,7 +120,7 @@ function Form({ stored }: { stored: MediaManagementSettings }) {
           checked={draft.watchLibraryForChanges}
           onChange={(value) => set("watchLibraryForChanges", value)}
         />
-        <Switch label={t("Unmonitor deleted files")} help={t("Unmonitor a title or item when its file is deleted from disk outside Mediarr.")} checked={draft.autoUnmonitorPreviouslyDownloaded} onChange={(value) => set("autoUnmonitorPreviouslyDownloaded", value)} />
+        <Switch label={t("Unmonitor deleted files")} help={t("When a file is deleted from disk outside Mediarr, what it held stops being monitored, so that it is not grabbed again.")} checked={draft.autoUnmonitorPreviouslyDownloaded} onChange={(value) => set("autoUnmonitorPreviouslyDownloaded", value)} />
         <SelectField label={t("Change file date")} help={t("Which date imported files are given.")} value={draft.fileDate} onChange={(event) => set("fileDate", event.target.value as Draft["fileDate"])}>
           <option value="none">{t("None")}</option>
           <option value="localAirDate">{t("Local air date or in cinemas")}</option>
