@@ -29,6 +29,7 @@ import { PermissionEditor } from "../users/Permissions";
 import { t, tn } from "@/lib/i18n";
 import { ChoiceList, type Option } from "./ChoiceList";
 import { selectMask } from "./inputs";
+import { qualityProfilesQuery } from "./profiles/common";
 
 const card = "rounded-xl border border-line bg-surface p-4";
 
@@ -44,6 +45,29 @@ function list(text: string): string[] {
     .split(",")
     .map((one) => one.trim())
     .filter(Boolean);
+}
+
+/** A quality profile of one media type, chosen by name. A stored one that is not there is listed as that, so that it is seen. */
+function ProfileSelect({ mediaType, label, unset, value, onChange }: { mediaType: string; label: string; unset: string; value: number | null; onChange: (value: number | null) => void }) {
+  const profiles = useQuery(qualityProfilesQuery(mediaType));
+  const known = profiles.data ?? [];
+  const other = value !== null && !known.some((profile) => profile.id === value);
+  return (
+    <SelectField
+      label={label}
+      value={value === null ? "" : String(value)}
+      onChange={(event) => onChange(numberOrNull(event.target.value))}
+      error={profiles.isError ? t("The quality profiles could not be loaded: {message}", { message: profiles.error.message }) : undefined}
+    >
+      <option value="">{unset}</option>
+      {other ? <option value={value}>{profiles.data ? t("Profile {id}, which does not exist", { id: String(value) }) : t("Profile {id}", { id: String(value) })}</option> : null}
+      {known.map((profile) => (
+        <option key={profile.id} value={profile.id}>
+          {profile.name}
+        </option>
+      ))}
+    </SelectField>
+  );
 }
 
 function Section({ title, about, children }: { title: string; about?: string; children: React.ReactNode }) {
@@ -380,7 +404,7 @@ function RequestForm({ stored }: { stored: MediaRequestSettings }) {
             <div className="grid gap-4 sm:grid-cols-2">
               <TextField label={t("Version")} help={t("The version requests go to.")} value={media.versionName} onChange={(event) => change({ versionName: event.target.value })} />
               {folderSelect(t("Root folder"), media.rootFolderId, (rootFolderId) => change({ rootFolderId }))}
-              <TextField label={t("Quality profile id")} inputMode="numeric" value={media.profileId === null ? "" : String(media.profileId)} onChange={(event) => change({ profileId: numberOrNull(event.target.value) })} />
+              <ProfileSelect mediaType={type.id} label={t("Quality profile")} unset={t("The first quality profile")} value={media.profileId} onChange={(profileId) => change({ profileId })} />
               <Switch label={t("Search when approved")} checked={media.searchOnApprove} onChange={(searchOnApprove) => change({ searchOnApprove })} />
               <TextField
                 label={t("Requests each user may make")}
@@ -404,12 +428,7 @@ function RequestForm({ stored }: { stored: MediaRequestSettings }) {
                   <div className="grid gap-4 sm:grid-cols-2">
                     <TextField label={t("4K version")} value={media.fourKVersionName} onChange={(event) => change({ fourKVersionName: event.target.value })} />
                     {folderSelect(t("4K root folder"), media.fourKRootFolderId, (fourKRootFolderId) => change({ fourKRootFolderId }))}
-                    <TextField
-                      label={t("4K quality profile id")}
-                      inputMode="numeric"
-                      value={media.fourKProfileId === null ? "" : String(media.fourKProfileId)}
-                      onChange={(event) => change({ fourKProfileId: numberOrNull(event.target.value) })}
-                    />
+                    <ProfileSelect mediaType={type.id} label={t("4K quality profile")} unset={t("The first quality profile")} value={media.fourKProfileId} onChange={(fourKProfileId) => change({ fourKProfileId })} />
                     <TagPicker label={t("4K tags")} value={media.fourKTags} onChange={(fourKTags) => change({ fourKTags })} />
                   </div>
                 ) : null}
@@ -535,7 +554,7 @@ function RuleDialog({ rule, onClose }: { rule: MediaRequestRule | null; onClose:
     >
       <div className="flex flex-col gap-4">
         <TextField label={t("Name")} value={draft.name} onChange={(event) => set({ name: event.target.value })} />
-        <SelectField label={t("For")} value={draft.mediaType} onChange={(event) => set({ mediaType: event.target.value, rootFolderId: null })}>
+        <SelectField label={t("For")} value={draft.mediaType} onChange={(event) => set({ mediaType: event.target.value, rootFolderId: null, profileId: null })}>
           {(mediaTypes.data ?? []).map((type) => (
             <option key={type.id} value={type.id}>
               {type.plural}
@@ -559,7 +578,7 @@ function RuleDialog({ rule, onClose }: { rule: MediaRequestRule | null; onClose:
               </option>
             ))}
         </SelectField>
-        <TextField label={t("Quality profile id")} inputMode="numeric" value={draft.profileId === null ? "" : String(draft.profileId)} onChange={(event) => set({ profileId: numberOrNull(event.target.value) })} />
+        <ProfileSelect mediaType={draft.mediaType} label={t("Quality profile")} unset={t("Unchanged")} value={draft.profileId} onChange={(profileId) => set({ profileId })} />
         <TagPicker value={draft.tags} onChange={(tags) => set({ tags })} />
         <Switch label={t("Approve by itself")} checked={draft.autoApprove} onChange={(autoApprove) => set({ autoApprove })} />
       </div>
