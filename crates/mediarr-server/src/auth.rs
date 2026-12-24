@@ -294,6 +294,10 @@ pub async fn authenticate(State(core): State<Core>, mut request: Request, next: 
     }
     request.extensions_mut().insert(MaybeCaller(identity));
     request.extensions_mut().insert(client);
+    // Kept for the realtime channel, which outlives this request: it re-resolves who holds the
+    // socket from these so that a sign-out, a disabled account or lowered permissions take
+    // effect on a connection that is already open (see `crate::api::events`).
+    request.extensions_mut().insert(credentials);
     let mut response = next.run(request).await;
     // Let the guard send the cross-origin headers for this answer: a valid key authorised it.
     if key_authorised {
