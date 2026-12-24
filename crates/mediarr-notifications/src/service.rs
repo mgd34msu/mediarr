@@ -421,19 +421,20 @@ impl Notifications {
             }
         };
         let now = mediarr_db::now();
-        let safe_mode = self.inner.ctx.fs.safe_mode();
-        let deliveries = stored
-            .iter()
-            .filter(|s| wanted(s, announcement) && !s.blocked(now))
-            .filter(|s| {
-                let held = safe_mode && changes_state(&s.row.implementation, &s.row.settings);
-                if held {
-                    tracing::info!(notification = %s.row.name, "safe mode: a notification that changes a media server or runs a program was not invoked");
-                }
-                !held
-            })
-            .map(|s| self.deliver_to(s, announcement));
-        futures_util::future::join_all(deliveries).await;
+        let due: Vec<&Stored> =
+            stored.iter().filter(|s| wanted(s, announcement) && !s.blocked(now)).collect();
+        // Nothing is sent in safe mode: no request reaches a service that was not registered
+        // to be read, and no program is run.
+        if self.inner.ctx.fs.safe_mode() {
+            if !due.is_empty() {
+                tracing::info!(
+                    kind = announcement.kind().as_str(),
+                    "safe mode: notifications are not sent"
+                );
+            }
+            return;
+        }
+        futures_util::future::join_all(due.into_iter().map(|s| self.deliver_to(s, announcement))).await;
     }
 
     /// Sends a request notice to each user it is for that the kind can reach one by one.
