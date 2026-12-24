@@ -250,7 +250,7 @@ pub struct Copies {
     http: HttpClient,
     stores: tokio::sync::Mutex<HashMap<PathBuf, Store>>,
     progress: Mutex<HashMap<&'static str, CopyProgress>>,
-    server: Mutex<Option<(String, HttpClient)>>,
+    server: Mutex<Option<(String, bool, HttpClient)>>,
 }
 
 pub(crate) fn source_name(source: &str) -> &'static str {
@@ -335,8 +335,11 @@ impl Copies {
     /// user's, and in safe mode only read at its web service.
     pub(crate) fn server_client(&self, server: &str) -> Result<HttpClient> {
         let mut known = self.server.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((at, client)) = known.as_ref()
+        // A client made before safe mode was switched on or off keeps the old rules.
+        let safe = self.http.policy().safe_mode();
+        if let Some((at, then, client)) = known.as_ref()
             && at == server
+            && *then == safe
         {
             return Ok(client.clone());
         }
@@ -347,7 +350,7 @@ impl Copies {
             .http
             .for_service("MUSICBRAINZ_SERVER", server, allow)
             .map_err(|e| Error::invalid(format!("the MusicBrainz server {server} cannot be used: {e}")))?;
-        *known = Some((server.to_string(), client.clone()));
+        *known = Some((server.to_string(), safe, client.clone()));
         Ok(client)
     }
 
