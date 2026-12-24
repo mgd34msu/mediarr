@@ -294,7 +294,9 @@ impl Pipeline {
             return Ok(());
         }
         if settings.create_empty_folders
-            && let Err(error) = crate::transfer::ensure_folder(self.core().fs(), &settings, folder).await
+            && let root = self.root_of(version).await?
+            && let Err(error) =
+                crate::transfer::ensure_folder(self.core().fs(), &settings, &root, folder).await
         {
             tracing::warn!(folder = %folder.display(), %error, "an empty folder could not be created");
         }

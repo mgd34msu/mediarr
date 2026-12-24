@@ -160,6 +160,8 @@ pub(crate) struct FolderMove<'a> {
     settings: &'a MediaManagementSettings,
     from: &'a Path,
     to: &'a Path,
+    /// The root folder `to` lies in, which has to be there.
+    root: PathBuf,
     way: Way,
     pieces: Vec<Piece>,
     /// The folders made for it, each after the one it is in.
@@ -181,19 +183,21 @@ fn is_copy_of(a: Look, b: Look) -> bool {
 }
 
 impl<'a> FolderMove<'a> {
-    /// Puts everything in `from` into `to`, which must not lie inside `from`. When this fails,
-    /// everything is where it was.
+    /// Puts everything in `from` into `to`, which lies in the root folder `root` and must not lie
+    /// inside `from`. When this fails, everything is where it was.
     pub async fn start(
         fs: &'a Fs,
         settings: &'a MediaManagementSettings,
         from: &'a Path,
         to: &'a Path,
+        root: PathBuf,
     ) -> Result<Self> {
         let mut this = Self {
             fs,
             settings,
             from,
             to,
+            root,
             way: Way::ByFile,
             pieces: Vec::new(),
             made: Vec::new(),
@@ -280,15 +284,8 @@ impl<'a> FolderMove<'a> {
     }
 
     async fn make_folder(&mut self, folder: &Path) -> Result<()> {
-        let mut missing = Vec::new();
-        for path in folder.ancestors() {
-            if self.fs.exists(path).await {
-                break;
-            }
-            missing.push(path.to_path_buf());
-        }
-        transfer::ensure_folder(self.fs, self.settings, folder).await.map_err(Error::invalid)?;
-        self.made.extend(missing.into_iter().rev());
+        let made = transfer::ensure_folder(self.fs, self.settings, &self.root, folder).await;
+        self.made.extend(made.map_err(Error::invalid)?);
         Ok(())
     }
 

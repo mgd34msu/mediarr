@@ -1627,6 +1627,7 @@ impl Pipeline {
         }
         let settings = self.settings();
         let title = title_info(&self.core, &detail.title, Some(&version)).await;
+        let root = self.root_of(&version).await?;
         // The new file first, then the old ones go, so that an import that fails leaves them. An
         // import script puts the file at its final place itself: an old file that is in its way
         // there is set aside until the script is done.
@@ -1678,7 +1679,7 @@ impl Pipeline {
                         Ok(name) => {
                             let mut wanted = PathBuf::from(join_path(&version.path, &name));
                             wanted.set_extension(destination.extension().unwrap_or_default());
-                            destination = self.name_made_file(destination, &wanted).await;
+                            destination = self.name_made_file(&root, destination, &wanted).await;
                         }
                         Err(error) => tracing::warn!(%error, "a file keeps the name the script gave it"),
                     }
@@ -1688,6 +1689,10 @@ impl Pipeline {
             None => {
                 let (mode, must_stay) = (request.mode, request.source_must_stay);
                 let within = download_folder(&source, item.folder_name.as_deref());
+                if let Some(parent) = destination.parent() {
+                    let made = transfer::ensure_folder(fs, &settings, &root, parent).await;
+                    made.map_err(Error::invalid)?;
+                }
                 let staged =
                     transfer::stage_within(fs, &settings, &source, &destination, mode, must_stay, within)
                         .await
@@ -2300,7 +2305,10 @@ impl Pipeline {
         let Placing { handler, detail, version, replaced, source, destination, request, .. } = *placing;
         let settings = self.settings();
         if let Some(parent) = destination.parent() {
-            transfer::ensure_folder(self.core.fs(), &settings, parent).await.map_err(Error::invalid)?;
+            let root = self.root_of(version).await?;
+            transfer::ensure_folder(self.core.fs(), &settings, &root, parent)
+                .await
+                .map_err(Error::invalid)?;
         }
         let prefix = handler.script_prefix();
         // Upstream collects the variables in a .NET `StringDictionary`, which keeps every name in

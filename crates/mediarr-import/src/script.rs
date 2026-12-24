@@ -211,7 +211,7 @@ impl Pipeline {
 
     /// The name a file made by a script gets from the naming settings, when it asked for one. A
     /// file that cannot be given it keeps the name it has.
-    pub(crate) async fn name_made_file(&self, made: PathBuf, wanted: &Path) -> PathBuf {
+    pub(crate) async fn name_made_file(&self, root: &Path, made: PathBuf, wanted: &Path) -> PathBuf {
         let fs = self.core().fs();
         if made == wanted {
             return made;
@@ -222,7 +222,7 @@ impl Pipeline {
             return made;
         }
         if let Some(folder) = wanted.parent()
-            && let Err(error) = crate::transfer::ensure_folder(fs, &self.settings(), folder).await
+            && let Err(error) = crate::transfer::ensure_folder(fs, &self.settings(), root, folder).await
         {
             tracing::warn!(%error, "the folder of a renamed file could not be created");
             return made;

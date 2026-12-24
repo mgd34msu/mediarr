@@ -629,7 +629,7 @@ impl MetadataFiles {
                 continue;
             }
             if let Some(parent) = target.parent() {
-                inner.fs.create_dir_all(parent).await?;
+                inner.fs.create_dir_below(Path::new(&version.path), parent).await?;
             }
             if let Err(error) = inner.fs.rename(from, target).await {
                 tracing::warn!(%error, file = %extra.path, "a metadata file could not be renamed");
@@ -736,7 +736,7 @@ impl MetadataFiles {
             let from = Path::new(&existing.path);
             if inner.fs.exists(from).await {
                 if let Some(parent) = Path::new(&target).parent() {
-                    inner.fs.create_dir_all(parent).await?;
+                    inner.fs.create_dir_below(Path::new(&version.path), parent).await?;
                 }
                 // On a disk that ignores upper and lower case both names can be one file.
                 if !inner.fs.is_one_place(from, Path::new(&target)).await {
@@ -759,7 +759,7 @@ impl MetadataFiles {
             return Ok(());
         }
         if let Some(parent) = Path::new(&target).parent() {
-            inner.fs.create_dir_all(parent).await?;
+            inner.fs.create_dir_below(Path::new(&version.path), parent).await?;
         }
         // A file without a hash was found there and not written by a writer.
         if !moved_here || existing.is_some_and(|e| e.hash.is_none()) {
@@ -884,7 +884,7 @@ impl MetadataFiles {
             let from = Path::new(&existing.path);
             if inner.fs.exists(from).await && !inner.fs.exists(Path::new(&target)).await {
                 if let Some(parent) = Path::new(&target).parent() {
-                    inner.fs.create_dir_all(parent).await?;
+                    inner.fs.create_dir_below(Path::new(&version.path), parent).await?;
                 }
                 inner.fs.rename(from, Path::new(&target)).await?;
             }
@@ -906,7 +906,7 @@ impl MetadataFiles {
             let Some(gateway) = &inner.gateway else { return Ok(()) };
             let picture = gateway.image(&plan.url, None).await.map_err(|e| Error::Internal(e.to_string()))?;
             if let Some(parent) = Path::new(&target).parent() {
-                inner.fs.create_dir_all(parent).await?;
+                inner.fs.create_dir_below(Path::new(&version.path), parent).await?;
             }
             inner.fs.write_atomic(Path::new(&target), &picture.bytes).await?;
         }
@@ -944,7 +944,7 @@ impl MetadataFiles {
         let Some(gateway) = &inner.gateway else { return Ok(()) };
         let picture = gateway.image(url, None).await.map_err(|e| Error::Internal(e.to_string()))?;
         if let Some(parent) = Path::new(&target).parent() {
-            inner.fs.create_dir_all(parent).await?;
+            inner.fs.create_dir_below(Path::new(&version.path), parent).await?;
         }
         inner.fs.write_atomic(Path::new(&target), &picture.bytes).await?;
         inner

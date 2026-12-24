@@ -35,26 +35,26 @@ pub enum Transferred {
     HardLinked,
 }
 
-/// Creates a folder and every missing one above it, with the folder permissions the
-/// settings ask for.
-pub async fn ensure_folder(fs: &Fs, settings: &MediaManagementSettings, folder: &Path) -> Result<(), String> {
-    if fs.exists(folder).await {
-        return Ok(());
-    }
-    let mut missing = Vec::new();
-    let mut probe = Some(folder);
-    while let Some(path) = probe {
-        if fs.exists(path).await {
-            break;
+/// Creates a folder and every missing one between it and the root folder, with the folder
+/// permissions the settings ask for, and says which were made. A root folder that is missing is
+/// never made: its disk is away, and it would seem to be back.
+pub async fn ensure_folder(
+    fs: &Fs,
+    settings: &MediaManagementSettings,
+    root: &Path,
+    folder: &Path,
+) -> Result<Vec<PathBuf>, String> {
+    let made = match fs.create_dir_below(root, folder).await {
+        Ok(made) => made,
+        Err(error) if !error.is_safe_mode() && !fs.exists(root).await => {
+            return Err(format!("the root folder {} was not found; is its disk mounted?", root.display()));
         }
-        missing.push(path.to_path_buf());
-        probe = path.parent();
+        Err(error) => return Err(error.to_string()),
+    };
+    for folder in &made {
+        apply_permissions(fs, settings, folder, true).await;
     }
-    fs.create_dir_all(folder).await.map_err(|e| e.to_string())?;
-    for created in missing.iter().rev() {
-        apply_permissions(fs, settings, created, true).await;
-    }
-    Ok(())
+    Ok(made)
 }
 
 /// Sets the mode and group the settings ask for; failures are logged, as upstream does.
@@ -122,8 +122,9 @@ async fn is_link(fs: &Fs, path: &Path) -> bool {
     fs.symlink_metadata(path).await.is_ok_and(|meta| meta.is_symlink())
 }
 
-/// Puts `from` beside the library's files, to become `to`. Hard links when the settings allow
-/// and copies when the source must stay; moves otherwise. Copies across disks.
+/// Puts `from` beside the library's files, to become `to`, whose folder is there (see
+/// [`ensure_folder`]). Hard links when the settings allow and copies when the source must stay;
+/// moves otherwise. Copies across disks.
 pub async fn stage(
     fs: &Fs,
     settings: &MediaManagementSettings,
@@ -148,9 +149,6 @@ pub async fn stage_within(
     source_must_stay: bool,
     within: &Path,
 ) -> Result<Staged, String> {
-    if let Some(parent) = to.parent() {
-        ensure_folder(fs, settings, parent).await?;
-    }
     // So that a refusal of safe mode names the file and not a temporary name.
     fs.check_entry(Mutation::Rename, to).map_err(|e| e.to_string())?;
     // Also a link that leads nowhere at the moment has its name taken.

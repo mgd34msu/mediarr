@@ -170,7 +170,8 @@ impl Pipeline {
                 continue;
             }
             if let Some(parent) = target.parent()
-                && let Err(error) = transfer::ensure_folder(fs, &settings, parent).await
+                && let root = self.root_of(version).await?
+                && let Err(error) = transfer::ensure_folder(fs, &settings, &root, parent).await
             {
                 tracing::warn!(%error, "the folder of a renamed file could not be created");
                 continue;
@@ -397,7 +398,9 @@ impl Pipeline {
         let target = Path::new(held.path());
         let settings = self.settings();
         let moving = if move_files && source != target && self.has_files_to_move(&version, target).await? {
-            Some(FolderMove::start(self.core().fs(), &settings, source, target).await?)
+            let root =
+                self.core().root_folders().state_of(Some(held.root_folder_id()), held.path()).await?.path;
+            Some(FolderMove::start(self.core().fs(), &settings, source, target, root).await?)
         } else {
             None
         };
@@ -484,6 +487,11 @@ impl Pipeline {
         let mut others = self.core().library().versions_inside(Path::new(&version.path), leave_out).await?;
         others.retain(|other| other.version_id != version.id);
         Ok(others)
+    }
+
+    /// The root folder that holds a version's folder. Folders are made below it only.
+    pub(crate) async fn root_of(&self, version: &Version) -> Result<PathBuf> {
+        Ok(self.core().root_folders().state_of(version.root_folder_id, &version.path).await?.path)
     }
 
     /// Fails when the disk of a version's root folder seems to be away. Asked when something of
