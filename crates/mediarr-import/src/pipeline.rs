@@ -843,10 +843,18 @@ impl Pipeline {
         if !config.rename && handler.kind() == ReleaseKind::Music {
             return Ok(within(original));
         }
+        // What the quality settings call the quality.
+        let quality_title = self
+            .releases
+            .definitions(&detail.title.media_type)
+            .await?
+            .into_iter()
+            .find(|definition| definition.quality == local.quality.quality.id)
+            .map(|definition| definition.title);
         let file = NamingFile {
             existing: local.existing_file,
             quality: Some(local.quality),
-            quality_title: None,
+            quality_title,
             // A pack's name, recorded with each of its files, is no file's own.
             scene_name: local
                 .scene_name
