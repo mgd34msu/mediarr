@@ -1,9 +1,10 @@
 //! Looking at folders and clearing them away.
 
 use std::collections::{BTreeSet, HashSet};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use crate::{Entry, Fs, Result};
+use crate::{Entry, Fs, Mutation, Result};
 
 /// What [`Fs::files_below`] found.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -106,5 +107,77 @@ impl Fs {
         found.files.sort();
         found.dead_links.sort();
         Ok(found)
+    }
+
+    /// Removes a folder and the folders in it, from the inside out, each only when it is empty.
+    /// Says what is left, sorted: files, links, and folders that could not be removed. When
+    /// nothing is left, the folder is gone.
+    ///
+    /// Nothing that holds data is ever deleted, also not what is put into a folder while this
+    /// runs. That is what tells it from [`Fs::remove_dir_all`], and why it is the way to clear
+    /// a folder after its files were moved away. Links are not followed and not removed: when
+    /// `path` itself is a link, it is what is left.
+    ///
+    /// A folder that is not there counts as removed. Fails only when safe mode does not allow
+    /// it; then nothing was removed.
+    pub async fn remove_empty_folders(&self, path: &Path) -> Result<Vec<PathBuf>> {
+        // Without a trailing separator, with which a link would be looked through.
+        let top: PathBuf = path.components().collect();
+        self.check_entry(Mutation::RemoveDir, &top)?;
+        // Every folder comes after the one it is in.
+        let mut folders = vec![top.clone()];
+        let mut left = BTreeSet::new();
+        // Folders that something is left in, which are not tried.
+        let mut filled: HashSet<PathBuf> = HashSet::new();
+        let mut keep = |what: PathBuf, filled: &mut HashSet<PathBuf>| {
+            for folder in what.ancestors().skip(1).take_while(|folder| folder.starts_with(&top)) {
+                if !filled.insert(folder.to_path_buf()) {
+                    break;
+                }
+            }
+            left.insert(what);
+        };
+        match self.symlink_metadata(&top).await {
+            Ok(meta) if meta.is_dir() => {}
+            Err(e) if e.io_kind() == Some(ErrorKind::NotFound) => return Ok(Vec::new()),
+            _ => return Ok(vec![top]),
+        }
+        let mut next = 0;
+        while let Some(folder) = folders.get(next).cloned() {
+            next += 1;
+            match self.read_dir(&folder).await {
+                Ok(entries) => {
+                    for entry in entries {
+                        if entry.is_dir {
+                            folders.push(entry.path);
+                        } else {
+                            keep(entry.path, &mut filled);
+                        }
+                    }
+                }
+                Err(e) if e.io_kind() == Some(ErrorKind::NotFound) => {}
+                Err(error) => {
+                    tracing::warn!(%error, "a folder could not be cleared away");
+                    keep(folder, &mut filled);
+                }
+            }
+        }
+        for folder in folders.into_iter().rev() {
+            if filled.contains(&folder) {
+                continue;
+            }
+            match self.remove_dir(&folder).await {
+                Ok(()) => {}
+                Err(e) if e.is_safe_mode() => return Err(e),
+                Err(e) if e.io_kind() == Some(ErrorKind::NotFound) => {}
+                Err(error) => {
+                    // Something was put into it since, or it may not be removed: a place where
+                    // a disk is mounted, for example.
+                    tracing::debug!(%error, "a folder could not be removed");
+                    keep(folder, &mut filled);
+                }
+            }
+        }
+        Ok(left.into_iter().collect())
     }
 }
