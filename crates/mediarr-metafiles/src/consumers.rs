@@ -692,7 +692,9 @@ impl Consumer {
         match self {
             Consumer::Xbmc => {
                 if flag(settings, "artistImages", true) {
-                    for picture in &facts.pictures {
+                    // A cover among them is that of an album, shown for an artist that has no
+                    // picture of its own.
+                    for picture in facts.pictures.iter().filter(|p| p.kind != "cover") {
                         let name = if picture.kind == "poster" { "folder" } else { picture.kind.as_str() };
                         let path = format!("{name}.{}", extension_of(&picture.url));
                         if !out.iter().any(|p: &ImagePlan| p.relative_path == path) {
@@ -717,7 +719,8 @@ impl Consumer {
             Consumer::Roksbox => {
                 if flag(settings, "artistImages", true)
                     && !folder_name.is_empty()
-                    && let Some(picture) = facts.picture("poster").or_else(|| facts.pictures.first())
+                    && let Some(picture) =
+                        facts.picture("poster").or_else(|| facts.pictures.iter().find(|p| p.kind != "cover"))
                 {
                     out.push(plan(format!("{folder_name}.{}", extension_of(&picture.url)), &picture.url));
                 }
