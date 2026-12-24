@@ -488,6 +488,12 @@ impl SeriesService {
         if let Some(method) = options.get("addMethod").and_then(Value::as_str) {
             title_data["addMethod"] = json!(method);
         }
+        // The dates a refresh would give: without them a finished series whose episodes have
+        // none would count as not aired until the next refresh, which may be a month away.
+        let anime = series_type == SeriesType::Anime;
+        let mut dated = series.clone();
+        dated.episodes = data::distinct_episodes(&series, anime);
+        adjust_air_times(&series, data::status_of(&series), &mut dated.episodes);
         let new = NewTitle {
             media_type: MEDIA_TYPE.into(),
             foreign_id: data::foreign_id(&series)
@@ -497,7 +503,7 @@ impl SeriesService {
             year: series.year,
             overview: series.overview.clone(),
             data: title_data,
-            items: data::new_items(&series, series_type == SeriesType::Anime),
+            items: data::new_items(&dated, anime),
             versions: vec![NewVersion {
                 name: request.version_name.clone().unwrap_or_else(|| descriptor.default_version_name.clone()),
                 root_folder_id: request.root_folder_id,
