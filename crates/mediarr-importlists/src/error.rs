@@ -61,14 +61,31 @@ impl Error {
         Error::Fetch(message.to_string())
     }
 
-    /// The error of a request that did not get through, or was refused on the way.
+    /// The error of a request that did not get through, or was refused on the way. The address
+    /// that was asked is never in it: it can hold a key, and the message is stored, shown and
+    /// logged.
     pub fn from_http(what: &str, error: mediarr_http::Error) -> Self {
-        match error {
+        let why = match error {
             mediarr_http::Error::Refused { reason, .. } => {
-                Error::SafeMode(format!("a request to {what} that is not allowed here ({reason})"))
+                return Error::SafeMode(format!(
+                    "a request to {what} that is not allowed here ({reason})"
+                ));
             }
-            other => Error::Fetch(format!("{what} could not be reached: {other}")),
-        }
+            mediarr_http::Error::Transport(error) => {
+                let error = error.without_url();
+                let mut why = error.to_string();
+                let mut cause = std::error::Error::source(&error);
+                while let Some(inner) = cause {
+                    why = format!("{why}: {inner}");
+                    cause = inner.source();
+                }
+                why
+            }
+            mediarr_http::Error::TooManyRedirects(_) => "too many redirects".into(),
+            mediarr_http::Error::InvalidUrl(_) => "the address is not valid".into(),
+            other => other.to_string(),
+        };
+        Error::Fetch(format!("{what} could not be reached: {why}"))
     }
 }
 
