@@ -284,7 +284,7 @@ whoever reaches the port is believed to be the user they name. They also look li
 your own network, so do not exempt local addresses from signing in there.
 
 - **The proxy is a container too.** Put both on one network, name the proxy's address on it, and
-  publish no port of Mediarr:
+  publish no port of Mediarr. What to add, for example in a second compose file:
 
   ```yaml
   services:
@@ -292,7 +292,7 @@ your own network, so do not exempt local addresses from signing in there.
       environment:
         MEDIARR_TRUSTED_PROXIES: "172.30.0.10"
       networks: [default, proxy]
-      ports: []                     # only the proxy reaches Mediarr
+      ports: !reset []              # only the proxy reaches Mediarr
     traefik:                        # or nginx, Caddy
       networks:
         proxy:
@@ -304,10 +304,14 @@ your own network, so do not exempt local addresses from signing in there.
           - subnet: 172.30.0.0/24
   ```
 
+  `!reset` takes away the port that `docker-compose.yml` publishes. A plain `ports: []` in a
+  second file does not: Compose joins the lists of both files.
+
   For Traefik, [`packaging/reverse-proxy/traefik-labels.yml`](../packaging/reverse-proxy/traefik-labels.yml)
   has the Mediarr side of this.
-- **The proxy runs on the Docker host.** Publish the port to the host alone, with
-  `127.0.0.1:7979:7979` in place of `7979:7979`. The proxy then connects from the gateway of
+- **The proxy runs on the Docker host.** Publish the port to the host alone: in
+  `docker-compose.yml` itself, write `127.0.0.1:7979:7979` in place of `7979:7979` (in a second
+  file it would only be added to the open port). The proxy then connects from the gateway of
   Mediarr's network; name that one address. A fixed subnet, as above, keeps it from changing
   when the network is made again. This prints it:
 
