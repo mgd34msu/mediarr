@@ -90,16 +90,20 @@ fn ids_of(media: &Value) -> Map<String, Value> {
 /// Seerr's two kinds of limit, and the media type each is of.
 const QUOTAS: [(&str, &str); 2] = [("movie", "movie"), ("tv", "series")];
 
-/// The limit of Seerr as Mediarr can hold it, and why it is another one when it is.
-fn quota_of(limit: i64, days: i64) -> (UserQuotaLimit, Option<&'static str>) {
-    let limit = limit.clamp(0, 10_000);
-    let (days, why) = match days {
-        _ if limit == 0 => (days.clamp(0, 365), None),
+/// The limit of Seerr as Mediarr can hold it, and what of it had to be changed for that: which
+/// of Seerr's two numbers, what it was and why.
+fn quota_of(limit: i64, days: i64) -> (UserQuotaLimit, Option<(&'static str, i64, &'static str)>) {
+    let kept = limit.clamp(0, 10_000);
+    let (period, why) = match days {
+        _ if kept == 0 => (days.clamp(0, 365), None),
         1..=365 => (days, None),
         ..=0 => (365, Some("a limit without a period counts over 365 days here, the longest there is")),
         _ => (365, Some("the longest period here is 365 days")),
     };
-    (UserQuotaLimit { limit: limit as u32, days: days as u32 }, why)
+    let changed = why
+        .map(|why| ("Days", days, why))
+        .or_else(|| (kept != limit).then_some(("Limit", limit, "a limit here is between 0 and 10000")));
+    (UserQuotaLimit { limit: kept as u32, days: period as u32 }, changed)
 }
 
 fn default_quota(main: Option<&Value>, seerr: &str, field: &str) -> Option<i64> {
@@ -127,13 +131,13 @@ fn own_quotas(
             continue;
         }
         let days = days.or_else(|| default_quota(main, seerr, "quotaDays")).unwrap_or(0);
-        let (quota, why) = quota_of(limit_in_force, days);
-        if let Some(why) = why {
+        let (quota, changed) = quota_of(limit_in_force, days);
+        if let Some((number, was, why)) = changed {
             ctx.tally.unmapped(
                 &src.key,
                 format!("user: {name}"),
-                format!("{seerr}QuotaDays"),
-                Some(days.to_string()),
+                format!("{seerr}Quota{number}"),
+                Some(was.to_string()),
                 why,
             );
         }
@@ -266,14 +270,14 @@ pub async fn request_settings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         else {
             continue;
         };
-        let (quota, why) = quota_of(limit, days);
+        let (quota, changed) = quota_of(limit, days);
         defaults.insert("quota".into(), json!(quota));
-        if let Some(why) = why {
+        if let Some((number, was, why)) = changed {
             ctx.tally.unmapped(
                 &src.key,
                 "request settings",
-                format!("defaultQuotas.{seerr}.quotaDays"),
-                Some(days.to_string()),
+                format!("defaultQuotas.{seerr}.quota{number}"),
+                Some(was.to_string()),
                 why,
             );
         }
