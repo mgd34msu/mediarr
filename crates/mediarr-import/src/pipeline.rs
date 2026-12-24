@@ -1596,10 +1596,11 @@ impl Pipeline {
             && left.iter().all(|path| sample(path) || imported.contains(&*path.display().to_string()))
     }
 
-    /// Whether every episode a release was grabbed for came into the library from its download,
-    /// now or at an earlier check (upstream's `TrackedDownloadAlreadyImported`). What else the
-    /// download holds, such as an opening without credits, is no reason to keep it waiting.
-    async fn all_episodes_are_in(&self, job: &ImportJob) -> bool {
+    /// Whether everything a release was grabbed for came into the library from its download, now
+    /// or at an earlier check: each episode, or of each album every track of one of its releases
+    /// (upstream's `TrackedDownloadAlreadyImported`). What else the download holds, such as an
+    /// opening without credits, is no reason to keep it waiting.
+    async fn all_grabbed_are_in(&self, kind: ReleaseKind, job: &ImportJob) -> bool {
         let history = match self.core.history().of_download(&job.download_id).await {
             Ok(history) => history,
             Err(error) => {
@@ -1618,7 +1619,19 @@ impl Pipeline {
             .filter(|h| grabbed.is_none_or(|date| h.date >= date))
             .flat_map(|h| h.item_ids.iter().copied())
             .collect();
-        !job.item_ids.is_empty() && job.item_ids.iter().all(|item| imported.contains(item))
+        if job.item_ids.is_empty() {
+            return false;
+        }
+        if kind != ReleaseKind::Music {
+            return job.item_ids.iter().all(|item| imported.contains(item));
+        }
+        let Some(title_id) = job.title_id else { return false };
+        let Ok(detail) = self.core.library().get_title(title_id).await else { return false };
+        let below = |above: i64| detail.items.iter().filter(move |i| i.parent_id == Some(above));
+        let whole = |release: i64| {
+            below(release).next().is_some() && below(release).all(|track| imported.contains(&track.id))
+        };
+        job.item_ids.iter().all(|&album| below(album).any(|release| whole(release.id)))
     }
 
     /// Tells that every file of a download was imported (upstream's `DownloadCompletedEvent`
@@ -2197,8 +2210,7 @@ impl Importer for DownloadImporter {
             };
         }
         let imported_any = results.iter().any(|r| r.imported);
-        // Grabs of music name albums and not the tracks, so there every file counts.
-        if kind == ReleaseKind::Episode && pipeline.all_episodes_are_in(job).await {
+        if kind != ReleaseKind::Movie && pipeline.all_grabbed_are_in(kind, job).await {
             self.is_news(job.grab_id, &[]);
             if imported_any {
                 pipeline.announce_complete(job, title_id, &results, announced_grab.as_ref()).await;
@@ -2208,36 +2220,53 @@ impl Importer for DownloadImporter {
                 already_imported: true,
             };
         }
+        let is_in = |r: &ImportResult| r.rejections.iter().any(|x| x.reason == "alreadyImported");
+        // What was grabbed has to have come, or the download is kept: a file that was turned
+        // down would be deleted with it (upstream's `VerifyImport`). Grabs of music name albums,
+        // and there it is also enough that every file of the download came in.
+        let missing = match kind {
+            _ if job.item_ids.is_empty() => None,
+            ReleaseKind::Movie => None,
+            ReleaseKind::Episode => Some("episodes"),
+            ReleaseKind::Music => (!results.iter().all(|r| r.imported || is_in(r))).then_some("tracks"),
+        };
+        let missing = missing.map(|what| {
+            format!("One or more {what} expected in this release were not imported or are missing from it")
+        });
         // Samples and other files the decisions turned down permanently do not hold the
-        // download back once something of it was imported.
+        // download back once what was grabbed is there.
         let complete = imported_any
+            && missing.is_none()
             && results.iter().all(|r| {
                 r.imported || (r.errors.is_empty() && r.rejections.iter().all(|x| x.kind != "temporary"))
             });
         if complete {
             pipeline.announce_complete(job, title_id, &results, announced_grab.as_ref()).await;
         }
-        let is_in = |r: &ImportResult| r.rejections.iter().any(|x| x.reason == "alreadyImported");
-        let already = !imported_any && results.iter().all(is_in);
+        let already = !imported_any && missing.is_none() && results.iter().all(is_in);
         if !already {
             // An earlier check imported them. What is told is what keeps the download waiting.
             results.retain(|r| !is_in(r));
         }
-        let reasons = if complete || already { Vec::new() } else { reasons(&results) };
+        let mut reasons = if complete || already { Vec::new() } else { reasons(&results) };
+        if let Some(message) = &missing {
+            reasons.insert(0, message.clone());
+        }
         let is_news = self.is_news(job.grab_id, &reasons);
         if is_news {
             pipeline.announce_incomplete(job, title_id, reasons, announced_grab.as_ref()).await;
         }
-        let files: Vec<ImportedFile> = results
-            .into_iter()
-            .filter(|r| {
-                r.imported
-                    || !imported_any
-                    || r.rejections.iter().any(|x| x.kind == "temporary")
-                    || !r.errors.is_empty()
-            })
-            .map(told_of)
-            .collect();
+        let mut files: Vec<ImportedFile> =
+            results.into_iter().filter(|r| r.imported || !complete).map(told_of).collect();
+        // Also when every file that was found came in: the download must not count as done.
+        if let Some(message) = missing {
+            files.push(ImportedFile {
+                path: job.output_path.clone(),
+                destination: None,
+                imported: false,
+                errors: vec![message],
+            });
+        }
         // Nothing of the download could be taken in: a person has to decide (upstream's
         // `ManualInteractionRequiredEvent`).
         if is_news && !imported_any {
