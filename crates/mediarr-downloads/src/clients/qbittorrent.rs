@@ -545,8 +545,13 @@ impl DownloadClient for QBittorrent {
         match self.send(http, Some("adding a torrent")).await {
             Ok(response) => {
                 let text = self.context.connection.text(response).await.unwrap_or_default();
+                // Said of one torrent, such as a broken one or one it has: nothing against
+                // qBittorrent itself.
                 if text.trim() == "Fails." {
-                    return Err(self.context.connection.error("refused to add the torrent"));
+                    return Err(Error::ReleaseRejected(format!(
+                        "{} refused to add the torrent",
+                        self.context.name()
+                    )));
                 }
             }
             Err(Error::Client { message, .. }) if message.contains("409") => {
