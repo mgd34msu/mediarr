@@ -64,16 +64,20 @@ impl Tally {
     /// Notes a title that failed, by its name when the library still has it.
     async fn failed(&mut self, core: &Core, id: i64, error: impl std::fmt::Display) {
         let found = core.library().titles(&[id]).await.ok().and_then(|mut t| t.pop());
-        let name = found.map_or_else(|| format!("title {id}"), |title| title.name);
-        tracing::warn!(id, %error, "{name}: not done");
-        self.failed.push(format!("{name}: {error}"));
+        // Without a name the error has to say by itself which title it is about.
+        let said = found.map_or_else(|| error.to_string(), |title| format!("{}: {error}", title.name));
+        tracing::warn!(id, "Not done: {said}");
+        self.failed.push(said);
     }
 
     /// The closing message. With nothing done at all the command has failed.
-    fn report(self, done: String, not_done: &str) -> Outcome {
+    fn report(mut self, done: String, not_done: &str) -> Outcome {
         const NAMED: usize = 10;
         if self.failed.is_empty() {
             return Ok(Some(done));
+        }
+        if self.done == 0 && self.failed.len() == 1 {
+            return Err(self.failed.remove(0));
         }
         let mut named: Vec<String> = self.failed.iter().take(NAMED).cloned().collect();
         if self.failed.len() > NAMED {
