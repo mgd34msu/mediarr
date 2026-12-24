@@ -627,6 +627,25 @@ pub(crate) async fn discover_extras(
     let mut known = HashSet::new();
     for extra in extras {
         let path = PathBuf::from(&extra.path);
+        // The record of its video is gone. The file can be of another one by now, such as the same
+        // film with another ending, and is looked at like one that is not recorded.
+        if extra.media_file_id.is_none() && found.contains(&path) {
+            let is_free = match (extra.kind, &extra.consumer) {
+                (ExtraKind::Metadata, _) if extra.hash.is_none() => {
+                    MetadataFiles::recognise(pipeline.core(), version.title_id, version.id, &path)
+                        .await
+                        .is_some_and(|new| new.media_file_id.is_some())
+                }
+                (ExtraKind::Subtitle | ExtraKind::Other, None) => true,
+                _ => false,
+            };
+            if is_free {
+                match store.remove_extra(extra.id).await {
+                    Ok(()) => continue,
+                    Err(error) => tracing::warn!(%error, "the record of an extra file could not be removed"),
+                }
+            }
+        }
         let owner = files.iter().find(|file| Some(file.id) == extra.media_file_id);
         let is_strange = path.parent().is_some_and(|folder| others.contains(folder))
             || owner.is_some_and(|file| is_of_another(Path::new(&file.path), &path, &videos));
