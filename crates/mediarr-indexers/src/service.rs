@@ -27,7 +27,7 @@ use crate::cardigann::definition::Definition;
 use crate::cardigann::engine::{Cardigann, CardigannSettings, SettingValue, definition_info};
 use crate::cardigann::{self, Entry};
 use crate::categories::{self, Category};
-use crate::http::{FlareSolverr, HttpError, HttpRequest, IndexerHttp};
+use crate::http::{FlareSolverr, HttpError, HttpRequest, HttpResponse, IndexerHttp};
 use crate::indexer::{
     self, FeedPosition, FetchResult, Indexer, IndexerError, IndexerInfo, LibrarySearch, Session,
 };
@@ -3762,8 +3762,9 @@ pub async fn fetch_file(
     if link.starts_with("magnet:") {
         return Ok(Download::Magnet(link.to_string()));
     }
+    // The address is not repeated: it can hold a key, and the message is kept in the history.
     let url = mediarr_http::Url::parse(link)
-        .map_err(|_| IndexerError::Download(format!("{link:?} is not an address")))?;
+        .map_err(|_| IndexerError::Download("the release's address is not an address".into()))?;
     built.prepare(session).await?;
     let mut request = built.download_request(session, &url).await?;
     if request.url.starts_with("magnet:") {
@@ -3774,7 +3775,10 @@ pub async fn fetch_file(
         request.timeout = Some(session.timeout);
     }
     let mut response = session.http.send(&request).await?;
-    if built.login_needed(&response) {
+    let torrent = built.info().protocol == Protocol::Torrent;
+    // A torrent is the file asked for, whatever its label says: no login is missing.
+    let is_file = |r: &HttpResponse| torrent && r.is_success() && r.body.first() == Some(&b'd');
+    if built.login_needed(&response) && !is_file(&response) {
         let login = built.login(session).await?;
         if let Some(c) = login.cookies {
             session.cookies = c;
@@ -3810,14 +3814,19 @@ pub async fn fetch_file(
     if data.is_empty() {
         return Err(IndexerError::Download("the file is empty".into()));
     }
-    let html = response.content_type().is_some_and(|c| c.contains("text/html"));
-    if html || data.first() == Some(&b'<') && built.info().protocol == Protocol::Torrent {
-        return Err(IndexerError::Download(
-            "the indexer answered with a web page instead of a file; check its settings".into(),
-        ));
-    }
-    if built.info().protocol == Protocol::Torrent && data.first() != Some(&b'd') {
-        return Err(IndexerError::Download("the file is not a torrent".into()));
+    // What the file is shows in its content: sites that set no type of their own label it as
+    // a web page.
+    let labelled_page = response.content_type().is_some_and(|c| c.contains("text/html"));
+    let is_wanted = match built.info().protocol {
+        Protocol::Torrent => data.first() == Some(&b'd'),
+        Protocol::Usenet => !labelled_page || newznab::validate_nzb(&data).is_ok(),
+    };
+    if !is_wanted {
+        return Err(IndexerError::Download(if labelled_page || data.first() == Some(&b'<') {
+            "the indexer answered with a web page instead of a file; check its settings".into()
+        } else {
+            "the file is not a torrent".into()
+        }));
     }
     built.validate_download(&data)?;
     let content_type = if built.info().protocol == Protocol::Usenet {
