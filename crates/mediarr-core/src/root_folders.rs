@@ -27,6 +27,8 @@ use crate::events::{Action, EventBus};
 use crate::folders::{ANSWER_TIME_LIMIT, Folders, Relation, relation};
 use crate::media::MediaRegistry;
 use crate::media::library::Library;
+use crate::media_settings::MediaManagementSettings;
+use crate::settings::SettingsStore;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -227,8 +229,8 @@ fn same_or_inside(path: &Path, dir: &Path) -> bool {
     path == dir || path.starts_with(dir)
 }
 
-/// Why `path` cannot be a root folder because of the operating system's own directories, if
-/// it cannot. All paths are resolved ones.
+/// Why nothing of the library can be at `path` because of the operating system's own
+/// directories, if it cannot. All paths are resolved ones.
 fn system_refusal(path: &Path, system: &[PathBuf], user_mounts: &[PathBuf]) -> Option<String> {
     for folder in system {
         let Some(how) = relation(path, folder) else { continue };
@@ -303,6 +305,7 @@ pub struct RootFolders {
     db: Db,
     fs: Fs,
     folders: Folders,
+    settings: SettingsStore,
     events: EventBus,
     registry: MediaRegistry,
     library: Library,
@@ -318,6 +321,7 @@ impl RootFolders {
         db: Db,
         fs: Fs,
         folders: Folders,
+        settings: SettingsStore,
         events: EventBus,
         registry: MediaRegistry,
         library: Library,
@@ -327,6 +331,7 @@ impl RootFolders {
             db,
             fs,
             folders,
+            settings,
             events,
             registry,
             library,
@@ -393,14 +398,13 @@ impl RootFolders {
         described.pop().ok_or_else(|| Error::not_found(format!("root folder {id}")))
     }
 
-    /// Why the folder cannot be a root folder because of where it is, if it cannot: it is,
-    /// contains or lies inside a system folder, the data directory, the folder the program
-    /// runs from, or another root folder of any media type. `path` is a resolved path. This
-    /// holds in safe mode like everywhere else.
-    async fn check_place(&self, path: &Path) -> Result<()> {
+    /// Refuses a folder that is, contains or lies inside a system folder, the data directory or
+    /// the folder the program runs from. `path` is a resolved path; `what` is what the folder is
+    /// meant to be, and `rule` what is said of it when it overlaps the program's own folders.
+    async fn check_apart_from_system(&self, path: &Path, what: &str, rule: &str) -> Result<()> {
         let shown = path.display();
         if path.parent().is_none() {
-            return Err(Error::invalid("the root of a filesystem cannot be a root folder"));
+            return Err(Error::invalid(format!("the root of a filesystem cannot be {what}")));
         }
         let mut system = Vec::new();
         for folder in system_folders() {
@@ -419,7 +423,7 @@ impl RootFolders {
         let app_data = self.resolve_or_keep(self.fs.app_data()).await;
         if relation(path, &app_data).is_some() {
             return Err(Error::invalid(format!(
-                "{shown} overlaps the application data directory {}; a library must live elsewhere",
+                "{shown} overlaps the application data directory {}; {rule}",
                 app_data.display()
             )));
         }
@@ -427,11 +431,21 @@ impl RootFolders {
             let program = self.resolve_or_keep(program).await;
             if let Some(how) = relation(path, &program) {
                 return Err(Error::invalid(format!(
-                    "{shown} {how} the folder Mediarr itself runs from ({}); a library must live elsewhere",
+                    "{shown} {how} the folder Mediarr itself runs from ({}); {rule}",
                     program.display()
                 )));
             }
         }
+        Ok(())
+    }
+
+    /// Why the folder cannot be a root folder because of where it is, if it cannot: it is,
+    /// contains or lies inside a system folder, the data directory, the folder the program
+    /// runs from, or another root folder of any media type, or it is the recycle bin or lies
+    /// inside it. `path` is a resolved path. This holds in safe mode like everywhere else.
+    async fn check_place(&self, path: &Path) -> Result<()> {
+        let shown = path.display();
+        self.check_apart_from_system(path, "a root folder", "a library must live elsewhere").await?;
         for other in root_folder::Entity::find().all(self.db.conn()).await? {
             let there = self.resolve_or_keep(Path::new(&other.path)).await;
             match relation(path, &there) {
@@ -446,6 +460,78 @@ impl RootFolders {
                     )));
                 }
             }
+        }
+        // A bin inside the root folder is fine: it holds nothing but what was deleted.
+        if let Some(bin) = self.recycle_bin()
+            && let Some(how @ (Relation::Is | Relation::IsInside)) = self.folders.relation(path, &bin).await
+        {
+            return Err(Error::conflict(format!(
+                "{shown} {how} the recycle bin {}, which is emptied from time to time; choose another \
+                 folder, or another recycle bin first",
+                bin.display()
+            )));
+        }
+        Ok(())
+    }
+
+    /// The recycle bin as it is set, if one is.
+    pub(crate) fn recycle_bin(&self) -> Option<PathBuf> {
+        let configured = self.settings.get::<MediaManagementSettings>().recycle_bin;
+        let configured = configured.trim();
+        (!configured.is_empty()).then(|| PathBuf::from(configured))
+    }
+
+    /// Why `bin` cannot be used as the recycle bin, if it cannot: it is a root folder or the
+    /// data directory, or contains one, so that emptying it would delete what is in there. Both
+    /// sides are compared as they are on disk.
+    pub(crate) async fn recycle_bin_refusal(&self, bin: &Path) -> Result<Option<String>> {
+        let around = |how| matches!(how, Relation::Is | Relation::Contains);
+        let rows = root_folder::Entity::find().all(self.db.conn()).await?;
+        for root in rows {
+            if let Some(how) = self.folders.relation(bin, Path::new(&root.path)).await.filter(|h| around(*h))
+            {
+                return Ok(Some(format!(
+                    "the recycle bin {} {how} the root folder {}; choose another folder for it",
+                    bin.display(),
+                    root.path
+                )));
+            }
+        }
+        let app_data = self.fs.app_data();
+        if let Some(how) = self.folders.relation(bin, app_data).await.filter(|h| around(*h)) {
+            return Ok(Some(format!(
+                "the recycle bin {} {how} the application data directory {}; choose another folder for it",
+                bin.display(),
+                app_data.display()
+            )));
+        }
+        Ok(None)
+    }
+
+    /// Checks a folder that is to become the recycle bin; ask this before the setting is
+    /// stored, and only when it is changed. An empty path, which means no recycle bin, is not
+    /// for this call.
+    ///
+    /// Refused are: a path that is not absolute, a root folder and a folder that contains one,
+    /// a folder that has to do with a title's folder (is it, lies inside it or contains it), and
+    /// whatever overlaps the data directory, the program's own folder or a system folder. A
+    /// folder of its own inside a root folder, such as `/media/movies/.recycle`, is fine. The
+    /// folder need not exist: it is made when the first file is deleted.
+    pub async fn check_recycle_bin(&self, path: &str) -> Result<()> {
+        let bin = normalize(path)?;
+        if let Some(refusal) = self.recycle_bin_refusal(&bin).await? {
+            return Err(Error::invalid(refusal));
+        }
+        let real = self.folders.real(&bin).await;
+        self.check_apart_from_system(&real, "the recycle bin", "the recycle bin must be elsewhere").await?;
+        if let Some(other) = self.library.folders_related(&bin, |_, _| false).await?.first() {
+            return Err(Error::invalid(format!(
+                "{} {} {}, the folder of {}; choose another folder for the recycle bin",
+                bin.display(),
+                other.relation,
+                other.path,
+                other.title
+            )));
         }
         Ok(())
     }

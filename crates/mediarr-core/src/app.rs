@@ -297,7 +297,8 @@ impl Core {
         let root_folders = RootFolders::new(
             db.clone(),
             fs.clone(),
-            folders,
+            folders.clone(),
+            settings.clone(),
             events.clone(),
             registry.clone(),
             library.clone(),
@@ -308,7 +309,13 @@ impl Core {
         let housekeeping = Housekeeping::default();
         let files = crate::files::MediaFiles::new(db.clone(), events.clone());
         let history = crate::history::History::new(db.clone(), events.clone());
-        let recycle = crate::recycle::RecycleBin::new(fs.clone(), settings.clone());
+        let recycle = crate::recycle::RecycleBin::new(
+            fs.clone(),
+            folders,
+            settings.clone(),
+            root_folders.clone(),
+            library.clone(),
+        );
         let filters = crate::filters::CustomFilters::new(db.clone(), events.clone());
         let auto_tags = crate::auto_tags::AutoTagging::new(db.clone(), events.clone());
         let analyzer = crate::media_info::MediaAnalyzer::new(fs.clone());
