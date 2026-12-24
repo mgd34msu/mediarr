@@ -400,7 +400,7 @@ function PlexForm() {
       if (stopped) return;
       if (Date.now() - started.current > PLEX_PIN_MS) {
         setPin(null);
-        setError("The Plex sign-in took too long. Start it again.");
+        setError(t("The Plex sign-in took too long. Start it again."));
         return;
       }
       try {

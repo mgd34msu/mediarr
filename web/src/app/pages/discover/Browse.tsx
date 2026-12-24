@@ -12,7 +12,7 @@ import { Button } from "@/ui/Button";
 import { Banner, EmptyState, ErrorState, Loading } from "@/ui/feedback";
 import { PageHeader } from "@/ui/PageHeader";
 import { PosterGrid } from "./Cards";
-import { t } from "@/lib/i18n";
+import { t, tn } from "@/lib/i18n";
 import { TabList } from "@/ui/Tabs";
 
 const MEDIA: readonly string[] = ["movie", "series", "person", "collection", "artist"];
@@ -129,7 +129,8 @@ const LIST_TITLE: Record<string, string> = {
 export function DiscoverListPage() {
   const search = useSearch({ from: "/discover/list" });
   const { title, ...params } = search;
-  const heading = title ?? `${LIST_TITLE[params.list] ?? "Discover"}${params.media === "movie" ? " films" : params.media === "series" ? " series" : ""}`;
+  const list = LIST_TITLE[params.list] ?? t("Discover");
+  const heading = title ?? (params.media === "movie" ? t("{list} films", { list }) : params.media === "series" ? t("{list} series", { list }) : list);
   usePageTitle(heading, t("Discover"));
   return (
     <>
@@ -302,7 +303,7 @@ export function CollectionPage() {
               <div className="absolute inset-0 bg-linear-to-t from-canvas via-canvas/80 to-canvas/30" />
               <div className="relative px-4 pt-32 pb-6 sm:px-6">
                 <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">{detail.name}</h1>
-                <p className="mt-1 text-ink-muted">{t("{length} films", { length: detail.parts.length })}</p>
+                <p className="mt-1 text-ink-muted">{tn("One film", "{count} films", detail.parts.length)}</p>
                 {detail.overview ? <p className="mt-3 max-w-3xl text-sm">{detail.overview}</p> : null}
                 {can("MANAGE_BLOCKLIST") ? <CollectionBlocklist id={id} /> : null}
               </div>

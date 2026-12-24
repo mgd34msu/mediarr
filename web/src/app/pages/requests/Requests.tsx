@@ -65,8 +65,8 @@ export function RequestsPage() {
           <div role="group" aria-label={t("Whose requests")} className="flex rounded-lg border border-line p-0.5">
             {(
               [
-                [false, "Everyone's"],
-                [true, "Mine"],
+                [false, t("Everyone's")],
+                [true, t("Mine")],
               ] as const
             ).map(([value, label]) => (
               <button

@@ -136,7 +136,7 @@ function SessionsCard() {
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-sm font-medium">{session.userAgent ?? t("Unknown browser")}</p>
                   <p className="text-xs text-ink-muted">
-                    {[session.method, session.address, `last seen ${formatRelative(session.lastSeenAt)}`, `until ${formatDateTime(session.expiresAt)}`].filter(Boolean).join(" · ")}
+                    {[session.method, session.address, t("last seen {when}", { when: formatRelative(session.lastSeenAt) }), t("until {date}", { date: formatDateTime(session.expiresAt) })].filter(Boolean).join(" · ")}
                   </p>
                 </div>
                 {session.current ? (

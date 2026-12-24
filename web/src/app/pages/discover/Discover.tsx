@@ -135,7 +135,7 @@ function GenreRow({ title, media }: { title: string; media: "movie" | "series" }
           to={
             <Link
               to="/discover/list"
-              search={{ media, list: "genre", id: genre.id, title: `${genre.name} ${media === "movie" ? "films" : "series"}` }}
+              search={{ media, list: "genre", id: genre.id, title: media === "movie" ? t("{genre} films", { genre: genre.name }) : t("{genre} series", { genre: genre.name }) }}
               className="absolute inset-0"
               aria-label={genre.name}
             />

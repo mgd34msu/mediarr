@@ -243,7 +243,7 @@ export function UsersPage() {
       ),
     },
     { id: "requests", header: t("Requests"), align: "end", cell: (user) => user.requestCount },
-    { id: "seen", header: t("Last signed in"), wideOnly: true, cell: (user) => (user.lastLoginAt ? formatRelative(user.lastLoginAt) : "Never") },
+    { id: "seen", header: t("Last signed in"), wideOnly: true, cell: (user) => (user.lastLoginAt ? formatRelative(user.lastLoginAt) : t("Never")) },
   ];
 
   return (

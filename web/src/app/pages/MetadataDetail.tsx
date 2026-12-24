@@ -15,12 +15,12 @@ import { AreaUnknown, useArea } from "./Library";
 import { Artwork } from "./MetadataSearch";
 import { NotFound } from "./NotFound";
 import { useInLibrary } from "./useInLibrary";
-import { locale, t, tn } from "@/lib/i18n";
+import { t, tn } from "@/lib/i18n";
 
 const card = "rounded-xl border border-line bg-surface";
 
 function ratingText(rating: Rating): string {
-  const votes = rating.votes ? ` (${rating.votes.toLocaleString(locale())} votes)` : "";
+  const votes = rating.votes ? ` (${tn("One vote", "{count} votes", rating.votes)})` : "";
   return `${rating.source} ${rating.value.toFixed(1)}${votes}`;
 }
 
@@ -212,7 +212,7 @@ function EpisodeRow({ episode }: { episode: Episode }) {
           ) : null}
         </p>
         <p className="text-sm text-ink-muted">
-          {[episode.airDate, episode.runtime ? `${episode.runtime} min` : null, episode.absoluteNumber ? `absolute ${episode.absoluteNumber}` : null].filter(Boolean).join(" · ")}
+          {[episode.airDate, episode.runtime ? formatRuntime(episode.runtime) : null, episode.absoluteNumber ? t("absolute {number}", { number: String(episode.absoluteNumber) }) : null].filter(Boolean).join(" · ")}
         </p>
         {episode.overview ? <p className="mt-1 line-clamp-3 text-sm">{episode.overview}</p> : null}
       </div>
@@ -315,7 +315,7 @@ function AlbumCard({ album, type }: { album: Album; type: MediaTypeDescriptor })
 function ArtistDetail({ artist, type, freshness }: { artist: Artist; type: MediaTypeDescriptor; freshness: Freshness }) {
   const groups = new Map<string, Album[]>();
   for (const album of [...artist.albums].sort((a, b) => (b.releaseDate ?? "").localeCompare(a.releaseDate ?? ""))) {
-    const key = album.secondaryTypes.length > 0 ? (album.secondaryTypes[0] ?? "Other") : (album.kind ?? "Other");
+    const key = album.secondaryTypes[0] ?? album.kind ?? t("Other");
     groups.set(key, [...(groups.get(key) ?? []), album]);
   }
   const active = [artist.begin, artist.ended ? artist.end : null].filter(Boolean).join("–");
@@ -364,7 +364,7 @@ function ReleaseTracks({ release }: { release: Release }) {
       {release.media.map((medium) => (
         <div key={medium.position}>
           {release.media.length > 1 || medium.title ? (
-            <h4 className="mb-1 text-sm font-medium text-ink-muted">{[medium.format ?? "Disc", medium.position, medium.title].filter(Boolean).join(" ")}</h4>
+            <h4 className="mb-1 text-sm font-medium text-ink-muted">{[medium.format ?? t("Disc"), medium.position, medium.title].filter(Boolean).join(" ")}</h4>
           ) : null}
           <ol className="divide-y divide-line">
             {medium.tracks.map((track) => (
@@ -420,7 +420,7 @@ function AlbumDetail({ album, type, freshness }: { album: Album; type: MediaType
         {release ? (
           <>
             <p className="mb-3 text-sm text-ink-muted">
-              {[release.labels.map((label) => [label.name, label.catalogNumber].filter(Boolean).join(" ")).join(", "), release.barcode ? `barcode ${release.barcode}` : null, `${release.trackCount} tracks`, release.durationMs ? duration(release.durationMs) : null]
+              {[release.labels.map((label) => [label.name, label.catalogNumber].filter(Boolean).join(" ")).join(", "), release.barcode ? t("barcode {barcode}", { barcode: release.barcode }) : null, tn("One track", "{count} tracks", release.trackCount), release.durationMs ? duration(release.durationMs) : null]
                 .filter(Boolean)
                 .join(" · ")}
             </p>

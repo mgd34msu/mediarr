@@ -26,7 +26,8 @@ import { ReportIssueDialog } from "../requests/Issues";
 import { type Placement, PlacementFields, RequestCard } from "../requests/RequestCard";
 import { useUserChoices } from "../requests/useUserChoices";
 import { PosterShelf, Shelf } from "./Cards";
-import { t } from "@/lib/i18n";
+import { t, tn } from "@/lib/i18n";
+import { formatRuntime } from "@/lib/format";
 
 interface Shown {
   name: string;
@@ -51,7 +52,7 @@ function shownOf(title: DiscoverTitle): Shown {
       overview: movie.overview,
       tagline: movie.tagline,
       images: movie.images,
-      facts: [movie.year ? String(movie.year) : "", movie.runtime ? `${movie.runtime} min` : "", movie.certifications[0]?.rating ?? "", movie.status ?? ""].filter(Boolean),
+      facts: [movie.year ? String(movie.year) : "", movie.runtime ? formatRuntime(movie.runtime) : "", movie.certifications[0]?.rating ?? "", movie.status ?? ""].filter(Boolean),
       genres: movie.genres,
       credits: movie.credits,
       seasons: [],
@@ -70,7 +71,7 @@ function shownOf(title: DiscoverTitle): Shown {
       facts: [
         series.year ? String(series.year) : "",
         series.networks[0]?.name ?? "",
-        `${series.seasons.filter((season) => season.number > 0).length} seasons`,
+        tn("One season", "{count} seasons", series.seasons.filter((season) => season.number > 0).length),
         series.status ?? "",
       ].filter(Boolean),
       genres: series.genres,
@@ -232,7 +233,7 @@ function RequestDialog({ title, shown, fourK, onClose }: { title: DiscoverTitle;
   return (
     <Dialog
       open
-      title={t("Request {name}{value}", { name: shown.name, value: fourK ? " in 4K" : "" })}
+      title={fourK ? t("Request {name} in 4K", { name: shown.name }) : t("Request {name}", { name: shown.name })}
       onClose={onClose}
       footer={
         <>
@@ -244,7 +245,7 @@ function RequestDialog({ title, shown, fourK, onClose }: { title: DiscoverTitle;
       }
     >
       <div className="flex flex-col gap-5">
-        <p className="text-sm text-ink-muted">{t("Into the version “")}{fourK ? title.fourKVersionName : title.versionName}”.</p>
+        <p className="text-sm text-ink-muted">{t("Into the version “{version}”.", { version: fourK ? title.fourKVersionName : title.versionName })}</p>
         {isSeries ? (
           <fieldset>
             <div className="mb-2 flex items-center justify-between gap-2">
@@ -276,7 +277,7 @@ function RequestDialog({ title, shown, fourK, onClose }: { title: DiscoverTitle;
                       />
                       <span className="flex-1">
                         {season.number === 0 ? t("Specials") : (season.title ?? t("Season {number}", { number: season.number }))}
-                        {season.episodeCount ? <span className="text-ink-muted">{" "}{t("· {episodeCount} episodes", { episodeCount: season.episodeCount })}</span> : null}
+                        {season.episodeCount ? <span className="text-ink-muted">{" "}{tn("· one episode", "· {count} episodes", season.episodeCount)}</span> : null}
                       </span>
                       <AvailabilityBadge availability={availability} />
                     </label>
@@ -693,7 +694,7 @@ function TitleView({ title }: { title: DiscoverTitle }) {
                 <li key={season.number} className="flex min-h-12 flex-wrap items-center gap-3 px-4 py-2">
                   <span className="flex-1 font-medium">{season.number === 0 ? t("Specials") : (season.title ?? t("Season {number}", { number: season.number }))}</span>
                   <span className="text-sm text-ink-muted">
-                    {[season.airDate?.slice(0, 4), season.episodeCount ? `${season.episodeCount} episodes` : null].filter(Boolean).join(" · ")}
+                    {[season.airDate?.slice(0, 4), season.episodeCount ? tn("One episode", "{count} episodes", season.episodeCount) : null].filter(Boolean).join(" · ")}
                   </span>
                   {part ? <AvailabilityBadge availability={part.availability} /> : null}
                   {part && title.fourKVersionName ? <AvailabilityBadge availability={part.availability4k} label={t("4K")} /> : null}
