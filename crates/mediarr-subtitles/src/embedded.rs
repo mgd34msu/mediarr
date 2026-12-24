@@ -307,8 +307,10 @@ pub async fn speech_energy(
             &map,
             "-vn",
             "-sn",
+            // The audio can start after the video does. The gap is filled with silence, so that
+            // the first sample is at the start of the file, where subtitle times count from.
             "-af",
-            "highpass=f=150,lowpass=f=900",
+            "aresample=async=1:first_pts=0,highpass=f=150,lowpass=f=900",
             "-ac",
             "1",
             "-ar",
