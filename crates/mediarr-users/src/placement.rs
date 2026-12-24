@@ -485,7 +485,7 @@ impl Users {
         let library = core.library();
         let root_folder_id = match row.root_folder_id {
             Some(id) => {
-                let folder = core.root_folders().get(id).await?;
+                let folder = core.root_folders().get_without_unmapped(id).await?;
                 if folder.media_type != row.media_type {
                     return Err(Error::invalid(format!(
                         "root folder {} is not for {}",
