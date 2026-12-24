@@ -291,8 +291,9 @@ impl Core {
             })
         };
         let tags = Tags::new(db.clone(), events.clone());
-        let library = Library::new(db.clone(), events.clone(), tags.clone(), registry.clone());
         let folders = crate::folders::Folders::new(fs.clone());
+        let library =
+            Library::new(db.clone(), folders.clone(), events.clone(), tags.clone(), registry.clone());
         let root_folders = RootFolders::new(
             db.clone(),
             fs.clone(),
