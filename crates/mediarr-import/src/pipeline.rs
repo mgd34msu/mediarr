@@ -1425,7 +1425,10 @@ impl Pipeline {
         let formats = self.releases.custom_formats(&detail.title.media_type).await.unwrap_or_default();
         self.score_as_now(&mut old, detail, version, &formats).await;
         let title = title_info(&self.core, &detail.title, Some(version)).await;
-        self.delete_replaced(detail, version, &title, &old, &formats, None).await.map(|_| ())
+        let recorded = self.core.files().of_version(version.id).await?;
+        let stay = recorded.iter().filter(|file| !old.iter().any(|o| o.id == file.id));
+        let stay: Vec<&Path> = stay.map(|file| Path::new(&file.path)).collect();
+        self.delete_replaced(detail, version, &title, &old, &formats, &stay).await.map(|_| ())
     }
 
     /// Gathers what is known of a file: where it goes and what it holds. `Err` is the answer for
@@ -1642,8 +1645,8 @@ impl Pipeline {
         let moved = match &scripted {
             Some(done) => {
                 crate::extras::keep(self, version.id, &done.extra_files).await;
-                let made = Some(done.file.as_path());
-                match self.delete_replaced(detail, &version, &title, &replaced, &formats, made).await {
+                match self.delete_replaced(detail, &version, &title, &replaced, &formats, &[&done.file]).await
+                {
                     Ok(gone) => deleted = gone,
                     Err(error) => {
                         script::take_back(fs, &source, &done.file).await;
@@ -1678,7 +1681,8 @@ impl Pipeline {
                     transfer::stage_within(fs, &settings, &source, &destination, mode, must_stay, within)
                         .await
                         .map_err(Error::invalid)?;
-                match self.delete_replaced(detail, &version, &title, &replaced, &formats, None).await {
+                let place = [staged.place()];
+                match self.delete_replaced(detail, &version, &title, &replaced, &formats, &place).await {
                     Ok(gone) => deleted = gone,
                     Err(error) => {
                         staged.take_back(fs).await;
@@ -1848,8 +1852,8 @@ impl Pipeline {
     }
 
     /// Deletes the files a new one takes the place of (into the recycle bin when one is set),
-    /// with what lies beside them, and tells of it. `made` is where an import script has put the
-    /// new one already.
+    /// with what lies beside them, and tells of it. At the places in `new` lie the files that
+    /// stay: that can be the very place of an old one that is gone from the disk.
     async fn delete_replaced(
         &self,
         detail: &TitleDetail,
@@ -1857,17 +1861,22 @@ impl Pipeline {
         title: &TitleInfo,
         replaced: &[MediaFile],
         formats: &[CustomFormat],
-        made: Option<&Path>,
+        new: &[&Path],
     ) -> Result<Vec<FileInfo>> {
+        let fs = self.core.fs();
         let title_folder = Path::new(&version.path).file_name().map(|n| n.to_string_lossy().into_owned());
         let mut deleted: Vec<FileInfo> = Vec::new();
         for old in replaced {
             let names = format_names(formats, &old.custom_formats);
             let path = Path::new(&old.path);
             let aside = script::aside(old);
-            let lies = if self.core.fs().symlink_metadata(&aside).await.is_ok() { &*aside } else { path };
+            let lies = if fs.symlink_metadata(&aside).await.is_ok() { &*aside } else { path };
+            let mut is_new = false;
+            for place in new {
+                is_new |= lies == *place || crate::moving::is_respelling(fs, lies, place).await;
+            }
             // The file before its subtitles: when it cannot be deleted, it keeps them.
-            if made != Some(lies) && self.core.fs().exists(lies).await {
+            if !is_new && fs.exists(lies).await {
                 let name = path.file_name().unwrap_or(lies.as_os_str());
                 self.core.recycle_bin().delete_file_named(lies, name, title_folder.as_deref()).await?;
             }

@@ -254,6 +254,11 @@ async fn note_no_link(fs: &Fs, from: &Path, to: &Path, error: &mediarr_fs::FsErr
 }
 
 impl Staged {
+    /// Where the file is now.
+    pub fn place(&self) -> &Path {
+        &self.at
+    }
+
     /// Whether the original is the very file that is to be replaced. A share can be mounted
     /// twice, and then neither the paths nor the numbers of its files say so, but what was just
     /// put beside the old file is seen beside the original too.
