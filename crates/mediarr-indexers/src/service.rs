@@ -13,7 +13,7 @@ use mediarr_core::tags::{Tags, replace_links};
 use mediarr_core::text;
 use mediarr_db::Db;
 use mediarr_db::sea_orm::ActiveValue::Set;
-use mediarr_db::sea_orm::sea_query::OnConflict;
+use mediarr_db::sea_orm::sea_query::{Expr, OnConflict};
 use mediarr_db::sea_orm::{
     ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect,
 };
@@ -3150,7 +3150,29 @@ impl Indexers {
         if !indexer_ids.is_empty() {
             q = q.filter(indexer_history::Column::IndexerId.is_in(indexer_ids.iter().copied()));
         }
-        let rows = q.all(self.db.conn()).await?;
+        // Without the texts, which are most of a row: a period can hold hundreds of thousands,
+        // and nothing is counted by them.
+        let none = || Expr::value(Option::<String>::None);
+        let rows = q
+            .select_only()
+            .columns([
+                indexer_history::Column::Id,
+                indexer_history::Column::IndexerId,
+                indexer_history::Column::Date,
+                indexer_history::Column::EventType,
+                indexer_history::Column::Successful,
+                indexer_history::Column::Source,
+                indexer_history::Column::ElapsedMs,
+            ])
+            .column_as(none(), "query")
+            .column_as(none(), "query_type")
+            .column_as(none(), "categories")
+            .column_as(Expr::value(Option::<i32>::None), "results")
+            .column_as(none(), "title")
+            .column_as(none(), "message")
+            .into_model::<indexer_history::Model>()
+            .all(self.db.conn())
+            .await?;
         let names: HashMap<i64, String> = indexer_row::Entity::find()
             .all(self.db.conn())
             .await?
