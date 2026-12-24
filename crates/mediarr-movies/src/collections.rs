@@ -219,11 +219,7 @@ fn parts(row: &entity::Model) -> Vec<CollectionMovie> {
 }
 
 /// A collection as it is shown, its films marked with what the library has of them.
-fn view_of(
-    row: entity::Model,
-    links: &HashMap<String, i64>,
-    stats: &HashMap<i64, TitleStats>,
-) -> Collection {
+fn view_of(row: entity::Model, links: &HashMap<String, i64>, stats: &HashMap<i64, TitleStats>) -> Collection {
     let mut movies = parts(&row);
     for movie in &mut movies {
         movie.title_id = links.get(&movie.tmdb_id.to_string()).copied();
@@ -289,11 +285,8 @@ impl Collections {
             entity::Entity::find().order_by_asc(entity::Column::SortTitle).all(self.core.db().conn()).await?;
         // What the library has is read once for all of them.
         let links = self.core.library().links_of(MEDIA_TYPE, "tmdb").await?;
-        let ids: HashSet<i64> = rows
-            .iter()
-            .flat_map(parts)
-            .filter_map(|m| links.get(&m.tmdb_id.to_string()).copied())
-            .collect();
+        let ids: HashSet<i64> =
+            rows.iter().flat_map(parts).filter_map(|m| links.get(&m.tmdb_id.to_string()).copied()).collect();
         let stats = self.core.files().stats(&ids.into_iter().collect::<Vec<_>>()).await?;
         Ok(rows.into_iter().map(|row| view_of(row, &links, &stats)).collect())
     }

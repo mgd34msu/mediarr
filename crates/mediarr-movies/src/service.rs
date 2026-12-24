@@ -289,11 +289,8 @@ impl MovieService {
             _ => {
                 let wanted = self.folder_name(&movie).await?;
                 let year = movie.year.map(|year| year.to_string());
-                let free = self
-                    .core
-                    .library()
-                    .free_folder(request.root_folder_id, &wanted, year.as_deref())
-                    .await?;
+                let free =
+                    self.core.library().free_folder(request.root_folder_id, &wanted, year.as_deref()).await?;
                 let name = free.name();
                 reserved = Some(free);
                 name
@@ -512,10 +509,8 @@ impl MovieService {
         let gone = match found {
             Ok((found, freshness)) => {
                 // Another provider may still answer for a film TMDB has dropped.
-                let missing = freshness
-                    .sources
-                    .iter()
-                    .any(|r| r.provider == "tmdb" && r.outcome == Outcome::Missing);
+                let missing =
+                    freshness.sources.iter().any(|r| r.provider == "tmdb" && r.outcome == Outcome::Missing);
                 match found {
                     mediarr_metadata::gateway::Title::Movie(movie) if !missing => return Ok(*movie),
                     mediarr_metadata::gateway::Title::Movie(_) => format!("{source}:{id} at TMDB"),

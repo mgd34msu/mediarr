@@ -332,9 +332,8 @@ fn utc_offset_minutes(country: &str) -> Option<i64> {
         "ar" | "arg" | "br" | "bra" | "uy" | "ury" => -3,
         "gb" | "gbr" | "ie" | "irl" | "pt" | "prt" | "is" | "isl" => 0,
         "at" | "aut" | "be" | "bel" | "ch" | "che" | "cz" | "cze" | "de" | "deu" | "dk" | "dnk" | "es"
-        | "esp" | "fr" | "fra" | "hr" | "hrv" | "hu" | "hun" | "it" | "ita" | "lu" | "lux" | "nl"
-        | "nld" | "no" | "nor" | "pl" | "pol" | "rs" | "srb" | "se" | "swe" | "si" | "svn" | "sk"
-        | "svk" => 1,
+        | "esp" | "fr" | "fra" | "hr" | "hrv" | "hu" | "hun" | "it" | "ita" | "lu" | "lux" | "nl" | "nld"
+        | "no" | "nor" | "pl" | "pol" | "rs" | "srb" | "se" | "swe" | "si" | "svn" | "sk" | "svk" => 1,
         "bg" | "bgr" | "ee" | "est" | "eg" | "egy" | "fi" | "fin" | "gr" | "grc" | "il" | "isr" | "lt"
         | "ltu" | "lv" | "lva" | "ro" | "rou" | "ua" | "ukr" | "za" | "zaf" => 2,
         "ru" | "rus" | "sa" | "sau" | "tr" | "tur" => 3,

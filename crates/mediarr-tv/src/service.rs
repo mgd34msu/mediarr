@@ -457,11 +457,8 @@ impl SeriesService {
             _ => {
                 let wanted = self.folder_name(&series, series_type).await?;
                 let year = series.year.map(|year| year.to_string());
-                let free = self
-                    .core
-                    .library()
-                    .free_folder(request.root_folder_id, &wanted, year.as_deref())
-                    .await?;
+                let free =
+                    self.core.library().free_folder(request.root_folder_id, &wanted, year.as_deref()).await?;
                 let name = free.name();
                 reserved = Some(free);
                 name
@@ -574,17 +571,13 @@ impl SeriesService {
         let detail = self.detail(title_id).await?;
         let seasons = data::seasons(&detail);
         for part in parts {
-            let (Some(number), Some(monitored)) = (
-                part.get("number").and_then(Value::as_i64),
-                part.get("monitored").and_then(Value::as_bool),
-            ) else {
+            let (Some(number), Some(monitored)) =
+                (part.get("number").and_then(Value::as_i64), part.get("monitored").and_then(Value::as_bool))
+            else {
                 continue;
             };
             if let Some(season) = seasons.iter().find(|s| s.number == Some(number as i32)) {
-                self.core
-                    .library()
-                    .set_items_monitored(version_id, &[season.id], monitored, true)
-                    .await?;
+                self.core.library().set_items_monitored(version_id, &[season.id], monitored, true).await?;
             }
         }
         Ok(())

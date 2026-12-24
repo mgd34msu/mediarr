@@ -61,10 +61,8 @@ impl MediaImport for SeriesImport {
         names.push(episode.series_title_info.title_without_year.clone());
         for name in names.iter().filter(|n| !n.trim().is_empty()) {
             let spelled_out = year.is_none_or(|year| name.contains(&year.to_string()));
-            let fitting: Vec<&Title> = titles
-                .iter()
-                .filter(|t| (spelled_out || t.year == year) && is_name_of(t, name))
-                .collect();
+            let fitting: Vec<&Title> =
+                titles.iter().filter(|t| (spelled_out || t.year == year) && is_name_of(t, name)).collect();
             match fitting.as_slice() {
                 [one] => return Some(one.id),
                 [] => continue,
