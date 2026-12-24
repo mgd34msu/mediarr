@@ -15,7 +15,7 @@ use mediarr_core::scheduler::TaskDefinition;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
-use crate::media::MediaKind;
+use crate::media::{LibraryFiles, MediaKind};
 use crate::service::{PROVIDER_RESOURCE, Subtitles};
 
 pub const SEARCH_WANTED: &str = "SubtitleSearchWanted";
@@ -494,13 +494,15 @@ pub fn follow(core: &Core, subtitles: &Subtitles) {
     });
     let mut announcements = core.events().subscribe_announcements();
     let commands = core.commands().clone();
+    let library = LibraryFiles::new(core.clone());
     let me = subtitles.clone();
     tokio::spawn(async move {
         loop {
             match announcements.recv().await {
                 Ok(announcement) => {
-                    let Body::Download { file, .. } = &announcement.body else { continue };
-                    if !me.settings().search_on_import {
+                    let Body::Download { title, file, .. } = &announcement.body else { continue };
+                    // An album is announced song by song, and songs have no subtitles.
+                    if !me.settings().search_on_import || library.kind_of(&title.media_type).is_none() {
                         continue;
                     }
                     let body = json!({ "mediaFileId": file.id });
