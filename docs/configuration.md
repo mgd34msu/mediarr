@@ -254,6 +254,13 @@ elsewhere. The proxy passes the path on unchanged: do not strip it. Changing the
 takes a restart. Example proxy configurations are in
 [`packaging/reverse-proxy/`](../packaging/reverse-proxy/).
 
+## HTTPS
+
+A reverse proxy in front usually takes the HTTPS connections. Mediarr can do it by itself too: in
+Settings › General, Host, turn on *Serve over HTTPS too*, name the certificate file (PEM, with the
+full chain) and its key file, and restart. It then answers on the *HTTPS port*, 7980 by default,
+besides the HTTP port. In a container, publish that port as well.
+
 ## Allowed hosts
 
 A browser can be made to send requests to any address on behalf of a page it shows (DNS
@@ -356,9 +363,10 @@ setting, and the start-up log says so.
 | Method | Behaviour |
 |---|---|
 | `forms` (default) | Mediarr's sign-in page with a session cookie. People sign in with a Mediarr account, or with a Plex, Jellyfin or Emby account of the servers set up in Settings › Media servers, as enabled in Settings › Users. |
-| `basic` | The browser asks for a user name and password (HTTP Basic) of a Mediarr account. |
+| `basic` | The sign-in page, and besides it the browser's own question for a user name and password (HTTP Basic), with a Mediarr account. |
 | `external` | A proxy in front signs people in and names the user in a header. Mediarr believes the header only from a trusted proxy. |
 | `none` | Nobody signs in: every visitor acts as the owner. Only for an installation nobody else can reach. |
+| OpenID Connect | The sign-in page sends people to your [single sign-on provider](#single-sign-on). Chosen in Settings › Users only. |
 
 With every method, programs use an API key (`X-Api-Key` header or `apikey` query parameter),
 made per user in the profile page. The first visit to a new installation asks for the owner
@@ -366,11 +374,29 @@ account.
 
 **Local addresses.** Settings › Users, "Signing in is needed", can be set to "Except from
 this network (as the owner)": requests from private and loopback addresses then act as the
-owner without signing in. Behind a proxy, name it as trusted, or every visitor
-looks local.
+owner without signing in. "Except from this machine (as the owner)" does so for loopback addresses
+alone. Behind a proxy, name it as trusted, or every visitor looks local.
 
-**Locked out.** If a proxy that signs people in stops working, restart Mediarr with
-`--auth-method forms` (or `MEDIARR_AUTH_METHOD=forms`) and sign in with a Mediarr account.
+**Locked out.** If a proxy or a provider that signs people in stops working, restart Mediarr with
+`--auth-method forms` (or `MEDIARR_AUTH_METHOD=forms`) and sign in with a Mediarr account. The owner
+can always sign in with a password.
+
+### Single sign-on
+
+People can sign in with an OpenID Connect provider, such as Authentik, Authelia or Keycloak:
+
+1. In Settings › General, Host, set the *Application URL*, the address people open Mediarr at.
+2. At the provider, register Mediarr as a client with the redirect address
+   `<application URL>/api/v1/auth/oidc/callback`.
+3. In Settings › Users, turn on *Single sign-on (OpenID Connect)* to have a button for it on the
+   sign-in page, or choose it under *How people sign in* to go to the provider at once. Enter the
+   issuer (an `https://` address), the client ID, and the client secret, or the path of a file that
+   holds it.
+
+A person signs in as the user with the email address the provider has verified. *Who may sign in*
+narrows that to the addresses you name, and *Make users of those allowed* lets in those who have no
+account here yet, with the default permissions. When the provider is chosen under *How people sign
+in*, adding `/?local` to Mediarr's address shows the sign-in page.
 
 ### Forward authentication
 
