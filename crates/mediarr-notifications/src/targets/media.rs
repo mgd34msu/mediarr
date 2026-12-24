@@ -15,7 +15,7 @@ use crate::fields::{Cfg, Field, valid_host, valid_url_base};
 use crate::message::{describe, headline, image, links, page, poster, size_text};
 use crate::model::{ALL, Ctx, Kind, Target};
 use crate::net::{self, built};
-use crate::usage::NotificationUse;
+use crate::usage::{KodiLibrary, NotificationUse};
 
 type Problems = Vec<(String, String)>;
 
@@ -1351,34 +1351,77 @@ impl Xbmc {
         if !c.flag("updateLibrary") {
             return Ok(());
         }
+        // Kodi keeps music in a library of its own.
+        let music = usage.kodi.is_some_and(|k| k.method.starts_with("AudioLibrary."));
+        let (library, playing) = if music { ("AudioLibrary", "audio") } else { ("VideoLibrary", "video") };
         if !c.flag("alwaysUpdate") {
             let players = self.rpc(ctx, "Player.GetActivePlayers", json!({})).await?;
-            if players.as_array().is_some_and(|p| p.iter().any(|p| p["type"].as_str() == Some("video"))) {
+            if players.as_array().is_some_and(|p| p.iter().any(|p| p["type"].as_str() == Some(playing))) {
                 return Ok(());
             }
         }
-        let mut directory: Option<String> = None;
-        if let Some(kodi) = usage.kodi
-            && let Some(wanted) = title.links.get(kodi.source)
-        {
-            let listed =
-                self.rpc(ctx, kodi.method, json!({ "properties": [kodi.identifier, "file"] })).await?;
-            directory = listed[kodi.list]
+        let directory = match usage.kodi {
+            Some(kodi) if music => self.artist_source(ctx, kodi, title).await,
+            Some(kodi) => self.video_folder(ctx, kodi, title).await?,
+            None => None,
+        };
+        let params = match directory {
+            Some(dir) => json!({ "directory": dir }),
+            None => json!({}),
+        };
+        self.rpc(ctx, &format!("{library}.Scan"), params).await?;
+        if c.flag("cleanLibrary") {
+            self.rpc(ctx, &format!("{library}.Clean"), json!({})).await?;
+        }
+        Ok(())
+    }
+
+    /// The folder above what Kodi's video library has of the title.
+    async fn video_folder(&self, ctx: &Ctx, kodi: KodiLibrary, title: &TitleInfo) -> Result<Option<String>> {
+        let Some(wanted) = title.links.get(kodi.source) else { return Ok(None) };
+        let listed = self.rpc(ctx, kodi.method, json!({ "properties": [kodi.identifier, "file"] })).await?;
+        Ok(listed[kodi.list]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|entry| entry[kodi.identifier].as_str() == Some(wanted.as_str()))
+            .and_then(|entry| entry["file"].as_str())
+            .and_then(|file| Path::new(file).parent().and_then(Path::to_str).map(str::to_string)))
+    }
+
+    /// The source of Kodi's music library that holds the artist. Artists have no folder of
+    /// their own there, and their identifiers come as a list. Without an answer the whole
+    /// library is scanned, so what goes wrong here does not stop the scan.
+    async fn artist_source(&self, ctx: &Ctx, kodi: KodiLibrary, title: &TitleInfo) -> Option<String> {
+        let found = async {
+            let properties = json!({ "properties": [kodi.identifier, "sourceid"] });
+            let listed = self.rpc(ctx, kodi.method, properties).await?;
+            let wanted = title.links.get(kodi.source);
+            let source = listed[kodi.list]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .find(|entry| entry[kodi.identifier].as_str() == Some(wanted.as_str()))
-                .and_then(|entry| entry["file"].as_str())
-                .and_then(|file| Path::new(file).parent().and_then(Path::to_str).map(str::to_string));
-        }
-        match directory {
-            Some(dir) => self.rpc(ctx, "VideoLibrary.Scan", json!({ "directory": dir })).await?,
-            None => self.rpc(ctx, "VideoLibrary.Scan", json!({})).await?,
+                .find(|entry| {
+                    let id = entry[kodi.identifier][0].as_str();
+                    id.is_some() && id == wanted.map(String::as_str)
+                        || entry["label"].as_str() == Some(title.name.as_str())
+                })
+                .and_then(|entry| entry["sourceid"][0].as_i64());
+            let Some(source) = source else { return Ok(None) };
+            let sources =
+                self.rpc(ctx, "AudioLibrary.GetSources", json!({ "properties": ["file"] })).await?;
+            let file = sources["sources"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|s| s["sourceid"].as_i64() == Some(source))
+                .and_then(|s| s["file"].as_str());
+            Ok::<_, Error>(file.map(str::to_string))
         };
-        if c.flag("cleanLibrary") {
-            self.rpc(ctx, "VideoLibrary.Clean", json!({})).await?;
-        }
-        Ok(())
+        found.await.unwrap_or_else(|error| {
+            tracing::debug!(%error, "Kodi did not say where it has the artist");
+            None
+        })
     }
 }
 
