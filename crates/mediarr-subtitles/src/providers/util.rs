@@ -67,12 +67,6 @@ pub fn simple(text: &str) -> String {
     sanitize(text).replace(' ', "")
 }
 
-/// Whether a provider's title is one of the video's titles.
-pub fn same_title(video: &Video, title: &str) -> bool {
-    let wanted = simple(title);
-    !wanted.is_empty() && video.titles().iter().any(|t| simple(t) == wanted)
-}
-
 /// The kind of release name a video has.
 pub fn release_kind(video: &Video) -> ReleaseKind {
     if video.is_movie() { ReleaseKind::Movie } else { ReleaseKind::Episode }
@@ -100,69 +94,11 @@ pub fn release_matches(video: &Video, releases: &[String]) -> Matches {
     matches
 }
 
-/// Matches a provider gives by the ids it searched with.
-pub fn id_matches(video: &Video, imdb: bool, tvdb: bool) -> Vec<&'static str> {
-    let mut out = Vec::new();
-    if imdb {
-        out.push(if video.is_movie() { "imdb_id" } else { "series_imdb_id" });
-    }
-    if tvdb && video.is_episode() {
-        out.push("series_tvdb_id");
-    }
-    out
-}
-
-/// The season and episode numbers in a text like `S01E02`, `1x02`.
-pub fn season_episode(text: &str) -> Option<(i32, i32)> {
-    static RE: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r"(?i)s(\d{1,3})[ ._-]*e(\d{1,4})|\b(\d{1,2})x(\d{1,3})\b")
-            .unwrap_or_else(|e| panic!("{e}"))
-    });
-    let caps = RE.captures(text)?;
-    let season = caps.get(1).or(caps.get(3))?.as_str().parse().ok()?;
-    let episode = caps.get(2).or(caps.get(4))?.as_str().parse().ok()?;
-    Some((season, episode))
-}
-
 /// The first four-digit year in a text.
 pub fn year_in(text: &str) -> Option<i32> {
     static RE: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(r"\b(19\d{2}|20\d{2})\b").unwrap_or_else(|e| panic!("{e}")));
     RE.captures(text).and_then(|c| c.get(1)).and_then(|m| m.as_str().parse().ok())
-}
-
-/// Matches on the series, season and episode, when the provider's ones are the video's.
-pub fn episode_matches(
-    video: &Video,
-    series: Option<&str>,
-    season: Option<i32>,
-    episode: Option<i32>,
-) -> Vec<&'static str> {
-    let mut out = Vec::new();
-    if video.is_episode() {
-        if series.is_some_and(|s| same_title(video, s)) {
-            out.push("series");
-        }
-        if season.is_some() && season == video.season {
-            out.push("season");
-        }
-        if episode.is_some() && episode == video.episode {
-            out.push("episode");
-        }
-    }
-    out
-}
-
-/// Matches on the film's title and year.
-pub fn movie_matches(video: &Video, title: Option<&str>, year: Option<i32>) -> Vec<&'static str> {
-    let mut out = Vec::new();
-    if title.is_some_and(|t| same_title(video, t)) {
-        out.push(if video.is_movie() { "title" } else { "series" });
-    }
-    if year.is_some() && year == video.year {
-        out.push("year");
-    }
-    out
 }
 
 /// The IMDb id with its `tt`, zero-padded to seven digits.
@@ -205,33 +141,6 @@ pub fn jarr<'a>(value: &'a serde_json::Value, key: &str) -> &'a [serde_json::Val
 pub fn number_in(text: &str) -> Option<i64> {
     let digits: String = text.chars().filter(|c| c.is_ascii_digit()).collect();
     digits.parse().ok()
-}
-
-/// Whether a release name or comment says the subtitle is for the hearing impaired.
-pub fn says_hi(text: &str) -> bool {
-    static RE: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r"(?i)\b(hi|sdh|cc|hearing[ ._-]?impaired|closed[ ._-]?captions?)\b")
-            .unwrap_or_else(|e| panic!("{e}"))
-    });
-    RE.is_match(text)
-}
-
-/// Whether a release name or comment says the subtitle is forced.
-pub fn says_forced(text: &str) -> bool {
-    static RE: LazyLock<regex::Regex> =
-        LazyLock::new(|| regex::Regex::new(r"(?i)\b(forced|foreign)\b").unwrap_or_else(|e| panic!("{e}")));
-    RE.is_match(text)
-}
-
-/// The query a name search uses: title, and the season and episode for an episode.
-pub fn name_query(video: &Video) -> String {
-    match (video.is_episode(), video.season, video.episode) {
-        (true, Some(s), Some(e)) => format!("{} S{s:02}E{e:02}", video.title),
-        _ => match video.year {
-            Some(y) => format!("{} {y}", video.title),
-            None => video.title.clone(),
-        },
-    }
 }
 
 /// The language to give a find on a site that does not say which of its subtitles are forced
