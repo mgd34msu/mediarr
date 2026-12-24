@@ -346,8 +346,8 @@ pub fn normalize_video_codec(codec: &str) -> String {
 pub fn normalize_audio_codec(codec: &str) -> String {
     match codec.to_ascii_lowercase().replace(['.', ' '], "").as_str() {
         "dtsx" | "dts-x" | "dts:x" => "DTS:X".into(),
-        "dts-hdma" | "dts-hd" | "dtshd" | "dtshdma" | "dts-hd ma" => "DTS-HD".into(),
-        "dts" | "dts-es" | "dtses" => "DTS".into(),
+        "dts-hdma" | "dts-hd" | "dts-hdhra" | "dtshd" | "dtshdma" => "DTS-HD".into(),
+        "dts" | "dts-es" | "dtses" | "dts96/24" | "dtsexpress" => "DTS".into(),
         "truehd" | "dolbytruehd" | "truehdatmos" => "Dolby TrueHD".into(),
         "eac3" | "e-ac3" | "ddp" | "dd+" | "eac3atmos" => "Dolby Digital Plus".into(),
         "ac3" | "dd" => "Dolby Digital".into(),
