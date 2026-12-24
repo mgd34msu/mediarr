@@ -521,6 +521,16 @@ struct Cached {
     found_at: DateTime<Utc>,
 }
 
+/// What a search of the indexers came back with.
+struct Searched {
+    /// The decisions for each version, best first.
+    decided: Vec<(DecisionContext, Vec<Decision>)>,
+    /// Releases the indexers returned.
+    found: usize,
+    /// Why nothing could be searched, when no indexer that was to answer did.
+    unanswered: Option<String>,
+}
+
 /// Searches for releases of library titles and grabs them.
 #[derive(Debug, Clone)]
 pub struct ReleaseSearch {
@@ -597,7 +607,12 @@ impl ReleaseSearch {
         let source = DecisionSource::InteractiveSearch;
         let detail = self.core.library().get_title(request.title_id).await?;
         let version = pick_version(&detail, request.version_id)?;
-        let (mut decided, _) = self.search(request, &detail, &[version], source, true).await?;
+        let Searched { mut decided, unanswered, .. } =
+            self.search(request, &detail, &[version], source, true).await?;
+        if let Some(why) = unanswered {
+            // An empty list would say that there are no releases.
+            return Err(Error::conflict(format!("No indexer could be searched. {why}")));
+        }
         let Some((ctx, decisions)) = decided.pop() else { return Ok(Vec::new()) };
         let now = Utc::now();
         let mut out = Vec::with_capacity(decisions.len());
@@ -651,7 +666,8 @@ impl ReleaseSearch {
     ) -> Result<AutomaticSearchResult> {
         let detail = self.core.library().get_title(request.title_id).await?;
         let versions = versions_to_grab(&detail, request)?;
-        let (decided, found) = self.search(request, &detail, &versions, source, false).await?;
+        let Searched { decided, found, .. } =
+            self.search(request, &detail, &versions, source, false).await?;
         let mut result = AutomaticSearchResult { found, ..Default::default() };
         for (ctx, decisions) in decided {
             self.grab_best(&ctx, &decisions, source, &mut result).await?;
@@ -1129,8 +1145,7 @@ impl ReleaseSearch {
         })
     }
 
-    /// Searches the indexers once for all of the versions and decides for each on its own,
-    /// best first; with how many releases were found.
+    /// Searches the indexers once for all of the versions and decides for each on its own.
     async fn search(
         &self,
         request: &SearchRequest,
@@ -1138,7 +1153,7 @@ impl ReleaseSearch {
         versions: &[&Version],
         source: DecisionSource,
         interactive: bool,
-    ) -> Result<(Vec<(DecisionContext, Vec<Decision>)>, usize)> {
+    ) -> Result<Searched> {
         let media_type = detail.title.media_type.clone();
         let kind = self.releases.kind_of(&media_type)?;
         for id in &request.item_ids {
@@ -1195,8 +1210,16 @@ impl ReleaseSearch {
         // Each search on its own; a release more than one of them found counts once.
         let mut releases: Vec<ReleaseResource> = Vec::new();
         let mut seen: BTreeSet<String> = BTreeSet::new();
+        let mut answered = false;
+        let mut failures: BTreeSet<String> = BTreeSet::new();
         for query in queries {
             let results = indexers.search_for(&usage, query, mode, "releases").await?;
+            for outcome in &results.indexers {
+                match outcome.error.as_ref().or(outcome.skipped.as_ref()) {
+                    Some(why) => drop(failures.insert(format!("{}: {why}", outcome.indexer))),
+                    None => answered = true,
+                }
+            }
             for resource in results.releases {
                 let key = format!(
                     "{}:{}",
@@ -1241,7 +1264,9 @@ impl ReleaseSearch {
             decisions.extend(unmapped);
             decided.push((ctx, decisions));
         }
-        Ok((decided, found))
+        let unanswered = (!answered && found == 0 && !failures.is_empty())
+            .then(|| failures.into_iter().collect::<Vec<_>>().join("; "));
+        Ok(Searched { decided, found, unanswered })
     }
 
     /// Everything the engine reads about the title.
