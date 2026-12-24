@@ -600,6 +600,8 @@ impl MetadataFiles {
         };
         let target = join_path(&version.path, &rendered.relative_path);
         let hash = hash_of(&rendered.contents);
+        // Whether the file at the target is the one this writer wrote under another name.
+        let mut moved_here = false;
 
         if let Some(existing) = existing
             && existing.relative_path != rendered.relative_path
@@ -610,7 +612,12 @@ impl MetadataFiles {
                 if let Some(parent) = Path::new(&target).parent() {
                     inner.fs.create_dir_all(parent).await?;
                 }
+                // On a disk that ignores upper and lower case both names can be one file.
+                if !inner.fs.is_one_place(from, Path::new(&target)).await {
+                    self.keep_what_is_there(&target, &rendered, extras).await?;
+                }
                 inner.fs.rename(from, Path::new(&target)).await?;
+                moved_here = true;
             }
             if let Some(clash) =
                 extras.iter().find(|e| e.relative_path == rendered.relative_path && e.id != existing.id)
@@ -626,6 +633,9 @@ impl MetadataFiles {
         }
         if let Some(parent) = Path::new(&target).parent() {
             inner.fs.create_dir_all(parent).await?;
+        }
+        if !moved_here {
+            self.keep_what_is_there(&target, &rendered, extras).await?;
         }
         tracing::debug!(path = %target, "writing a metadata file");
         inner.fs.write_atomic(Path::new(&target), rendered.contents.as_bytes()).await?;
@@ -666,6 +676,7 @@ impl MetadataFiles {
         if unchanged {
             return Ok(());
         }
+        self.keep_what_is_there(&target, &rendered, extras).await?;
         tracing::debug!(path = %target, "writing a metadata file");
         inner.fs.write_atomic(Path::new(&target), rendered.contents.as_bytes()).await?;
         inner
@@ -682,6 +693,43 @@ impl MetadataFiles {
                 hash: Some(hash),
             })
             .await?;
+        Ok(())
+    }
+
+    /// A file at `target` that no writer wrote, one kept by hand or by another program, is
+    /// renamed to `<name>-orig` before it is written over (upstream's `RenameOtherExtraFile`).
+    async fn keep_what_is_there(
+        &self,
+        target: &str,
+        rendered: &Rendered,
+        extras: &[ExtraFile],
+    ) -> Result<()> {
+        let inner = &self.inner;
+        let recorded = || extras.iter().filter(|e| e.relative_path == rendered.relative_path);
+        let written_here = recorded().any(|e| {
+            e.kind == ExtraKind::Metadata
+                && e.consumer.as_deref().is_some_and(|c| Consumer::from_implementation(c).is_some())
+        });
+        let path = Path::new(target);
+        if written_here || inner.fs.symlink_metadata(path).await.is_err() {
+            return Ok(());
+        }
+        // Nothing is lost by writing what is there already.
+        if inner.fs.read_to_string(path).await.is_ok_and(|text| text == rendered.contents) {
+            return Ok(());
+        }
+        let mut suffix = "-orig".to_string();
+        let mut number = 1;
+        while inner.fs.symlink_metadata(Path::new(&format!("{target}{suffix}"))).await.is_ok() {
+            number += 1;
+            suffix = format!("-orig-{number}");
+        }
+        let kept = format!("{target}{suffix}");
+        inner.fs.rename(path, Path::new(&kept)).await?;
+        tracing::info!(file = %target, kept = %kept, "kept a metadata file that was there before");
+        for extra in recorded() {
+            inner.files.move_extra(extra.id, &format!("{}{suffix}", extra.relative_path)).await?;
+        }
         Ok(())
     }
 
