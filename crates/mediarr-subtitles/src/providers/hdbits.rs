@@ -62,12 +62,17 @@ impl Provider for HdBits {
 
     async fn search(&self, cx: &Cx, video: &Video, languages: &[SubLang]) -> PResult<Vec<Found>> {
         let mut body = self.credentials(cx)?;
+        // What is found is taken to be for the id asked for, so nothing is asked without one.
         let (matches, episode): (&[&str], Option<i32>) = if video.is_movie() {
-            body["imdb"] =
-                json!({ "id": video.imdb_id.as_deref().unwrap_or_default().trim_start_matches("tt") });
+            let imdb = video.imdb_id.as_deref().unwrap_or_default().trim_start_matches("tt");
+            if imdb.is_empty() {
+                return Ok(Vec::new());
+            }
+            body["imdb"] = json!({ "id": imdb });
             (&["imdb_id", "title", "year"], None)
         } else {
-            body["tvdb"] = json!({ "id": video.series_tvdb_id, "season": video.season });
+            let Some(tvdb) = video.series_tvdb_id else { return Ok(Vec::new()) };
+            body["tvdb"] = json!({ "id": tvdb, "season": video.season });
             (&["tvdb_id", "imdb_id", "series", "title", "episode", "season"], video.episode)
         };
         let torrents = self.post(cx, "torrents", body).await?;
