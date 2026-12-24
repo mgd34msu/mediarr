@@ -26,7 +26,9 @@ COPY web/ ./
 RUN bun run build
 
 # ---------------------------------------------------------------------------------------------
-# The binary, cross-compiled for the target architecture.
+# The binary, cross-compiled for the target architecture. A release leaves this stage out and
+# takes the programs of its Linux archives (--build-context build=<folder>, see
+# .github/workflows/release.yml), so /out has a folder for each architecture.
 FROM --platform=$BUILDPLATFORM rust:${RUST_VERSION}-${DEBIAN_RELEASE} AS build
 ARG BUILDARCH
 ARG TARGETARCH
@@ -74,8 +76,8 @@ RUN --mount=type=cache,id=mediarr-cargo-registry,target=/usr/local/cargo/registr
     set -eux; \
     triple="$(cat /rust-target)"; \
     cargo build --locked --profile "$CARGO_PROFILE" --target "$triple" -p mediarr-server --bin mediarr; \
-    install -D -m 0755 "target/$triple/$CARGO_PROFILE/mediarr" /out/mediarr; \
-    bun scripts/third-party-licences.ts --target "$triple" --out /out/THIRD-PARTY-LICENSES.txt
+    install -D -m 0755 "target/$triple/$CARGO_PROFILE/mediarr" "/out/$TARGETARCH/mediarr"; \
+    bun scripts/third-party-licences.ts --target "$triple" --out "/out/$TARGETARCH/THIRD-PARTY-LICENSES.txt"
 
 # ---------------------------------------------------------------------------------------------
 # The image people run.
@@ -96,9 +98,10 @@ RUN set -eux; \
     rm -rf /var/lib/apt/lists/*; \
     install -d -m 0755 /config
 
-COPY --from=build /out/mediarr /usr/local/bin/mediarr
+ARG TARGETARCH
+COPY --from=build /out/${TARGETARCH}/mediarr /usr/local/bin/mediarr
 COPY LICENSE /usr/share/doc/mediarr/
-COPY --from=build /out/THIRD-PARTY-LICENSES.txt /usr/share/doc/mediarr/
+COPY --from=build /out/${TARGETARCH}/THIRD-PARTY-LICENSES.txt /usr/share/doc/mediarr/
 COPY packaging/docker/entrypoint.sh /usr/local/bin/mediarr-entrypoint
 RUN chmod 0755 /usr/local/bin/mediarr-entrypoint
 

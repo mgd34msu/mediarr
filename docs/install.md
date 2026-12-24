@@ -166,6 +166,9 @@ image builds at full speed on an amd64 machine (and the other way round) without
 The build arguments `RUST_VERSION`, `BUN_VERSION`, `DEBIAN_RELEASE` and `CARGO_PROFILE`
 (`dist` by default; `release` builds faster) can be changed with `--build-arg`.
 
+The last step of a `dist` build optimises the whole program at once and needs about 8 GB of
+memory for that, for each platform that is built at the same time.
+
 ## Docker Compose
 
 `docker-compose.yml` at the top of the source runs Mediarr with SQLite:

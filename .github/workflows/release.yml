@@ -1,14 +1,15 @@
-# Builds a release from a version tag (v0.1.0): Linux archives for x86_64 and aarch64 and the
-# container image for linux/amd64 and linux/arm64. The archives go to a draft GitHub release,
-# with the CHANGELOG section of the version as its notes, to be completed and published by
-# hand. The image is pushed to ghcr.io/<owner>/mediarr with the full version as its only tag;
-# publishing the release moves `latest` to it (see published.yml).
+# Builds a release from a version tag (v0.1.0): Linux archives for x86_64 and aarch64, and the
+# container image for linux/amd64 and linux/arm64 with the programs of these archives in it.
+# The archives go to a draft GitHub release, with the CHANGELOG section of the version as its
+# notes, to be completed and published by hand. The image is pushed to
+# ghcr.io/<owner>/mediarr with the full version as its only tag; publishing the release moves
+# `latest` to it (see published.yml).
 #
-# Every archive and the image are started on a machine of their architecture first: a draft is
-# made only when all of them answer.
+# Every archive and the image are started on a machine of their architecture first: nothing is
+# pushed and no draft is made before all of them answer.
 #
-# Run by hand (Actions, Release, Run workflow) it builds and starts the archives, which stay
-# with the run as artifacts, builds the image for both architectures, and publishes nothing.
+# Run by hand (Actions, Release, Run workflow) it does the same, but pushes no image and makes
+# no draft. The archives stay with the run as artifacts.
 name: Release
 
 on:
@@ -93,16 +94,70 @@ jobs:
           kill -TERM "$server"
           wait "$server"
 
-  image:
-    # Nothing is pushed before the archives are built, so after the tag was compared with the
-    # version in Cargo.toml.
+  try-image:
     needs: archives
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            machine: ubuntu-24.04
+          - target: aarch64-unknown-linux-gnu
+            machine: ubuntu-24.04-arm
+    runs-on: ${{ matrix.machine }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: mediarr-${{ matrix.target }}
+          path: archives
+      - name: Put the programs of the archives where the Dockerfile takes them from
+        run: |
+          for archive in archives/*.tar.gz; do
+            case "$archive" in
+              *-x86_64-*) arch=amd64 ;;
+              *-aarch64-*) arch=arm64 ;;
+            esac
+            mkdir -p "built/out/$arch"
+            tar -xzf "$archive" -C "built/out/$arch" --strip-components=1 \
+              --wildcards '*/mediarr' '*/THIRD-PARTY-LICENSES.txt'
+          done
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          build-contexts: build=./built
+          push: false
+          load: true
+          tags: mediarr:try
+      - name: Start it
+        run: scripts/try-image mediarr:try
+
+  # The programs come from the archives: compiling them here for both architectures at once
+  # would need 16 GB of memory, all this machine has, and take as long as the archives again.
+  image:
+    needs: [try-archives, try-image]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: write
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: archives
+          merge-multiple: true
+      - name: Put the programs of the archives where the Dockerfile takes them from
+        run: |
+          for archive in archives/*.tar.gz; do
+            case "$archive" in
+              *-x86_64-*) arch=amd64 ;;
+              *-aarch64-*) arch=arm64 ;;
+            esac
+            mkdir -p "built/out/$arch"
+            tar -xzf "$archive" -C "built/out/$arch" --strip-components=1 \
+              --wildcards '*/mediarr' '*/THIRD-PARTY-LICENSES.txt'
+          done
       - uses: docker/setup-qemu-action@v4
       - uses: docker/setup-buildx-action@v4
       - if: startsWith(github.ref, 'refs/tags/')
@@ -122,39 +177,15 @@ jobs:
       - uses: docker/build-push-action@v7
         with:
           context: .
+          build-contexts: build=./built
           platforms: linux/amd64,linux/arm64
           push: ${{ startsWith(github.ref, 'refs/tags/') }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-  try-image:
-    if: startsWith(github.ref, 'refs/tags/')
-    needs: image
-    strategy:
-      fail-fast: false
-      matrix:
-        machine: [ubuntu-24.04, ubuntu-24.04-arm]
-    runs-on: ${{ matrix.machine }}
-    permissions:
-      contents: read
-      packages: read
-    steps:
-      - uses: actions/checkout@v7
-      - uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Start it
-        env:
-          OWNER: ${{ github.repository_owner }}
-        run: scripts/try-image "ghcr.io/${OWNER,,}/mediarr:${GITHUB_REF_NAME#v}"
 
   draft:
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [archives, try-archives, try-image]
+    needs: [archives, image]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
