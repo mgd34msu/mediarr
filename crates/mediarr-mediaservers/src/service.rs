@@ -642,6 +642,8 @@ impl MediaServers {
             .unwrap_or_else(|| existing.token.clone());
         let draft = self.draft(&input, token, Some(&existing));
         let elsewhere = !same_place(&existing, &draft);
+        let watched = |server: &server::Model| server.enabled && server.sync_watch_status;
+        let watched_again = watched(&draft) && !watched(&existing);
         let moved = elsewhere || existing.token != draft.token;
         let mut active: server::ActiveModel = existing.into();
         active.name = Set(draft.name);
@@ -667,8 +669,10 @@ impl MediaServers {
         if elsewhere || !input.sync_watch_status || !input.enabled {
             active.watch_synced_at = Set(None);
         }
-        // Nothing was read at the new address, so the next sync reads all of it.
-        if elsewhere {
+        // Nothing was read at the new address, so the next sync reads all of it. It does so too
+        // when watch status counts again: what was started and not finished stands with the
+        // items, and a read of what is new leaves out those that are there already.
+        if elsewhere || watched_again {
             active.last_sync_at = Set(None);
         }
         active.updated_at = Set(mediarr_db::now());
