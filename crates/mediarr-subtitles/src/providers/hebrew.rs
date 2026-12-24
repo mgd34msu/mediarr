@@ -131,6 +131,27 @@ impl Ktuvit {
             .unwrap_or_default())
     }
 
+    /// What the site hands out to download one subtitle with.
+    async fn download_identifier(&self, cx: &Cx, found: &Found) -> PResult<String> {
+        let request = json!({ "request": { "FilmID": found.data_str("film"), "SubtitleID": found.data_str("id"), "FontSize": 0, "FontColor": "", "PredefinedLayout": -1 } });
+        let response = cx
+            .send(
+                self.req(
+                    cx,
+                    mediarr_http::Method::POST,
+                    "Services/ContentProvider.svc/RequestSubtitleDownload",
+                )?
+                .json(&request),
+            )
+            .await?;
+        let body = response.text().await.map_err(|e| cx.transport_error(e))?;
+        let identifier = jstr(&d_field(cx, &body, "DownloadIdentifier")?, "DownloadIdentifier");
+        if identifier.is_empty() {
+            return Err(cx.parse_error("Missing DownloadIdentifier"));
+        }
+        Ok(identifier)
+    }
+
     /// The (release, subtitle id) rows of a page's subtitle table.
     fn rows(page: &str, table: &str, id_attr: &str) -> Vec<(String, String)> {
         let html = parse_html(page);
@@ -246,22 +267,15 @@ impl Provider for Ktuvit {
 
     async fn download(&self, cx: &Cx, found: &Found) -> PResult<Vec<u8>> {
         self.login(cx).await?;
-        let request = json!({ "request": { "FilmID": found.data_str("film"), "SubtitleID": found.data_str("id"), "FontSize": 0, "FontColor": "", "PredefinedLayout": -1 } });
-        let response = cx
-            .send(
-                self.req(
-                    cx,
-                    mediarr_http::Method::POST,
-                    "Services/ContentProvider.svc/RequestSubtitleDownload",
-                )?
-                .json(&request),
-            )
-            .await?;
-        let body = response.text().await.map_err(|e| cx.transport_error(e))?;
-        let identifier = jstr(&d_field(cx, &body, "DownloadIdentifier")?, "DownloadIdentifier");
-        if identifier.is_empty() {
-            return Err(cx.parse_error("Missing DownloadIdentifier"));
-        }
+        let identifier = match self.download_identifier(cx, found).await {
+            Ok(identifier) => identifier,
+            // The site may have ended the session kept from an earlier sign-in.
+            Err(_) => {
+                cx.forget("signed_in").await;
+                self.login(cx).await?;
+                self.download_identifier(cx, found).await?
+            }
+        };
         let bytes = cx
             .bytes_of(self.req(
                 cx,
