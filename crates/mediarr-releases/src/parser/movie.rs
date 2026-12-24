@@ -194,7 +194,10 @@ pub(crate) fn parse_movie_title(original_title: &str) -> Option<MovieParse> {
             continue;
         };
 
-        let mut simple_release_title = SIMPLE_RELEASE_TITLE.replace(&release_title, "");
+        // A site's name in front says nothing about the film, and reads as a language or a
+        // part of the title.
+        let simple_release_title = SIMPLE_RELEASE_TITLE.replace(&release_title, "");
+        let mut simple_release_title = WEBSITE_PREFIX.replace(&simple_release_title, "");
         let title_group = found.get("title");
         let replace_with = match title_group {
             Some(group) => group.text.to_string(),
@@ -204,15 +207,16 @@ pub(crate) fn parse_movie_title(original_title: &str) -> Option<MovieParse> {
             let stand_in = if replace_with.contains('.') { "A.Movie" } else { "A Movie" };
             match title_group {
                 Some(group) => {
-                    // Radarr cuts at the offsets of the cleaned title; out of range, it fails.
-                    let (start, end) = (group.start, group.end);
-                    if end > simple_release_title.len()
-                        || !simple_release_title.is_char_boundary(start)
-                        || !simple_release_title.is_char_boundary(end)
-                    {
-                        return None;
+                    // The offsets are those of the cleaned title. Where more was removed
+                    // from that one, the title stands elsewhere here, or not at all.
+                    let at = if simple_release_title.get(group.start..group.end) == Some(group.text) {
+                        Some(group.start)
+                    } else {
+                        simple_release_title.find(group.text)
+                    };
+                    if let Some(at) = at {
+                        simple_release_title.replace_range(at..at + group.text.len(), stand_in);
                     }
-                    simple_release_title.replace_range(start..end, stand_in);
                 }
                 None => simple_release_title = simple_release_title.replace(&replace_with, stand_in),
             }
