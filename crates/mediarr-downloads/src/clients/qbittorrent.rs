@@ -16,7 +16,7 @@ use tokio::sync::Mutex;
 use super::{
     ClientKind, Context, DownloadClient, QUEUE_PRIORITIES, priority_for, usual_host, usual_service_url,
 };
-use crate::connection::{Multipart, base_url, is_localhost, request_error};
+use crate::connection::{Multipart, base_url, basic_auth, is_localhost, request_error};
 use crate::error::{Error, Result};
 use crate::fields::{self, Field, PerMedia, Scope};
 use crate::model::{AddRequest, ClientItem, ClientStatus, ItemStatus, Payload, Protocol, TestFailure};
@@ -263,11 +263,17 @@ impl QBittorrent {
         format!("{}{path}", self.base)
     }
 
+    /// The API key, or else the user name and password for a proxy in front of qBittorrent
+    /// that asks for them: qBittorrent itself signs in with the login form and ignores them.
     fn authorize(&self, request: Request) -> Result<Request> {
-        if self.settings.api_key.is_empty() {
+        let value = if !self.settings.api_key.is_empty() {
+            format!("Bearer {}", self.settings.api_key)
+        } else if self.uses_login() {
+            basic_auth(&self.settings.username, &self.settings.password)
+        } else {
             return Ok(request);
-        }
-        request.header("Authorization", &format!("Bearer {}", self.settings.api_key)).map_err(request_error)
+        };
+        request.header("Authorization", &value).map_err(request_error)
     }
 
     fn uses_login(&self) -> bool {
@@ -284,7 +290,7 @@ impl QBittorrent {
             ])
             .map_err(request_error)?;
         let connection = &self.context.connection;
-        let response = connection.read_raw(request).await?;
+        let response = connection.read_raw(self.authorize(request)?).await?;
         if matches!(response.status(), StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
             return Err(connection.refused(
                 "qBittorrent refused the sign-in (too many failed attempts block the address for a while)",
