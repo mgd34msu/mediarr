@@ -761,7 +761,12 @@ pub async fn release_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         };
         if input.required.is_empty() && input.ignored.is_empty() && input.preferred.is_empty() {
             ctx.tally.take_back(mark);
-            ctx.tally.skipped(&src.key, "releaseProfile", &name, "it has no terms");
+            let why = if unsupported_rules(ctx, src, record, &name) {
+                "it has no terms, and Mediarr's release profiles do not have the rules it is there for"
+            } else {
+                "it has no terms"
+            };
+            ctx.tally.skipped(&src.key, "releaseProfile", &name, why);
             continue;
         }
         let current = counterpart(
@@ -875,13 +880,22 @@ fn unsupported_restrictions(ctx: &mut Ctx, src: &SourceData, record: &Value, nam
             .collect();
         ctx.tally.unmapped(
             &src.key,
-            area.clone(),
+            area,
             "excludedTags",
             Some(labels.join(", ")),
             "a release profile cannot leave tagged titles out here, so it applies to these as well",
         );
     }
-    if v::flag(record, "airDateRestriction") {
+    unsupported_rules(ctx, src, record, name);
+}
+
+/// Reports the rules of a release profile of Sonarr that are not about its terms, of which
+/// Mediarr has none. Says whether it had any.
+fn unsupported_rules(ctx: &mut Ctx, src: &SourceData, record: &Value, name: &str) -> bool {
+    let area = format!("release profile: {name}");
+    let held = v::flag(record, "airDateRestriction");
+    let unaired = v::flag(record, "allowSeasonPackWithoutAllEpisodesAired");
+    if held {
         ctx.tally.unmapped(
             &src.key,
             area.clone(),
@@ -890,7 +904,7 @@ fn unsupported_restrictions(ctx: &mut Ctx, src: &SourceData, record: &Value, nam
             "Mediarr does not hold releases to the air date of an episode",
         );
     }
-    if v::flag(record, "allowSeasonPackWithoutAllEpisodesAired") {
+    if unaired {
         ctx.tally.unmapped(
             &src.key,
             area,
@@ -899,6 +913,7 @@ fn unsupported_restrictions(ctx: &mut Ctx, src: &SourceData, record: &Value, nam
             "Mediarr has no such setting in a release profile",
         );
     }
+    held || unaired
 }
 
 /// Whether a release profile here and one to be written do the same.

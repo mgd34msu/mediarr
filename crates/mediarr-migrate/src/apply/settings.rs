@@ -13,6 +13,7 @@ use mediarr_releases::naming::NamingConfig;
 use mediarr_releases::service::Releases;
 use serde_json::{Map, Value, json};
 
+use super::library::int_choice;
 use crate::ctx::Ctx;
 use crate::model::SourceApp;
 use crate::source::SourceData;
@@ -603,6 +604,23 @@ pub async fn configuration(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         if let Some(value) = documents.iter().find_map(|doc| v::get(doc, key)).filter(|v| !v.is_null()) {
             ctx.tally.unmapped(&src.key, "settings", *key, v::shown(key, value), *why);
         }
+    }
+    // Sonarr's usual choice, a pack that is better for all it replaces, is how it goes here.
+    let packs = documents.iter().find_map(|doc| {
+        let choice = int_choice(v::get(doc, "seasonPackUpgrade"), &["all", "threshold", "any"])?;
+        Some((choice, v::f(doc, "seasonPackUpgradeThreshold")))
+    });
+    if let Some((choice, threshold)) = packs.filter(|(choice, _)| *choice != "all") {
+        ctx.tally.unmapped(
+            &src.key,
+            "settings",
+            "seasonPackUpgrade",
+            Some(match threshold.filter(|_| choice == "threshold") {
+                Some(percent) => format!("{choice}, {percent}%"),
+                None => choice.to_string(),
+            }),
+            "Mediarr takes a season pack only when it is better for every file it replaces",
+        );
     }
     let mut sections: Vec<&'static str> = wanted.iter().map(|(s, _, _)| *s).collect();
     sections.sort_unstable();
