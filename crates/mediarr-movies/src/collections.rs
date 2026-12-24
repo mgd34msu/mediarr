@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, NaiveDate, Utc};
 use mediarr_core::commands::{CommandContext, Priority, Trigger};
 use mediarr_core::files::TitleStats;
-use mediarr_core::media::library::AddFromSource;
+use mediarr_core::media::library::{AddFromSource, VersionChange};
 use mediarr_core::{Core, Error, Result};
 use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::entity::prelude::*;
@@ -426,16 +426,13 @@ impl Collections {
             .one(self.core.db().conn())
             .await?
             .ok_or_else(|| Error::not_found(format!("collection {id}")))?;
+        self.check_change(&change).await?;
         let turned_on = change.monitored == Some(true) && !row.monitored;
         let mut active: entity::ActiveModel = row.into();
         if let Some(monitored) = change.monitored {
             active.monitored = Set(monitored);
         }
         if let Some(root) = change.root_folder_id {
-            let folder = self.core.root_folders().get_without_unmapped(root).await?;
-            if folder.media_type != MEDIA_TYPE {
-                return Err(Error::invalid("that root folder is not for movies"));
-            }
             active.root_folder_id = Set(Some(root));
         }
         if let Some(profile) = change.profile_id {
@@ -469,31 +466,62 @@ impl Collections {
         Ok(view)
     }
 
-    /// Changes several collections at once.
+    /// Changes several collections at once. Nothing is changed when one of the ids is not there or
+    /// the change is not possible.
     pub async fn update_many(&self, bulk: CollectionBulkChange) -> Result<Vec<Collection>> {
+        self.core.events().allow_change()?;
+        let known: HashSet<i64> = entity::Entity::find()
+            .select_only()
+            .column(entity::Column::Id)
+            .into_tuple()
+            .all(self.core.db().conn())
+            .await?
+            .into_iter()
+            .collect();
+        if let Some(id) = bulk.collection_ids.iter().find(|id| !known.contains(id)) {
+            return Err(Error::not_found(format!("collection {id}")));
+        }
+        self.check_change(&bulk.change).await?;
         let mut out = Vec::new();
         for id in &bulk.collection_ids {
             let view = self.update(*id, bulk.change.clone()).await?;
             if let Some(monitor) = bulk.monitor_movies {
-                for movie in view.movies.iter().filter_map(|m| m.title_id) {
-                    let detail = self.core.library().get_title(movie).await?;
-                    for version in &detail.title.versions {
-                        self.core
-                            .library()
-                            .update_version(
-                                version.id,
-                                mediarr_core::media::library::VersionChange {
-                                    monitored: Some(monitor),
-                                    ..Default::default()
-                                },
-                            )
-                            .await?;
-                    }
-                }
+                let films: Vec<i64> = view.movies.iter().filter_map(|m| m.title_id).collect();
+                self.monitor_films(&films, monitor).await?;
             }
             out.push(self.get(*id).await?);
         }
         Ok(out)
+    }
+
+    /// Turns the monitoring of films of the library on or off. On is for the default version, as
+    /// in the bulk edit of films, because another one may be off on purpose; off is for all.
+    async fn monitor_films(&self, films: &[i64], monitor: bool) -> Result<()> {
+        let library = self.core.library();
+        for title in library.titles(films).await? {
+            let default = title.versions.iter().min_by_key(|v| v.position).map(|v| v.id);
+            for version in &title.versions {
+                if version.monitored == monitor || (monitor && default != Some(version.id)) {
+                    continue;
+                }
+                let change = VersionChange { monitored: Some(monitor), ..Default::default() };
+                library.update_version(version.id, change).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Refuses a change that cannot be made to any collection.
+    async fn check_change(&self, change: &CollectionChange) -> Result<()> {
+        if let Some(root) = change.root_folder_id
+            && self.core.root_folders().get_without_unmapped(root).await?.media_type != MEDIA_TYPE
+        {
+            return Err(Error::invalid("that root folder is not for movies"));
+        }
+        if let Some(availability) = &change.minimum_availability {
+            checked_availability(availability)?;
+        }
+        Ok(())
     }
 
     /// Reads a collection from TMDB: its films, its overview, its pictures.
