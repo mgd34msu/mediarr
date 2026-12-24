@@ -112,6 +112,8 @@ pub fn bundled() -> &'static BTreeMap<String, Entry> {
 pub fn with_custom(custom: Vec<(String, String)>) -> BTreeMap<String, Entry> {
     let mut all = bundled().clone();
     for (file, text) in custom {
+        // Filed as the bundled ones are, under the file name without its ending.
+        let file = file.strip_suffix(".yml").map(str::to_string).unwrap_or(file);
         let definition = Definition::parse(&format!("Custom/{file}.yml"), &text).map(Arc::new);
         all.insert(file.clone(), Entry { file, version: MAX_VERSION, custom: true, definition });
     }
