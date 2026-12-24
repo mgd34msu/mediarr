@@ -43,6 +43,7 @@ use crate::cache::Class;
 use crate::error::{Error, Result};
 use crate::fetch::{Runtime, retry_after};
 use crate::gateway::Gateway;
+use crate::pending::Pending;
 use crate::settings::MetadataSettings;
 
 /// The heights a picture can be had at, besides its own.
@@ -64,6 +65,8 @@ const COPIES: [&str; 2] = ["jpg", "png"];
 /// What is going on with pictures that are not stored.
 #[derive(Debug, Default)]
 pub(crate) struct Fetching {
+    /// The pictures on their way from their hosts.
+    asked: Pending<Result<image_row::Model>>,
     /// Addresses whose host has no picture, and until when that is believed.
     absent: Mutex<HashMap<String, Instant>>,
 }
@@ -287,7 +290,7 @@ impl Gateway {
         Ok(Picture { content_type: content_type(copy.extension), bytes: copy.bytes, stale })
     }
 
-    /// The picture as fetched now.
+    /// The picture as fetched now, by this caller or by one who was already at it.
     async fn fetched(
         &self,
         runtime: &std::sync::Arc<Runtime>,
@@ -299,7 +302,14 @@ impl Gateway {
         if self.fetching.is_absent(key) {
             return Err(Error::not_found(format!("the picture at {}", runtime.provider.info().name)));
         }
-        self.fetch_image(runtime, url, key, known, height).await
+        let question = self.fetch_image(runtime, url, key, known, height);
+        let row = self.fetching.asked.ask(key.to_string(), question).await?;
+        // What was fetched for somebody else may not hold what this size is made from.
+        if self.stored(&row, below(&row, height)).await.is_some() {
+            return Ok(row);
+        }
+        let question = self.fetch_image(runtime, url, key, Some(&row), height);
+        self.fetching.asked.ask(key.to_string(), question).await
     }
 
     /// Fetches a picture from its host and stores it in the form that `height` needs, or

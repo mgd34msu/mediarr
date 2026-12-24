@@ -43,6 +43,7 @@ use crate::cache::{Class, Entry, Store};
 use crate::entity::{cache, provider as provider_row};
 use crate::error::{Error, Result};
 use crate::limiter::{Limit, Limiter};
+use crate::pending::Pending;
 use crate::provider::{Capability, Provider, Refusal, capabilities};
 use crate::settings::MetadataSettings;
 
@@ -450,7 +451,7 @@ fn scrub_addresses(text: &str) -> String {
 }
 
 /// What every session shares.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct Shared {
     pub http: HttpClient,
     pub db: Db,
@@ -459,7 +460,12 @@ pub(crate) struct Shared {
     pub settings: SettingsStore,
     /// The local copies of sources, asked before the cache and the source.
     pub copies: Arc<crate::mirror::Copies>,
+    /// The questions on their way to a provider.
+    pub asking: Asking,
 }
+
+/// What became of the questions that are on their way, for those who ask the same.
+pub(crate) type Asking = Pending<std::result::Result<Fetched, Unanswered>>;
 
 impl Shared {
     /// The name every request goes out under, for a provider that does or does not ask for a
@@ -563,7 +569,8 @@ pub struct Age {
 }
 
 /// Why a question got no answer from the provider itself.
-enum Unanswered {
+#[derive(Debug, Clone)]
+pub(crate) enum Unanswered {
     /// The provider could not be asked, or what it said cannot be used: what it said before is
     /// better than nothing.
     Unasked(Error),
@@ -724,10 +731,25 @@ impl Session {
                 return self.served(row, None);
             }
         }
-        match self.ask_provider(class, &ask, &key, cached.as_ref()).await {
+        // The same question from the same user of the provider is put to it once.
+        let name = format!(
+            "{}\n{}\n{key}\n{:?}{:?}{:?}",
+            self.runtime.id(),
+            self.background,
+            ask.secret_query,
+            ask.secret_headers,
+            ask.user_headers
+        );
+        let question = async {
+            let answer = self.ask_provider(class, &ask, &key, cached.as_ref()).await;
+            if let Ok(fetched) = &answer {
+                self.shared.copies.keep(self.runtime.id(), &key, &fetched.body).await;
+            }
+            answer
+        };
+        match self.shared.asking.ask(name, question).await {
             Ok(fetched) => {
                 self.note(&fetched);
-                self.shared.copies.keep(self.runtime.id(), &key, &fetched.body).await;
                 Ok(fetched)
             }
             Err(Unanswered::TurnedDown(error) | Unanswered::Unasked(error @ Error::NotFound(_))) => {

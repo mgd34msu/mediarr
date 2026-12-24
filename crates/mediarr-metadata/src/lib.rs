@@ -37,6 +37,7 @@ pub mod migrations;
 pub mod mirror;
 pub mod model;
 pub mod needs;
+mod pending;
 pub mod provider;
 pub mod providers;
 pub mod settings;

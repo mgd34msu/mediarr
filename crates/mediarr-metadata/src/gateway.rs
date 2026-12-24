@@ -335,6 +335,7 @@ impl Gateway {
                 db: parts.db,
                 events: parts.events,
                 settings: parts.settings,
+                asking: Default::default(),
             }),
             fs: parts.fs,
             runtimes,
