@@ -63,7 +63,7 @@ fn item_of(kind: &'static str, details: &Value) -> Option<Item> {
     let mut names = Vec::new();
     let (name, summary, year);
     if kind == MOVIE {
-        name = text(&details["title"])?;
+        name = text(&details["title"]).or_else(|| text(&details["original_title"]))?;
         year = year_of(details["release_date"].as_str());
         names.extend(text(&details["original_title"]));
         names.extend(texts(&details["alternative_titles"], "titles", "title"));
@@ -83,7 +83,7 @@ fn item_of(kind: &'static str, details: &Value) -> Option<Item> {
             "vote_count": details["vote_count"], "adult": details["adult"],
         });
     } else {
-        name = text(&details["name"])?;
+        name = text(&details["name"]).or_else(|| text(&details["original_name"]))?;
         year = year_of(details["first_air_date"].as_str());
         names.extend(text(&details["original_name"]));
         names.extend(texts(&details["alternative_titles"], "results", "title"));
@@ -286,6 +286,14 @@ async fn read_title(session: &Session, kind: &'static str, id: &str) -> Result<B
         provider: "TMDB".into(),
         detail: format!("the answer is not JSON: {e}"),
     })?;
+    // Without an entry in the index the title would count as not read, and be asked for again
+    // without end.
+    let Some(item) = item.filter(|item| item.id == id) else {
+        return Err(Error::Unexpected {
+            provider: "TMDB".into(),
+            detail: format!("its answer for {kind} {id} holds no title"),
+        });
+    };
     let mut batch = Batch::default();
     if kind == TV {
         let numbers: Vec<i64> = details["seasons"]
@@ -304,7 +312,7 @@ async fn read_title(session: &Session, kind: &'static str, id: &str) -> Result<B
         }
     }
     batch.docs.push((ask.key(), body));
-    batch.items.extend(item);
+    batch.items.push(item);
     Ok(batch)
 }
 

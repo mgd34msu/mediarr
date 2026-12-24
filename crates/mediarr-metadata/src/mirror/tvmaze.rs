@@ -143,11 +143,19 @@ async fn read_show(session: &Session, id: &str) -> Result<Batch> {
         Err(Error::NotFound(_)) => return Ok(gone(id)),
         Err(error) => return Err(error),
     };
+    let value: Value = serde_json::from_str(&body).map_err(not_json)?;
+    // Without an entry in the index the show would count as not read, and be asked for again
+    // without end.
+    let Some(item) = item_of(&value, true).filter(|item| item.id == id) else {
+        return Err(Error::Unexpected {
+            provider: "TVmaze".into(),
+            detail: format!("its answer for show {id} holds no show"),
+        });
+    };
     let episodes = episodes_ask(id)?;
     let listed = session.fetch_raw(&episodes, false).await?;
-    let value: Value = serde_json::from_str(&body).map_err(not_json)?;
     Ok(Batch {
-        items: item_of(&value, true).into_iter().collect(),
+        items: vec![item],
         docs: vec![(episodes.key(), String::from_utf8_lossy(&listed).into_owned()), (show.key(), body)],
         gone: Vec::new(),
     })
