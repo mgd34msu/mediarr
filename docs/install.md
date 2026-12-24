@@ -285,8 +285,10 @@ mediarr --data-dir ~/.local/share/mediarr --bind 0.0.0.0
 
 ## Windows
 
-Build `mediarr.exe` (see [Building from source](#building-from-source)), or unpack a release
-zip, into `C:\Program Files\Mediarr`. Install [FFmpeg](https://ffmpeg.org/download.html) and
+Releases carry Linux archives and the container image only, so on Windows
+[build from source](#windows-1): `scripts\build-windows.ps1` writes a zip with `mediarr.exe`,
+the documentation and the service configuration. Unpack it (or copy `mediarr.exe`) into
+`C:\Program Files\Mediarr`. Install [FFmpeg](https://ffmpeg.org/download.html) and
 [Chromaprint](https://acoustid.org/chromaprint) and add their folders to the system `PATH`, or
 set their paths in Mediarr's settings.
 
@@ -304,7 +306,7 @@ A Windows service has to answer the Service Control Manager, which a console pro
 Mediarr is registered through [WinSW](https://github.com/winsw/winsw) (version 2), a small
 service wrapper that starts Mediarr, answers the Service Control Manager, and stops Mediarr
 with Ctrl+C so that it closes its database cleanly. `packaging\windows\mediarr-service.xml`
-(in the release zip: `service\mediarr-service.xml`) is its configuration.
+(in the zip the build script writes: `service\mediarr-service.xml`) is its configuration.
 
 In an administrator PowerShell:
 
@@ -365,7 +367,8 @@ clear that once with `xattr -d com.apple.quarantine /usr/local/bin/mediarr`.
 
 ### As a launchd agent
 
-`packaging/macos/local.mediarr.plist` (in the release archive: `launchd/local.mediarr.plist`)
+`packaging/macos/local.mediarr.plist` (in the archive `scripts/build-macos` writes:
+`launchd/local.mediarr.plist`)
 starts Mediarr when you log in, keeps it running, and keeps its data in
 `~/Library/Application Support/Mediarr`:
 
