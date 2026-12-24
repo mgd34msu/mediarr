@@ -342,8 +342,12 @@ another account (to reach network shares, for example), add to the XML before in
 ```
 
 Environment variables (`MEDIARR_BIND`, `MEDIARR_URL_BASE` and the rest) go into the XML as
-`<env name="…" value="…"/>` lines, or into `config.toml` in the data directory. Allow port
-7979 through the firewall to reach Mediarr from other machines:
+`<env name="…" value="…"/>` lines, or into `config.toml` in the data directory.
+
+Mediarr listens on `127.0.0.1`, so only this computer reaches it. To reach it from other
+machines, create the owner account first, then set `MEDIARR_BIND` to `0.0.0.0` (in the XML,
+take the line that is there out of its comment), restart the service and allow port 7979
+through the firewall:
 
 ```powershell
 New-NetFirewallRule -DisplayName "Mediarr" -Direction Inbound -Protocol TCP -LocalPort 7979 -Action Allow
@@ -385,7 +389,9 @@ launchctl bootout gui/$(id -u)/local.mediarr
 ```
 
 Settings go into the plist's `EnvironmentVariables` (then `bootout` and `bootstrap` again) or
-into `config.toml` in the data directory. External drives and network volumes need Full Disk
+into `config.toml` in the data directory. Mediarr listens on `127.0.0.1`, so only this Mac
+reaches it; to reach it from other machines, create the owner account first, then set
+`MEDIARR_BIND` to `0.0.0.0` there. External drives and network volumes need Full Disk
 Access for `/usr/local/bin/mediarr` in System Settings › Privacy & Security when macOS asks.
 
 ## Building from source

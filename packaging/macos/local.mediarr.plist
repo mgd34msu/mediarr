@@ -35,6 +35,10 @@
         <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
         <key>MEDIARR_PORT</key>
         <string>7979</string>
+        <!-- Listen on the network, not only on this Mac:
+        <key>MEDIARR_BIND</key>
+        <string>0.0.0.0</string>
+        -->
     </dict>
 
     <key>RunAtLoad</key>
