@@ -98,10 +98,11 @@ for target in "${targets[@]}"; do
     name="mediarr-$version-$target"
     stage="$out/$name"
     rm -rf "$stage"
-    mkdir -p "$stage/systemd" "$stage/docs"
+    mkdir -p "$stage/systemd" "$stage/docs" "$stage/packaging/reverse-proxy"
     install -m 0755 "$binary" "$stage/mediarr"
-    install -m 0644 LICENSE README.md "$stage/"
+    install -m 0644 LICENSE README.md CHANGELOG.md SECURITY.md "$stage/"
     install -m 0644 docs/*.md "$stage/docs/"
+    install -m 0644 packaging/reverse-proxy/* "$stage/packaging/reverse-proxy/"
     install -m 0644 packaging/systemd/mediarr.service packaging/systemd/mediarr.sysusers \
         packaging/systemd/mediarr.tmpfiles packaging/systemd/mediarr.env \
         packaging/systemd/self-update.conf "$stage/systemd/"

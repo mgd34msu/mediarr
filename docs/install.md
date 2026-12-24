@@ -197,7 +197,8 @@ Release archives (`mediarr-<version>-x86_64-unknown-linux-gnu.tar.gz` and
 `…-aarch64-unknown-linux-gnu.tar.gz`) are attached to each
 [release on GitHub](https://github.com/mgd34msu/mediarr/releases), each with a `.sha256` file;
 [Building from source](#building-from-source) makes the same archives. They hold the binary,
-this documentation and the files in `packaging/systemd/`. The binary needs glibc
+this documentation, the service files in `systemd/` and the reverse-proxy examples in
+`packaging/reverse-proxy/`. The binary needs glibc
 2.28 or newer (any distribution from 2018 on); the `-musl` builds need nothing.
 
 ```sh
@@ -572,12 +573,15 @@ Only administrators can install updates or change where they come from.
 writable executable memory, which Bun needs to run. To let Mediarr update itself:
 
 1. Put the program in a folder the `mediarr` user owns.
-2. Add the drop-in `packaging/systemd/self-update.conf`.
+2. Add the drop-in `self-update.conf`.
+
+In the folder of an unpacked release archive (from a source checkout the drop-in is
+`packaging/systemd/self-update.conf`, and the program is where cargo built it):
 
 ```sh
 sudo install -d -o mediarr -g mediarr /opt/mediarr
 sudo install -m 0755 -o mediarr -g mediarr mediarr /opt/mediarr/mediarr
-sudo install -D -m 0644 packaging/systemd/self-update.conf /etc/systemd/system/mediarr.service.d/self-update.conf
+sudo install -D -m 0644 systemd/self-update.conf /etc/systemd/system/mediarr.service.d/self-update.conf
 sudo systemctl daemon-reload && sudo systemctl restart mediarr
 ```
 

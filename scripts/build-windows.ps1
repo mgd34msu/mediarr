@@ -39,10 +39,11 @@ if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 $name = "mediarr-$version-$Target"
 $stage = Join-Path $out $name
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
-New-Item -ItemType Directory -Force -Path (Join-Path $stage "docs"), (Join-Path $stage "service") | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $stage "docs"), (Join-Path $stage "service"), (Join-Path $stage "packaging\reverse-proxy") | Out-Null
 Copy-Item "target\$Target\$CargoProfile\mediarr.exe" $stage
-Copy-Item LICENSE, README.md $stage
+Copy-Item LICENSE, README.md, CHANGELOG.md, SECURITY.md $stage
 Copy-Item docs\*.md (Join-Path $stage "docs")
+Copy-Item packaging\reverse-proxy\* (Join-Path $stage "packaging\reverse-proxy")
 Copy-Item packaging\windows\mediarr-service.xml (Join-Path $stage "service")
 
 $zip = Join-Path $out "$name.zip"
