@@ -476,7 +476,8 @@ pub async fn set_tags(
 /// Adds another tracked version to a title.
 ///
 /// Every item starts in the version's monitored state, except items of an exclusive kind: of
-/// those the version starts with the same ones monitored as the title's first version.
+/// those the version starts with the same ones monitored as the title's first version. The files
+/// its folder holds already are taken in a little later.
 #[utoipa::path(
     post,
     path = "/title/{id}/version",
@@ -501,7 +502,16 @@ pub async fn add_version(
     Path(id): Path<i64>,
     Body(new): Body<NewVersion>,
 ) -> Result<(StatusCode, Json<Version>), ApiError> {
-    Ok((StatusCode::CREATED, Json(core.library().add_version(id, new).await?)))
+    let version = core.library().add_version(id, new).await?;
+    // Its folder may hold files already. Reading them can take minutes, which nobody waits for.
+    if let Some(pipeline) = core.service::<Pipeline>() {
+        tokio::spawn(async move {
+            if let Err(error) = pipeline.rescan_title(id).await {
+                tracing::warn!(%error, title_id = id, "the folder of a new version could not be scanned");
+            }
+        });
+    }
+    Ok((StatusCode::CREATED, Json(version)))
 }
 
 #[derive(Debug, serde::Deserialize, utoipa::ToSchema)]

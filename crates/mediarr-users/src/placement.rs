@@ -807,6 +807,8 @@ impl Users {
                 core.commands().push(command, body, Priority::High, Trigger::System).await?;
             }
         }
+        // The folder of a version added to a title may hold files already.
+        let mut scan = fresh_version && !title_is_new;
         let mut note = None;
         if !self.request_settings().of(&row.media_type).search_on_approve {
             // What waits for its tracks may turn out to be there all the same.
@@ -815,7 +817,9 @@ impl Users {
         } else if core.commands().names().contains(&SEARCH_COMMAND) {
             asked.retain(|id| !unread.contains(id));
             if unread.is_empty() || !asked.is_empty() {
-                let mut body = serde_json::json!({ "titleId": title_id, "versionIds": [version_id] });
+                let mut body =
+                    serde_json::json!({ "titleId": title_id, "versionIds": [version_id], "scan": scan });
+                scan = false;
                 if named_albums || !unread.is_empty() {
                     body["itemIds"] = serde_json::json!(asked);
                 }
@@ -824,6 +828,17 @@ impl Users {
         } else {
             search_due.clear();
             note = Some("Added to the library. No search was started: this installation has no title search; the title is picked up by the next search of wanted items.".to_string());
+        }
+        if scan {
+            let (command, key) = match summary.kind {
+                Kind::Movie => ("RescanMovie", "movieId"),
+                Kind::Series => ("RescanSeries", "seriesId"),
+                Kind::Music => ("RescanFolders", "artistId"),
+            };
+            if core.commands().names().contains(&command) {
+                let body = serde_json::json!({ key: title_id });
+                core.commands().push(command, body, Priority::Normal, Trigger::System).await?;
+            }
         }
         Ok(Placed { title_id, version_id, note, search_due })
     }
