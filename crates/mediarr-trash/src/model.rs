@@ -33,7 +33,8 @@ pub struct TrashSettings {
     pub auto_apply: bool,
     /// Values changed in Mediarr since the sync last wrote them are kept as they are.
     pub keep_local_edits: bool,
-    /// Custom formats the sync created and no picked profile uses any more are deleted.
+    /// Custom formats the sync created and no picked profile uses any more are deleted, when
+    /// no quality profile scores them and they were not changed in Mediarr.
     pub delete_removed_formats: bool,
     /// A notification is sent when the scheduled sync finds something to change.
     pub notify: bool,

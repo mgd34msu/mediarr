@@ -840,6 +840,11 @@ impl Trash {
                 if let Some(id) = id
                     && releases.custom_format(*id).await.is_ok()
                 {
+                    // The profile that was to give up its score may not have been written.
+                    let profiles = releases.quality_profiles(media_type).await?;
+                    if let Some(profile) = profiles.iter().find(|p| plan::scores(p, *id)) {
+                        return Err(Error::conflict(format!("the profile {} still scores it", profile.name)));
+                    }
                     releases.delete_custom_formats(&[*id]).await?;
                 }
                 self.unlink(media_type, FORMAT_LINK, trash_id).await
