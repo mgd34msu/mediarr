@@ -909,9 +909,10 @@ fn parse_matches(matches: &[Caps<'_, '_>], release_title: &str) -> Outcome {
             (month, day)
         } else if let Some(name) = first_match.get("shortairmonth") {
             let name = name.text.to_ascii_lowercase();
-            let (Some(month), Some(day)) =
-                (SHORT_MONTHS.iter().zip(1..).find(|(m, _)| **m == name), parse_int(first_match.value("airday")))
-            else {
+            let (Some(month), Some(day)) = (
+                SHORT_MONTHS.iter().zip(1..).find(|(m, _)| **m == name),
+                parse_int(first_match.value("airday")),
+            ) else {
                 return Outcome::Stop;
             };
             (month.1, day)

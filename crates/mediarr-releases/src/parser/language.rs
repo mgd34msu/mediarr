@@ -73,13 +73,7 @@ macro_rules! sonarr_language_tags {
 re!(
     SONARR_LANGUAGE,
     I,
-    concat!(
-        "(?:",
-        sonarr_language_tags!(),
-        ")(?!(?:[-_. ](?:",
-        sonarr_language_tags!(),
-        "))*[-_. ]subs?)"
-    )
+    concat!("(?:", sonarr_language_tags!(), ")(?!(?:[-_. ](?:", sonarr_language_tags!(), "))*[-_. ]subs?)")
 );
 
 re!(
