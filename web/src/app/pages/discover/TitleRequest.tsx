@@ -8,7 +8,6 @@ import { mediaTypesQuery } from "@/lib/queries";
 import {
   AVAILABILITY_LABEL,
   AVAILABILITY_TONE,
-  discoverListQuery,
   discoverTitleQuery,
   myWatchlistQuery,
   pictureOf,
@@ -744,8 +743,8 @@ function TitleView({ title }: { title: DiscoverTitle }) {
         <CastShelf credits={shown.credits} />
         {isMovieOrSeries && tmdb ? (
           <>
-            <PosterShelf title={t("Recommended")} query={discoverListQuery({ media, list: "recommendations", id: tmdb })} />
-            <PosterShelf title={t("Similar")} query={discoverListQuery({ media, list: "similar", id: tmdb })} />
+            <PosterShelf title={t("Recommended")} params={{ media, list: "recommendations", id: tmdb }} />
+            <PosterShelf title={t("Similar")} params={{ media, list: "similar", id: tmdb }} />
           </>
         ) : null}
       </div>

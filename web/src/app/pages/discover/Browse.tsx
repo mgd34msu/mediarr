@@ -11,7 +11,7 @@ import { usePageTitle } from "@/lib/usePageTitle";
 import { Button } from "@/ui/Button";
 import { Banner, EmptyState, ErrorState, Loading } from "@/ui/feedback";
 import { PageHeader } from "@/ui/PageHeader";
-import { PosterGrid } from "./Cards";
+import { gather, PosterGrid } from "./Cards";
 import { t, tn } from "@/lib/i18n";
 import { TabList } from "@/ui/Tabs";
 
@@ -50,24 +50,6 @@ function query(params: DiscoverListParams, page: number): string {
   return `/discover/list?${values.toString()}`;
 }
 
-/** The entries of the pages, each once, and how many pages at the end brought nothing new. */
-function gather(pages: DiscoverResults[]): { entries: DiscoverEntry[]; barren: number } {
-  const seen = new Set<string>();
-  const entries: DiscoverEntry[] = [];
-  let barren = 0;
-  for (const page of pages) {
-    const before = entries.length;
-    for (const entry of page.results) {
-      const key = `${entry.media}:${entry.source}:${Object.values(entry.ids).join(",")}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      entries.push(entry);
-    }
-    barren = entries.length > before ? 0 : barren + 1;
-  }
-  return { entries, barren };
-}
-
 /** How many pages without anything new are read in a row before the reader has to ask for more. */
 const EMPTY_PAGES = 5;
 
@@ -80,7 +62,7 @@ function InfiniteResults({ params }: { params: DiscoverListParams }) {
     getNextPageParam: (last) => (last.page < last.totalPages ? last.page + 1 : undefined),
     staleTime: 5 * 60_000,
   });
-  // The settings can hide everything on a page. The next is then read by itself, up to a point.
+  // The settings can leave out everything on a page. The next is then read by itself, up to a point.
   const { entries, barren } = gather(pages.data?.pages ?? []);
   const goOn = pages.hasNextPage && !pages.isFetching && !pages.isError && barren % EMPTY_PAGES !== 0;
   const { fetchNextPage } = pages;
@@ -100,7 +82,7 @@ function InfiniteResults({ params }: { params: DiscoverListParams }) {
         <PosterGrid entries={entries} />
       ) : pages.error ? null : (
         <EmptyState icon="search" title={t("Nothing to show so far")}>
-          {t("Everything on the pages read is hidden by the request settings. There are more pages.")}
+          {t("Everything on the pages read is left out by the request settings or by the original language chosen. There are more pages.")}
         </EmptyState>
       )}
       {pages.error ? <ErrorState title={t("The next page could not be loaded.")} error={pages.error} onRetry={() => void pages.fetchNextPage()} /> : null}

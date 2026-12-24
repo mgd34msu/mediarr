@@ -124,7 +124,7 @@ export function DisplayPreferences({ value, onChange }: { value: UserPreferences
         <TextField label={t("Region")} help={t("ISO 3166-1, as US. Empty: the server's.")} value={value.discoverRegion} onChange={(event) => onChange({ ...value, discoverRegion: event.target.value.trim().toUpperCase() })} />
         <TextField
           label={t("Original language")}
-          help={t("Only titles first made in it: ISO 639-1 codes separated by |. Empty: the server's.")}
+          help={t("Only titles first made in it: ISO 639-1 codes separated by |, or “all” for every language. Empty: the server's.")}
           value={value.originalLanguage}
           onChange={(event) => onChange({ ...value, originalLanguage: event.target.value.trim() })}
         />
