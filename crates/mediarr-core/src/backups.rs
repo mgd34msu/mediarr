@@ -1396,10 +1396,11 @@ impl Backups {
         let db = &self.inner.db;
         let expected = Contents { migrations: manifest.migrations.clone(), tables: manifest.tables.clone() };
         // A backup of an older schema does not fit the tables as they are now: the schema
-        // is made again as it was, and the missing migrations run at the next start.
+        // is made again as it was, and the missing migrations run when the rows are in.
         let applied: BTreeSet<String> = db.applied_migrations().await?.into_iter().collect();
         let stated: BTreeSet<String> = manifest.migrations.iter().cloned().collect();
         let rebuild = (applied != stated).then(|| (self.inner.migrations)().only(&manifest.migrations));
+        let rebuilt = rebuild.is_some();
 
         let tables: Vec<(usize, String)> = archive
             .entries()
@@ -1445,7 +1446,13 @@ impl Backups {
                 Error::invalid(format!("nothing was changed: the backup could not be loaded ({e})"))
             }
             other => other.into(),
-        })
+        })?;
+        // Until the restart this process still reads the database, for signing in and for the
+        // button that restarts it, and it asks for the tables as this version has them.
+        if rebuilt && let Err(error) = db.migrate((self.inner.migrations)()).await {
+            tracing::error!(%error, "the restored tables could not be brought up to this version; the next start tries it again");
+        }
+        Ok(())
     }
 
     /// The SQLite restore waiting for the next start, if there is one.
