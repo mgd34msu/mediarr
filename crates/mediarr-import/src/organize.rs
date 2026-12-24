@@ -40,7 +40,7 @@ fn concerns_one(error: &Error) -> bool {
     matches!(error, Error::Invalid(_) | Error::Conflict(_) | Error::NotFound(_))
 }
 
-/// Why a folder cannot be moved as a whole.
+/// Why a folder cannot be moved or deleted as a whole.
 fn what_is_in_the_way(other: &FolderOfVersion) -> String {
     let FolderOfVersion { title, version, path, .. } = other;
     match other.relation {
@@ -398,7 +398,7 @@ impl Pipeline {
         if let Some(why) = self.core().root_folders().refusal(None, &target.display().to_string()).await? {
             return Err(Error::conflict(why));
         }
-        if let Some(other) = self.others_in(version).await?.first() {
+        if let Some(other) = self.others_in(version, None).await?.first() {
             return Err(Error::conflict(format!(
                 "{} cannot be moved: {}",
                 version.path,
@@ -426,9 +426,10 @@ impl Pipeline {
         Ok(true)
     }
 
-    /// The other versions whose folder is the one of this version or lies inside it.
-    async fn others_in(&self, version: &Version) -> Result<Vec<FolderOfVersion>> {
-        let mut others = self.core().library().versions_inside(Path::new(&version.path), None).await?;
+    /// The other versions whose folder is the one of this version or lies inside it. With
+    /// `leave_out`, those of that title do not count.
+    async fn others_in(&self, version: &Version, leave_out: Option<i64>) -> Result<Vec<FolderOfVersion>> {
+        let mut others = self.core().library().versions_inside(Path::new(&version.path), leave_out).await?;
         others.retain(|other| other.version_id != version.id);
         Ok(others)
     }
@@ -537,20 +538,68 @@ impl Pipeline {
     /// set). Says how many bytes of media files went with them. Whoever also takes the title
     /// out of the library does both inside one [`Pipeline::for_title`], or a download can be
     /// imported into a new folder in between.
+    ///
+    /// Nothing is deleted, and the error names the reason, when another title has its folder in
+    /// one of them, or when files are recorded in a folder whose disk seems to be away: they
+    /// would stay there without anybody knowing.
     pub async fn delete_title_folders(&self, title_id: i64) -> Result<i64> {
         self.for_title(title_id, Work::Deleting, self.delete_title_folders_in_turn(title_id)).await
     }
 
     async fn delete_title_folders_in_turn(&self, title_id: i64) -> Result<i64> {
         let detail = self.core().library().get_title(title_id).await?;
+        for version in &detail.title.versions {
+            self.check_folder_may_go(version, Some(title_id)).await?;
+        }
         let mut size = 0;
         for version in &detail.title.versions {
-            for file in self.core().files().of_version(version.id).await? {
-                size += file.size;
-            }
-            if !version.path.is_empty() {
-                self.core().recycle_bin().delete_folder(Path::new(&version.path)).await?;
-            }
+            size += self.delete_folder_of(version).await?;
+        }
+        Ok(size)
+    }
+
+    /// Deletes the folder of one version of a title (into the recycle bin when one is set) and
+    /// leaves those of the others. Says how many bytes of media files went with it. The version
+    /// stays in the library; whoever takes it out does both inside one [`Pipeline::for_title`].
+    ///
+    /// Nothing is deleted when another version, of this title or of another one, has its folder
+    /// there or in it, or when the disk seems to be away, as for
+    /// [`Pipeline::delete_title_folders`].
+    pub async fn delete_version_folder(&self, version_id: i64) -> Result<i64> {
+        let (title, _) = self.core().library().version(version_id).await?;
+        self.for_title(title.id, Work::Deleting, async {
+            let (_, version) = self.core().library().version(version_id).await?;
+            self.check_folder_may_go(&version, None).await?;
+            self.delete_folder_of(&version).await
+        })
+        .await
+    }
+
+    /// Fails when the folder of a version cannot be deleted as a whole. With `leave_out`, the
+    /// versions of that title do not count, because their folders go as well.
+    async fn check_folder_may_go(&self, version: &Version, leave_out: Option<i64>) -> Result<()> {
+        if version.path.is_empty() {
+            return Ok(());
+        }
+        if let Some(other) = self.others_in(version, leave_out).await?.first() {
+            return Err(Error::conflict(format!(
+                "{} was not deleted: {}",
+                version.path,
+                what_is_in_the_way(other)
+            )));
+        }
+        if !self.core().fs().exists(Path::new(&version.path)).await
+            && !self.core().files().of_version(version.id).await?.is_empty()
+        {
+            self.refuse_when_away(version).await?;
+        }
+        Ok(())
+    }
+
+    async fn delete_folder_of(&self, version: &Version) -> Result<i64> {
+        let size = self.core().files().of_version(version.id).await?.iter().map(|file| file.size).sum();
+        if !version.path.is_empty() {
+            self.core().recycle_bin().delete_folder(Path::new(&version.path)).await?;
         }
         Ok(size)
     }
