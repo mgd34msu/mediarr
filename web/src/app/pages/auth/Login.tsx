@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { ApiError, apiGet, apiPost, urlBase } from "@/lib/api";
+import { localSrc } from "@/lib/requests";
 import type { AuthMe, AuthPlexPin, AuthQuickConnect, AuthQuickConnectState, AuthStatus } from "@/lib/shapes";
 import { usePageTitle } from "@/lib/usePageTitle";
 import { ThemeButton } from "@/app/Shell";
@@ -42,7 +43,7 @@ function Backdrops() {
       {(pictures.data ?? []).map((url, at) => (
         <img
           key={url}
-          src={url}
+          src={localSrc(url)}
           alt=""
           className={cn("absolute inset-0 size-full object-cover transition-opacity duration-1000", at === index ? "opacity-40" : "opacity-0")}
         />
