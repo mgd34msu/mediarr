@@ -116,6 +116,11 @@ impl CommandHandler for AvailabilityCommand {
         Exclusivity::Type
     }
 
+    // Imports and the media servers tell of what arrives at once, so this one can wait for others.
+    fn long_running(&self) -> bool {
+        true
+    }
+
     async fn run(&self, _ctx: &CommandContext, _body: serde_json::Value) -> Result<Option<String>, String> {
         let changed = self.0.refresh_availability().await.map_err(|e| e.to_string())?;
         // For albums whose tracks came while nobody was listening.

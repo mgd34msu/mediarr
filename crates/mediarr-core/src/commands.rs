@@ -294,14 +294,30 @@ pub trait CommandHandler: Send + Sync + 'static {
         Exclusivity::Type
     }
 
-    /// Whether the command usually runs for a long time. While one that does is running, a
-    /// waiting command that must run alone is passed over instead of holding the queue.
+    /// Whether the command may go on for hours, as one that goes through the whole library does.
+    /// While one that does is running, a waiting command that must run alone is passed over
+    /// instead of holding the queue. Together such commands leave one worker to all others, and
+    /// wait while they have the rest. So this is not for one that takes minutes and that somebody
+    /// waits for, nor for one that has to come at its time.
     ///
     /// One of which any number may run as well ([`Exclusivity::None`]) goes on beside all others:
     /// it takes no worker from them once it runs, and before a backup is restored it is asked to
     /// stop instead of being waited for. Such a command has to take up its work again later.
     fn long_running(&self) -> bool {
         false
+    }
+
+    /// Whether the run this body asks for is a long one: that of a long command, unless it names
+    /// a few titles, with which it is soon done.
+    fn long_run(&self, body: &serde_json::Value) -> bool {
+        self.long_running() && !(1..=FEW_TITLES).contains(&self.titles(body).len())
+    }
+
+    /// Whether the command keeps one of the workers while it runs. One that does not starts
+    /// whatever else is running, so this is for what must not wait, such as the look at the
+    /// downloads every minute, and what may run once at a time only.
+    fn takes_worker(&self) -> bool {
+        true
     }
 
     /// The titles whose files the command changes or needs to stay as they are, when its body
@@ -324,6 +340,9 @@ pub trait CommandHandler: Send + Sync + 'static {
         body: serde_json::Value,
     ) -> std::result::Result<Option<String>, String>;
 }
+
+/// A command over at most this many titles is soon done; see [`CommandHandler::long_run`].
+pub const FEW_TITLES: usize = 25;
 
 /// `RefreshMonitoredDownloads` becomes `Refresh Monitored Downloads`.
 pub fn split_words(name: &str) -> String {
@@ -453,7 +472,7 @@ impl Pause {
                     asked = true;
                     give_up = tokio::time::Instant::now() + limit;
                 }
-                waited_for.into_iter().map(|run| run.occupied.name.clone()).collect()
+                waited_for.into_iter().map(|run| run.occupied.name.to_string()).collect()
             };
             if tokio::time::Instant::now() >= give_up {
                 return Err(names.iter().map(|name| self.queue.label(name)).collect());
@@ -969,6 +988,12 @@ impl CommandQueue {
                 .all(|id| running.values().any(|r| r.titles == [*id]) || asked.is_some_and(|busy| busy(*id)))
     }
 
+    /// Names of the commands that start also while every worker is busy.
+    fn without_worker(&self) -> Vec<&'static str> {
+        let handlers = self.inner.handlers.read().unwrap_or_else(|e| e.into_inner());
+        handlers.values().filter(|h| !h.takes_worker()).map(|h| h.name()).collect()
+    }
+
     fn running_now(&self) -> Vec<Occupied> {
         self.inner
             .running
@@ -993,11 +1018,24 @@ impl CommandQueue {
         }
         self.record_unrecorded().await;
         self.settle_doubt().await;
+        // With every worker busy only a command that needs none can start, and the rest of the
+        // queue, which can be long, is not read for nothing.
+        let mut only = None;
+        if no_worker_free(&self.running_now(), self.inner.workers) {
+            let names = self.without_worker();
+            if names.is_empty() {
+                return Ok(false);
+            }
+            only = Some(names);
+        }
         // The place in the queue of the last command looked at.
         let mut after: Option<(i16, i64)> = None;
         loop {
             let mut find =
                 command::Entity::find().filter(command::Column::Status.eq(Status::Queued.as_str()));
+            if let Some(names) = &only {
+                find = find.filter(command::Column::Name.is_in(names.iter().copied()));
+            }
             if let Some((priority, id)) = after {
                 find = find.filter(
                     Condition::any().add(command::Column::Priority.gt(priority)).add(
@@ -1030,8 +1068,8 @@ impl CommandQueue {
                     }
                     continue;
                 };
-                let exclusivity = handler.exclusivity();
-                match judge(&self.running_now(), self.inner.workers, &row.name, exclusivity) {
+                let next = Occupied::of(&*handler, &row.body);
+                match judge(&self.running_now(), self.inner.workers, &next) {
                     Decision::Hold => return Ok(false),
                     Decision::Skip => continue,
                     Decision::Run => {}
@@ -1061,11 +1099,7 @@ impl CommandQueue {
         self.inner.running.lock().unwrap_or_else(|e| e.into_inner()).insert(
             id,
             Running {
-                occupied: Occupied {
-                    name: row.name.clone(),
-                    exclusivity: handler.exclusivity(),
-                    long_running: handler.long_running(),
-                },
+                occupied: Occupied::of(&*handler, &row.body),
                 titles: handler.titles(&row.body),
                 cancel: cancel.clone(),
             },
@@ -1293,18 +1327,34 @@ fn outcome(returned: Returned, observed: Option<StopCause>) -> (Status, Option<S
     }
 }
 
-/// What the dispatcher needs to know about a running command to place the next one.
+/// What the dispatcher needs to know about a command to place it among the others.
 #[derive(Debug, Clone)]
 struct Occupied {
-    name: String,
+    name: &'static str,
     exclusivity: Exclusivity,
-    long_running: bool,
+    /// Whether this run is a long one; see [`CommandHandler::long_run`].
+    long: bool,
+    takes_worker: bool,
 }
 
 impl Occupied {
+    fn of(handler: &dyn CommandHandler, body: &serde_json::Value) -> Self {
+        Self {
+            name: handler.name(),
+            exclusivity: handler.exclusivity(),
+            long: handler.long_run(body),
+            takes_worker: handler.takes_worker(),
+        }
+    }
+
     /// Whether it goes on for hours beside whatever else runs; see [`CommandHandler::long_running`].
     fn beside_others(&self) -> bool {
-        self.long_running && self.exclusivity == Exclusivity::None
+        self.long && self.exclusivity == Exclusivity::None
+    }
+
+    /// Whether it keeps a worker busy while it runs.
+    fn keeps_worker(&self) -> bool {
+        self.takes_worker && !self.beside_others()
     }
 }
 
@@ -1318,30 +1368,47 @@ enum Decision {
     Hold,
 }
 
+/// Whether the running commands keep every worker busy.
+fn no_worker_free(running: &[Occupied], workers: usize) -> bool {
+    running.iter().filter(|r| r.keeps_worker()).count() >= workers
+}
+
 /// Whether a waiting command may start, given what is running. This is the whole rule, and it
 /// is the one Sonarr and Radarr use (`CommandQueue.TryGet`), with a group where they have
 /// "requires disk access":
 ///
-/// 1. With every worker busy, or a command that runs alone running, nothing starts. A command
-///    that goes on beside all others keeps no worker busy: the first fill of the metadata copies
-///    takes many hours, and with few workers nothing else would run in that time.
+/// 1. While a command that runs alone is running, nothing starts, and with every worker busy
+///    nothing that takes one. A command that goes on beside all others keeps no worker busy: the
+///    first fill of the metadata copies takes many hours, and with few workers nothing else would
+///    run in that time. Neither does one that must not wait for the others, such as the look at
+///    the downloads every minute.
 /// 2. A command of a group is passed over while another of its group runs, and a command that
-///    allows one of its name at a time while one of its name runs. Commands of which any number
-///    may run, which can be queued by the hundred (a subtitle search for each title), are passed
-///    over while one of them runs and every worker but one is busy: that one stays free for the
-///    rest, the scheduled tasks among them. One of them always gets its turn, also while long
-///    commands of other kinds have the other workers. Commands behind a command passed over may
-///    start.
-/// 3. A command that runs alone is passed over while a long-running command runs: it could not
-///    start for a long time, and the commands behind it need not wait for that.
-/// 4. Otherwise a command that runs alone keeps its place while anything runs: it waits, and
+///    allows one of its name at a time while one of its name runs. Commands behind a command
+///    passed over may start.
+/// 3. Two kinds of commands leave one worker to the others, the scheduled tasks among them, and
+///    are passed over when they would take it. Long commands go on for hours, and the four or
+///    more that are due at the first start would otherwise have every worker for that time.
+///    Commands of which any number may run can be queued by the hundred (a subtitle search for
+///    each title); one of them always gets its turn, also while long commands have the other
+///    workers.
+/// 4. A command that runs alone is passed over while a long command runs: it could not start for
+///    a long time, and the commands behind it need not wait for that.
+/// 5. Otherwise a command that runs alone keeps its place while anything runs: it waits, and
 ///    nothing behind it starts, so that it runs when its turn comes.
-fn judge(running: &[Occupied], workers: usize, name: &str, exclusivity: Exclusivity) -> Decision {
-    let busy = || running.iter().filter(|r| !r.beside_others());
-    if busy().count() >= workers || running.iter().any(|r| r.exclusivity == Exclusivity::Global) {
+fn judge(running: &[Occupied], workers: usize, next: &Occupied) -> Decision {
+    if running.iter().any(|r| r.exclusivity == Exclusivity::Global) {
         return Decision::Hold;
     }
-    match exclusivity {
+    let busy = || running.iter().filter(|r| r.keeps_worker());
+    if next.takes_worker && no_worker_free(running, workers) {
+        return Decision::Skip;
+    }
+    // With a single worker there is none to leave.
+    let others = workers.saturating_sub(1).max(1);
+    if next.long && next.keeps_worker() && busy().filter(|r| r.long).count() >= others {
+        return Decision::Skip;
+    }
+    match next.exclusivity {
         Exclusivity::None
             if busy().count() >= workers.saturating_sub(1)
                 && busy().any(|r| r.exclusivity == Exclusivity::None) =>
@@ -1349,13 +1416,11 @@ fn judge(running: &[Occupied], workers: usize, name: &str, exclusivity: Exclusiv
             Decision::Skip
         }
         Exclusivity::None => Decision::Run,
-        Exclusivity::Type if running.iter().any(|r| r.name == name) => Decision::Skip,
+        Exclusivity::Type if running.iter().any(|r| r.name == next.name) => Decision::Skip,
         Exclusivity::Type => Decision::Run,
-        Exclusivity::Group(group) if running.iter().any(|r| r.exclusivity == Exclusivity::Group(group)) => {
-            Decision::Skip
-        }
+        Exclusivity::Group(_) if running.iter().any(|r| r.exclusivity == next.exclusivity) => Decision::Skip,
         Exclusivity::Group(_) => Decision::Run,
-        Exclusivity::Global if running.iter().any(|r| r.long_running) => Decision::Skip,
+        Exclusivity::Global if running.iter().any(|r| r.long) => Decision::Skip,
         Exclusivity::Global if !running.is_empty() => Decision::Hold,
         Exclusivity::Global => Decision::Run,
     }
