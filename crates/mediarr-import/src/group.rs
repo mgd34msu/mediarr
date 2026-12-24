@@ -75,6 +75,12 @@ pub trait GroupImport: Send + Sync + 'static {
 
     /// A file was put in the library, by import or by a scan.
     async fn imported(&self, _file: &MediaFile, _new: bool) {}
+
+    /// The folder below the version's for a file with these items when the files of its group
+    /// cannot keep their names among those of all others (the album's, and in it the disc's).
+    fn folder_apart(&self, _detail: &TitleDetail, _items: &[i64]) -> Option<String> {
+        None
+    }
 }
 
 /// The number of a disc at the end of an album's title in the tags: `Night (Disc 2)`.
@@ -271,6 +277,10 @@ impl GroupImport for ByAlbum {
 
     async fn imported(&self, file: &MediaFile, new: bool) {
         self.inner.imported(file, new).await;
+    }
+
+    fn folder_apart(&self, detail: &TitleDetail, items: &[i64]) -> Option<String> {
+        self.inner.folder_apart(detail, items)
     }
 }
 

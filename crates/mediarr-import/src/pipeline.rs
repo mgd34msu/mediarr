@@ -147,6 +147,8 @@ struct Ready {
     /// What it is answered because of another file of the import, when nothing speaks against the
     /// file itself.
     instead: Option<Rejection>,
+    /// The folder below the version's that it goes into under its own name.
+    folder: Option<String>,
 }
 
 /// A file of which it cannot be told what it holds or which version it goes to.
@@ -1318,6 +1320,11 @@ impl Pipeline {
                 Err(error) => tracing::warn!(%error, "the files of an artist could not be read"),
             }
         }
+        if kind == ReleaseKind::Music
+            && let Err(error) = self.set_albums_apart(&detail, &mut ready, &outdated).await
+        {
+            tracing::warn!(%error, "whether the names of the files are free could not be read");
+        }
         // Those that did come in, from outside the library.
         let mut arrived: HashMap<i64, Coming> = HashMap::new();
         for (place, mut file) in ready {
@@ -1484,7 +1491,58 @@ impl Pipeline {
             }
         };
         let rejections = identified.map(|found| found.rejections.clone()).unwrap_or_default();
-        Ok(Ok(Ready { local, version, items, rejections, instead: None }))
+        Ok(Ok(Ready { local, version, items, rejections, instead: None, folder: None }))
+    }
+
+    /// Without renaming all tracks of an artist go into one folder under the names they came
+    /// with, and a name such as `01.flac` is that of many. An album whose files cannot all have
+    /// theirs there goes into a folder of its own.
+    async fn set_albums_apart(
+        &self,
+        detail: &TitleDetail,
+        ready: &mut [(usize, Ready)],
+        outdated: &HashSet<i64>,
+    ) -> Result<()> {
+        let media_type = &detail.title.media_type;
+        let Some(group) = self.group_handler(media_type) else { return Ok(()) };
+        if self.releases.naming(media_type).await?.rename {
+            return Ok(());
+        }
+        let above = |id: i64| detail.items.iter().find(|i| i.id == id).and_then(|i| i.parent_id);
+        let album_of = |file: &Ready| {
+            let album = file.items.first().and_then(|track| above(*track)).and_then(above);
+            (file.version.id, album)
+        };
+        let name_of = |file: &Ready| (file.version.id, file.local.file_name().to_lowercase());
+        let mut names: HashMap<(i64, String), usize> = HashMap::new();
+        let mut recorded: HashMap<i64, Vec<MediaFile>> = HashMap::new();
+        for (_, file) in ready.iter() {
+            *names.entry(name_of(file)).or_default() += 1;
+            if let std::collections::hash_map::Entry::Vacant(place) = recorded.entry(file.version.id) {
+                place.insert(self.core.files().of_version(file.version.id).await?);
+            }
+        }
+        let mut apart = HashSet::new();
+        for (_, file) in ready.iter() {
+            let place = PathBuf::from(join_path(&file.version.path, &file.local.file_name()));
+            let holder = recorded[&file.version.id].iter().find(|f| Path::new(&f.path) == place);
+            let taken = match holder {
+                _ if place == file.local.path => false,
+                Some(old) => {
+                    let is_outdated = |track: &i64| outdated.contains(track);
+                    !takes_the_place_of(ReleaseKind::Music, &file.items, old)
+                        && (old.item_ids.is_empty() || !old.item_ids.iter().all(is_outdated))
+                }
+                None => self.core.fs().symlink_metadata(&place).await.is_ok(),
+            };
+            if taken || names[&name_of(file)] > 1 {
+                apart.insert(album_of(file));
+            }
+        }
+        for (_, file) in ready.iter_mut().filter(|(_, file)| apart.contains(&album_of(file))) {
+            file.folder = group.folder_apart(detail, &file.items);
+        }
+        Ok(())
     }
 
     /// Decides on one file, puts it in place and records it. The caller has the turn of its
@@ -1505,7 +1563,7 @@ impl Pipeline {
         {
             return self.record_in_place(item, detail, handler.kind(), file, place).await;
         }
-        let Ready { mut local, version, items, rejections: of_group, instead } = file;
+        let Ready { mut local, version, items, rejections: of_group, instead, folder } = file;
         let formats = self.score_for_import(&mut local, detail, &version, &items).await;
         let existing = self.core.files().of_version(version.id).await?;
         let mut rejections = self.decide(&local, detail, &version, &items, &existing, request.manual).await;
@@ -1519,9 +1577,10 @@ impl Pipeline {
         if !rejections.is_empty() {
             return Ok(ImportResult::refused(&item.path, rejections));
         }
-        let relative = match &local.library_name {
-            Some(name) => name.clone(),
-            None => self.file_name_for(detail, &version, &items, &local, &formats).await?,
+        let relative = match (&local.library_name, folder) {
+            (Some(name), _) => name.clone(),
+            (None, Some(folder)) => format!("{folder}/{}", local.file_name()),
+            (None, None) => self.file_name_for(detail, &version, &items, &local, &formats).await?,
         };
         let mut destination = PathBuf::from(join_path(&version.path, &relative));
         let mut replaced: Vec<MediaFile> =
