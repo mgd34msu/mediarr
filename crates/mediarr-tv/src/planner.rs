@@ -19,9 +19,9 @@ use regex::Regex;
 use crate::data::{self, EpisodeView, SeriesType};
 use crate::scene;
 
-/// The most single episodes searched one by one in a search for a whole season of anime or
-/// of specials.
-const MOST_SINGLE_SEARCHES: usize = 25;
+/// The most single episodes of anime or specials asked for one by one while a person waits
+/// for the list of releases; each episode has a search button of its own for the rest.
+const MOST_SINGLE_SEARCHES_WHILE_WAITING: usize = 25;
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SeriesPlanner;
@@ -448,12 +448,11 @@ impl SeriesPlanner {
             return self.episode_query(detail, single, interactive);
         }
         // Specials and daily seasons have no season packs to look for.
-        if season == 0 || series_type == SeriesType::Daily {
-            return members
-                .iter()
-                .take(MOST_SINGLE_SEARCHES)
-                .flat_map(|e| self.episode_query(detail, e, interactive))
-                .collect();
+        if season == 0 {
+            return self.single_queries(detail, members, interactive);
+        }
+        if series_type == SeriesType::Daily {
+            return self.daily_queries(detail, members, interactive);
         }
         let anime = series_type == SeriesType::Anime;
         let mut out = Vec::new();
@@ -470,17 +469,74 @@ impl SeriesPlanner {
                 ..Default::default()
             });
         }
-        if series_type == SeriesType::Anime {
+        if anime {
             // Anime batches are rare; the episodes are searched one by one too.
-            out.extend(
-                members
-                    .iter()
-                    .take(MOST_SINGLE_SEARCHES)
-                    .flat_map(|e| self.episode_query(detail, e, interactive)),
-            );
+            out.extend(self.single_queries(detail, members, interactive));
         }
         out
     }
+
+    /// Each episode searched by itself. A search nobody waits for asks for all that can be
+    /// had: a limit would ask for the same first ones every time and never for the rest.
+    fn single_queries(
+        &self,
+        detail: &TitleDetail,
+        members: &[&EpisodeView<'_>],
+        interactive: bool,
+    ) -> Vec<SearchQuery> {
+        let most = if interactive { MOST_SINGLE_SEARCHES_WHILE_WAITING } else { usize::MAX };
+        worth_searching(members, interactive)
+            .take(most)
+            .flat_map(|e| self.episode_query(detail, e, interactive))
+            .collect()
+    }
+
+    /// A daily season is searched a year at a time (upstream): it can have hundreds of days,
+    /// and indexers answer for a year at once.
+    fn daily_queries(
+        &self,
+        detail: &TitleDetail,
+        members: &[&EpisodeView<'_>],
+        interactive: bool,
+    ) -> Vec<SearchQuery> {
+        let mut out = Vec::new();
+        let mut years: BTreeMap<i32, Vec<&EpisodeView<'_>>> = BTreeMap::new();
+        for e in worth_searching(members, interactive) {
+            match e.air_date().and_then(|air| air.get(..4)?.parse().ok()) {
+                Some(year) => years.entry(year).or_default().push(e),
+                None => out.extend(self.episode_query(detail, e, interactive)),
+            }
+        }
+        for (year, members) in years {
+            if let [single] = members.as_slice() {
+                out.extend(self.episode_query(detail, single, interactive));
+                continue;
+            }
+            let mut q = base(detail, interactive);
+            q.season = Some(year);
+            out.push(q);
+            // Indexers that only search words would read a year as a season number.
+            out.push(SearchQuery {
+                kind: SearchType::Tv,
+                term: Some(format!("{} {year}", detail.title.name)),
+                interactive,
+                ..Default::default()
+            });
+        }
+        out
+    }
+}
+
+/// The episodes of a season that a search of its own is worth: none that are still to come,
+/// and, unless a person looks through the releases, only those some version monitors.
+fn worth_searching<'a, 'b>(
+    members: &'a [&'a EpisodeView<'b>],
+    interactive: bool,
+) -> impl Iterator<Item = &'a EpisodeView<'b>> {
+    let now = Utc::now();
+    members.iter().copied().filter(move |e| {
+        e.air_date_utc().is_none_or(|air| air <= now) && (interactive || !e.item.monitored_in.is_empty())
+    })
 }
 
 impl SearchPlanner for SeriesPlanner {
