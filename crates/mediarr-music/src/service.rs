@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use chrono::{DateTime, Duration, Utc};
 use mediarr_core::announce::{Body, DeleteReason};
 use mediarr_core::commands::{Priority, Trigger};
+use mediarr_core::root_folders::RootFolder;
 use mediarr_core::media::library::{
     AddFromSource, Item, ItemChange, NewTitle, NewVersion, Title, TitleAdder, TitleChange, TitleDetail,
     VersionChange,
@@ -1850,39 +1851,79 @@ impl ArtistService {
             .ok_or_else(|| Error::not_found(format!("album {album_id}")))
     }
 
-    /// The folders of a root folder no artist uses, each with the artists its name fits.
-    pub async fn import_candidates(&self, root_folder_id: i64) -> Result<Vec<ImportCandidate>> {
-        let root = self.core.root_folders().get(root_folder_id).await?;
-        if root.media_type != MEDIA_TYPE {
-            return Err(Error::invalid("that root folder is not for music"));
-        }
+    /// The folders of a root folder no artist uses, not looked up yet: there at once, however
+    /// many they are. [`Self::look_up_folders`] then finds the artists, a few folders at a time.
+    pub async fn unmapped_folders(&self, root_folder_id: i64) -> Result<Vec<ImportCandidate>> {
+        self.music_root(root_folder_id).await?;
         let listed = self.core.root_folders().list_with(Some(MEDIA_TYPE), true).await?;
         let folders = listed
             .into_iter()
             .find(|r| r.id == root_folder_id)
             .map(|r| r.unmapped_folders)
             .unwrap_or_default();
+        Ok(folders
+            .into_iter()
+            .map(|f| ImportCandidate {
+                name: f.name,
+                path: f.path,
+                matches: Vec::new(),
+                existing_title_id: None,
+            })
+            .collect())
+    }
+
+    /// The artists that fit the names of folders of a root folder. MusicBrainz takes one
+    /// request a second, so each folder costs that long.
+    pub async fn look_up_folders(
+        &self,
+        root_folder_id: i64,
+        names: &[String],
+    ) -> Result<Vec<ImportCandidate>> {
+        let root = self.music_root(root_folder_id).await?;
         let gateway = self.gateway()?;
         let links = self.core.library().links_of(MEDIA_TYPE, "musicbrainz").await?;
         let mut out = Vec::new();
-        for folder in folders {
-            let term = folder.name.replace(['.', '_'], " ");
+        for name in names {
+            if Path::new(name).file_name() != Some(name.as_ref()) {
+                return Err(Error::invalid(format!("{name:?} is not the name of a folder")));
+            }
+            let term = name.replace(['.', '_'], " ");
             let term = term.split_whitespace().collect::<Vec<_>>().join(" ");
             let matches = gateway
                 .search(MEDIA_TYPE, &Query { term, year: None, scope: Scope::Title, artist: None, limit: 10 })
                 .await
                 .map(|(h, _)| h)
                 .unwrap_or_else(|error| {
-                    tracing::debug!(folder = %folder.name, %error, "no artist could be looked up for a folder");
+                    tracing::debug!(folder = %name, %error, "no artist could be looked up for a folder");
                     Vec::new()
                 });
             let existing_title_id = matches
                 .first()
                 .and_then(|hit| hit.ids.get("musicbrainz"))
                 .and_then(|id| links.get(id).copied());
-            out.push(ImportCandidate { name: folder.name, path: folder.path, matches, existing_title_id });
+            out.push(ImportCandidate {
+                name: name.clone(),
+                path: Path::new(&root.path).join(name).display().to_string(),
+                matches,
+                existing_title_id,
+            });
         }
         Ok(out)
+    }
+
+    async fn music_root(&self, id: i64) -> Result<RootFolder> {
+        let root = self.core.root_folders().get(id).await?;
+        if root.media_type != MEDIA_TYPE {
+            return Err(Error::invalid("that root folder is not for music"));
+        }
+        Ok(root)
+    }
+
+    /// The folders of a root folder no artist uses, each with the artists its name fits.
+    pub async fn import_candidates(&self, root_folder_id: i64) -> Result<Vec<ImportCandidate>> {
+        let names: Vec<String> =
+            self.unmapped_folders(root_folder_id).await?.into_iter().map(|f| f.name).collect();
+        self.look_up_folders(root_folder_id, &names).await
     }
 
     /// Takes in folders already on disk as artists of the library.
