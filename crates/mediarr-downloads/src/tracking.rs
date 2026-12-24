@@ -182,6 +182,8 @@ pub struct Tracked {
     /// The client has said that it has the download. Until then the entry is what is known from
     /// the grab.
     pub listed: bool,
+    /// The client was asked where the download is, and `item` holds its answer.
+    located: bool,
 }
 
 impl Tracked {
@@ -199,6 +201,7 @@ impl Tracked {
             messages: Vec::new(),
             first_seen: row.grabbed_at,
             listed: false,
+            located: false,
         }
     }
 
@@ -373,6 +376,26 @@ impl Default for QueueRemoval {
     }
 }
 
+/// Some clients only say where a finished download is when asked about it alone, so this comes
+/// before anything looks at the folder. False, with the reason noted, when the client cannot say.
+async fn locate(client: &dyn DownloadClient, tracked: &mut Tracked) -> bool {
+    if tracked.located {
+        return true;
+    }
+    match client.import_item(&tracked.item, tracked.previous.as_ref()).await {
+        Ok(item) => {
+            tracked.item = item;
+            tracked.located = true;
+            true
+        }
+        Err(error) => {
+            tracked.state = TrackedState::ImportBlocked;
+            tracked.warn("The download could not be looked up", vec![error.to_string()]);
+            false
+        }
+    }
+}
+
 fn is_working(path: &str, working: &[String]) -> bool {
     let name = paths::file_name(path);
     working.iter().any(|w| name.starts_with(w.as_str()) || path.split(['/', '\\']).any(|part| part == w))
@@ -481,6 +504,7 @@ impl Downloads {
                     t.previous = before.listed.then(|| before.item.clone());
                     t.item = item;
                     t.listed = true;
+                    t.located = false;
                     t.client_name = stored.row.name.clone();
                     t
                 }
@@ -508,6 +532,7 @@ impl Downloads {
                         first_seen: row.map(|r| r.grabbed_at).unwrap_or_else(mediarr_db::now),
                         previous: None,
                         listed: true,
+                        located: false,
                         item,
                     }
                 }
@@ -535,7 +560,7 @@ impl Downloads {
             let new = !previous.iter().any(|t| t.comes_from(grab.id));
             match next.iter_mut().find(|t| t.item.download_id.eq_ignore_ascii_case(download_id)) {
                 Some(listed) if new && !listed.comes_from(grab.id) => {
-                    *listed = Tracked { item: listed.item.clone(), listed: true, ..entry };
+                    *listed = Tracked { item: listed.item.clone(), listed: true, located: false, ..entry };
                 }
                 Some(_) => {}
                 None if (new || !entry.listed)
@@ -612,7 +637,7 @@ impl Downloads {
                 .unwrap_or_else(|| "The download client reports a problem".into());
             tracked.warn("The download client reports a problem", vec![message]);
         }
-        if tracked.item.status != ItemStatus::Completed {
+        if tracked.item.status != ItemStatus::Completed || !locate(client, tracked).await {
             return;
         }
         self.check_completed(stored, tracked, &grab, handling, problems).await;
@@ -685,15 +710,6 @@ impl Downloads {
         said: &[StatusMessage],
     ) {
         tracked.state = TrackedState::Importing;
-        let item = match client.import_item(&tracked.item, tracked.previous.as_ref()).await {
-            Ok(item) => item,
-            Err(error) => {
-                tracked.state = TrackedState::ImportBlocked;
-                tracked.warn("The download could not be looked up", vec![error.to_string()]);
-                return;
-            }
-        };
-        tracked.item = item;
         let Some(output_path) = tracked.item.output_path.clone() else {
             tracked.state = TrackedState::ImportBlocked;
             tracked.warn(
@@ -1242,7 +1258,9 @@ impl Downloads {
                 let handling = self.handling();
                 let mut problems = Vec::new();
                 let said = tracked.reset();
-                self.check_completed(&stored, &mut tracked, &grab, &handling, &mut problems).await;
+                if locate(&*client, &mut tracked).await {
+                    self.check_completed(&stored, &mut tracked, &grab, &handling, &mut problems).await;
+                }
                 if tracked.state == TrackedState::ImportPending {
                     self.import(&stored, &*client, &mut tracked, &grab, &said).await;
                 }
