@@ -518,6 +518,37 @@ impl HealthCheck for RecycleBinPlaceCheck {
     }
 }
 
+/// A service in the read-only services file whose name has no address at the moment. Until it
+/// has one, nothing but the listed services is contacted, so searches, metadata and downloads
+/// stand still.
+#[derive(Debug)]
+pub struct ReadOnlyServicesCheck {
+    pub http: mediarr_http::HttpClient,
+}
+
+#[async_trait::async_trait]
+impl HealthCheck for ReadOnlyServicesCheck {
+    fn name(&self) -> &'static str {
+        "ReadOnlyServicesCheck"
+    }
+
+    async fn check(&self) -> Vec<HealthIssue> {
+        let names = self.http.policy().unresolved_protected().await;
+        if names.is_empty() {
+            return Vec::new();
+        }
+        vec![HealthIssue::new(
+            Level::Error,
+            format!(
+                "The address of a service in the read-only services file cannot be looked up: {}. Until it \
+                 can, Mediarr contacts nothing but the services listed there, because it could not tell \
+                 another address from this one",
+                names.join(", ")
+            ),
+        )]
+    }
+}
+
 /// A restore that the start could not put in place. Registered only by such a start.
 #[derive(Debug)]
 pub struct RestoreWaitingCheck {

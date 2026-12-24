@@ -408,6 +408,7 @@ impl Core {
             root_folders: root_folders.clone(),
             library: library.clone(),
         }));
+        health.register(Arc::new(crate::health::ReadOnlyServicesCheck { http: http.clone() }));
         health.register(Arc::new(crate::health::SqliteVersionCheck { db: db.clone() }));
         if let Some((backup, reason)) = waiting {
             health.register(Arc::new(crate::health::RestoreWaitingCheck {
