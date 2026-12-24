@@ -189,6 +189,13 @@ fn is_subtitle_file(name: &str) -> bool {
     SubFormat::from_extension(ext).is_some() || ext == "sub" || ext == "idx" || ext == "sup"
 }
 
+/// `.txt` and `.mpl` hold MPL2 and TMPlayer subtitles, which keep those names, and notes of any
+/// kind: only their text tells which.
+fn may_be_subtitle_file(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    lower.ends_with(".txt") || lower.ends_with(".mpl")
+}
+
 impl Subtitles {
     pub(crate) fn require_files(&self) -> Arc<dyn crate::media::MediaFiles> {
         self.inner.files.clone()
@@ -281,10 +288,18 @@ impl Subtitles {
         let mut out = Vec::new();
         for entry in listed.into_iter().filter(|e| e.is_file) {
             let name = entry.file_name.to_string_lossy().into_owned();
-            if !is_subtitle_file(&name) || !name.starts_with(&stem) {
+            let by_text = may_be_subtitle_file(&name);
+            if !(by_text || is_subtitle_file(&name)) || !name.starts_with(&stem) {
                 continue;
             }
             let size = fs.metadata(&entry.path).await.map(|m| m.len()).unwrap_or(0);
+            let mut text = None;
+            if by_text {
+                text = self.text_of(&entry.path, size).await;
+                if text.as_deref().and_then(SubFormat::detect).is_none() {
+                    continue;
+                }
+            }
             let lang = match parse_file_name(&stem, &name) {
                 Some(lang) => Some(lang),
                 None => {
@@ -294,8 +309,10 @@ impl Subtitles {
                     let marks: Vec<&str> = rest.split('.').collect();
                     let forced = marks.iter().any(|m| crate::language::FORCED_MARKS.contains(m));
                     let hi = marks.iter().any(|m| crate::language::HI_MARKS.contains(m));
-                    let bytes = if size < 5 * 1024 * 1024 { fs.read(&entry.path).await.ok() } else { None };
-                    let told = bytes.and_then(|b| detect_language(&encoding::decode(&b, None).0));
+                    if !by_text {
+                        text = self.text_of(&entry.path, size).await;
+                    }
+                    let told = text.as_deref().and_then(detect_language);
                     // `Movie.hi.srt` is how Mediarr names a Hindi subtitle, unless its names leave
                     // the language out. With text in another language it is one for the hearing
                     // impaired.
@@ -315,6 +332,14 @@ impl Subtitles {
             }
         }
         Some(out)
+    }
+
+    /// The text of a subtitle file, unless it is too large to be one.
+    async fn text_of(&self, path: &Path, size: u64) -> Option<String> {
+        if size >= 5 * 1024 * 1024 {
+            return None;
+        }
+        self.core().fs().read(path).await.ok().map(|b| encoding::decode(&b, None).0)
     }
 
     /// Whether Mediarr saved a subtitle file as one in this language.
