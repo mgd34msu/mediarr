@@ -564,6 +564,11 @@ Mediarr runs as. Without it everything else is restored, but the stored tokens c
 enter the token of each media server again in Settings › Media servers, and people who sign in
 with Plex sign in once more.
 
-A backup does not hold the media, the caches or the log files. To keep a full copy of the
-data directory instead, stop Mediarr and copy the directory. With PostgreSQL, the server's own
+A backup does not hold the media, the log files, the artwork or the [local
+copies](#local-copies) of metadata sources. It does hold everything in the database, and so also
+the log that System › Logs shows and the answers of the metadata providers that Mediarr has
+cached: up to 512 MB of them before compression, or the cache size set in Settings › Metadata,
+which can make a backup large. Keep a backup private, and remember before you pass one on that
+it holds your keys and that log. To keep a full copy of the data directory instead, stop
+Mediarr and copy the directory. With PostgreSQL, the server's own
 tools (`pg_dump`) work as well.
