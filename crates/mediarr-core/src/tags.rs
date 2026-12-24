@@ -333,7 +333,7 @@ async fn delete_unused(txn: &DatabaseTransaction, id: i64) -> Result<()> {
 }
 
 /// Collects the numbers a JSON document has under keys that name tags, such as `tags`,
-/// `includeTags` or `listSyncTag`.
+/// `includeTags` or `listSyncTag`, and as the value of an auto tagging rule's Tag condition.
 fn named_tags(value: &serde_json::Value, under_tag_key: bool, out: &mut std::collections::BTreeSet<i64>) {
     match value {
         serde_json::Value::Number(n) if under_tag_key => {
@@ -352,9 +352,14 @@ fn named_tags(value: &serde_json::Value, under_tag_key: bool, out: &mut std::col
             }
         }
         serde_json::Value::Object(map) => {
+            // A Tag condition keeps its tags under `value`, as every condition keeps its own.
+            let tag_condition = map.get("implementation").and_then(serde_json::Value::as_str)
+                == Some("TagSpecification");
             for (key, item) in map {
                 let key = key.to_ascii_lowercase();
-                let names_tags = under_tag_key || (key.contains("tag") && key != "etag");
+                let names_tags = under_tag_key
+                    || (key.contains("tag") && key != "etag")
+                    || (tag_condition && key == "value");
                 named_tags(item, names_tags, out);
             }
         }
