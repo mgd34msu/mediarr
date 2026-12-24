@@ -313,6 +313,7 @@ impl MovieService {
         // How the film came to the library (upstream's `AddMovieMethod`): by hand, from a
         // list, from a collection or from a folder already on disk.
         title_data["addMethod"] = json!(add_method(&request.options));
+        title_data[data::LAST_SYNC] = data::synced_now();
         let (shown_title, shown_overview) = data::shown_in(&movie, &self.info_language());
         let new = NewTitle {
             media_type: MEDIA_TYPE.into(),
@@ -481,6 +482,7 @@ impl MovieService {
                 }
             }
         }
+        new_data[data::LAST_SYNC] = data::synced_now();
         let (shown_title, shown_overview) = data::shown_in(&movie, &self.info_language());
         let change = TitleChange {
             name: Some(shown_title),
@@ -569,7 +571,8 @@ impl MovieService {
         let mut refreshed = 0;
         let mut failed = 0;
         for title in self.core.library().all_titles(MEDIA_TYPE).await? {
-            let age = now - title.updated_at;
+            // Not when the title last changed: a tag or the monitored switch changes it too.
+            let age = now - data::last_sync(&title.data).unwrap_or(title.added_at);
             let recent =
                 title.year.is_none_or(|y| y >= now.format("%Y").to_string().parse::<i32>().unwrap_or(0) - 1)
                     || title.data.get("status").and_then(Value::as_str) != Some("released");

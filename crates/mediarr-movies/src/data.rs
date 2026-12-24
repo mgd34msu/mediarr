@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{NaiveDate, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use mediarr_core::Core;
 use mediarr_core::entity::title;
 use mediarr_core::media::library::{Title, TitleDetail};
@@ -314,6 +314,20 @@ pub fn add_indexer_alternate(
     list.push(json!({ "title": name, "country": null, "language": null, "sourceType": "indexer" }));
     data["alternateTitles"] = Value::Array(list);
     true
+}
+
+/// Where the data of a title says when it was last read from its providers.
+pub const LAST_SYNC: &str = "lastInfoSync";
+
+/// The value of [`LAST_SYNC`] for what has just been read.
+pub fn synced_now() -> Value {
+    json!(Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+}
+
+/// When the data of a title was last read from its providers, if that is recorded.
+pub fn last_sync(data: &Value) -> Option<DateTime<Utc>> {
+    let raw = data.get(LAST_SYNC)?.as_str()?;
+    DateTime::parse_from_rfc3339(raw).ok().map(|d| d.with_timezone(&Utc))
 }
 
 /// The identifiers a movie is linked to its providers by.

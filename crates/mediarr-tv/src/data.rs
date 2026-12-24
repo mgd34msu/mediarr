@@ -263,6 +263,14 @@ pub fn title_data(series: &Series) -> Value {
     })
 }
 
+/// Where the data of a title says when it was last read from its providers.
+pub const LAST_SYNC: &str = "lastInfoSync";
+
+/// The value of [`LAST_SYNC`] for what has just been read.
+pub fn synced_now() -> Value {
+    json!(Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+}
+
 /// The identifiers a series is linked to its providers by.
 pub fn links_of(series: &Series) -> BTreeMap<String, String> {
     series

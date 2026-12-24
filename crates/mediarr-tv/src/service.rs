@@ -490,7 +490,7 @@ impl SeriesService {
         }
         let mut title_data = data::title_data(&series);
         title_data["seriesType"] = json!(series_type.as_str());
-        title_data["lastInfoSync"] = json!(Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+        title_data[data::LAST_SYNC] = data::synced_now();
         if let Some(method) = options.get("addMethod").and_then(Value::as_str) {
             title_data["addMethod"] = json!(method);
         }
@@ -745,7 +745,7 @@ impl SeriesService {
         let current = self.stored(title_id).await?;
         let series_type = SeriesType::of(&current);
         let mut new_data = data::title_data(&series);
-        new_data["lastInfoSync"] = json!(Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+        new_data[data::LAST_SYNC] = data::synced_now();
         // Keep what is the library's own and not the provider's.
         if let (Some(object), Some(old)) = (new_data.as_object_mut(), current.data.as_object()) {
             for (key, value) in old {
@@ -1069,7 +1069,7 @@ impl SeriesService {
     }
 
     async fn should_refresh(&self, title: &Title, now: DateTime<Utc>) -> bool {
-        let synced = data::moment(&title.data, "lastInfoSync").unwrap_or(title.added_at);
+        let synced = data::moment(&title.data, data::LAST_SYNC).unwrap_or(title.added_at);
         if synced < now - Duration::days(30) {
             return true;
         }
