@@ -435,9 +435,16 @@ impl AutoTagging {
         let mut changed = 0;
         for chunk in title_ids.chunks(200) {
             for title in library.titles(chunk).await? {
-                if let Some(tags) = Self::retag(&rules, &title, roots) {
-                    library.set_tags(title.id, &tags).await?;
-                    changed += 1;
+                let Some(tags) = Self::retag(&rules, &title, roots) else { continue };
+                // Only the difference is written, so that a tag someone gives the title while
+                // the rules are applied is not lost.
+                let given: Vec<i64> = tags.iter().copied().filter(|tag| !title.tags.contains(tag)).collect();
+                let taken: Vec<i64> = title.tags.iter().copied().filter(|tag| !tags.contains(tag)).collect();
+                match library.change_tags(title.id, &given, &taken).await {
+                    Ok(true) => changed += 1,
+                    // One that was deleted meanwhile is no reason to leave the others.
+                    Ok(false) | Err(Error::NotFound(_)) => {}
+                    Err(error) => return Err(error),
                 }
             }
         }

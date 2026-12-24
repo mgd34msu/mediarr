@@ -514,6 +514,35 @@ pub async fn replace_links(
     Ok(())
 }
 
+/// Gives the resource the tags `given` and takes those `taken`, as part of a transaction the
+/// caller ends, and leaves whatever else it carries. A tag that no longer exists is not given.
+/// Says whether anything changed.
+pub(crate) async fn change_links(
+    txn: &DatabaseTransaction,
+    kind: &str,
+    resource_id: i64,
+    given: &[i64],
+    taken: &[i64],
+) -> Result<bool> {
+    let now: BTreeSet<i64> = tag_link::Entity::find()
+        .filter(tag_link::Column::ResourceKind.eq(kind))
+        .filter(tag_link::Column::ResourceId.eq(resource_id))
+        .all(txn)
+        .await?
+        .into_iter()
+        .map(|link| link.tag_id)
+        .collect();
+    let mut wanted = now.clone();
+    wanted.retain(|tag| !taken.contains(tag));
+    let there = tag::Entity::find().filter(tag::Column::Id.is_in(given.iter().copied())).all(txn).await?;
+    wanted.extend(there.into_iter().map(|tag| tag.id));
+    if wanted == now {
+        return Ok(false);
+    }
+    replace_links(txn, kind, resource_id, &wanted.into_iter().collect::<Vec<_>>()).await?;
+    Ok(true)
+}
+
 /// Removes the tags nothing uses, as housekeeping.
 #[derive(Debug)]
 pub struct UnusedTagsJob(pub Tags);

@@ -1154,6 +1154,27 @@ impl Library {
         Ok(())
     }
 
+    /// Gives a title the tags `given` and takes those `taken` from it, in one write: a tag
+    /// that was given or taken by someone else meanwhile stays as it is. Says whether anything
+    /// changed.
+    pub(crate) async fn change_tags(&self, title_id: i64, given: &[i64], taken: &[i64]) -> Result<bool> {
+        let changed = self
+            .db
+            .write(|txn| async move {
+                find_title(&*txn, title_id).await?;
+                let changed = crate::tags::change_links(&txn, TAG_KIND, title_id, given, taken).await?;
+                if changed {
+                    touch(&txn, title_id).await?;
+                }
+                Ok::<_, Error>(changed)
+            })
+            .await?;
+        if changed {
+            self.announce(title_id).await?;
+        }
+        Ok(changed)
+    }
+
     pub async fn delete_title(&self, title_id: i64) -> Result<()> {
         self.db.write(|txn| async move { remove_title(&txn, title_id).await }).await?;
         self.events.deleted("title", title_id);
