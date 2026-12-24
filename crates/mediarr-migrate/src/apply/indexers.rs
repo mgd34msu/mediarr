@@ -12,9 +12,10 @@ use mediarr_core::events::Action;
 use mediarr_core::{Error, Result};
 use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::{ActiveModelTrait, EntityTrait};
+use mediarr_indexers::cardigann;
 use mediarr_indexers::service::{
     AppProfile, AppProfileInput, DOWNLOAD_CLIENT_FIELD, FieldValue, IndexerInput, IndexerResource,
-    IndexerSchema, Indexers, ProxyInput, REQUIRED_FLAGS,
+    IndexerSchema, Indexers, ProxyInput, REQUIRED_FLAGS, unbundled_schema,
 };
 use mediarr_indexers::store::indexer;
 use mediarr_releases::ReleaseKind;
@@ -228,6 +229,19 @@ fn chosen_options(schema: &IndexerSchema, values: &mut Vec<FieldValue>) -> Vec<(
         }
     });
     none
+}
+
+/// The settings a definition asks for itself, of an indexer whose definition is not here to say
+/// so: they are kept for the day it is. A number is the place of a choice among options that only
+/// the definition lists, so it is left over.
+fn own_settings(fields: &mut Fields) {
+    for (name, value) in std::mem::take(&mut fields.unknown) {
+        if value.is_string() || value.is_boolean() {
+            fields.values.push(FieldValue { name, value });
+        } else {
+            fields.unknown.push((name, value));
+        }
+    }
 }
 
 pub async fn app_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
@@ -681,15 +695,22 @@ pub async fn indexers_of(ctx: &mut Ctx, src: &SourceData, prowlarr: &ProwlarrSee
                 && (definition.is_none()
                     || s.definition.as_deref().is_some_and(|d| Some(d) == definition.as_deref()))
         });
-        let Some(schema) = schema else {
+        let unbundled = match (schema, &definition) {
+            (None, Some(d)) => unbundled_schema(d),
+            _ => None,
+        };
+        let Some(schema) = schema.or(unbundled.as_ref()) else {
             let what = match &definition {
-                Some(d) => format!("the indexer definition {d}"),
-                None => format!("the indexer kind {implementation}"),
+                Some(d) => format!("indexer definition {d}"),
+                None => format!("indexer of the kind {implementation}"),
             };
             ctx.tally.skipped(&src.key, "indexer", &name, format!("Mediarr has no {what}"));
             continue;
         };
         let mut fields = fields_for(Some(schema), &settings);
+        if unbundled.is_some() {
+            own_settings(&mut fields);
+        }
         for (field, value) in chosen_options(schema, &mut fields.values) {
             ctx.tally.unmapped(
                 &src.key,
@@ -708,7 +729,11 @@ pub async fn indexers_of(ctx: &mut Ctx, src: &SourceData, prowlarr: &ProwlarrSee
                 format!("indexer: {name}"),
                 field.clone(),
                 v::shown(field, value),
-                "Mediarr's indexer of this kind has no such setting",
+                if unbundled.is_some() {
+                    "it cannot be read without the indexer's definition; set it again once the definition is there"
+                } else {
+                    "Mediarr's indexer of this kind has no such setting"
+                },
             );
         }
         let uses = Uses::of(record);
@@ -772,6 +797,15 @@ pub async fn indexers_of(ctx: &mut Ctx, src: &SourceData, prowlarr: &ProwlarrSee
             });
         let mark = ctx.tally.mark();
         let area = format!("indexer: {name}");
+        if let Some(missing) = unbundled.as_ref().and_then(|s| s.definition.as_deref()) {
+            ctx.tally.unmapped(
+                &src.key,
+                area.clone(),
+                "definition",
+                Some(missing.to_string()),
+                format!("{}; until then the indexer is not used", cardigann::missing_definition(missing)),
+            );
+        }
         let mut joined_uses = uses;
         let taken = |wanted: &str, own: Option<i64>| {
             existing.iter().any(|p| Some(p.id) != own && p.name.eq_ignore_ascii_case(wanted))
