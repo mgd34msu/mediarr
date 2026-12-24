@@ -15,7 +15,7 @@ use mediarr_core::settings::SettingsStore;
 use mediarr_core::{Error, EventBus, Result};
 use mediarr_db::sea_orm::sea_query::Expr;
 use mediarr_db::sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
-use mediarr_db::{Backend, Db, DbConfig, MigrationSet};
+use mediarr_db::{Backend, Db, DbConfig, MigrationSet, WriteError as _};
 use mediarr_fs::Fs;
 
 use crate::StartError;
@@ -65,7 +65,29 @@ pub async fn restore(overrides: &Overrides, name: Option<&str>) -> std::result::
     .await;
     database_lock.release().await;
     drop(data_dir_lock);
-    Ok(outcome?)
+    Ok(outcome.map_err(|error| explain_unreadable(error, &fs, &database))?)
+}
+
+/// Says what helps when SQLite cannot read the file that is to be replaced. The settings, with
+/// the backup folder, are in that file, so the command cannot go past it; and only a person can
+/// say that nothing in it is wanted any more. A backup that is damaged fails with an error of
+/// its own.
+fn explain_unreadable(error: Error, fs: &Fs, database: &DbConfig) -> Error {
+    let DbConfig::Sqlite { path } = database else { return error };
+    let code = error.database_error().and_then(mediarr_db::engine_code).and_then(|code| code.parse().ok());
+    // SQLITE_CORRUPT and SQLITE_NOTADB with their extended forms: the low byte is the code.
+    let what = match code.map(|code: u32| code & 0xff) {
+        Some(11) => "is damaged",
+        Some(26) => "is not a SQLite database",
+        _ => return error,
+    };
+    let file = path.display();
+    Error::conflict(format!(
+        "the database file {file} {what} and cannot be read. Move it to another folder, with {file}-wal and \
+         {file}-shm if they are there, and give the command again with the name of a backup or the path of a \
+         backup file. Backups are in {} unless another folder was set",
+        fs.app_data().join(BackupSettings::default().folder).display()
+    ))
 }
 
 async fn check_there(fs: &Fs, database: &DbConfig) -> Result<()> {
