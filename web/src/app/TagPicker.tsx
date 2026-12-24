@@ -109,7 +109,7 @@ export function TagLabels({ ids, tags }: { ids: number[]; tags: Tag[] | undefine
   if (ids.length === 0) return <span className="text-ink-muted">{t("None")}</span>;
   const labels = new Map((tags ?? []).map((tag) => [tag.id, tag.label]));
   return (
-    <span className="inline-flex flex-wrap gap-1">
+    <span className="inline-flex max-w-full flex-wrap gap-1">
       {ids.map((tagId) => (
         <Badge key={tagId}>{labels.get(tagId) ?? t("Tag {tagId}", { tagId })}</Badge>
       ))}

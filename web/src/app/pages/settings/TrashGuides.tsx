@@ -309,6 +309,13 @@ function goneFrom(catalog: TrashCatalog, draft: SelectionDraft): Gone[] {
   return gone;
 }
 
+/** A description of the guide as text: it is written in HTML, of which only the line breaks are kept. */
+function descriptionText(html: string): string {
+  // A document made this way runs nothing, loads nothing and is never drawn.
+  const read = new DOMParser().parseFromString(html.replace(/<br\s*\/?>/gi, "\n"), "text/html");
+  return (read.body.textContent ?? "").trim();
+}
+
 function ProfilePick({
   catalog,
   profile,
@@ -324,7 +331,7 @@ function ProfilePick({
   const formatName = useMemo(() => new Map(catalog.formats.map((format) => [format.trashId, format.name])), [catalog.formats]);
   return (
     <div className="flex flex-col gap-4 border-t border-line px-4 py-4">
-      {profile.description ? <p className="text-sm text-ink-muted">{profile.description}</p> : null}
+      {profile.description ? <p className="text-sm whitespace-pre-line text-ink-muted">{descriptionText(profile.description)}</p> : null}
       <div className="grid gap-4 sm:grid-cols-2">
         <TextField
           label={t("Name in Mediarr")}
@@ -375,7 +382,7 @@ function ProfilePick({
                   />
                   <span className="flex flex-col">
                     <span className="text-sm font-medium">{group.name}</span>
-                    {group.description ? <span className="text-sm text-ink-muted">{group.description}</span> : null}
+                    {group.description ? <span className="text-sm whitespace-pre-line text-ink-muted">{descriptionText(group.description)}</span> : null}
                     {required.length > 0 ? <span className="text-xs text-ink-muted">{t("Always: {map}", { map: required.map((format) => format.name).join(", ") })}</span> : null}
                   </span>
                 </label>

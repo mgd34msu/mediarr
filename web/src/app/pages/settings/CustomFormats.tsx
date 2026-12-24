@@ -36,28 +36,31 @@ function FormatCard({
   onRemove: () => void;
 }) {
   return (
-    <li className={`${card} flex items-start gap-3 p-4`} data-testid="custom-format">
-      <input type="checkbox" className="mt-1 size-5 shrink-0 accent-accent" aria-label={t("Select {name}", { name: format.name })} checked={selected} onChange={(event) => onSelect(event.target.checked)} />
-      <div className="min-w-0 flex-1">
-        <p className="font-medium wrap-anywhere">{format.name}</p>
-        <ul className="mt-2 flex flex-wrap gap-1.5" aria-label={t("Conditions of {name}", { name: format.name })}>
-          {format.specifications.map((spec, index) => {
-            const kind = schemas.find((one) => one.implementation === spec.implementation)?.label ?? spec.implementation;
-            const parts = [spec.negate ? "not" : "", spec.required ? "required" : ""].filter(Boolean).join(", ");
-            return (
-              <li key={`${spec.name}-${index}`} title={`${kind}${parts ? ` (${parts})` : ""}`}>
-                <Badge tone={spec.required ? "accent" : spec.negate ? "danger" : "neutral"}>
-                  {spec.negate ? t("Not") + " " : ""}
-                  {spec.name}
-                  {spec.required ? " " + t("(required)") : ""}
-                </Badge>
-              </li>
-            );
-          })}
-        </ul>
-        {format.includeCustomFormatWhenRenaming ? <p className="mt-2 text-xs text-ink-muted">{t("Named in renamed files")}</p> : null}
+    // The buttons go below the text where the two do not fit side by side.
+    <li className={`${card} flex flex-wrap items-start justify-end gap-3 p-4`} data-testid="custom-format">
+      <div className="flex min-w-0 grow basis-56 items-start gap-3">
+        <input type="checkbox" className="mt-1 size-5 shrink-0 accent-accent" aria-label={t("Select {name}", { name: format.name })} checked={selected} onChange={(event) => onSelect(event.target.checked)} />
+        <div className="min-w-0 flex-1">
+          <p className="font-medium wrap-anywhere">{format.name}</p>
+          <ul className="mt-2 flex flex-wrap gap-1.5" aria-label={t("Conditions of {name}", { name: format.name })}>
+            {format.specifications.map((spec, index) => {
+              const kind = schemas.find((one) => one.implementation === spec.implementation)?.label ?? spec.implementation;
+              const parts = [spec.negate ? "not" : "", spec.required ? "required" : ""].filter(Boolean).join(", ");
+              return (
+                <li key={`${spec.name}-${index}`} className="max-w-full" title={`${kind}${parts ? ` (${parts})` : ""}`}>
+                  <Badge tone={spec.required ? "accent" : spec.negate ? "danger" : "neutral"}>
+                    {spec.negate ? t("Not") + " " : ""}
+                    {spec.name}
+                    {spec.required ? " " + t("(required)") : ""}
+                  </Badge>
+                </li>
+              );
+            })}
+          </ul>
+          {format.includeCustomFormatWhenRenaming ? <p className="mt-2 text-xs text-ink-muted">{t("Named in renamed files")}</p> : null}
+        </div>
       </div>
-      <div className="flex shrink-0 flex-wrap justify-end gap-1">
+      <div className="flex flex-wrap justify-end gap-1">
         <IconButton icon="edit" label={t("Edit {name}", { name: format.name })} onClick={onEdit} />
         <IconButton icon="plus" label={t("Copy {name}", { name: format.name })} onClick={onCopy} />
         <IconButton icon="download" label={t("Export {name}", { name: format.name })} onClick={onExport} />
@@ -128,7 +131,7 @@ function Formats({ type }: { type: ReleaseMediaType }) {
                       />
                       {t("Select all")}
                     </label>
-                    <ul className="grid gap-3 lg:grid-cols-2">
+                    <ul className="grid grid-cols-1 gap-3 lg:grid-cols-2">
                       {list.map((format) => (
                         <FormatCard
                           key={format.id}

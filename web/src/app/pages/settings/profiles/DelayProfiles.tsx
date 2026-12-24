@@ -174,15 +174,16 @@ export function DelayProfiles({ media }: { media: ReleaseMediaType }) {
                 const fixed = isDefault(profile);
                 const choice = CHOICES.find((option) => option.value === choiceOf(profile))?.label ?? "";
                 return (
-                  <li key={profile.id} className="flex items-start justify-between gap-3 px-4 py-3">
-                    <div className="flex min-w-0 flex-1 flex-col gap-1">
+                  // The buttons go below the text where the two do not fit side by side.
+                  <li key={profile.id} className="flex flex-wrap items-start justify-end gap-3 px-4 py-3">
+                    <div className="flex min-w-0 grow basis-48 flex-col gap-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-medium">{choice}</span>
                         {fixed ? <Badge>{t("Default")}</Badge> : null}
                         {profile.bypassIfHighestQuality ? <Badge tone="accent">{t("Bypass at highest quality")}</Badge> : null}
                         {profile.bypassIfAboveCustomFormatScore ? <Badge tone="accent">{t("Bypass from score {minimumCustomFormatScore}", { minimumCustomFormatScore: profile.minimumCustomFormatScore })}</Badge> : null}
                       </div>
-                      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
+                      <dl className="grid grid-cols-[fit-content(50%)_minmax(0,1fr)] gap-x-3 gap-y-1 text-sm">
                         {profile.enableUsenet ? (
                           <>
                             <dt className="text-ink-muted">{t("Usenet")}</dt>
@@ -199,7 +200,7 @@ export function DelayProfiles({ media }: { media: ReleaseMediaType }) {
                         <dd>{fixed ? <span className="text-ink-muted">{t("Every other title")}</span> : <TagLabels ids={profile.tags} tags={tags.data} />}</dd>
                       </dl>
                     </div>
-                    <div className="flex shrink-0 gap-1">
+                    <div className="flex flex-wrap justify-end gap-1">
                       {fixed ? null : (
                         <>
                           <IconButton

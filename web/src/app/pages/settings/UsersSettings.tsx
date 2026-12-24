@@ -3,6 +3,7 @@ import { useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { TagPicker } from "@/app/TagPicker";
 import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
+import { useCan } from "@/lib/auth";
 import { mediaTypesQuery, rootFoldersQuery, settingsQuery, withQuery } from "@/lib/queries";
 import { requestRulesQuery, SLIDER_LABEL, slidersQuery } from "@/lib/requests";
 import type {
@@ -46,6 +47,13 @@ function list(text: string): string[] {
     .split(",")
     .map((one) => one.trim())
     .filter(Boolean);
+}
+
+/** The ids in a text that separates them by commas, each once; null when anything else is among them. */
+function idsIn(text: string): number[] | null {
+  const parts = list(text);
+  if (!parts.every((part) => /^\d+$/.test(part) && Number(part) > 0 && Number.isSafeInteger(Number(part)))) return null;
+  return [...new Set(parts.map(Number))];
 }
 
 /** A quality profile of one media type, chosen by name. A stored one that is not there is listed as that, so that it is seen. */
@@ -364,14 +372,15 @@ const DEFAULTS: MediaRequestDefaults = {
 function RequestForm({ stored }: { stored: MediaRequestSettings }) {
   const [draft, setDraft] = useState<MediaRequestSettings>(stored);
   const mediaTypes = useQuery(mediaTypesQuery());
+  const [keywords, setKeywords] = useState(stored.blocklistedKeywords.join(", "));
+  const keywordsRight = idsIn(keywords) !== null;
   const set = (change: Partial<MediaRequestSettings>) => setDraft({ ...draft, ...change });
-  const leaving = useUnsaved(JSON.stringify(draft) !== JSON.stringify(stored));
+  const leaving = useUnsaved(!keywordsRight || JSON.stringify(draft) !== JSON.stringify(stored));
   const save = useAction(() => apiPut<MediaRequestSettings>("/settings/requests", draft), {
     refresh: ["settings/requests", "discover"],
     done: () => t("The request settings were saved"),
     failed: t("The request settings were not saved."),
   });
-  const [keywords, setKeywords] = useState(stored.blocklistedKeywords.join(", "));
   const runKeywords = useAction(() => apiPost("/command", { name: "BlocklistedKeywords" }), {
     refresh: ["mediaRequestBlock"],
     done: () => t("The Blocklisted keywords task was started"),
@@ -382,7 +391,7 @@ function RequestForm({ stored }: { stored: MediaRequestSettings }) {
       className="flex flex-col gap-4"
       onSubmit={(event) => {
         event.preventDefault();
-        save.mutate(undefined);
+        if (keywordsRight) save.mutate(undefined);
       }}
       noValidate
     >
@@ -411,10 +420,12 @@ function RequestForm({ stored }: { stored: MediaRequestSettings }) {
         <TextField
           label={t("Keyword ids")}
           help={t("Ids at the metadata provider, separated by commas.")}
+          error={keywordsRight ? undefined : t("Only ids are possible here: whole numbers above 0, separated by commas.")}
           value={keywords}
           onChange={(event) => {
             setKeywords(event.target.value);
-            set({ blocklistedKeywords: event.target.value.split(",").map((id) => Number(id.trim())).filter((id) => Number.isInteger(id) && id > 0) });
+            const blocklistedKeywords = idsIn(event.target.value);
+            if (blocklistedKeywords) set({ blocklistedKeywords });
           }}
         />
         <NumberField label={t("Pages read of each keyword")} value={draft.blocklistedKeywordPages} empty={1} onChange={(blocklistedKeywordPages) => set({ blocklistedKeywordPages })} />
@@ -464,7 +475,8 @@ function RequestForm({ stored }: { stored: MediaRequestSettings }) {
           </fieldset>
         );
       })}
-      <div className="flex justify-end gap-2">
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        {keywordsRight ? null : <span className="me-auto text-sm text-ink-muted">{t("The keyword ids have to be put right before this can be saved.")}</span>}
         <Button
           onClick={() => {
             setDraft(stored);
@@ -473,7 +485,7 @@ function RequestForm({ stored }: { stored: MediaRequestSettings }) {
         >
           {t("Discard")}
         </Button>
-        <Button variant="primary" type="submit" busy={save.isPending}>
+        <Button variant="primary" type="submit" busy={save.isPending} disabled={!keywordsRight}>
           {t("Save")}
         </Button>
       </div>
@@ -883,23 +895,33 @@ function TautulliFields({ stored }: { stored: TautulliSettings }) {
   );
 }
 
+/** How people sign in, and what new users may do. */
+function SigningIn() {
+  const auth = useQuery(settingsQuery<AuthSettings>("auth"));
+  return (
+    <Section title={t("Signing in")}>
+      <QueryView query={auth} loading={t("Loading the sign-in settings")} failure={t("The sign-in settings could not be loaded.")}>
+        {(stored) => (
+          <>
+            <AuthForm key={JSON.stringify(stored)} stored={stored} />
+            {stored.method === "oidc" || stored.oidcLogin ? <OidcSecret /> : null}
+          </>
+        )}
+      </QueryView>
+    </Section>
+  );
+}
+
 /** Settings › Users: signing in, what new users may do, requests, rules and Discover. */
 export function UsersSettingsPage() {
   usePageTitle(t("Users"), t("Settings"));
-  const auth = useQuery(settingsQuery<AuthSettings>("auth"));
+  // The server keeps the sign-in settings to administrators; whoever manages only the other
+  // settings is not shown a part that they can neither read nor save.
+  const admin = useCan()("ADMIN");
   const requests = useQuery(settingsQuery<MediaRequestSettings>("requests"));
   return (
     <div className="flex flex-col gap-10">
-      <Section title={t("Signing in")}>
-        <QueryView query={auth} loading={t("Loading the sign-in settings")} failure={t("The sign-in settings could not be loaded.")}>
-          {(stored) => (
-            <>
-              <AuthForm key={JSON.stringify(stored)} stored={stored} />
-              {stored.method === "oidc" || stored.oidcLogin ? <OidcSecret /> : null}
-            </>
-          )}
-        </QueryView>
-      </Section>
+      {admin ? <SigningIn /> : null}
       <Section title={t("Requests")}>
         <QueryView query={requests} loading={t("Loading the request settings")} failure={t("The request settings could not be loaded.")}>
           {(stored) => <RequestForm key={JSON.stringify(stored)} stored={stored} />}
