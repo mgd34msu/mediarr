@@ -15,8 +15,9 @@ use mediarr_http::Request;
 use crate::clients::DownloadClient;
 use crate::entity::grab;
 use crate::error::{Error, Result};
-use crate::model::{AddRequest, GrabTarget, Payload, Protocol, Release, SeedConfig};
+use crate::model::{AddRequest, GrabTarget, ItemStatus, Payload, Protocol, Release, SeedConfig};
 use crate::service::Downloads;
+use crate::store::Stored;
 use crate::torrent;
 use crate::tracking::TrackedState;
 
@@ -165,28 +166,89 @@ impl Downloads {
         {
             release.seed = seed_goals(&*through, indexer_id, release.season_pack).await;
         }
-        let request = AddRequest {
-            payload: Payload::Magnet { uri: String::new(), hash: String::new() },
-            release: &release,
-            media_type: target.media_type.as_deref(),
-            recent: target.recent,
-        };
-        let added = self.send(&*client, request, target.title_id).await;
-        let download_id = match added {
-            Ok(id) => {
-                self.record_success(stored.row.id).await;
-                id
+        let row = match self.join_download(&stored, &*client, &release, &target).await? {
+            Some(row) => row,
+            None => {
+                let request = AddRequest {
+                    payload: Payload::Magnet { uri: String::new(), hash: String::new() },
+                    release: &release,
+                    media_type: target.media_type.as_deref(),
+                    recent: target.recent,
+                };
+                let download_id = match self.send(&*client, request, target.title_id).await {
+                    Ok(id) => {
+                        self.record_success(stored.row.id).await;
+                        id
+                    }
+                    Err(error) => {
+                        self.record_failure(stored.row.id, &error).await;
+                        return Err(error);
+                    }
+                };
+                let row = self.store_grab(&stored, &release, &target, &download_id).await?;
+                let _book = self.inner.book.lock().await;
+                self.follow(&stored, &row, release.size).await;
+                row
             }
-            Err(error) => {
-                self.record_failure(stored.row.id, &error).await;
-                return Err(error);
-            }
         };
+        tracing::info!(release = %release.title, client = %stored.row.name, "grabbed a release");
+        self.refresh_soon();
+        let result = GrabResult {
+            id: row.id,
+            download_client_id: stored.row.id,
+            download_client: stored.row.name.clone(),
+            download_id: row.download_id.unwrap_or_default(),
+        };
+        self.inner.events.publish("grab", Action::Created, Some(row.id), &result);
+        self.inner.events.publish("queue", Action::Sync, None, &serde_json::Value::Null);
+        Ok(result)
+    }
+
+    /// Records the grab of a Usenet release with the download another version of the title has of
+    /// it, when its client is still at that one. A client has a torrent only once, but it takes
+    /// an NZB as often as it is sent, and would download the same files again.
+    async fn join_download(
+        &self,
+        stored: &Stored,
+        client: &dyn DownloadClient,
+        release: &Release,
+        target: &GrabTarget,
+    ) -> Result<Option<grab::Model>> {
+        if release.protocol != Protocol::Usenet {
+            return Ok(None);
+        }
+        let Some(download_id) = self.download_for_another(stored, release, target).await else {
+            return Ok(None);
+        };
+        let under_way = client.items().await.unwrap_or_default().into_iter().any(|item| {
+            item.download_id.eq_ignore_ascii_case(&download_id)
+                && !matches!(item.status, ItemStatus::Completed | ItemStatus::Failed)
+                && !item.is_encrypted
+        });
+        let _book = self.inner.book.lock().await;
+        // It may have been finished and imported while the client was asked.
+        if !under_way
+            || self.download_for_another(stored, release, target).await.as_ref() != Some(&download_id)
+        {
+            return Ok(None);
+        }
+        let row = self.store_grab(stored, release, target, &download_id).await?;
+        self.follow(stored, &row, release.size).await;
+        Ok(Some(row))
+    }
+
+    async fn store_grab(
+        &self,
+        stored: &Stored,
+        release: &Release,
+        target: &GrabTarget,
+        download_id: &str,
+    ) -> Result<grab::Model> {
         let now = mediarr_db::now();
         let row = grab::ActiveModel {
             client_id: Set(Some(stored.row.id)),
             client_name: Set(stored.row.name.clone()),
-            download_id: Set(Some(download_id.clone())),
+            download_id: Set(Some(download_id.to_string())),
             protocol: Set(release.protocol.as_str().into()),
             media_type: Set(target.media_type.clone()),
             title_id: Set(target.title_id),
@@ -194,7 +256,7 @@ impl Downloads {
             item_ids: Set(serde_json::json!(target.item_ids)),
             source_title: Set(release.title.clone()),
             indexer: Set(release.indexer.clone()),
-            release: Set(serde_json::to_value(&release).map_err(|e| Error::Internal(e.to_string()))?),
+            release: Set(serde_json::to_value(release).map_err(|e| Error::Internal(e.to_string()))?),
             state: Set(TrackedState::Downloading.as_str().into()),
             status: Set("ok".into()),
             status_messages: Set(serde_json::json!([])),
@@ -206,18 +268,7 @@ impl Downloads {
         }
         .insert(self.inner.db.conn())
         .await?;
-        tracing::info!(release = %release.title, client = %stored.row.name, "grabbed a release");
-        self.follow(&stored, &row, release.size).await;
-        self.refresh_soon();
-        let result = GrabResult {
-            id: row.id,
-            download_client_id: stored.row.id,
-            download_client: stored.row.name.clone(),
-            download_id,
-        };
-        self.inner.events.publish("grab", Action::Created, Some(row.id), &result);
-        self.inner.events.publish("queue", Action::Sync, None, &serde_json::Value::Null);
-        Ok(result)
+        Ok(row)
     }
 
     /// Fetches what the client is to be handed, and hands it over.

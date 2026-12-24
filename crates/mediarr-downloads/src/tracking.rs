@@ -49,7 +49,7 @@ use crate::error::{Error, Result};
 use crate::fields::OTHER;
 use crate::import::{ImportJob, ImportedFile};
 use crate::matching::Recorded;
-use crate::model::{ClientItem, ItemStatus, Protocol, Release, ReleaseSource};
+use crate::model::{ClientItem, GrabTarget, ItemStatus, Protocol, Release, ReleaseSource};
 use crate::paths;
 use crate::service::Downloads;
 use crate::settings::DownloadHandling;
@@ -688,12 +688,42 @@ impl Downloads {
         })
     }
 
+    /// The download by which another version of the title is getting this very release, while
+    /// its client is still at it. Once it is finished, some of its files may have been moved into
+    /// the library already.
+    pub(crate) async fn download_for_another(
+        &self,
+        stored: &Stored,
+        release: &Release,
+        target: &GrabTarget,
+    ) -> Option<String> {
+        let title_id = target.title_id?;
+        let same = |other: &Release| {
+            other.indexer_id == release.indexer_id
+                && match (&other.guid, &release.guid) {
+                    (Some(one), Some(two)) => one == two,
+                    _ => other.download_url == release.download_url,
+                }
+        };
+        let tracker = self.inner.tracker.lock().await;
+        let entries = tracker.clients.get(&stored.row.id)?;
+        let found = entries.iter().find(|t| {
+            t.state == TrackedState::Downloading
+                && t.grab.as_ref().is_some_and(|g| {
+                    g.title_id == Some(title_id)
+                        && g.version_id != target.version_id
+                        && g.release.as_ref().is_some_and(same)
+                })
+                && !self.busy().contains(&claim_key(t))
+        });
+        found.map(|t| t.item.download_id.clone())
+    }
+
     /// Follows a grabbed download from the moment its client took it. Until the client is asked
     /// for its downloads again, the next search would otherwise not know that something is on its
-    /// way, and grab once more.
+    /// way, and grab once more. The caller holds `book`.
     pub(crate) async fn follow(&self, stored: &Stored, row: &grab::Model, size: Option<i64>) {
         let Some(download_id) = &row.download_id else { return };
-        let _book = self.inner.book.lock().await;
         let mut tracker = self.inner.tracker.lock().await;
         let key = (stored.row.id, download_id.to_ascii_lowercase());
         self.checking().remove(&key);
