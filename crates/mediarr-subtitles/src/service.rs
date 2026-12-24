@@ -1346,13 +1346,15 @@ impl Subtitles {
             .filter(|id| !known.contains(id))
             .collect();
         removed += gone.len();
-        if !gone.is_empty() {
+        // In parts: a database takes only so many values in one statement, and a removed
+        // library leaves more behind than that.
+        for part in gone.chunks(1000) {
             self.db()
                 .write(|txn| {
-                    let gone = gone.clone();
+                    let part = part.to_vec();
                     async move {
                         crate::entity::probe::Entity::delete_many()
-                            .filter(crate::entity::probe::Column::MediaFileId.is_in(gone))
+                            .filter(crate::entity::probe::Column::MediaFileId.is_in(part))
                             .exec(&*txn)
                             .await?;
                         Ok::<_, Error>(())
