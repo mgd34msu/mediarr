@@ -740,6 +740,9 @@ impl Fs {
     ///
     /// The new contents are forced to the disk before the rename: after a power cut the file
     /// holds the old contents or the new ones, never nothing.
+    ///
+    /// A file that is replaced keeps its permissions, and its group and owner as far as this
+    /// process may set them.
     pub async fn write_atomic(&self, path: &Path, contents: impl AsRef<[u8]>) -> Result<()> {
         let contents = contents.as_ref().to_vec();
         let Some(rel) = self.entry(Mutation::Write, path)? else {
@@ -747,13 +750,30 @@ impl Fs {
             return tokio::task::spawn_blocking(move || {
                 use copy::Place as _;
                 use std::io::Write as _;
+                let kept = std::fs::symlink_metadata(&target)
+                    .ok()
+                    .filter(std::fs::Metadata::is_file)
+                    .and_then(|old| copy::Access::of_file(&old));
                 // A file of this call's own making: one that is already there is not written
                 // through, whatever it is.
                 let (tmp, mut file) = temporary::new_beside(&target, |tmp| {
-                    std::fs::OpenOptions::new().write(true).create_new(true).open(tmp)
+                    let mut options = std::fs::OpenOptions::new();
+                    options.write(true).create_new(true);
+                    // What replaces a file is read by nobody else until it has that file's
+                    // rights.
+                    #[cfg(unix)]
+                    if kept.is_some() {
+                        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+                    }
+                    options.open(tmp)
                 })?;
                 // A disk that is full may say so only now.
-                let written = file.write_all(&contents).and_then(|()| copy::if_offered(file.sync_all()));
+                let written = file.write_all(&contents).and_then(|()| {
+                    if let Some(kept) = kept {
+                        kept.give(&file);
+                    }
+                    copy::if_offered(file.sync_all())
+                });
                 drop(file);
                 written.and_then(|()| std::fs::rename(&tmp, &target)).inspect_err(|_| {
                     let _ = std::fs::remove_file(&tmp);

@@ -202,6 +202,74 @@ impl Place for Inside<'_> {
     }
 }
 
+/// Who may do what with a file, kept when a new file is put in its place: the rename would
+/// otherwise leave it with the rights a new file gets, and as the property of this process.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Access {
+    #[cfg(unix)]
+    mode: u32,
+    #[cfg(unix)]
+    owner: u32,
+    #[cfg(unix)]
+    group: u32,
+}
+
+impl Access {
+    pub(crate) fn of_file(meta: &std::fs::Metadata) -> Option<Self> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            Some(Self { mode: meta.mode(), owner: meta.uid(), group: meta.gid() })
+        }
+        // Elsewhere a new file takes its rights from the folder it is made in.
+        #[cfg(not(unix))]
+        {
+            let _ = meta;
+            None
+        }
+    }
+
+    pub(crate) fn of_entry(meta: &Metadata) -> Option<Self> {
+        #[cfg(unix)]
+        {
+            use cap_std::fs::MetadataExt as _;
+            Some(Self { mode: meta.mode(), owner: meta.uid(), group: meta.gid() })
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = meta;
+            None
+        }
+    }
+
+    /// Gives `file` these rights as far as this process may. A file system that knows no
+    /// owners or modes refuses; the file is then as every file there, and that is no failure.
+    pub(crate) fn give(&self, file: &File) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, fchown};
+            let mut mode = self.mode & 0o777;
+            let new = file.metadata().ok().map(|meta| (meta.uid(), meta.gid()));
+            if new != Some((self.owner, self.group)) {
+                // Few accounts may give a file away; its group can be set by its members.
+                if fchown(file, Some(self.owner), Some(self.group)).is_err()
+                    && fchown(file, None, Some(self.group)).is_err()
+                {
+                    // Another group than the old one gets no more than everybody does.
+                    mode = (mode & !0o070) | ((mode & 0o007) << 3);
+                }
+            }
+            if let Err(error) = file.set_permissions(std::fs::Permissions::from_mode(mode)) {
+                tracing::debug!(%error, "a rewritten file could not be given the rights of the old one");
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = file;
+        }
+    }
+}
+
 /// The file a copy to `path` ends up in: `path`, or what it leads to when it is a link. The
 /// link itself stays as it is.
 pub(crate) fn behind_links(path: &Path) -> io::Result<PathBuf> {

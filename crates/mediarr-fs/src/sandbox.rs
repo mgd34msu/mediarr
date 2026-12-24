@@ -18,7 +18,7 @@ use std::time::SystemTime;
 use cap_fs_ext::MetadataExt as _;
 use cap_std::fs::{Dir, Metadata, OpenOptions, Permissions};
 
-use crate::copy::{self, Place as _};
+use crate::copy::{self, Access, Place as _};
 use crate::temporary::new_beside;
 
 /// Why a safe-mode operation did not happen.
@@ -200,12 +200,21 @@ pub(crate) fn rename(dir: &Dir, from: &Path, to: &Path) -> Outcome<()> {
 /// the application's to remove.
 pub(crate) fn write_atomic(dir: &Dir, rel: &Path, contents: &[u8]) -> Outcome<()> {
     entry_is_ours_alone(dir, rel)?;
+    let kept = match dir.symlink_metadata(rel) {
+        Ok(meta) if meta.is_file() => Access::of_entry(&meta),
+        _ => None,
+    };
     let (tmp, mut file) = new_beside(rel, |tmp| match open_write(dir, tmp, Open::New) {
         Ok(file) => Ok(file),
         Err(Stop::Io(e)) => Err(e),
         Err(Stop::Refused) => Err(io::Error::other("a file that was just created has another name")),
     })?;
-    let written = file.write_all(contents).and_then(|()| copy::if_offered(file.sync_all()));
+    let written = file.write_all(contents).and_then(|()| {
+        if let Some(kept) = kept {
+            kept.give(&file);
+        }
+        copy::if_offered(file.sync_all())
+    });
     drop(file);
     if let Err(e) = written.and_then(|()| dir.rename(&tmp, dir, rel)) {
         let _ = dir.remove_file(&tmp);
