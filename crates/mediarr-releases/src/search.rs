@@ -379,6 +379,17 @@ struct TitleIndex {
     by_tmdb: HashMap<i64, i64>,
     by_imdb: HashMap<i64, i64>,
     by_tvdb: HashMap<i64, i64>,
+    /// The year and name of each title, to check an id an indexer gave against.
+    years: HashMap<i64, (Option<i32>, String)>,
+}
+
+/// Whether the year a release names can be that of a film: a year apart at most, or a number
+/// that is part of the film's name. Either one may be unknown.
+fn year_fits(release: Option<i32>, film: Option<i32>, name: &str) -> bool {
+    match (release, film) {
+        (Some(a), Some(b)) if a > 0 => (a - b).abs() <= 1 || name.contains(&a.to_string()),
+        _ => true,
+    }
 }
 
 impl TitleIndex {
@@ -393,9 +404,11 @@ impl TitleIndex {
             by_tmdb: HashMap::new(),
             by_imdb: HashMap::new(),
             by_tvdb: HashMap::new(),
+            years: HashMap::new(),
         };
         let imdb_number = |s: &str| s.trim().trim_start_matches("tt").parse::<i64>().ok().filter(|n| *n > 0);
         for title in titles {
+            index.years.insert(title.id, (title.year, title.name.clone()));
             let names = known.of(kind, title, planner);
             for (names, own) in [(&names.own, true), (&names.other, false)] {
                 for name in names {
@@ -456,14 +469,20 @@ impl TitleIndex {
         let release = &resource.release;
         match kind {
             ReleaseKind::Movie => {
-                if let Some(id) = self.by_tmdb.get(&release.tmdb_id).filter(|_| release.tmdb_id > 0) {
-                    return Some(*id);
+                let movie = parsed.movie.as_ref();
+                let tmdb = self.by_tmdb.get(&release.tmdb_id).filter(|_| release.tmdb_id > 0);
+                let imdb = self.by_imdb.get(&release.imdb_id).filter(|_| release.imdb_id > 0);
+                // Indexers often give a sequel or a remake the first film's id, so the year has
+                // to fit as well.
+                let by_id = [tmdb, imdb].into_iter().flatten().find(|id| {
+                    self.years
+                        .get(id)
+                        .is_some_and(|(year, name)| year_fits(movie.and_then(|m| m.year), *year, name))
+                });
+                match by_id {
+                    Some(id) => Some(*id),
+                    None => self.by_names(kind, &movie?.titles, movie?.year),
                 }
-                if let Some(id) = self.by_imdb.get(&release.imdb_id).filter(|_| release.imdb_id > 0) {
-                    return Some(*id);
-                }
-                let movie = parsed.movie.as_ref()?;
-                self.by_names(kind, &movie.titles, movie.year)
             }
             ReleaseKind::Episode => {
                 if let Some(id) = self.by_tvdb.get(&release.tvdb_id).filter(|_| release.tvdb_id > 0) {
@@ -1741,11 +1760,7 @@ fn map_items(
                     n != 0 && resource.release.imdb_id == n
                 });
             let by_title = movie.titles.iter().any(|t| names.has(kind, t));
-            let year_ok = match (movie.year, title.year) {
-                (Some(y), Some(t)) if y > 0 => (y - t).abs() <= 1,
-                _ => true,
-            };
-            if by_id || (by_title && year_ok) {
+            if (by_id || by_title) && year_fits(movie.year, title.year, &title.name) {
                 Ok(Vec::new())
             } else {
                 Err(format!(
