@@ -451,11 +451,18 @@ impl Scheduler {
         mut row: scheduled_task::Model,
         now: DateTime<Utc>,
     ) -> Result<bool> {
-        self.reconcile_one(definition).await?;
-        if let Some(fresh) =
-            scheduled_task::Entity::find_by_id(row.name.clone()).one(self.inner.db.conn()).await?
-        {
-            row = fresh;
+        // The command history is read only when its answer can change something: a run that
+        // went unnoticed only ever puts the next one off. It is long, and there are many tasks.
+        let due = |row: &scheduled_task::Model| {
+            self.view(definition, row, now).next_execution.is_some_and(|next| next <= now)
+        };
+        if due(&row) || row.last_execution.is_some_and(|last| last > now) {
+            self.reconcile_one(definition).await?;
+            if let Some(fresh) =
+                scheduled_task::Entity::find_by_id(row.name.clone()).one(self.inner.db.conn()).await?
+            {
+                row = fresh;
+            }
         }
         // The row was read after `now` was taken, and a run that ended in between is not one
         // that lies in the future.
