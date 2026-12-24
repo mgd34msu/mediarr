@@ -47,7 +47,7 @@ fn folder_album(local: &LocalFile) -> Option<(String, String)> {
 
 /// `CD 1`, `Disc 02 - Night`: the folder of one disc of an album.
 static DISC_FOLDER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)^\s*(?:cd|dis[ck])[\W_]*\d+\b").expect("a fixed pattern"));
+    LazyLock::new(|| Regex::new(r"(?i)^\s*(?:cd|dis[ck])[\W_]*(\d+)\b").expect("a fixed pattern"));
 
 /// The name of the folder of an album a file lies in, for files that say nothing of it
 /// themselves: `Stone Garden (2001)`, also above the folder of a disc. The folder of the
@@ -106,6 +106,13 @@ impl MediaImport for MusicImport {
             .ok_or_else(|| format!("{} has no release yet", album.name))?;
         let mut name = FileTags::default();
         name.fill_from_name(&local.path, None);
+        // Renamed files of a later disc count from 1 again: the folder says which disc.
+        if name.disc_number == 0
+            && let Some(folder) = local.path.parent().and_then(Path::file_name)
+            && let Some(disc) = DISC_FOLDER.captures(&folder.to_string_lossy())
+        {
+            name.disc_number = disc[1].parse().unwrap_or(0);
+        }
         let tracks = data::tracks_of(detail, release.id);
         let found = tracks
             .iter()

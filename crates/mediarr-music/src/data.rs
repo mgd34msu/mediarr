@@ -437,11 +437,12 @@ pub fn naming_media(release: &Item) -> Vec<NamingMedium> {
         .unwrap_or_default()
 }
 
-/// A track as names are built from it.
+/// A track as names are built from it. Its number is the one on its own disc, as in its tags
+/// (upstream's `AbsoluteTrackNumber` is the position on the medium).
 pub fn naming_track(title: &Title, track: &Item) -> NamingTrack {
     NamingTrack {
         title: track.name.clone(),
-        absolute_track_number: track.number.unwrap_or(0),
+        absolute_track_number: medium_position(track),
         medium_number: int(&track.data, "mediumNumber").and_then(|n| i32::try_from(n).ok()).unwrap_or(1),
         artist_name: text(&track.data, "artistCredit").or_else(|| Some(title.name.clone())),
         artist_mb_id: strings(&track.data, "artistMbIds").into_iter().next().or_else(|| artist_mbid(title)),
