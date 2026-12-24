@@ -63,10 +63,7 @@ async fn grabbed(pipeline: &Pipeline, grab_id: i64) -> mediarr_core::Result<()> 
         return Ok(());
     };
     let Ok(detail) = pipeline.core().library().get_title(title_id).await else { return Ok(()) };
-    let row = {
-        use mediarr_db::sea_orm::EntityTrait;
-        mediarr_downloads::entity::grab::Entity::find_by_id(grab_id).one(pipeline.core().db().conn()).await?
-    };
+    let row = grab_row(pipeline, grab_id).await?;
     let version_id = row.as_ref().and_then(|r| r.version_id);
     let release: Option<mediarr_downloads::model::Release> =
         row.as_ref().and_then(|r| serde_json::from_value(r.release.clone()).ok());
@@ -129,6 +126,15 @@ async fn grabbed(pipeline: &Pipeline, grab_id: i64) -> mediarr_core::Result<()> 
     Ok(())
 }
 
+/// The stored grab, for what [`Pipeline::grab_by_id`] does not tell.
+async fn grab_row(
+    pipeline: &Pipeline,
+    grab_id: i64,
+) -> mediarr_core::Result<Option<mediarr_downloads::entity::grab::Model>> {
+    use mediarr_db::sea_orm::EntityTrait;
+    Ok(mediarr_downloads::entity::grab::Entity::find_by_id(grab_id).one(pipeline.core().db().conn()).await?)
+}
+
 /// A download put in the history as ignored, or as only partly imported.
 async fn noted(
     pipeline: &Pipeline,
@@ -139,6 +145,7 @@ async fn noted(
     let Some(grab) = pipeline.grab_by_id(grab_id).await else { return Ok(()) };
     let Some(title_id) = grab.title_id else { return Ok(()) };
     let Ok(detail) = pipeline.core().library().get_title(title_id).await else { return Ok(()) };
+    let version_id = grab_row(pipeline, grab_id).await?.and_then(|row| row.version_id);
     let mut data = std::collections::BTreeMap::new();
     if let Some(message) = body.get("message").and_then(Value::as_str) {
         data.insert("message".to_string(), message.to_string());
@@ -156,7 +163,7 @@ async fn noted(
         .record(NewHistory {
             media_type: detail.title.media_type.clone(),
             title_id: Some(title_id),
-            version_id: None,
+            version_id,
             item_ids: grab.item_ids.clone(),
             event_type: Some(kind),
             source_title: grab.title.clone(),
@@ -176,6 +183,7 @@ async fn failed(pipeline: &Pipeline, grab_id: i64, body: &Value) -> mediarr_core
     let Some(grab) = pipeline.grab_by_id(grab_id).await else { return Ok(()) };
     let Some(title_id) = grab.title_id else { return Ok(()) };
     let Ok(detail) = pipeline.core().library().get_title(title_id).await else { return Ok(()) };
+    let version_id = grab_row(pipeline, grab_id).await?.and_then(|row| row.version_id);
     let message = body.get("message").and_then(Value::as_str).unwrap_or("The download failed").to_string();
     let mut data = std::collections::BTreeMap::new();
     data.insert("message".to_string(), message.clone());
@@ -192,7 +200,7 @@ async fn failed(pipeline: &Pipeline, grab_id: i64, body: &Value) -> mediarr_core
         .record(NewHistory {
             media_type: detail.title.media_type.clone(),
             title_id: Some(title_id),
-            version_id: None,
+            version_id,
             item_ids: grab.item_ids.clone(),
             event_type: Some(HistoryEventType::DownloadFailed),
             source_title: grab.title.clone(),
@@ -206,8 +214,8 @@ async fn failed(pipeline: &Pipeline, grab_id: i64, body: &Value) -> mediarr_core
         })
         .await?;
     // Upstream Lidarr's `DownloadFailedEvent` reaching the notifications.
-    let version = detail.title.versions.first();
-    let title = title_info(pipeline.core(), &detail.title, version).await;
+    let version = detail.title.versions.iter().find(|v| Some(v.id) == version_id);
+    let title = title_info(pipeline.core(), &detail.title, version.or(detail.title.versions.first())).await;
     pipeline.core().events().announce(Body::DownloadFailure {
         title: Some(title),
         items: item_infos(&detail.items, &grab.item_ids),
