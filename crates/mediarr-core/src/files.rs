@@ -413,8 +413,8 @@ impl MediaFiles {
                     custom_formats: Set(serde_json::json!(new.custom_formats)),
                     custom_format_score: Set(new.custom_format_score),
                     media_info: Set(new.media_info.as_ref().and_then(|m| serde_json::to_value(m).ok())),
-                    release_group: Set(new.release_group.clone()),
-                    edition: Set(new.edition.clone()),
+                    release_group: Set(short_name(&new.release_group)),
+                    edition: Set(short_name(&new.edition)),
                     scene_name: Set(new.scene_name.clone()),
                     original_path: Set(new.original_path.clone()),
                     indexer_flags: Set(serde_json::json!(new.indexer_flags)),
@@ -473,8 +473,8 @@ impl MediaFiles {
                     active.custom_format_score = Set(new.custom_format_score);
                     active.media_info =
                         Set(new.media_info.as_ref().and_then(|m| serde_json::to_value(m).ok()));
-                    active.release_group = Set(new.release_group.clone());
-                    active.edition = Set(new.edition.clone());
+                    active.release_group = Set(short_name(&new.release_group));
+                    active.edition = Set(short_name(&new.edition));
                     active.scene_name = Set(new.scene_name.clone());
                     active.original_path = Set(new.original_path.clone());
                     active.indexer_flags = Set(serde_json::json!(new.indexer_flags));
@@ -662,6 +662,13 @@ impl MediaFiles {
             .await?;
         self.extra_views(rows).await
     }
+}
+
+/// A release group or an edition, cut to what its column holds. Both come from the name of a
+/// release or from a person and can be of any length; the file is in the library already when it
+/// is recorded, and must not be left without a record for that.
+fn short_name(name: &Option<String>) -> Option<String> {
+    name.as_deref().map(|name| crate::text::fitted(name, 190))
 }
 
 fn view(r: media_file::Model, folder: &str) -> MediaFile {
