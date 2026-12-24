@@ -98,17 +98,18 @@ fn port_of(request: &Request) -> Option<u16> {
 /// `X-Forwarded-Port`. With a chain of proxies the first entry is the browser's.
 fn forwarded_authority(core: &Core, request: &Request) -> Option<(String, Option<u16>)> {
     let headers = request.headers();
-    let raw = headers.get("x-forwarded-host")?.to_str().ok()?.split(',').next()?.trim().to_string();
+    // Every line is joined before the first entry is taken, so a line a proxy adds cannot be
+    // slipped past by a visitor sending a line of their own (see `crate::auth::forwarded_header`).
+    let forwarded_host = crate::auth::forwarded_header(headers, "x-forwarded-host")?;
+    let raw = forwarded_host.split(',').next()?.trim().to_string();
     let peer = request.extensions().get::<ConnectInfo<SocketAddr>>().map(|ConnectInfo(address)| address.ip());
     if !core.service::<Users>().is_some_and(|users| users.trusted_proxy(peer)) {
         return None;
     }
     let host = host_name(&raw)?;
     let port = raw.rsplit_once(':').and_then(|(_, p)| p.parse::<u16>().ok()).or_else(|| {
-        headers
-            .get("x-forwarded-port")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.split(',').next())
+        crate::auth::forwarded_header(headers, "x-forwarded-port")
+            .and_then(|v| v.split(',').next().map(str::to_string))
             .and_then(|v| v.trim().parse().ok())
     });
     Some((host, port))

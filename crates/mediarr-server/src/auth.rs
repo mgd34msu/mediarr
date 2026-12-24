@@ -159,6 +159,22 @@ fn header_text(headers: &HeaderMap, name: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Every line of a forwarding header, joined in the order it arrives into one comma-separated
+/// value. A proxy that adds its own line (HAProxy's `X-Forwarded-For`, used by pfSense and
+/// OPNsense) leaves any line the visitor sent in place; reading only the first line would let
+/// the visitor's forged line win, so each line is kept and the whole chain is weighed.
+pub(crate) fn forwarded_header(headers: &HeaderMap, name: &str) -> Option<String> {
+    let joined = headers
+        .get_all(name)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .collect::<Vec<_>>()
+        .join(", ");
+    (!joined.is_empty()).then_some(joined)
+}
+
 /// The value of one cookie.
 pub fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
     headers
@@ -220,7 +236,7 @@ pub async fn authenticate(State(core): State<Core>, mut request: Request, next: 
     let headers = request.headers();
     let settings = users.auth_settings();
     let peer = peer(&request);
-    let forwarded_for = header_text(headers, "x-forwarded-for");
+    let forwarded_for = forwarded_header(headers, "x-forwarded-for");
     let credentials = Credentials {
         api_key: header_text(headers, "x-api-key").or_else(|| query_value(request.uri().query(), "apikey")),
         session: cookie(headers, SESSION_COOKIE),
@@ -286,7 +302,7 @@ pub async fn authenticate_feed(State(core): State<Core>, request: Request, next:
             .or_else(|| query_value(request.uri().query(), "apikey")),
         session: cookie(request.headers(), SESSION_COOKIE),
         peer: peer(&request),
-        forwarded_for: header_text(request.headers(), "x-forwarded-for"),
+        forwarded_for: forwarded_header(request.headers(), "x-forwarded-for"),
         ..Credentials::default()
     };
     match users.authenticate(&credentials).await {
