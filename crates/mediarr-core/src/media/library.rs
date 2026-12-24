@@ -19,7 +19,7 @@
 //! Each change runs through [`mediarr_db::Db::write`], which keeps what a change read true
 //! until it has written, on both database engines.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use chrono::{DateTime, Utc};
@@ -31,9 +31,11 @@ use mediarr_db::sea_orm::{
     PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, sea_query::NullOrdering,
 };
 
-use super::folders::{Promises, candidates, names_used, refusal};
+use super::folders::{NAME_BYTES, Promises, candidates, fitting, name_length, names_used, refusal};
 use super::{MediaModule, MediaRegistry, MediaTypeDescriptor, fields};
-use crate::entity::{item, root_folder, title, title_link, title_sort, title_version, version_item};
+use crate::entity::{
+    item, media_file, root_folder, title, title_link, title_sort, title_version, version_item,
+};
 use crate::error::{Error, Result, unique_as_conflict};
 use crate::events::{Action, EventBus};
 use crate::folders::{Folders, Relation};
@@ -459,7 +461,7 @@ pub(super) fn check_folder(folder: &str) -> Result<()> {
         || folder == ".."
         || folder.contains(['/', '\\', '\0'])
         || folder != folder.trim()
-        || folder.chars().count() > 255;
+        || name_length(folder) > NAME_BYTES;
     if bad {
         return Err(Error::invalid(format!(
             "{folder:?} is not a usable folder name: it must be a single folder, not a path"
@@ -468,9 +470,35 @@ pub(super) fn check_folder(folder: &str) -> Result<()> {
     Ok(())
 }
 
+/// Refuses a folder that cannot be one below a root folder. It is the name of one folder, or
+/// several with `/` between them, which a folder name format of several levels makes, such as
+/// `H/Heat (1995)`.
+pub(super) fn check_folder_below(folder: &str) -> Result<()> {
+    if folder.split('/').any(|part| name_length(part) > NAME_BYTES) {
+        return Err(Error::invalid(format!(
+            "{folder:?} is too long for a folder name: file systems take at most {NAME_BYTES} bytes"
+        )));
+    }
+    if is_whole_path(folder) || folder.split('/').any(|part| check_folder(part).is_err()) {
+        return Err(Error::invalid(format!(
+            "{folder:?} is not a usable folder name: it must name a folder inside the root folder"
+        )));
+    }
+    Ok(())
+}
+
 pub(super) fn join(root: &str, folder: &str) -> String {
     let sep = if root.contains('\\') && !root.contains('/') { '\\' } else { '/' };
+    let folder = folder.replace('/', &sep.to_string());
     format!("{}{sep}{folder}", root.trim_end_matches(['/', '\\']))
+}
+
+/// The folder at `path` as it lies below the root folder `root`, with `/` between its levels;
+/// nothing when it is not below it.
+pub(super) fn below(path: &str, root: &str) -> Option<String> {
+    let below = Path::new(path).strip_prefix(root).ok()?;
+    let parts: Vec<_> = below.components().map(|part| part.as_os_str().to_string_lossy()).collect();
+    (!parts.is_empty()).then(|| parts.join("/"))
 }
 
 /// Whether `folder` is written as a whole path and not as one folder name.
@@ -607,6 +635,27 @@ impl Library {
         *self.profiles.write().unwrap_or_else(|e| e.into_inner()) = Some(profiles);
     }
 
+    /// Refuses a quality profile that a version of the media type cannot have, for whoever
+    /// keeps a profile's id to use it for a version later.
+    pub async fn check_profile(&self, media_type: &str, profile_id: i64) -> Result<()> {
+        let hook = &self.profiles;
+        self.db
+            .write(|txn| async move {
+                resolve_profile(hook, &txn, media_type, Some(profile_id)).await?;
+                Ok::<_, Error>(())
+            })
+            .await
+    }
+
+    /// Whether [`Library::check_profile`] accepts the profile.
+    pub async fn profile_allowed(&self, media_type: &str, profile_id: i64) -> Result<bool> {
+        match self.check_profile(media_type, profile_id).await {
+            Ok(()) => Ok(true),
+            Err(Error::Invalid(_)) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     pub fn registry(&self) -> &MediaRegistry {
         &self.registry
     }
@@ -691,9 +740,9 @@ impl Library {
         Ok(detail)
     }
 
-    /// Adds another tracked version to a title. Every item starts in the version's monitored
-    /// state, except the items of which one is always the monitored one: of those the version
-    /// starts with the ones the title's first version has.
+    /// Adds another tracked version to a title. The new version monitors the items the title's
+    /// first version monitors, so that seasons and albums that were turned off are not fetched
+    /// again for it. Whether anything is fetched at all is up to the version's own switch.
     pub async fn add_version(&self, title_id: i64, new: NewVersion) -> Result<Version> {
         let title = find_title(self.db.conn(), title_id).await?;
         let descriptor = self.registry.require(&title.media_type)?.clone();
@@ -715,10 +764,11 @@ impl Library {
                     .map(|v| v.position + 1)
                     .unwrap_or(0);
                 let profile = resolve_profile(hook, &txn, &title.media_type, checked.profile_id).await?;
+                let monitored = monitored_in_first(&txn, title_id).await?;
                 let created = insert_version(&txn, promises, &title, checked, position, profile).await?;
                 let items =
                     item::Entity::find().filter(item::Column::TitleId.eq(title_id)).all(&*txn).await?;
-                insert_version_items(&txn, descriptor, &created, &items).await?;
+                insert_version_items(&txn, descriptor, &created, &items, monitored.as_ref()).await?;
                 settle_exclusive(&txn, descriptor, title_id).await?;
                 touch(&txn, title_id).await?;
                 Ok::<_, Error>(created)
@@ -758,78 +808,11 @@ impl Library {
     /// Changes a version: its name, where it lives, whether it is monitored, its settings and
     /// its tags. Nothing on disk is moved: the version is told where its folder is.
     pub async fn update_version(&self, version_id: i64, change: VersionChange) -> Result<Version> {
-        let name = match change.name.as_deref() {
-            Some(name) => Some(named(
-                "the name of a version",
-                name,
-                VERSION_NAME_MAX,
-                "a version needs a name of at most 100 characters",
-            )?),
-            None => None,
-        };
-        let folder = given_folder(change.folder.as_deref())?;
-        if let Some(data) = &change.data {
-            text::json("the settings of a version", data)?;
-            if !data.is_object() {
-                return Err(Error::invalid("settings are given as an object"));
-            }
-        }
-        let (name, folder, change, hook) = (&name, &folder, &change, &self.profiles);
-        let promises = &self.promises;
-        let recording = promises.recording().await;
-        let title_id = self
-            .db
-            .write(|txn| async move {
-                let existing = find_version(&*txn, version_id).await?;
-                let title = find_title(&*txn, existing.title_id).await?;
-                let descriptor = self.registry.require(&title.media_type)?;
-                let mut active: title_version::ActiveModel = existing.clone().into();
-                if let Some(name) = name {
-                    active.name = Set(name.clone());
-                    active.name_key = Set(text::id_key(name));
-                }
-                if change.root_folder_id.is_some() || folder.is_some() {
-                    let (root, path) =
-                        place(&*txn, &title, &existing, change.root_folder_id, folder.as_deref()).await?;
-                    if path != existing.path {
-                        promises.check(&path, Some(version_id))?;
-                    }
-                    active.root_folder_id = Set(Some(root));
-                    active.path = Set(path);
-                }
-                if let Some(monitored) = change.monitored {
-                    active.monitored = Set(monitored);
-                }
-                if let Some(profile) = change.profile_id {
-                    let profile = resolve_profile(hook, &txn, &title.media_type, Some(profile)).await?;
-                    active.profile_id = Set(profile);
-                }
-                if let Some(given) = &change.data {
-                    // What is given replaces the stored setting of the same name; the rest
-                    // stays. The whole document is then checked as a new one would be.
-                    let mut merged = fields::stored_settings(&descriptor.version_fields, &existing.data);
-                    if let (Some(merged), Some(given)) = (merged.as_object_mut(), given.as_object()) {
-                        merged.extend(given.iter().map(|(key, value)| (key.clone(), value.clone())));
-                    }
-                    let data =
-                        fields::complete_settings(&descriptor.version_fields, &merged).map_err(Error::invalid)?;
-                    self.module(descriptor)?.check_version_data(&data).map_err(Error::invalid)?;
-                    active.data = Set(data);
-                }
-                let path = active.path.clone().unwrap();
-                active.update(&*txn).await.map_err(unique_as_conflict(|| {
-                    format!(
-                        "{} already has a version with that name, or the folder {path} is used by another version",
-                        title.name
-                    )
-                }))?;
-                if let Some(tags) = &change.tags {
-                    crate::tags::replace_links(&txn, VERSION_TAG_KIND, version_id, tags).await?;
-                }
-                touch(&txn, title.id).await?;
-                Ok::<_, Error>(title.id)
-            })
-            .await?;
+        let checked = CheckedChange::new(&change)?;
+        let checked = &checked;
+        let recording = self.promises.recording().await;
+        let title_id =
+            self.db.write(|txn| async move { self.change_version(&txn, version_id, checked).await }).await?;
         drop(recording);
         let title = self.announce(title_id).await?;
         title
@@ -837,6 +820,99 @@ impl Library {
             .into_iter()
             .find(|v| v.id == version_id)
             .ok_or_else(|| Error::not_found(format!("version {version_id}")))
+    }
+
+    /// [`Library::update_version`] for many versions, a few hundred to a write: one write for
+    /// each would take minutes for a large library. Versions that are gone are left out. A
+    /// refused change takes back the others of its write; those written before it stay.
+    pub async fn update_versions(&self, changes: &[(i64, VersionChange)]) -> Result<()> {
+        let checked = changes
+            .iter()
+            .map(|(version_id, change)| Ok((*version_id, CheckedChange::new(change)?)))
+            .collect::<Result<Vec<_>>>()?;
+        for chunk in checked.chunks(WRITE_TOGETHER) {
+            let recording = self.promises.recording().await;
+            let title_ids = self
+                .db
+                .write(|txn| async move {
+                    let mut title_ids = BTreeSet::new();
+                    for (version_id, change) in chunk {
+                        match self.change_version(&txn, *version_id, change).await {
+                            Ok(title_id) => {
+                                title_ids.insert(title_id);
+                            }
+                            Err(Error::NotFound(_)) => {}
+                            Err(error) => return Err(error),
+                        }
+                    }
+                    Ok::<_, Error>(title_ids)
+                })
+                .await?;
+            drop(recording);
+            for title_id in title_ids {
+                self.announce(title_id).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Changes one version within a write; gives the id of its title.
+    async fn change_version(
+        &self,
+        txn: &DatabaseTransaction,
+        version_id: i64,
+        checked: &CheckedChange<'_>,
+    ) -> Result<i64> {
+        let CheckedChange { name, folder, change } = checked;
+        let promises = &self.promises;
+        let existing = find_version(txn, version_id).await?;
+        let title = find_title(txn, existing.title_id).await?;
+        let descriptor = self.registry.require(&title.media_type)?;
+        let mut active: title_version::ActiveModel = existing.clone().into();
+        if let Some(name) = name {
+            active.name = Set(name.clone());
+            active.name_key = Set(text::id_key(name));
+        }
+        if change.root_folder_id.is_some() || folder.is_some() {
+            let (root, path) =
+                place(txn, &title, &existing, change.root_folder_id, folder.as_deref()).await?;
+            if path != existing.path {
+                promises.check(&path, Some(version_id))?;
+            }
+            active.root_folder_id = Set(Some(root));
+            active.path = Set(path);
+        }
+        if let Some(monitored) = change.monitored {
+            active.monitored = Set(monitored);
+        }
+        if let Some(profile) = change.profile_id {
+            let profile = resolve_profile(&self.profiles, txn, &title.media_type, Some(profile)).await?;
+            active.profile_id = Set(profile);
+        }
+        if let Some(given) = &change.data {
+            // What is given replaces the stored setting of the same name; the rest
+            // stays. The whole document is then checked as a new one would be.
+            let mut merged = fields::stored_settings(&descriptor.version_fields, &existing.data);
+            if let (Some(merged), Some(given)) = (merged.as_object_mut(), given.as_object()) {
+                merged.extend(given.iter().map(|(key, value)| (key.clone(), value.clone())));
+            }
+            let data =
+                fields::complete_settings(&descriptor.version_fields, &merged).map_err(Error::invalid)?;
+            self.module(descriptor)?.check_version_data(&data).map_err(Error::invalid)?;
+            active.data = Set(data);
+        }
+        let path = active.path.clone().unwrap();
+        active.update(txn).await.map_err(unique_as_conflict(|| {
+            format!(
+                "{} already has a version with that name, or the folder {path} is used by another version",
+                title.name
+            )
+        }))?;
+        if let Some(tags) = &change.tags {
+            crate::tags::replace_links(txn, VERSION_TAG_KIND, version_id, tags).await?;
+        }
+        touch(txn, title.id).await?;
+        Ok(title.id)
     }
 
     /// Stops tracking a version. The last version of a title cannot be removed; delete the
@@ -888,8 +964,18 @@ impl Library {
                 let title = find_title(&*txn, title_id).await?;
                 let descriptor = self.registry.require(&title.media_type)?;
                 let module = self.module(descriptor)?;
-                let all = item::Entity::find().filter(item::Column::TitleId.eq(title_id)).all(&*txn).await?;
-                let by_id: HashMap<i64, &item::Model> = all.iter().map(|i| (i.id, i)).collect();
+                // Only the items that are named are read, with the parents they have and are to
+                // have: those of an artist with many releases are tens of thousands.
+                let named: Vec<i64> =
+                    changes.iter().flat_map(|c| [Some(c.id), c.parent_id]).flatten().collect();
+                let mut by_id = items_of_title(&txn, title_id, &named).await?;
+                let parents: Vec<i64> = changes
+                    .iter()
+                    .filter(|c| c.parent_id.is_some())
+                    .filter_map(|c| by_id.get(&c.id)?.parent_id)
+                    .filter(|parent| !by_id.contains_key(parent))
+                    .collect();
+                by_id.extend(items_of_title(&txn, title_id, &parents).await?);
                 let mut planned: Vec<item::Model> = Vec::with_capacity(changes.len());
                 let mut seen = HashSet::new();
                 for change in changes {
@@ -904,7 +990,7 @@ impl Library {
                         .iter()
                         .find(|k| k.id == current.kind)
                         .ok_or_else(|| Error::Internal(format!("item {} has an unknown kind", current.id)))?;
-                    let mut next = (*current).clone();
+                    let mut next = current.clone();
                     if let Some(parent) = change.parent_id
                         && Some(parent) != current.parent_id
                     {
@@ -954,7 +1040,7 @@ impl Library {
                 // First let go of every number and foreign id that changes, then take the new
                 // ones: two items may trade places.
                 for next in &planned {
-                    let current = by_id[&next.id];
+                    let current = &by_id[&next.id];
                     if current.number_key != next.number_key
                         || current.parent_key != next.parent_key
                         || current.foreign_key != next.foreign_key
@@ -1008,7 +1094,8 @@ impl Library {
         }
         self.db
             .write(|txn| async move {
-                find_title(&*txn, title_id).await?;
+                let title = find_title(&*txn, title_id).await?;
+                let descriptor = self.registry.require(&title.media_type)?;
                 let all = item::Entity::find().filter(item::Column::TitleId.eq(title_id)).all(&*txn).await?;
                 let mut doomed: HashSet<i64> = HashSet::new();
                 for id in item_ids {
@@ -1041,6 +1128,7 @@ impl Library {
                 for id in order {
                     item::Entity::delete_many().filter(item::Column::Id.eq(id)).exec(&*txn).await?;
                 }
+                replace_exclusive(&txn, descriptor, title_id, &all, &doomed).await?;
                 touch(&txn, title_id).await
             })
             .await?;
@@ -1098,7 +1186,7 @@ impl Library {
             .all(txn)
             .await?;
         for version in &versions {
-            insert_version_items(txn, descriptor, version, &created).await?;
+            insert_version_items(txn, descriptor, version, &created, None).await?;
         }
         settle_exclusive(txn, descriptor, title_id).await?;
         touch(txn, title_id).await?;
@@ -1115,6 +1203,55 @@ impl Library {
             .await?;
         self.announce(title_id).await?;
         Ok(())
+    }
+
+    /// [`Library::set_tags`] for many titles, a few hundred to a write. Titles that are gone
+    /// are left out.
+    pub async fn set_tags_of_many(&self, tags: &[(i64, Vec<i64>)]) -> Result<()> {
+        for chunk in tags.chunks(WRITE_TOGETHER) {
+            let title_ids = self
+                .db
+                .write(|txn| async move {
+                    let mut title_ids = Vec::new();
+                    for (title_id, tags) in chunk {
+                        match find_title(&*txn, *title_id).await {
+                            Ok(_) => {}
+                            Err(Error::NotFound(_)) => continue,
+                            Err(error) => return Err(error),
+                        }
+                        crate::tags::replace_links(&txn, TAG_KIND, *title_id, tags).await?;
+                        touch(&txn, *title_id).await?;
+                        title_ids.push(*title_id);
+                    }
+                    Ok::<_, Error>(title_ids)
+                })
+                .await?;
+            for title_id in title_ids {
+                self.announce(title_id).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Gives a title the tags `given` and takes those `taken` from it, in one write: a tag
+    /// that was given or taken by someone else meanwhile stays as it is. Says whether anything
+    /// changed.
+    pub(crate) async fn change_tags(&self, title_id: i64, given: &[i64], taken: &[i64]) -> Result<bool> {
+        let changed = self
+            .db
+            .write(|txn| async move {
+                find_title(&*txn, title_id).await?;
+                let changed = crate::tags::change_links(&txn, TAG_KIND, title_id, given, taken).await?;
+                if changed {
+                    touch(&txn, title_id).await?;
+                }
+                Ok::<_, Error>(changed)
+            })
+            .await?;
+        if changed {
+            self.announce(title_id).await?;
+        }
+        Ok(changed)
     }
 
     pub async fn delete_title(&self, title_id: i64) -> Result<()> {
@@ -1285,6 +1422,25 @@ impl Library {
         self.announce(title_id).await
     }
 
+    /// Records when a title was added, for one that is brought over from another program,
+    /// where it has been for longer than here: lists sort by that date, and rules go by how
+    /// old a title is.
+    pub async fn set_added_at(&self, title_id: i64, added_at: DateTime<Utc>) -> Result<()> {
+        self.db
+            .write(|txn| async move {
+                find_title(&*txn, title_id).await?;
+                title::Entity::update_many()
+                    .col_expr(title::Column::AddedAt, added_at.into())
+                    .filter(title::Column::Id.eq(title_id))
+                    .exec(&*txn)
+                    .await?;
+                touch(&txn, title_id).await
+            })
+            .await?;
+        self.announce(title_id).await?;
+        Ok(())
+    }
+
     /// The title of a media type that has this identifier at a provider, if one has.
     pub async fn find_by_link(&self, media_type: &str, source: &str, value: &str) -> Result<Option<i64>> {
         let found = title_link::Entity::find()
@@ -1311,28 +1467,31 @@ impl Library {
     /// The title each of some items belongs to, with the item's kind: (item, title, kind).
     /// Items that are gone are left out.
     pub async fn titles_of_items(&self, item_ids: &[i64]) -> Result<Vec<(i64, i64, String)>> {
-        if item_ids.is_empty() {
-            return Ok(Vec::new());
+        // In parts: one question can only name so many, and a search command can name more.
+        let mut ids = item_ids.to_vec();
+        ids.sort_unstable();
+        ids.dedup();
+        let mut out = Vec::new();
+        for chunk in ids.chunks(500) {
+            let found = item::Entity::find()
+                .filter(item::Column::Id.is_in(chunk.iter().copied()))
+                .all(self.db.conn())
+                .await?;
+            out.extend(found.into_iter().map(|i| (i.id, i.title_id, i.kind)));
         }
-        Ok(item::Entity::find()
-            .filter(item::Column::Id.is_in(item_ids.iter().copied()))
-            .all(self.db.conn())
-            .await?
-            .into_iter()
-            .map(|i| (i.id, i.title_id, i.kind))
-            .collect())
+        Ok(out)
     }
 
     /// The ids of every title of a media type, oldest first.
     pub async fn title_ids(&self, media_type: &str) -> Result<Vec<i64>> {
         Ok(title::Entity::find()
+            .select_only()
+            .column(title::Column::Id)
             .filter(title::Column::MediaType.eq(media_type))
             .order_by_asc(title::Column::Id)
+            .into_tuple()
             .all(self.db.conn())
-            .await?
-            .into_iter()
-            .map(|t| t.id)
-            .collect())
+            .await?)
     }
 
     /// Several titles, without their items, in the order asked for; those that are gone are
@@ -1409,19 +1568,52 @@ impl Library {
         }
         let items = items
             .into_iter()
-            .map(|i| Item {
-                monitored_in: monitored.remove(&i.id).unwrap_or_default(),
-                id: i.id,
-                title_id: i.title_id,
-                parent_id: i.parent_id,
-                kind: i.kind,
-                number: i.number,
-                name: i.name,
-                foreign_id: i.foreign_id,
-                data: i.data,
+            .map(|item| {
+                let monitored_in = monitored.remove(&item.id).unwrap_or_default();
+                item_view(item, monitored_in)
             })
             .collect();
         Ok(TitleDetail { title, items })
+    }
+
+    /// Several titles with their items, as [`Library::get_title`] gives each, in the order
+    /// asked for; those that are gone are left out. However many titles, few questions are put
+    /// to the database.
+    pub async fn details(&self, ids: &[i64]) -> Result<Vec<TitleDetail>> {
+        let titles = self.titles(ids).await?;
+        let versions: Vec<i64> = titles.iter().flat_map(|t| t.versions.iter().map(|v| v.id)).collect();
+        let conn = self.db.conn();
+        let mut monitored: HashMap<i64, Vec<i64>> = HashMap::new();
+        for chunk in versions.chunks(500) {
+            let states = version_item::Entity::find()
+                .filter(version_item::Column::VersionId.is_in(chunk.iter().copied()))
+                .filter(version_item::Column::Monitored.eq(true))
+                .all(conn)
+                .await?;
+            for state in states {
+                monitored.entry(state.item_id).or_default().push(state.version_id);
+            }
+        }
+        let title_ids: Vec<i64> = titles.iter().map(|t| t.id).collect();
+        let mut items: HashMap<i64, Vec<Item>> = HashMap::new();
+        for chunk in title_ids.chunks(500) {
+            let rows = item::Entity::find()
+                .filter(item::Column::TitleId.is_in(chunk.iter().copied()))
+                .order_by_asc(item::Column::ParentKey)
+                .order_by_with_nulls(item::Column::Number, Order::Asc, NullOrdering::First)
+                .order_by_asc(item::Column::Id)
+                .all(conn)
+                .await?;
+            for row in rows {
+                let mut monitored_in = monitored.remove(&row.id).unwrap_or_default();
+                monitored_in.sort_unstable();
+                items.entry(row.title_id).or_default().push(item_view(row, monitored_in));
+            }
+        }
+        Ok(titles
+            .into_iter()
+            .map(|title| TitleDetail { items: items.remove(&title.id).unwrap_or_default(), title })
+            .collect())
     }
 
     /// One page of a media type's titles.
@@ -1537,8 +1729,12 @@ impl Library {
 
     /// Paths of every tracked version, for telling which folders of a root folder are in use.
     pub async fn version_paths(&self) -> Result<Vec<String>> {
-        let rows = title_version::Entity::find().all(self.db.conn()).await?;
-        Ok(rows.into_iter().map(|v| v.path).collect())
+        Ok(title_version::Entity::find()
+            .select_only()
+            .column(title_version::Column::Path)
+            .into_tuple()
+            .all(self.db.conn())
+            .await?)
     }
 
     async fn hydrate(&self, rows: Vec<title::Model>) -> Result<Vec<Title>> {
@@ -1632,6 +1828,20 @@ impl Library {
     }
 }
 
+fn item_view(item: item::Model, monitored_in: Vec<i64>) -> Item {
+    Item {
+        monitored_in,
+        id: item.id,
+        title_id: item.title_id,
+        parent_id: item.parent_id,
+        kind: item.kind,
+        number: item.number,
+        name: item.name,
+        foreign_id: item.foreign_id,
+        data: item.data,
+    }
+}
+
 fn object_or_empty(value: &serde_json::Value) -> serde_json::Value {
     if value.is_null() { serde_json::json!({}) } else { value.clone() }
 }
@@ -1648,9 +1858,9 @@ fn check_version(
         VERSION_NAME_MAX,
         "a version needs a name of at most 100 characters",
     )?;
-    let folder = text::optional("the folder of a version", new.folder.as_deref(), 255)?;
+    let folder = text::optional("the folder of a version", new.folder.as_deref(), PATH_MAX)?;
     if let Some(folder) = &folder {
-        check_folder(folder)?;
+        check_folder_below(folder)?;
     }
     text::json("the settings of a version", &new.data)?;
     let data = fields::complete_settings(&descriptor.version_fields, &new.data).map_err(Error::invalid)?;
@@ -1797,7 +2007,7 @@ async fn store_title(
     for (position, version) in new.versions.iter().enumerate() {
         let profile = resolve_profile(hook, txn, &row.media_type, version.profile_id).await?;
         let created = insert_version(txn, promises, &row, version, position as i32, profile).await?;
-        insert_version_items(txn, descriptor, &created, &items).await?;
+        insert_version_items(txn, descriptor, &created, &items, None).await?;
     }
     settle_exclusive(txn, descriptor, row.id).await?;
     crate::tags::replace_links(txn, TAG_KIND, row.id, &new.tags).await?;
@@ -1902,30 +2112,42 @@ async fn version_folder(
 ) -> Result<String> {
     let name = &new.name;
     let folder = match &new.folder {
-        Some(folder) => folder.clone(),
+        Some(folder) => {
+            // Several levels could lead into the folder of another title.
+            if folder.contains('/') && names_used(txn, &root.path).await?.is_inside(folder) {
+                return Err(Error::conflict(format!(
+                    "{} is inside the folder of another title",
+                    join(&root.path, folder)
+                )));
+            }
+            folder.clone()
+        }
         None => {
             let base = match title.year {
                 Some(year) => format!("{} ({year})", title.name),
                 None => title.name.clone(),
             };
-            // Later versions in the same root folder get their own folder. A name too long
-            // for a folder is cut to what every filesystem takes.
+            // Later versions in the same root folder get their own folder.
             let long = if position == 0 {
                 clean_folder_name(&base)
             } else {
                 clean_folder_name(&format!("{base} [{name}]"))
             };
-            let cut: String = long.chars().take(200).collect();
-            let wanted = cut.trim_end_matches([' ', '.']);
+            // A name too long for a folder is cut to what the file systems take. Of a later
+            // version the title is cut and not what tells the version apart.
+            let end = format!(" {}", clean_folder_name(&format!("[{name}]")));
+            let wanted = if position > 0 && long.len() > NAME_BYTES && end.len() < NAME_BYTES / 2 {
+                fitting(&clean_folder_name(&base), &end)
+            } else {
+                fitting(&long, "")
+            };
             let used = names_used(txn, &root.path).await?;
-            candidates(wanted, None)
-                .find(|name| {
-                    !used.contains(&text::order_key(name)) && !promises.is_promised(&join(&root.path, name))
-                })
+            candidates(&wanted, None)
+                .find(|name| !used.is_taken(name) && !promises.is_promised(&join(&root.path, name)))
                 .ok_or_else(|| Error::Internal(format!("there is no free folder name for {wanted}")))?
         }
     };
-    check_folder(&folder)?;
+    check_folder_below(&folder)?;
     let path = join(&root.path, &folder);
     check_path_length(&path)?;
     Ok(path)
@@ -1969,9 +2191,10 @@ fn containing_root<'r>(
 
 /// Where a version lives after a change: the root folder and the path.
 ///
-/// `folder` is one folder name inside the root folder, or a whole path, which must lie inside
-/// the root folder: the one given, else the one of the title's media type that contains it.
-/// With a root folder and no folder, the version keeps the name of its folder.
+/// `folder` is a folder inside the root folder, as a new version may be given one, or a whole
+/// path, which must lie inside the root folder: the one given, else the one of the title's
+/// media type that contains it. With a root folder and no folder, the version keeps its folder
+/// as it lies below the root folder it is in.
 pub(super) async fn place<C: ConnectionTrait>(
     txn: &C,
     title: &title::Model,
@@ -2012,20 +2235,47 @@ pub(super) async fn place<C: ConnectionTrait>(
             };
             let name = match folder {
                 Some(name) => name.to_string(),
-                None => Path::new(&existing.path)
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .ok_or_else(|| {
-                        Error::Internal(format!("the path {} has no folder name", existing.path))
-                    })?,
+                None => {
+                    // With a folder name format of several levels this is more than its name.
+                    let current = match existing.root_folder_id {
+                        Some(id) => root_folder::Entity::find_by_id(id).one(txn).await?,
+                        None => None,
+                    };
+                    current
+                        .and_then(|current| below(&existing.path, &current.path))
+                        .or_else(|| {
+                            let name = Path::new(&existing.path).file_name()?;
+                            Some(name.to_string_lossy().into_owned())
+                        })
+                        .ok_or_else(|| {
+                            Error::Internal(format!("the path {} has no folder name", existing.path))
+                        })?
+                }
             };
-            check_folder(&name)?;
+            check_folder_below(&name)?;
             let path = join(&root.path, &name);
             (root, path)
         }
     };
     check_path_length(&path)?;
     Ok((root.id, path))
+}
+
+/// Those of the given items that are of the title, by id.
+async fn items_of_title(
+    txn: &DatabaseTransaction,
+    title_id: i64,
+    ids: &[i64],
+) -> Result<HashMap<i64, item::Model>> {
+    let mut found = HashMap::new();
+    for chunk in ids.chunks(500) {
+        // Asked by id alone and looked at here: with the title in the question as well, a
+        // database may go through all items of the title to answer it.
+        let rows =
+            item::Entity::find().filter(item::Column::Id.is_in(chunk.iter().copied())).all(txn).await?;
+        found.extend(rows.into_iter().filter(|item| item.title_id == title_id).map(|item| (item.id, item)));
+    }
+    Ok(found)
 }
 
 async fn insert_items(
@@ -2069,20 +2319,72 @@ async fn insert_items(
     Ok(())
 }
 
-/// Gives each item its state in a version: the version's own, except for items of a kind of
-/// which one is the monitored one, which start unmonitored and are settled afterwards.
+/// The items the title's first version monitors; nothing when the title has no version.
+async fn monitored_in_first(txn: &DatabaseTransaction, title_id: i64) -> Result<Option<HashSet<i64>>> {
+    let first = title_version::Entity::find()
+        .filter(title_version::Column::TitleId.eq(title_id))
+        .order_by_asc(title_version::Column::Position)
+        .order_by_asc(title_version::Column::Id)
+        .one(txn)
+        .await?;
+    let Some(first) = first else { return Ok(None) };
+    let states = version_item::Entity::find()
+        .filter(version_item::Column::VersionId.eq(first.id))
+        .filter(version_item::Column::Monitored.eq(true))
+        .all(txn)
+        .await?;
+    Ok(Some(states.into_iter().map(|state| state.item_id).collect()))
+}
+
+/// How many titles or versions are written together.
+const WRITE_TOGETHER: usize = 200;
+
+/// A change to a version, with what can be checked without the database looked at.
+struct CheckedChange<'a> {
+    name: Option<String>,
+    folder: Option<String>,
+    change: &'a VersionChange,
+}
+
+impl<'a> CheckedChange<'a> {
+    fn new(change: &'a VersionChange) -> Result<Self> {
+        let name = match change.name.as_deref() {
+            Some(name) => Some(named(
+                "the name of a version",
+                name,
+                VERSION_NAME_MAX,
+                "a version needs a name of at most 100 characters",
+            )?),
+            None => None,
+        };
+        let folder = given_folder(change.folder.as_deref())?;
+        if let Some(data) = &change.data {
+            text::json("the settings of a version", data)?;
+            if !data.is_object() {
+                return Err(Error::invalid("settings are given as an object"));
+            }
+        }
+        Ok(Self { name, folder, change })
+    }
+}
+
+/// Gives each item its state in a version: monitored when it is among `like`, or without such
+/// a list as the version itself is. Items of a kind of which one is the monitored one start
+/// unmonitored and are settled afterwards.
 async fn insert_version_items(
     txn: &DatabaseTransaction,
     descriptor: &MediaTypeDescriptor,
     version: &title_version::Model,
     items: &[item::Model],
+    like: Option<&HashSet<i64>>,
 ) -> Result<()> {
     let exclusive = exclusive_kinds(descriptor);
     for chunk in items.chunks(500) {
         let rows = chunk.iter().map(|item| version_item::ActiveModel {
             version_id: Set(version.id),
             item_id: Set(item.id),
-            monitored: Set(version.monitored && !exclusive.contains(item.kind.as_str())),
+            monitored: Set(like.map_or(version.monitored, |like| like.contains(&item.id))
+                && !exclusive.contains(item.kind.as_str())),
         });
         version_item::Entity::insert_many(rows).exec_without_returning(txn).await?;
     }
@@ -2177,6 +2479,95 @@ async fn settle_exclusive(
         }
         set_states(txn, version.id, &turn_on, true).await?;
         set_states(txn, version.id, &turn_off, false).await?;
+    }
+    Ok(())
+}
+
+/// After the items `gone` were removed from `all` items of a title: where the monitored one of
+/// an exclusive kind went, another one below the same parent takes its place. In each version
+/// that is the one with most items that a file of the version holds, of several the one with
+/// most items below it, and of those the first that was added: an album goes on with the
+/// release that is on disk, or else with the most complete one.
+///
+/// Where one is still monitored nothing changes. That there are several happens when items were
+/// moved below another parent, and who moved them says which one stays.
+async fn replace_exclusive(
+    txn: &DatabaseTransaction,
+    descriptor: &MediaTypeDescriptor,
+    title_id: i64,
+    all: &[item::Model],
+    gone: &HashSet<i64>,
+) -> Result<()> {
+    let kinds = exclusive_kinds(descriptor);
+    let mut groups: BTreeMap<(i64, &str), Vec<i64>> = all
+        .iter()
+        .filter(|item| gone.contains(&item.id) && kinds.contains(item.kind.as_str()))
+        .map(|item| ((item.parent_key, item.kind.as_str()), Vec::new()))
+        .collect();
+    if groups.is_empty() {
+        return Ok(());
+    }
+    let mut below: HashMap<i64, Vec<i64>> = HashMap::new();
+    for item in all.iter().filter(|item| !gone.contains(&item.id)) {
+        if let Some(group) = groups.get_mut(&(item.parent_key, item.kind.as_str())) {
+            group.push(item.id);
+        }
+        if let Some(parent) = item.parent_id {
+            below.entry(parent).or_default().push(item.id);
+        }
+    }
+    groups.retain(|_, members| !members.is_empty());
+    let mut holds: HashMap<i64, Vec<i64>> = HashMap::new();
+    for member in groups.values().flatten() {
+        let mut inside = below.get(member).cloned().unwrap_or_default();
+        let mut next = 0;
+        while let Some(id) = inside.get(next).copied() {
+            inside.extend(below.get(&id).into_iter().flatten());
+            next += 1;
+        }
+        holds.insert(*member, inside);
+    }
+    let versions =
+        title_version::Entity::find().filter(title_version::Column::TitleId.eq(title_id)).all(txn).await?;
+    let members: Vec<i64> = holds.keys().copied().collect();
+    for version in versions {
+        let mut on: HashSet<i64> = HashSet::new();
+        for chunk in members.chunks(500) {
+            let states: Vec<i64> = version_item::Entity::find()
+                .select_only()
+                .column(version_item::Column::ItemId)
+                .filter(version_item::Column::VersionId.eq(version.id))
+                .filter(version_item::Column::ItemId.is_in(chunk.iter().copied()))
+                .filter(version_item::Column::Monitored.eq(true))
+                .into_tuple()
+                .all(txn)
+                .await?;
+            on.extend(states);
+        }
+        let left: Vec<&Vec<i64>> =
+            groups.values().filter(|members| !members.iter().any(|id| on.contains(id))).collect();
+        if left.is_empty() {
+            continue;
+        }
+        let held: Vec<serde_json::Value> = media_file::Entity::find()
+            .select_only()
+            .column(media_file::Column::ItemIds)
+            .filter(media_file::Column::VersionId.eq(version.id))
+            .into_tuple()
+            .all(txn)
+            .await?;
+        let held: HashSet<i64> = held.iter().flat_map(crate::files::ids).collect();
+        let chosen: Vec<i64> = left
+            .into_iter()
+            .filter_map(|members| {
+                members.iter().copied().max_by_key(|id| {
+                    let inside = &holds[id];
+                    let on_disk = inside.iter().filter(|id| held.contains(id)).count();
+                    (on_disk, inside.len(), std::cmp::Reverse(*id))
+                })
+            })
+            .collect();
+        set_states(txn, version.id, &chosen, true).await?;
     }
     Ok(())
 }

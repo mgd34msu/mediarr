@@ -295,8 +295,11 @@ async fn within<T>(limit: Duration, work: impl Future<Output = T>) -> Option<T> 
 }
 
 /// What a look at a root folder on disk found.
+#[derive(Default)]
 struct Probe {
-    entries: Option<Vec<mediarr_fs::Entry>>,
+    accessible: bool,
+    /// What is in it, when that was asked for.
+    entries: Vec<mediarr_fs::Entry>,
     space: Option<mediarr_fs::DiskSpace>,
 }
 
@@ -391,10 +394,22 @@ impl RootFolders {
         self.describe(rows, unmapped).await
     }
 
-    /// One root folder with the folders in it that no tracked version uses.
+    /// One root folder with the folders in it that no tracked version uses. Finding those
+    /// reads the whole folder and the path of every version: whoever needs only the root
+    /// folder itself asks [`RootFolders::get_without_unmapped`].
     pub async fn get(&self, id: i64) -> Result<RootFolder> {
+        self.one(id, true).await
+    }
+
+    /// One root folder as [`RootFolders::list`] shows it, which costs the same however large
+    /// the library is.
+    pub async fn get_without_unmapped(&self, id: i64) -> Result<RootFolder> {
+        self.one(id, false).await
+    }
+
+    async fn one(&self, id: i64, unmapped: bool) -> Result<RootFolder> {
         let row = self.find(id).await?;
-        let mut described = self.describe(vec![row], true).await?;
+        let mut described = self.describe(vec![row], unmapped).await?;
         described.pop().ok_or_else(|| Error::not_found(format!("root folder {id}")))
     }
 
@@ -489,7 +504,7 @@ impl RootFolders {
     /// Why `bin` cannot be used as the recycle bin, if it cannot: it is a root folder or the
     /// data directory, or contains one, so that emptying it would delete what is in there. Both
     /// sides are compared as they are on disk.
-    pub(crate) async fn recycle_bin_refusal(&self, bin: &Path) -> Result<Option<String>> {
+    pub async fn recycle_bin_refusal(&self, bin: &Path) -> Result<Option<String>> {
         let around = |how| matches!(how, Relation::Is | Relation::Contains);
         let rows = root_folder::Entity::find().all(self.db.conn()).await?;
         for root in rows {
@@ -824,6 +839,9 @@ impl RootFolders {
         candidates.extend(rows.into_iter().map(|r| (PathBuf::from(&r.path), r.name)));
         let mut measured = Vec::new();
         for (path, label) in candidates {
+            if !self.answers(&path).await {
+                continue;
+            }
             let space = self.within_limit(self.fs.disk_space(&path)).await;
             if let Some(Ok(space)) = space {
                 measured.push((path.display().to_string(), label, space));
@@ -844,19 +862,24 @@ impl RootFolders {
         within(self.probe_limit, work).await
     }
 
-    /// Looks at one root folder on disk, within the time limit.
-    async fn probe(&self, path: &Path) -> Probe {
-        let looked = self
-            .within_limit(async {
-                let entries = self.fs.read_dir(path).await.ok()?;
-                Some((entries, self.fs.disk_space(path).await.ok()))
-            })
-            .await
-            .flatten();
-        match looked {
-            Some((entries, space)) => Probe { entries: Some(entries), space },
-            None => Probe { entries: None, space: None },
+    /// Whether the folder is there and answers. A share whose server is away keeps a thread of
+    /// the process for every look at it, so it is looked at through what remembers one that
+    /// does not answer, before anything else is asked of it.
+    async fn answers(&self, path: &Path) -> bool {
+        matches!(self.folders.state(path).await, Ok(FolderState::Empty | FolderState::Filled))
+    }
+
+    /// Looks at one root folder on disk, within the time limit. What is in it is listed only
+    /// when `list` is set: whether it can be read is told by reading one entry.
+    async fn probe(&self, path: &Path, list: bool) -> Probe {
+        if !self.answers(path).await {
+            return Probe::default();
         }
+        let looked = self.within_limit(async {
+            let entries = if list { self.fs.read_dir(path).await.ok()? } else { Vec::new() };
+            Some(Probe { accessible: true, entries, space: self.fs.disk_space(path).await.ok() })
+        });
+        looked.await.flatten().unwrap_or_default()
     }
 
     /// For every root folder, the names of the folders directly inside it that hold a tracked
@@ -929,7 +952,7 @@ impl RootFolders {
         let mut looks = Vec::with_capacity(rows.len());
         for row in &rows {
             let (service, path) = (self.clone(), PathBuf::from(&row.path));
-            looks.push(tokio::spawn(async move { service.probe(&path).await }));
+            looks.push(tokio::spawn(async move { service.probe(&path, with_unmapped).await }));
         }
         let (used, all_roots) = if with_unmapped {
             // Every root folder counts, also those that were not asked for.
@@ -941,10 +964,11 @@ impl RootFolders {
         };
         let mut out = Vec::with_capacity(rows.len());
         for (row, look) in rows.into_iter().zip(looks) {
-            let probe = look.await.unwrap_or(Probe { entries: None, space: None });
-            let accessible = probe.entries.is_some();
+            let probe = look.await.unwrap_or_default();
+            let accessible = probe.accessible;
+            let entries = probe.entries;
             let mut unmapped_folders = Vec::new();
-            if with_unmapped && let Some(entries) = probe.entries {
+            if with_unmapped && accessible {
                 let others: HashSet<PathBuf> =
                     all_roots.iter().filter(|(id, _)| *id != row.id).map(|(_, path)| path.clone()).collect();
                 // A look that does not finish in time finds nothing; the folder is still listed.

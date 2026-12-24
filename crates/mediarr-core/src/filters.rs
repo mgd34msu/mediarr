@@ -107,6 +107,7 @@ impl CustomFilters {
     pub async fn list(&self, screen: Option<&str>) -> Result<Vec<CustomFilter>> {
         let mut find = custom_filter::Entity::find();
         if let Some(screen) = screen {
+            crate::text::without_nul("the list a filter is for", screen)?;
             find = find.filter(custom_filter::Column::Screen.eq(screen));
         }
         let rows = find.order_by_asc(custom_filter::Column::Label).all(self.db.conn()).await?;

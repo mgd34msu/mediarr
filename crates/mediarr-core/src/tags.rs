@@ -1,13 +1,13 @@
 //! Tags: short labels that can be attached to any resource.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use mediarr_db::Db;
 use mediarr_db::sea_orm::ActiveValue::Set;
-use mediarr_db::sea_orm::sea_query::OnConflict;
+use mediarr_db::sea_orm::sea_query::{Alias, Expr, ExprTrait, OnConflict, Query};
 use mediarr_db::sea_orm::{
-    ActiveModelTrait, ColumnTrait, DatabaseTransaction, EntityTrait, ModelTrait, QueryFilter, QueryOrder,
-    QuerySelect,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseTransaction, EntityTrait, ModelTrait,
+    QueryFilter, QueryOrder, QuerySelect,
 };
 
 use crate::entity::{tag, tag_link};
@@ -21,7 +21,7 @@ pub struct Tag {
     pub label: String,
 }
 
-/// A tag with the resources it is attached to, grouped by kind.
+/// A tag with the things that carry or name it, grouped by kind.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TagDetail {
@@ -37,6 +37,13 @@ impl From<tag::Model> for Tag {
         Tag { id: m.id, label: m.label }
     }
 }
+
+/// The states of a request that has been granted. What it asked for is on the title by then,
+/// so the tags it names no longer keep a tag from being deleted.
+const GRANTED_REQUESTS: [&str; 3] = ["approved", "partiallyAvailable", "available"];
+
+/// What names tags in JSON documents: by tag, by kind of thing, the ids of those things.
+type Named = BTreeMap<i64, BTreeMap<String, BTreeSet<i64>>>;
 
 /// Longest label, in characters.
 pub const MAX_LABEL_CHARS: usize = 100;
@@ -99,7 +106,7 @@ impl Tags {
         if tags.is_empty() {
             return Ok(Vec::new());
         }
-        let mut used: std::collections::BTreeSet<i64> = tag_link::Entity::find()
+        let mut used: BTreeSet<i64> = tag_link::Entity::find()
             .select_only()
             .column(tag_link::Column::TagId)
             .distinct()
@@ -108,9 +115,7 @@ impl Tags {
             .await?
             .into_iter()
             .collect();
-        let mut sources = vec![("setting".to_string(), "value".to_string())];
-        sources.extend(self.holders.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned());
-        for (table, column) in sources {
+        for (table, column) in self.holders() {
             let values =
                 self.db.column_values(&table, &column).await.map_err(|error| {
                     Error::Internal(format!("{table}.{column} could not be read: {error}"))
@@ -123,12 +128,20 @@ impl Tags {
         for tag in tags.into_iter().filter(|t| !used.contains(&t.id)) {
             let id = tag.id;
             // Linked since it was read: the delete refuses and the tag stays.
-            if self.db.write(|txn| async move { delete_unused(&txn, id).await }).await.is_ok() {
+            if self.db.write(|txn| async move { delete_unused(&txn, id, &[]).await }).await.is_ok() {
                 self.events.deleted("tag", id);
                 removed.push(tag);
             }
         }
         Ok(removed)
+    }
+
+    /// The JSON columns that may name tags, as (table, column): the settings, and those said
+    /// to be holders.
+    fn holders(&self) -> Vec<(String, String)> {
+        let mut holders = vec![("setting".to_string(), "value".to_string())];
+        holders.extend(self.holders.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned());
+        holders
     }
 
     /// Every tag, by label. The order is made here and not by the database, whose order
@@ -198,11 +211,13 @@ impl Tags {
         Ok(tag)
     }
 
-    /// Deletes a tag nothing carries. A tag that is in use is not deleted: the refusal says
-    /// what carries it, and it has to be taken off those first.
+    /// Deletes a tag nothing carries or names. A tag that is in use is not deleted: the
+    /// refusal says what uses it, and it has to be taken off those first.
     pub async fn delete(&self, id: i64) -> Result<()> {
         self.events.allow_change()?;
-        self.db.write(|txn| async move { delete_unused(&txn, id).await }).await?;
+        let holders = self.holders();
+        let holders = &holders;
+        self.db.write(|txn| async move { delete_unused(&txn, id, holders).await }).await?;
         self.events.deleted("tag", id);
         Ok(())
     }
@@ -215,7 +230,8 @@ impl Tags {
             .order_by_asc(tag_link::Column::ResourceId)
             .all(self.db.conn())
             .await?;
-        Ok(detail(tag, links))
+        let mut named = named_in(self.db.conn(), &self.holders()).await?;
+        Ok(detail(tag, links, named.remove(&id)))
     }
 
     pub async fn details(&self) -> Result<Vec<TagDetail>> {
@@ -229,11 +245,13 @@ impl Tags {
         for link in links {
             by_tag.entry(link.tag_id).or_default().push(link);
         }
+        let mut named = named_in(self.db.conn(), &self.holders()).await?;
         Ok(tags
             .into_iter()
             .map(|t| {
                 let links = by_tag.remove(&t.id).unwrap_or_default();
-                detail(t, links)
+                let named = named.remove(&t.id);
+                detail(t, links, named)
             })
             .collect())
     }
@@ -305,8 +323,60 @@ impl Tags {
     }
 }
 
-/// Deletes the tag unless something carries it, as part of a transaction the caller ends.
-async fn delete_unused(txn: &DatabaseTransaction, id: i64) -> Result<()> {
+/// What the documents in these columns name, with the thing each document belongs to.
+async fn named_in<C: ConnectionTrait>(conn: &C, holders: &[(String, String)]) -> Result<Named> {
+    let mut named = Named::new();
+    for (table, column) in holders {
+        let mut select = Query::select();
+        select.expr_as(Expr::col(Alias::new(column)), Alias::new("v")).from(Alias::new(table));
+        // The settings are one thing to whoever reads this, and their rows have no id.
+        let settings = table == "setting";
+        if !settings {
+            select.column(Alias::new("id"));
+        }
+        if table == "media_request" {
+            select.and_where(Expr::col(Alias::new("status")).is_not_in(GRANTED_REQUESTS));
+        }
+        let kind = if settings { "settings".to_string() } else { kind_of_table(table) };
+        for row in conn.query_all(&select).await? {
+            let value = match row.try_get::<serde_json::Value>("", "v") {
+                Ok(value) => value,
+                // A column of text that holds JSON.
+                Err(_) => match row.try_get::<Option<String>>("", "v")? {
+                    Some(text) => serde_json::from_str(&text).unwrap_or_default(),
+                    None => continue,
+                },
+            };
+            let mut tags = BTreeSet::new();
+            named_tags(&value, column.contains("tag"), &mut tags);
+            if tags.is_empty() {
+                continue;
+            }
+            let id: i64 = if settings { 0 } else { row.try_get("", "id")? };
+            for tag in tags {
+                named.entry(tag).or_default().entry(kind.clone()).or_default().insert(id);
+            }
+        }
+    }
+    Ok(named)
+}
+
+/// The kind of thing a table holds, written like the kinds of the links: `request_rule` is
+/// `requestRule`.
+fn kind_of_table(table: &str) -> String {
+    let mut words = table.split('_');
+    let mut kind = words.next().unwrap_or_default().to_string();
+    for word in words {
+        let mut letters = word.chars();
+        kind.extend(letters.next().map(|first| first.to_ascii_uppercase()));
+        kind.extend(letters);
+    }
+    kind
+}
+
+/// Deletes the tag unless something carries it or a document in one of the `holders` names it,
+/// as part of a transaction the caller ends.
+async fn delete_unused(txn: &DatabaseTransaction, id: i64, holders: &[(String, String)]) -> Result<()> {
     // The row is locked where the engine can: a link made at the same moment either is seen
     // below or waits and then finds the tag gone.
     let existing = tag::Entity::find_by_id(id)
@@ -320,10 +390,11 @@ async fn delete_unused(txn: &DatabaseTransaction, id: i64) -> Result<()> {
         .order_by_asc(tag_link::Column::ResourceId)
         .all(txn)
         .await?;
-    if !links.is_empty() {
-        let used = detail(Tag::from(existing), links);
+    let named = named_in(txn, holders).await?.remove(&id);
+    if !links.is_empty() || named.is_some() {
+        let used = detail(Tag::from(existing), links, named);
         return Err(Error::conflict(format!(
-            "the tag {} is still in use and cannot be deleted; it is carried by {}",
+            "the tag {} is still in use and cannot be deleted; it is used by {}",
             used.label,
             in_words(&used.usage)
         )));
@@ -333,8 +404,8 @@ async fn delete_unused(txn: &DatabaseTransaction, id: i64) -> Result<()> {
 }
 
 /// Collects the numbers a JSON document has under keys that name tags, such as `tags`,
-/// `includeTags` or `listSyncTag`.
-fn named_tags(value: &serde_json::Value, under_tag_key: bool, out: &mut std::collections::BTreeSet<i64>) {
+/// `includeTags` or `listSyncTag`, and as the value of an auto tagging rule's Tag condition.
+fn named_tags(value: &serde_json::Value, under_tag_key: bool, out: &mut BTreeSet<i64>) {
     match value {
         serde_json::Value::Number(n) if under_tag_key => {
             if let Some(id) = n.as_i64() {
@@ -352,9 +423,14 @@ fn named_tags(value: &serde_json::Value, under_tag_key: bool, out: &mut std::col
             }
         }
         serde_json::Value::Object(map) => {
+            // A Tag condition keeps its tags under `value`, as every condition keeps its own.
+            let tag_condition =
+                map.get("implementation").and_then(serde_json::Value::as_str) == Some("TagSpecification");
             for (key, item) in map {
                 let key = key.to_ascii_lowercase();
-                let names_tags = under_tag_key || (key.contains("tag") && key != "etag");
+                let names_tags = under_tag_key
+                    || (key.contains("tag") && key != "etag")
+                    || (tag_condition && key == "value");
                 named_tags(item, names_tags, out);
             }
         }
@@ -362,11 +438,14 @@ fn named_tags(value: &serde_json::Value, under_tag_key: bool, out: &mut std::col
     }
 }
 
-/// What carries a tag, for a message: `2 of kind title (ids 3, 7)`.
+/// What uses a tag, for a message: `2 of kind title (ids 3, 7)`.
 fn in_words(usage: &BTreeMap<String, Vec<i64>>) -> String {
     let kinds: Vec<String> = usage
         .iter()
         .map(|(kind, ids)| {
+            if kind == "settings" {
+                return "the settings".to_string();
+            }
             let shown: Vec<String> = ids.iter().take(10).map(i64::to_string).collect();
             let more = if ids.len() > shown.len() { ", ..." } else { "" };
             format!("{} of kind {kind} (ids {}{more})", ids.len(), shown.join(", "))
@@ -375,11 +454,18 @@ fn in_words(usage: &BTreeMap<String, Vec<i64>>) -> String {
     kinds.join(" and ")
 }
 
-fn detail(tag: Tag, links: Vec<tag_link::Model>) -> TagDetail {
-    let mut usage: BTreeMap<String, Vec<i64>> = BTreeMap::new();
+fn detail(
+    tag: Tag,
+    links: Vec<tag_link::Model>,
+    named: Option<BTreeMap<String, BTreeSet<i64>>>,
+) -> TagDetail {
+    // Something that both carries a tag and names it in a document is one use.
+    let mut used = named.unwrap_or_default();
     for link in links {
-        usage.entry(link.resource_kind).or_default().push(link.resource_id);
+        used.entry(link.resource_kind).or_default().insert(link.resource_id);
     }
+    let usage: BTreeMap<String, Vec<i64>> =
+        used.into_iter().map(|(kind, ids)| (kind, ids.into_iter().collect())).collect();
     let usage_count = usage.values().map(Vec::len).sum();
     TagDetail { id: tag.id, label: tag.label, usage, usage_count }
 }
@@ -426,6 +512,35 @@ pub async fn replace_links(
             .await?;
     }
     Ok(())
+}
+
+/// Gives the resource the tags `given` and takes those `taken`, as part of a transaction the
+/// caller ends, and leaves whatever else it carries. A tag that no longer exists is not given.
+/// Says whether anything changed.
+pub(crate) async fn change_links(
+    txn: &DatabaseTransaction,
+    kind: &str,
+    resource_id: i64,
+    given: &[i64],
+    taken: &[i64],
+) -> Result<bool> {
+    let now: BTreeSet<i64> = tag_link::Entity::find()
+        .filter(tag_link::Column::ResourceKind.eq(kind))
+        .filter(tag_link::Column::ResourceId.eq(resource_id))
+        .all(txn)
+        .await?
+        .into_iter()
+        .map(|link| link.tag_id)
+        .collect();
+    let mut wanted = now.clone();
+    wanted.retain(|tag| !taken.contains(tag));
+    let there = tag::Entity::find().filter(tag::Column::Id.is_in(given.iter().copied())).all(txn).await?;
+    wanted.extend(there.into_iter().map(|tag| tag.id));
+    if wanted == now {
+        return Ok(false);
+    }
+    replace_links(txn, kind, resource_id, &wanted.into_iter().collect::<Vec<_>>()).await?;
+    Ok(true)
 }
 
 /// Removes the tags nothing uses, as housekeeping.

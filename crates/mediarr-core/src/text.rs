@@ -107,6 +107,9 @@ fn plain(c: char, out: &mut String) {
         'ł' => out.push('l'),
         'ı' => out.push('i'),
         'þ' => out.push_str("th"),
+        // The form a sigma takes at the end of a word, which is also what lower case makes of a
+        // capital one there.
+        'ς' => out.push('σ'),
         c => out.push(c),
     }
 }
@@ -229,6 +232,16 @@ pub fn check_json(what: &str, value: &serde_json::Value) -> Result<()> {
         }
     }
     if has_nul(value) {
+        return Err(Error::invalid(format!("{what} cannot contain the NUL character")));
+    }
+    Ok(())
+}
+
+/// Refuses a value to look something up by that holds the NUL character. PostgreSQL cannot be
+/// asked about one, so the same question would be answered on one database and fail on the
+/// other.
+pub fn without_nul(what: &str, value: &str) -> Result<()> {
+    if value.contains('\0') {
         return Err(Error::invalid(format!("{what} cannot contain the NUL character")));
     }
     Ok(())

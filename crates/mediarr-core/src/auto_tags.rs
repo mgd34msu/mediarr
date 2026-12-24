@@ -10,12 +10,12 @@ use std::collections::BTreeSet;
 
 use mediarr_db::Db;
 use mediarr_db::sea_orm::ActiveValue::Set;
-use mediarr_db::sea_orm::{ActiveModelTrait, EntityTrait, QueryOrder};
+use mediarr_db::sea_orm::{ActiveModelTrait, EntityTrait, QueryOrder, QuerySelect};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
 
-use crate::entity::auto_tag;
+use crate::entity::{auto_tag, tag};
 use crate::error::{Error, Result, unique_as_conflict};
 use crate::events::{Action, EventBus};
 use crate::media::library::{Library, Title};
@@ -105,7 +105,7 @@ pub struct AutoTagSpecification {
     /// The condition is met when what it describes is not the case.
     #[serde(default)]
     pub negate: bool,
-    /// The condition must be met; of those that need not be, one must.
+    /// The condition must be met. Without this, one met condition of the same kind is enough.
     #[serde(default)]
     pub required: bool,
     /// What it compares with, as `implementation`'s kind of value says.
@@ -265,18 +265,22 @@ fn holds(spec: &AutoTagSpecification, title: &Title, root_paths: &[(i64, String)
     }
 }
 
-/// Whether a rule's conditions are met by a title (upstream's `AutoTaggingService`): every
-/// required one, and one of the others when there are others.
+/// Whether a rule's conditions are met by a title (upstream's `AutoTaggingService`): of each
+/// kind of condition the rule has, one at least is met, and so is every required one.
 pub fn matches(rule: &AutoTag, title: &Title, root_paths: &[(i64, String)]) -> bool {
-    if rule.specifications.is_empty() {
-        return false;
+    // The kinds the rule asks about, and whether any condition of each is met.
+    let mut kinds: Vec<(AutoTagCondition, bool)> = Vec::new();
+    for spec in &rule.specifications {
+        let met = holds(spec, title, root_paths) != spec.negate;
+        if spec.required && !met {
+            return false;
+        }
+        match kinds.iter_mut().find(|(kind, _)| *kind == spec.implementation) {
+            Some((_, any)) => *any |= met,
+            None => kinds.push((spec.implementation, met)),
+        }
     }
-    let met = |s: &AutoTagSpecification| holds(s, title, root_paths) != s.negate;
-    if rule.specifications.iter().filter(|s| s.required).any(|s| !met(s)) {
-        return false;
-    }
-    let optional: Vec<&AutoTagSpecification> = rule.specifications.iter().filter(|s| !s.required).collect();
-    optional.is_empty() || optional.into_iter().any(met)
+    !kinds.is_empty() && kinds.iter().all(|(_, any)| *any)
 }
 
 fn view(row: auto_tag::Model) -> AutoTag {
@@ -386,16 +390,20 @@ impl AutoTagging {
     /// The tags a title has once the rules are applied to it, when they differ from those it
     /// has.
     pub fn retag(rules: &[AutoTag], title: &Title, root_paths: &[(i64, String)]) -> Option<Vec<i64>> {
-        let mut tags: BTreeSet<i64> = title.tags.iter().copied().collect();
+        // What all the rules give is added after what they take away is removed, so that a
+        // tag one rule gives stays when another rule for it does not match.
+        let mut given = BTreeSet::new();
+        let mut taken = BTreeSet::new();
         for rule in rules {
             if matches(rule, title, root_paths) {
-                tags.extend(rule.tags.iter().copied());
+                given.extend(rule.tags.iter().copied());
             } else if rule.remove_tags_automatically {
-                for tag in &rule.tags {
-                    tags.remove(tag);
-                }
+                taken.extend(rule.tags.iter().copied());
             }
         }
+        let mut tags: BTreeSet<i64> = title.tags.iter().copied().collect();
+        tags.retain(|tag| !taken.contains(tag));
+        tags.extend(given);
         let tags: Vec<i64> = tags.into_iter().collect();
         let mut before = title.tags.clone();
         before.sort_unstable();
@@ -410,16 +418,33 @@ impl AutoTagging {
         roots: &[(i64, String)],
         title_ids: &[i64],
     ) -> Result<usize> {
-        let rules = self.list().await?;
+        let mut rules = self.list().await?;
         if rules.is_empty() {
             return Ok(0);
+        }
+        // A rule that names a tag which is gone gives its other tags all the same.
+        let known: Vec<i64> = tag::Entity::find()
+            .select_only()
+            .column(tag::Column::Id)
+            .into_tuple()
+            .all(self.db.conn())
+            .await?;
+        for rule in &mut rules {
+            rule.tags.retain(|tag| known.contains(tag));
         }
         let mut changed = 0;
         for chunk in title_ids.chunks(200) {
             for title in library.titles(chunk).await? {
-                if let Some(tags) = Self::retag(&rules, &title, roots) {
-                    library.set_tags(title.id, &tags).await?;
-                    changed += 1;
+                let Some(tags) = Self::retag(&rules, &title, roots) else { continue };
+                // Only the difference is written, so that a tag someone gives the title while
+                // the rules are applied is not lost.
+                let given: Vec<i64> = tags.iter().copied().filter(|tag| !title.tags.contains(tag)).collect();
+                let taken: Vec<i64> = title.tags.iter().copied().filter(|tag| !tags.contains(tag)).collect();
+                match library.change_tags(title.id, &given, &taken).await {
+                    Ok(true) => changed += 1,
+                    // One that was deleted meanwhile is no reason to leave the others.
+                    Ok(false) | Err(Error::NotFound(_)) => {}
+                    Err(error) => return Err(error),
                 }
             }
         }

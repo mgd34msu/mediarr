@@ -14,7 +14,7 @@ use serde_json::Value;
 use utoipa::ToSchema;
 
 /// The version of the analysis; files analysed by an older one are analysed again.
-pub const SCHEMA_REVISION: i32 = 3;
+pub const SCHEMA_REVISION: i32 = 4;
 
 /// What is in a media file.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -25,7 +25,7 @@ pub struct MediaInfo {
     pub container: Option<String>,
     /// The codec as ffprobe names it: `h264`, `hevc`, `av1`.
     pub video_format: Option<String>,
-    /// As names show it: `x264`, `x265`, `AV1`.
+    /// As names show it: `h264`, `x265`, `AV1`; see [`video_codec_name`].
     pub video_codec: Option<String>,
     pub video_codec_id: Option<String>,
     pub video_profile: Option<String>,
@@ -141,11 +141,31 @@ impl MediaAnalyzer {
     /// Analyses a file; `None` when ffprobe is not there or cannot read the file.
     pub async fn analyze(&self, configured: &str, file: &Path) -> Option<MediaInfo> {
         let program = Self::locate(configured)?;
+        let mut probe = self.probe(&program, file, &["-show_format", "-show_streams"]).await?;
+        // HDR10+ is marked on the frames and not in the header of the stream, so for a
+        // picture that may be it the first frame is read as well.
+        if let Some(picture) = pq_picture(&probe) {
+            let stream = format!("v:{picture}");
+            let first = ["-show_frames", "-read_intervals", "%+#1", "-select_streams", &stream];
+            if let Some(frames) = self.probe(&program, file, &first).await {
+                add_frame_data(&mut probe, picture, &frames);
+            }
+        }
+        let mut info = from_probe(&probe);
+        // A download still has the name of its release.
+        let name = file.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+        info.video_codec = video_codec_name(&info, &name);
+        Some(info)
+    }
+
+    /// What ffprobe says of a file when asked to `show` something of it.
+    async fn probe(&self, program: &Path, file: &Path, show: &[&str]) -> Option<Value> {
         let spec = Program::new()
-            .args(["-v", "error", "-print_format", "json", "-show_format", "-show_streams"])
+            .args(["-v", "error", "-print_format", "json"])
+            .args(show)
             .arg(file.as_os_str())
             .timeout(Duration::from_secs(60));
-        let output = match self.fs.run_reader(&program, spec).await {
+        let output = match self.fs.run_reader(program, spec).await {
             Ok(output) if output.success() => output,
             Ok(output) => {
                 tracing::debug!(file = %file.display(), error = %output.stderr_text(), "ffprobe could not read a file");
@@ -156,8 +176,37 @@ impl MediaAnalyzer {
                 return None;
             }
         };
-        let probe: Value = serde_json::from_slice(&output.stdout).ok()?;
-        Some(from_probe(&probe))
+        serde_json::from_slice(&output.stdout).ok()
+    }
+}
+
+/// Whether a video stream is the picture and not a cover, which comes as a video stream too.
+fn is_picture(stream: &Value) -> bool {
+    stream.get("disposition").and_then(|d| d.get("attached_pic")).and_then(Value::as_i64) != Some(1)
+}
+
+fn is_video(stream: &Value) -> bool {
+    text(stream, "codec_type").as_deref() == Some("video")
+}
+
+/// Which of the video streams the picture is, counted from 0, when it uses the transfer
+/// function of HDR10 and HDR10+ (PQ).
+fn pq_picture(probe: &Value) -> Option<usize> {
+    let streams = probe.get("streams").and_then(Value::as_array)?;
+    let (number, picture) =
+        streams.iter().filter(|s| is_video(s)).enumerate().find(|(_, s)| is_picture(s))?;
+    (text(picture, "color_transfer").as_deref() == Some("smpte2084")).then_some(number)
+}
+
+/// Adds what the first frame says of the picture to what the header of its stream says.
+fn add_frame_data(probe: &mut Value, picture: usize, frames: &Value) {
+    let Some(found) = frames.pointer("/frames/0/side_data_list").and_then(Value::as_array) else { return };
+    let Some(streams) = probe.get_mut("streams").and_then(Value::as_array_mut) else { return };
+    let Some(stream) = streams.iter_mut().filter(|s| is_video(s)).nth(picture) else { return };
+    let Some(stream) = stream.as_object_mut() else { return };
+    let list = stream.entry("side_data_list").or_insert_with(|| Value::Array(Vec::new()));
+    if let Some(list) = list.as_array_mut() {
+        list.extend(found.iter().cloned());
     }
 }
 
@@ -173,6 +222,20 @@ fn number(value: &Value, key: &str) -> Option<f64> {
     }
 }
 
+/// Bits per second of a stream. Matroska files have them in a tag and not in the stream.
+fn bitrate(stream: &Value) -> Option<i64> {
+    let tagged = || {
+        let tags = stream.get("tags")?;
+        number(tags, "BPS").or_else(|| number(tags, "BPS-eng"))
+    };
+    number(stream, "bit_rate").or_else(tagged).map(|bits| bits as i64)
+}
+
+/// Whether the picture is marked as holding one view for each eye.
+fn is_stereo(stream: &Value) -> bool {
+    stream.get("tags").and_then(|tags| text(tags, "stereo_mode")).is_some_and(|mode| mode != "mono")
+}
+
 fn rate(value: &str) -> Option<f64> {
     let (num, den) = value.split_once('/')?;
     let (num, den): (f64, f64) = (num.parse().ok()?, den.parse().ok()?);
@@ -184,11 +247,37 @@ fn language(stream: &Value) -> Option<String> {
     text(tags, "language").or_else(|| text(tags, "LANGUAGE")).filter(|l| l != "und")
 }
 
+/// The video codec as names show it, going by the release the file came from: its scene name,
+/// or the name the file was downloaded with. An H.264 or H.265 stream does not say whether it
+/// is an x264 or x265 encode, so the name is the one the release uses, and `h264` or `h265`
+/// when it says neither.
+pub fn video_codec_name(info: &MediaInfo, release_name: &str) -> Option<String> {
+    match &info.video_format {
+        Some(format) => Some(video_codec(
+            format,
+            info.video_profile.as_deref(),
+            info.video_codec_id.as_deref(),
+            release_name,
+        )),
+        None => info.video_codec.clone(),
+    }
+}
+
+/// The first of the spellings the release name has, else the last of them.
+fn spelled(release_name: &str, spellings: [&str; 3]) -> String {
+    let name = release_name.to_lowercase();
+    let found = spellings.iter().find(|spelling| name.contains(&spelling.to_lowercase()));
+    found.unwrap_or(&spellings[2]).to_string()
+}
+
 /// Upstream's `MediaInfoFormatter.FormatVideoCodec`.
-fn video_codec(format: &str, profile: Option<&str>, codec_tag: Option<&str>) -> String {
+fn video_codec(format: &str, profile: Option<&str>, codec_tag: Option<&str>, release_name: &str) -> String {
+    let tag = codec_tag.unwrap_or_default().to_ascii_lowercase();
     match format.to_ascii_lowercase().as_str() {
-        "h264" | "avc" => "x264".into(),
-        "hevc" | "h265" => "x265".into(),
+        "h264" | "avc" if tag == "x264" => "x264".into(),
+        "h264" | "avc" => spelled(release_name, ["AVC", "x264", "h264"]),
+        "hevc" | "h265" if tag == "x265" => "x265".into(),
+        "hevc" | "h265" => spelled(release_name, ["HEVC", "x265", "h265"]),
         "av1" => "AV1".into(),
         "vp9" => "VP9".into(),
         "vp8" => "VP8".into(),
@@ -196,9 +285,9 @@ fn video_codec(format: &str, profile: Option<&str>, codec_tag: Option<&str>) -> 
         "mpeg1video" => "MPEG".into(),
         "vc1" => "VC1".into(),
         "wmv3" | "wmv2" | "wmv1" => "WMV".into(),
-        "mpeg4" => match codec_tag.map(str::to_ascii_lowercase).as_deref() {
-            Some("xvid") => "XviD".into(),
-            Some("divx" | "dx50" | "div3") => "DivX".into(),
+        "mpeg4" => match tag.as_str() {
+            "xvid" => "XviD".into(),
+            "divx" | "dx50" | "div3" => "DivX".into(),
             _ => match profile {
                 Some(p) if p.to_ascii_lowercase().contains("advanced simple") => "XviD".into(),
                 _ => "MPEG4".into(),
@@ -215,16 +304,23 @@ fn video_codec(format: &str, profile: Option<&str>, codec_tag: Option<&str>) -> 
 fn audio_codec(format: &str, profile: Option<&str>) -> String {
     let profile = profile.unwrap_or("").to_ascii_lowercase();
     match format.to_ascii_lowercase().as_str() {
-        "dts" if profile.contains("ma") => "DTS-HD MA".into(),
-        "dts" if profile.contains("hra") || profile.contains("hd hra") => "DTS-HD HRA".into(),
-        "dts" if profile.contains("x") => "DTS-X".into(),
-        "dts" if profile.contains("es") => "DTS-ES".into(),
-        "dts" => "DTS".into(),
+        // The whole name of the profile: `DTS-HD MA + DTS:X` is DTS-X and `DTS Express` is not.
+        "dts" => match profile.as_str() {
+            "dts:x" | "dts-hd ma + dts:x" | "dts-hd ma + dts:x imax" => "DTS-X",
+            "dts-hd ma" => "DTS-HD MA",
+            "dts-hd hra" => "DTS-HD HRA",
+            "dts-es" => "DTS-ES",
+            "dts express" => "DTS Express",
+            "dts 96/24" => "DTS 96/24",
+            _ => "DTS",
+        }
+        .into(),
         "truehd" if profile.contains("atmos") => "TrueHD Atmos".into(),
         "truehd" => "TrueHD".into(),
         "eac3" if profile.contains("atmos") => "EAC3 Atmos".into(),
         "eac3" => "EAC3".into(),
         "ac3" => "AC3".into(),
+        "aac" if profile.contains("xhe") => "xHE-AAC".into(),
         "aac" if profile.contains("he") => "HE-AAC".into(),
         "aac" => "AAC".into(),
         "mp3" => "MP3".into(),
@@ -266,29 +362,41 @@ fn channels(stream: &Value) -> Option<f64> {
     })
 }
 
+/// Upstream's `GetHdrFormat`.
 fn dynamic_range(stream: &Value) -> (Option<String>, Option<String>) {
     let transfer = text(stream, "color_transfer").unwrap_or_default();
     let primaries = text(stream, "color_primaries").unwrap_or_default();
-    let side: Vec<String> = stream
+    let side: Vec<(String, &Value)> = stream
         .get("side_data_list")
         .and_then(Value::as_array)
-        .map(|list| list.iter().filter_map(|s| text(s, "side_data_type")).collect())
+        .map(|list| list.iter().filter_map(|s| Some((text(s, "side_data_type")?, s))).collect())
         .unwrap_or_default();
-    let dolby = side.iter().any(|s| s.contains("DOVI"));
-    let hdr10_plus = side.iter().any(|s| s.contains("HDR Dynamic Metadata") || s.contains("2094-40"));
+    let has = |marks: &[&str]| side.iter().any(|(kind, _)| marks.iter().any(|mark| kind.contains(mark)));
+    let dolby = side.iter().find(|(kind, _)| kind.contains("DOVI")).map(|(_, record)| *record);
+    let hdr10_plus = has(&["HDR Dynamic Metadata", "2094-40"]);
+    // What HDR10 adds to the PQ transfer function: the data of the mastering display or of
+    // the light level of the content.
+    let mastered = has(&["Mastering display metadata", "Content light level metadata"]);
     let pq = transfer == "smpte2084";
     let hlg = transfer == "arib-std-b67";
     let wide = primaries == "bt2020";
-    let kind = match (dolby, hdr10_plus, pq, hlg) {
-        (true, true, _, _) => Some("DV HDR10Plus"),
-        (true, false, true, _) => Some("DV HDR10"),
-        (true, false, false, true) => Some("DV HLG"),
-        (true, false, false, false) => Some("DV"),
-        (false, true, _, _) => Some("HDR10Plus"),
-        (false, false, true, _) if wide => Some("HDR10"),
-        (false, false, true, _) => Some("PQ"),
-        (false, false, false, true) => Some("HLG"),
-        _ => None,
+    let kind = if let Some(record) = dolby {
+        // What a player without Dolby Vision gets to see of it.
+        Some(match number(record, "dv_bl_signal_compatibility_id").map(|id| id as i64) {
+            Some(1 | 6) if hdr10_plus => "DV HDR10Plus",
+            Some(1 | 6) => "DV HDR10",
+            Some(2) => "DV SDR",
+            Some(4) => "DV HLG",
+            _ => "DV",
+        })
+    } else if hdr10_plus {
+        Some("HDR10Plus")
+    } else if pq {
+        Some(if wide && mastered { "HDR10" } else { "PQ" })
+    } else if hlg {
+        Some("HLG")
+    } else {
+        None
     };
     (kind.map(|_| "HDR".to_string()), kind.map(str::to_string))
 }
@@ -301,9 +409,7 @@ pub fn from_probe(probe: &Value) -> MediaInfo {
         streams.iter().copied().filter(|s| text(s, "codec_type").as_deref() == Some(kind)).collect()
     };
     // Cover pictures come as video streams; the first real one is the picture.
-    let video = of("video").into_iter().find(|s| {
-        s.get("disposition").and_then(|d| d.get("attached_pic")).and_then(Value::as_i64) != Some(1)
-    });
+    let video = of("video").into_iter().find(|s| is_picture(s));
     let audio = of("audio");
     let subtitles = of("subtitle");
     let format = probe.get("format").cloned().unwrap_or(Value::Null);
@@ -316,11 +422,11 @@ pub fn from_probe(probe: &Value) -> MediaInfo {
         info.video_profile = text(video, "profile");
         info.video_codec_id = text(video, "codec_tag_string");
         info.video_codec =
-            Some(video_codec(&codec, info.video_profile.as_deref(), info.video_codec_id.as_deref()));
+            Some(video_codec(&codec, info.video_profile.as_deref(), info.video_codec_id.as_deref(), ""));
         info.video_format = Some(codec);
         info.width = number(video, "width").map(|w| w as i32);
         info.height = number(video, "height").map(|h| h as i32);
-        info.video_bitrate = number(video, "bit_rate").map(|b| b as i64);
+        info.video_bitrate = bitrate(video);
         info.video_bit_depth = number(video, "bits_per_raw_sample").map(|b| b as i32).or_else(|| {
             text(video, "pix_fmt").map(|p| {
                 if p.contains("10") {
@@ -342,7 +448,7 @@ pub fn from_probe(probe: &Value) -> MediaInfo {
         let (range, kind) = dynamic_range(video);
         info.video_dynamic_range = range;
         info.video_dynamic_range_type = kind;
-        info.video_multi_view_count = if text(video, "stereo_mode").is_some() { 2 } else { 1 };
+        info.video_multi_view_count = if is_stereo(video) { 2 } else { 1 };
     }
     info.audio_stream_count = audio.len() as i32;
     if let Some(first) = audio.first() {
@@ -350,7 +456,7 @@ pub fn from_probe(probe: &Value) -> MediaInfo {
         info.audio_profile = text(first, "profile");
         info.audio_codec = Some(audio_codec(&format_name, info.audio_profile.as_deref()));
         info.audio_format = Some(format_name);
-        info.audio_bitrate = number(first, "bit_rate").map(|b| b as i64);
+        info.audio_bitrate = bitrate(first);
         info.audio_channels = channels(first);
         info.audio_sample_rate = number(first, "sample_rate").map(|r| r as i32);
         info.audio_bits_per_sample = number(first, "bits_per_raw_sample")

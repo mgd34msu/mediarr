@@ -15,7 +15,8 @@ use mediarr_db::sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter
 use tokio::sync::{RwLock, RwLockReadGuard};
 
 use super::library::{
-    Library, check_folder, clean_folder_name, find_title, find_version, given_folder, join, place,
+    Library, below, check_folder_below, clean_folder_name, find_title, find_version, given_folder, join,
+    place,
 };
 use crate::entity::{root_folder, title, title_version};
 use crate::error::{Error, Result};
@@ -23,7 +24,7 @@ use crate::folders::{Relation, relation};
 use crate::text::{composed, order_key};
 
 /// The most bytes a folder name can have on the usual file systems.
-const NAME_BYTES: usize = 255;
+pub(super) const NAME_BYTES: usize = 255;
 
 /// A version whose folder has to do with a folder that was asked about.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -172,6 +173,7 @@ impl Drop for Promised {
 #[must_use = "the folder is kept only for as long as this value lives"]
 pub struct HeldFolder {
     path: String,
+    name: String,
     root_folder_id: i64,
     _promised: Promised,
 }
@@ -182,9 +184,10 @@ impl HeldFolder {
         &self.path
     }
 
-    /// The last part of the path: the name of the folder.
+    /// The folder as a new version takes it: the last part of the path, or, when a folder of
+    /// several levels was asked of [`Library::free_folder`], all of them.
     pub fn name(&self) -> String {
-        Path::new(&self.path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+        self.name.clone()
     }
 
     /// The root folder it is in.
@@ -193,8 +196,14 @@ impl HeldFolder {
     }
 }
 
+/// The length of a folder name as the file system counts it: Windows counts the units of
+/// UTF-16, the others bytes.
+pub(super) fn name_length(name: &str) -> usize {
+    if cfg!(windows) { name.encode_utf16().count() } else { name.len() }
+}
+
 /// `name` followed by `end`, with the name cut so that the whole fits as a folder name.
-fn fitting(name: &str, end: &str) -> String {
+pub(super) fn fitting(name: &str, end: &str) -> String {
     let mut room = NAME_BYTES.saturating_sub(end.len());
     if name.len() <= room {
         return format!("{name}{end}");
@@ -227,22 +236,43 @@ pub(super) fn candidates(wanted: &str, distinction: Option<&str>) -> impl Iterat
         .chain((2u32..).map(move |n| with_addition(&base, &n.to_string())))
 }
 
-/// The names, each as its [`order_key`], of the folders directly in the root folder `root` that
-/// hold a version, going by the paths in the database.
-pub(super) async fn names_used<C: ConnectionTrait>(conn: &C, root: &str) -> Result<HashSet<String>> {
+/// Where the versions in one root folder are: their folders as they lie below it, and every
+/// folder on the way to one, each as its [`order_key`].
+pub(super) struct UsedFolders {
+    folders: HashSet<String>,
+    around: HashSet<String>,
+}
+
+impl UsedFolders {
+    /// Whether the folder lies inside the folder of a version.
+    pub(super) fn is_inside(&self, folder: &str) -> bool {
+        let folder = order_key(folder);
+        folder.match_indices('/').any(|(end, _)| self.folders.contains(&folder[..end]))
+    }
+
+    /// Whether the folder is that of a version, has one inside it, or lies inside one.
+    pub(super) fn is_taken(&self, folder: &str) -> bool {
+        let name = order_key(folder);
+        self.folders.contains(&name) || self.around.contains(&name) || self.is_inside(folder)
+    }
+}
+
+/// The folders below the root folder `root` that versions have, going by the paths in the
+/// database.
+pub(super) async fn names_used<C: ConnectionTrait>(conn: &C, root: &str) -> Result<UsedFolders> {
     let paths: Vec<String> = title_version::Entity::find()
         .select_only()
         .column(title_version::Column::Path)
         .into_tuple()
         .all(conn)
         .await?;
-    Ok(paths.iter().filter_map(|path| name_below(Path::new(path), Path::new(root))).collect())
-}
-
-/// The name, as its [`order_key`], of the folder directly in `root` that `path` is or lies in.
-fn name_below(path: &Path, root: &Path) -> Option<String> {
-    let first = path.strip_prefix(root).ok()?.components().next()?;
-    Some(order_key(&first.as_os_str().to_string_lossy()))
+    let mut used = UsedFolders { folders: HashSet::new(), around: HashSet::new() };
+    for folder in paths.iter().filter_map(|path| below(path, root)) {
+        let folder = order_key(&folder);
+        used.around.extend(folder.match_indices('/').map(|(end, _)| folder[..end].to_string()));
+        used.folders.insert(folder);
+    }
+    Ok(used)
 }
 
 /// Why a folder cannot be used, going by who is in the way.
@@ -473,7 +503,8 @@ impl Library {
         if !others.is_empty() {
             return Ok(Err(Taken::By(others)));
         }
-        Ok(Ok(HeldFolder { path: path.to_string(), root_folder_id, _promised: promised }))
+        let name = Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        Ok(Ok(HeldFolder { path: path.to_string(), name, root_folder_id, _promised: promised }))
     }
 
     /// A folder in a root folder for a title or version that is being added, under a name that
@@ -496,19 +527,35 @@ impl Library {
         wanted: &str,
         distinction: Option<&str>,
     ) -> Result<HeldFolder> {
-        // As a name that is given for a new version is stored.
-        let wanted = &composed(wanted.trim());
-        check_folder(wanted)?;
+        // As a name that is given for a new version is stored. One made from a long title is cut
+        // to what file systems take, where one that a person gives is refused.
+        let wanted = composed(wanted.trim());
+        let wanted = &wanted.split('/').map(|part| fitting(part, "")).collect::<Vec<_>>().join("/");
+        check_folder_below(wanted)?;
         let root = root_folder::Entity::find_by_id(root_folder_id)
             .one(self.db.conn())
             .await?
             .ok_or_else(|| Error::invalid(format!("root folder {root_folder_id} does not exist")))?;
-        for name in candidates(wanted, distinction) {
+        // Of a folder of several levels, the last one is the title's own and gets the addition.
+        let (above, own) = match wanted.rsplit_once('/') {
+            Some((above, own)) => (Some(above), own),
+            None => (None, wanted.as_str()),
+        };
+        // Limited, so that a folder above that stays kept by another cannot be tried for ever.
+        for own in candidates(own, distinction).take(10_000) {
+            let name = match above {
+                Some(above) => format!("{above}/{own}"),
+                None => own,
+            };
             let path = join(&root.path, &name);
             // As in `hold`: promised first, looked up then.
             let Ok(promised) = self.promises.make(&path, For::New).await else { continue };
-            if !names_used(self.db.conn(), &root.path).await?.contains(&order_key(&name)) {
-                return Ok(HeldFolder { path, root_folder_id: root.id, _promised: promised });
+            let used = names_used(self.db.conn(), &root.path).await?;
+            if used.is_inside(&name) {
+                return Err(Error::conflict(format!("{path} is inside the folder of another title")));
+            }
+            if !used.is_taken(&name) {
+                return Ok(HeldFolder { path, name, root_folder_id: root.id, _promised: promised });
             }
         }
         Err(Error::Internal(format!("there is no free folder name for {wanted}")))

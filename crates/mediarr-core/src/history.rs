@@ -7,13 +7,14 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Utc};
 use mediarr_db::Db;
 use mediarr_db::sea_orm::ActiveValue::Set;
+use mediarr_db::sea_orm::sea_query::Query;
 use mediarr_db::sea_orm::{
     ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect,
 };
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::entity::history;
+use crate::entity::{history, title};
 use crate::error::{Error, Result};
 use crate::events::{Action, EventBus};
 use crate::paging::{Page, Paging};
@@ -253,6 +254,7 @@ impl History {
         let paging = Paging::new(query.page, query.page_size)?;
         let mut find = history::Entity::find();
         if let Some(media_type) = &query.media_type {
+            crate::text::without_nul("a media type", media_type)?;
             find = find.filter(history::Column::MediaType.eq(media_type.clone()));
         }
         if let Some(title_id) = query.title_id {
@@ -265,6 +267,7 @@ impl History {
             find = find.filter(history::Column::EventType.eq(event_type.as_str()));
         }
         if let Some(download_id) = &query.download_id {
+            crate::text::without_nul("a download id", download_id)?;
             find = find.filter(history::Column::DownloadId.eq(download_id.clone()));
         }
         let total = find.clone().count(self.db.conn()).await?;
@@ -330,19 +333,27 @@ impl History {
         Ok(row.map(view))
     }
 
-    /// Removes the records of titles that are no longer in the library.
+    /// Removes the records of titles that are no longer in the library: those of a title that
+    /// is not among `known_titles` and is not in the library now either, which keeps the
+    /// records of a title added after that list was made.
     pub async fn remove_orphans(&self, known_titles: &[i64]) -> Result<u64> {
-        let rows = history::Entity::find()
+        // Only the ids are read: the whole history of a large library is gigabytes.
+        let recorded: Vec<i64> = history::Entity::find()
+            .select_only()
+            .column(history::Column::TitleId)
             .filter(history::Column::TitleId.is_not_null())
+            .distinct()
+            .into_tuple()
             .all(self.db.conn())
             .await?;
         let known: std::collections::HashSet<i64> = known_titles.iter().copied().collect();
-        let orphans: Vec<i64> =
-            rows.iter().filter(|r| r.title_id.is_some_and(|t| !known.contains(&t))).map(|r| r.id).collect();
+        let orphans: Vec<i64> = recorded.into_iter().filter(|id| !known.contains(id)).collect();
         let mut removed = 0;
         for chunk in orphans.chunks(500) {
+            let titles = Query::select().column(title::Column::Id).from(title::Entity).to_owned();
             removed += history::Entity::delete_many()
-                .filter(history::Column::Id.is_in(chunk.iter().copied()))
+                .filter(history::Column::TitleId.is_in(chunk.iter().copied()))
+                .filter(history::Column::TitleId.not_in_subquery(titles))
                 .exec(self.db.conn())
                 .await?
                 .rows_affected;
@@ -351,17 +362,5 @@ impl History {
             self.events.publish(HISTORY_RESOURCE, Action::Sync, None, &serde_json::Value::Null);
         }
         Ok(removed)
-    }
-
-    /// Removes the records older than a moment.
-    pub async fn remove_before(&self, before: DateTime<Utc>) -> Result<u64> {
-        let removed = history::Entity::delete_many()
-            .filter(history::Column::Date.lt(before))
-            .exec(self.db.conn())
-            .await?;
-        if removed.rows_affected > 0 {
-            self.events.publish(HISTORY_RESOURCE, Action::Sync, None, &serde_json::Value::Null);
-        }
-        Ok(removed.rows_affected)
     }
 }
