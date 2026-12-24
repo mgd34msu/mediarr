@@ -108,6 +108,11 @@ pub use policy::{
     WEB_LOGIN_BODY_LIMIT, WebContent, servarr_domain,
 };
 
+/// Why a request came to nothing.
+///
+/// These texts reach people: they are answers of the API, notifications and rows of the
+/// database. Of an address they name the scheme, the host and the port and nothing else,
+/// because the rest of it is where many services expect their key.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// The request targets a guarded host and is not on its read allowlist. Nothing was sent.
@@ -128,7 +133,17 @@ pub enum Error {
     #[error("proxy not used: {0}")]
     ProxyRefused(String),
     #[error(transparent)]
-    Transport(#[from] reqwest::Error),
+    Transport(reqwest::Error),
+}
+
+impl From<reqwest::Error> for Error {
+    fn from(mut error: reqwest::Error) -> Self {
+        // It names the whole address it was sent to.
+        if let Some(url) = error.url_mut() {
+            *url = audit::address_of(url);
+        }
+        Error::Transport(error)
+    }
 }
 
 impl Error {
@@ -153,9 +168,10 @@ pub struct Request {
 
 impl Request {
     pub fn new(method: Method, url: &str) -> Result<Self> {
-        let url = Url::parse(url).map_err(|_| Error::InvalidUrl(url.to_string()))?;
+        let invalid = || Error::InvalidUrl(audit::address_in(url));
+        let url = Url::parse(url).map_err(|_| invalid())?;
         if !matches!(url.scheme(), "http" | "https") {
-            return Err(Error::InvalidUrl(url.to_string()));
+            return Err(invalid());
         }
         Ok(Self { method, url, headers: HeaderMap::new(), body: None, timeout: None, follow_redirects: true })
     }
@@ -648,9 +664,9 @@ impl HttpClient {
         let mut policy = Policy::new().with_default(self.policy.default_access());
         policy.merge(&self.policy);
         if policy.safe_mode() {
-            policy.guard_service(label, service_url, allow).map_err(|_| {
-                Error::InvalidUrl(Url::parse(service_url).map(|url| audit::redact(&url)).unwrap_or_default())
-            })?;
+            policy
+                .guard_service(label, service_url, allow)
+                .map_err(|_| Error::InvalidUrl(audit::address_in(service_url)))?;
         }
         self.sibling(Arc::new(policy), self.transport.clone(), self.proxy.clone(), Cookies::new())
     }
@@ -665,13 +681,9 @@ impl HttpClient {
     pub fn for_import_sources(&self, sources: &[ImportSource]) -> Result<HttpClient> {
         let mut policy = Policy::new().with_default(DefaultAccess::RegisteredOnly);
         for source in sources {
-            policy.guard_live_service(source.label.clone(), &source.url, source.allow.clone()).map_err(
-                |_| {
-                    Error::InvalidUrl(
-                        Url::parse(&source.url).map(|url| audit::redact(&url)).unwrap_or_default(),
-                    )
-                },
-            )?;
+            policy
+                .guard_live_service(source.label.clone(), &source.url, source.allow.clone())
+                .map_err(|_| Error::InvalidUrl(audit::address_in(&source.url)))?;
         }
         HttpClient::builder()
             .policy(policy)
@@ -817,7 +829,7 @@ impl HttpClient {
                 Err(Error::Refused {
                     guard,
                     method: req.method.clone(),
-                    url: audit::redact(&req.url),
+                    url: audit::address_of(&req.url).to_string(),
                     reason,
                 })
             }
@@ -832,7 +844,7 @@ impl HttpClient {
 
     /// Sends a request, following redirects. Each hop is checked against the policy first.
     pub async fn execute(&self, mut req: Request) -> Result<Response> {
-        let origin = audit::redact(&req.url);
+        let origin = audit::address_of(&req.url).to_string();
         for _ in 0..=self.max_redirects {
             if req.headers.contains_key(HOST) {
                 return Err(Error::InvalidHeader(HOST.to_string()));

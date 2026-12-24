@@ -190,6 +190,40 @@ pub fn redact(url: &Url) -> String {
     out.to_string()
 }
 
+/// The scheme, the host and the port of an address: what an error may say of it.
+///
+/// A list of what is secret in the rest cannot be complete. Services take their key in query
+/// parameters of any name (`r`, `t`), and in the path: a bot, a webhook, a private feed.
+pub(crate) fn address_of(url: &Url) -> Url {
+    let mut out = url.clone();
+    let _ = out.set_username("");
+    let _ = out.set_password(None);
+    out.set_path("");
+    out.set_query(None);
+    out.set_fragment(None);
+    out
+}
+
+/// As [`address_of`], for text that is not an address that can be used, as it was written.
+/// Where something was left out it ends in `/...`.
+pub(crate) fn address_in(text: &str) -> String {
+    let is_scheme = |s: &str| s.bytes().all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b));
+    let (scheme, rest) = match text.split_once("://") {
+        Some((scheme, rest)) if is_scheme(scheme) => (&text[..scheme.len() + 3], rest),
+        _ => ("", text),
+    };
+    let (host, more) = rest.split_at(rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len()));
+    let host = match host.rsplit_once('@') {
+        Some((_, host)) => host,
+        // The name and password before a host may themselves have a `/` or `?` in them, and
+        // then this is where they begin.
+        None if more.contains('@') => host.split(':').next().unwrap_or_default(),
+        None => host,
+    };
+    let left_out = if more.len() > 1 { "/..." } else { "" };
+    format!("{scheme}{host}{left_out}")
+}
+
 fn percent_decode_lossy(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
