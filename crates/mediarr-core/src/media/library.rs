@@ -1500,8 +1500,12 @@ impl Library {
 
     /// Paths of every tracked version, for telling which folders of a root folder are in use.
     pub async fn version_paths(&self) -> Result<Vec<String>> {
-        let rows = title_version::Entity::find().all(self.db.conn()).await?;
-        Ok(rows.into_iter().map(|v| v.path).collect())
+        Ok(title_version::Entity::find()
+            .select_only()
+            .column(title_version::Column::Path)
+            .into_tuple()
+            .all(self.db.conn())
+            .await?)
     }
 
     async fn hydrate(&self, rows: Vec<title::Model>) -> Result<Vec<Title>> {
