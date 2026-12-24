@@ -449,10 +449,9 @@ impl PendingQueue {
     }
 
     async fn find(&self, queue_id: i64) -> mediarr_core::Result<Option<Pending>> {
-        if queue_id >= 0 {
-            return Ok(None);
-        }
-        self.store.get(-queue_id).await
+        // The smallest number has no opposite, and no entry either.
+        let Some(id) = queue_id.checked_neg().filter(|id| *id > 0) else { return Ok(None) };
+        self.store.get(id).await
     }
 
     /// The release and the others kept for the same thing with the same name.
