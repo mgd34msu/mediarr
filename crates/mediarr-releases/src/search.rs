@@ -1116,9 +1116,6 @@ impl ReleaseSearch {
                 result.approved |= grabbed.approved > 0;
                 result.grabbed |= !grabbed.grabbed.is_empty();
                 result.rejections.extend(grabbed.failed);
-                if result.grabbed {
-                    break;
-                }
             }
             if detail.title.versions.iter().all(|v| !v.monitored) {
                 result.rejections.push(format!("{} is not monitored", detail.title.name));
