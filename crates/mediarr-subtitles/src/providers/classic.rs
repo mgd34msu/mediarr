@@ -112,9 +112,9 @@ impl TvSubtitles {
 
     /// Every show of the site: its name, id and first year.
     async fn shows(&self, cx: &Cx) -> PResult<Vec<(String, i64, Option<i32>)>> {
-        let page = match cx.recall_fresh("shows", SHOWS_CACHE).await {
-            Some(p) => p,
-            None => self.page(cx, "tvshows.html").await?,
+        let (page, downloaded) = match cx.recall_fresh("shows", SHOWS_CACHE).await {
+            Some(p) => (p, false),
+            None => (self.page(cx, "tvshows.html").await?, true),
         };
         let shows: Vec<(String, i64, Option<i32>)> = {
             let html = parse_html(&page);
@@ -142,7 +142,10 @@ impl TvSubtitles {
         if shows.is_empty() {
             return Err(cx.err(ProviderErrorKind::Other, "No shows found in tvshows.html"));
         }
-        cx.remember_fresh("shows", page).await;
+        // Only a list just downloaded is stored, so that its age counts from the download.
+        if downloaded {
+            cx.remember_fresh("shows", page).await;
+        }
         Ok(shows)
     }
 
@@ -181,9 +184,9 @@ impl TvSubtitles {
 
     async fn episode_ids(&self, cx: &Cx, show: i64, season: i32) -> PResult<Vec<(i32, i64)>> {
         let key = format!("episodes:{show}:{season}");
-        let page = match cx.recall_fresh(&key, EPISODES_CACHE).await {
-            Some(p) => p,
-            None => self.page(cx, &format!("tvshow-{show}-{season}.html")).await?,
+        let (page, downloaded) = match cx.recall_fresh(&key, EPISODES_CACHE).await {
+            Some(p) => (p, false),
+            None => (self.page(cx, &format!("tvshow-{show}-{season}.html")).await?, true),
         };
         let ids: Vec<(i32, i64)> = {
             let html = parse_html(&page);
@@ -203,7 +206,7 @@ impl TvSubtitles {
                 })
                 .collect()
         };
-        if !ids.is_empty() {
+        if downloaded && !ids.is_empty() {
             cx.remember_fresh(&key, page).await;
         }
         Ok(ids)

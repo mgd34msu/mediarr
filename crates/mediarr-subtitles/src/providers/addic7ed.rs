@@ -186,12 +186,12 @@ impl Addic7ed {
     /// Every show's id, by its cleaned name (and by the name without a trailing year).
     async fn show_ids(&self, cx: &Cx, refresh: bool) -> PResult<Vec<(String, i64)>> {
         let cached = if refresh { None } else { cx.recall_fresh("shows", SHOWS_CACHE).await };
-        let page = match cached {
-            Some(p) => p,
+        let (page, downloaded) = match cached {
+            Some(p) => (p, false),
             None => {
                 let page = cx.text_of(self.get(cx, &format!("{SERVER}shows.php"), SERVER)?).await?;
                 cx.remember("shows_fetched", now().to_string()).await;
-                page
+                (page, true)
             }
         };
         let ids: Vec<(String, i64)> = {
@@ -215,7 +215,10 @@ impl Addic7ed {
         if ids.is_empty() {
             return Err(cx.err(ProviderErrorKind::Other, "Addic7ed: No show IDs found!"));
         }
-        cx.remember_fresh("shows", page).await;
+        // Only a list just downloaded is stored, so that its age counts from the download.
+        if downloaded {
+            cx.remember_fresh("shows", page).await;
+        }
         Ok(ids)
     }
 
