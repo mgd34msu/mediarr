@@ -3,7 +3,7 @@
 //! library is in [`crate::sync`].
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use chrono::{DateTime, Utc};
 use mediarr_core::Core;
@@ -16,6 +16,7 @@ use mediarr_http::HttpClient;
 use mediarr_metadata::Gateway;
 use serde_json::{Map, Value};
 
+use crate::albums::AlbumAdder;
 use crate::error::{Error, Result};
 use crate::exclusions::{ExclusionInput, ExclusionView, Exclusions};
 use crate::fields::{self, Field};
@@ -168,6 +169,8 @@ pub(crate) struct Inner {
     pub(crate) syncing: tokio::sync::Mutex<()>,
     /// Sign-ins that come back to Mediarr's address.
     pub(crate) callbacks: crate::kinds::Callbacks,
+    /// Who adds albums to artists, by media type.
+    pub(crate) album_adders: RwLock<HashMap<String, Arc<dyn AlbumAdder>>>,
 }
 
 /// What the service is built from.
@@ -258,12 +261,23 @@ impl ImportLists {
                 renewing: Arc::default(),
                 syncing: tokio::sync::Mutex::default(),
                 callbacks: crate::kinds::Callbacks::default(),
+                album_adders: RwLock::default(),
             }),
         }
     }
 
     pub fn exclusions(&self) -> &Exclusions {
         &self.inner.exclusions
+    }
+
+    /// Lets a media type's module add the albums its lists name of artists it has.
+    pub fn set_album_adder(&self, media_type: &str, adder: Arc<dyn AlbumAdder>) {
+        let mut adders = self.inner.album_adders.write().unwrap_or_else(|e| e.into_inner());
+        adders.insert(media_type.to_string(), adder);
+    }
+
+    pub(crate) fn album_adder(&self, media_type: &str) -> Option<Arc<dyn AlbumAdder>> {
+        self.inner.album_adders.read().unwrap_or_else(|e| e.into_inner()).get(media_type).cloned()
     }
 
     pub(crate) fn store(&self) -> &Store {

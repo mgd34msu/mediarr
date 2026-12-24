@@ -6,7 +6,37 @@ use mediarr_db::sea_orm_migration::prelude::*;
 use mediarr_db::sea_orm_migration::schema::*;
 
 pub fn all() -> Vec<Box<dyn MigrationTrait>> {
-    vec![Box::new(Lists), Box::new(Items), Box::new(Exclusions), Box::new(ItemParts), Box::new(WholeLists)]
+    vec![
+        Box::new(Lists),
+        Box::new(Items),
+        Box::new(Exclusions),
+        Box::new(ItemParts),
+        Box::new(WholeLists),
+        Box::new(AskedAlbums),
+    ]
+}
+
+/// The albums of the library that lists have had their say about.
+#[derive(Debug)]
+pub struct AskedAlbums;
+
+impl MigrationName for AskedAlbums {
+    fn name(&self) -> &str {
+        "importlists_0006_asked_albums"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for AskedAlbums {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.create_table(
+            Table::create()
+                .table("import_list_album")
+                .col(big_integer("item_id").primary_key())
+                .to_owned(),
+        )
+        .await
+    }
 }
 
 /// Whether what is stored for a list is all the list holds, and which of its titles the

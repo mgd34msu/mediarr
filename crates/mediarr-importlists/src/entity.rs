@@ -100,6 +100,25 @@ pub mod item {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+/// An album of the library that a list has had monitored, or that was monitored when a list
+/// named it: a list naming it again leaves it as it is.
+pub mod asked_album {
+    use mediarr_db::sea_orm;
+    use mediarr_db::sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "import_list_album")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub item_id: i64,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 /// A title that lists are not to add.
 pub mod exclusion {
     use mediarr_db::sea_orm;

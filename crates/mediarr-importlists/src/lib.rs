@@ -19,6 +19,7 @@ use mediarr_core::scheduler::TaskDefinition;
 use mediarr_db::sea_orm_migration::MigrationTrait;
 use mediarr_http::{GuardError, Policy, WebContent};
 
+mod albums;
 mod anime;
 pub mod entity;
 pub mod error;
@@ -35,6 +36,7 @@ pub mod store;
 pub mod sync;
 pub mod tasks;
 
+pub use albums::AlbumAdder;
 pub use error::{Error, Result};
 pub use model::{ImportListUse, ListKind};
 pub use service::ImportLists;

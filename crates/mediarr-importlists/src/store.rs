@@ -18,7 +18,7 @@ use mediarr_db::sea_orm::{
 };
 use serde_json::{Map, Value};
 
-use crate::entity::{item, list, status};
+use crate::entity::{asked_album, item, list, status};
 use crate::error::{Error, Result};
 use crate::fields::{self, Field};
 use crate::kinds::Implementation;
@@ -550,6 +550,19 @@ impl Store {
                 }
             })
             .await
+    }
+
+    /// Whether a list has had its say about this album of the library.
+    pub async fn album_asked(&self, item_id: i64) -> Result<bool> {
+        Ok(asked_album::Entity::find_by_id(item_id).one(self.db.conn()).await?.is_some())
+    }
+
+    pub async fn set_album_asked(&self, item_id: i64) -> Result<()> {
+        asked_album::Entity::insert(asked_album::ActiveModel { item_id: Set(item_id) })
+            .on_conflict(OnConflict::column(asked_album::Column::ItemId).do_nothing().to_owned())
+            .exec_without_returning(self.db.conn())
+            .await?;
+        Ok(())
     }
 
     /// Every stored title of the lists, by list.

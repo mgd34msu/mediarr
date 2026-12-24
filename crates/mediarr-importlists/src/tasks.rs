@@ -1,12 +1,14 @@
 //! Housekeeping of the import list tables.
 
 use chrono::Utc;
+use mediarr_core::entity::item as library_item;
 use mediarr_core::housekeeping::HousekeepingJob;
 use mediarr_db::Db;
 use mediarr_db::sea_orm::ActiveValue::Set;
+use mediarr_db::sea_orm::sea_query::Query;
 use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter};
 
-use crate::entity::{item, list, status};
+use crate::entity::{asked_album, item, list, status};
 use crate::store::BACK_OFF;
 
 /// Titles, and statuses, of lists that no longer exist (upstream
@@ -35,6 +37,12 @@ impl HousekeepingJob for OrphanedItemsJob {
             .map_err(|e| e.to_string())?;
         let statuses = status::Entity::delete_many()
             .filter(status::Column::ListId.is_not_in(ids))
+            .exec(self.0.conn())
+            .await
+            .map_err(|e| e.to_string())?;
+        let library = Query::select().column(library_item::Column::Id).from(library_item::Entity).to_owned();
+        asked_album::Entity::delete_many()
+            .filter(asked_album::Column::ItemId.not_in_subquery(library))
             .exec(self.0.conn())
             .await
             .map_err(|e| e.to_string())?;

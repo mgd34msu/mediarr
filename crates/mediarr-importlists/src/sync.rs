@@ -12,7 +12,8 @@
 //!    that was down, was not read whole or has titles nobody could identify cannot make the
 //!    library look abandoned;
 //! 4. what the lists that add automatically returned is added: not what is in the library
-//!    already, not what is excluded, each title once.
+//!    already, not what is excluded, each title once. An album they name of an artist the
+//!    library has is monitored, or added.
 //!
 //! A round that is cancelled does neither of the last two.
 
@@ -21,11 +22,12 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Duration as Span, Utc};
 use mediarr_core::commands::{CommandContext, CommandHandler, Exclusivity};
-use mediarr_core::media::library::{AddFromSource, Title};
+use mediarr_core::media::library::{AddFromSource, Title, TitleDetail};
 use mediarr_core::text::search_key;
 use mediarr_metadata::model::{Freshness, Outcome};
 use serde_json::{Value, json};
 
+use crate::albums::NamedAlbum;
 use crate::anime::AnimeIds;
 use crate::error::{Error, Result};
 use crate::kinds;
@@ -225,7 +227,7 @@ fn names_of(title: &Title) -> Vec<String> {
 }
 
 /// Whether two names are the same but for capitals, accents and punctuation.
-fn same_name(a: &str, b: &str) -> bool {
+pub(crate) fn same_name(a: &str, b: &str) -> bool {
     let (a, b) = (a.trim(), b.trim());
     let key = search_key(a);
     a.eq_ignore_ascii_case(b) || (!key.is_empty() && key == search_key(b))
@@ -719,6 +721,8 @@ impl ImportLists {
         let mut seen: HashSet<String> = HashSet::new();
         let mut in_library: HashMap<String, HashMap<String, HashSet<String>>> = HashMap::new();
         let mut excluded = HashMap::new();
+        // The artists looked at for the albums lists name.
+        let mut artists: HashMap<i64, TitleDetail> = HashMap::new();
         for list in lists {
             let media_type = list.row.media_type.clone();
             let primary = self.kind_of(&media_type).primary();
@@ -740,19 +744,14 @@ impl ImportLists {
             // artist when the choice is them.
             let only_named = list.row.monitor == "specificAlbum";
             let rows = self.store().items_of(list.row.id).await?;
-            let mut albums: HashMap<String, Vec<serde_json::Value>> = HashMap::new();
+            let mut albums: HashMap<String, Vec<NamedAlbum>> = HashMap::new();
             for row in &rows {
                 let links: BTreeMap<String, String> = links_of(&row.links).into_iter().collect();
-                let Some(artist) = links.get(primary).filter(|_| only_named) else { continue };
+                let Some(artist) = links.get(primary) else { continue };
                 if excluded[&media_type].contains(&links) {
                     continue;
                 }
-                let album = match (links.get(crate::model::ALBUM_LINK), links.get(crate::model::ALBUM_TITLE))
-                {
-                    (Some(id), _) => json!({ "id": id }),
-                    (None, Some(title)) => json!({ "title": title }),
-                    _ => continue,
-                };
+                let Some(album) = NamedAlbum::of(&links) else { continue };
                 let named = albums.entry(artist.clone()).or_default();
                 if !named.contains(&album) {
                     named.push(album);
@@ -770,10 +769,31 @@ impl ImportLists {
                 else {
                     continue;
                 };
-                if same_title(&links, &in_library[&media_type])
-                    || excluded[&media_type].contains(&links)
-                    || !seen.insert(key_of(&links, &row.title, row.year))
-                {
+                if excluded[&media_type].contains(&links) {
+                    continue;
+                }
+                if same_title(&links, &in_library[&media_type]) {
+                    // The artist is there; the album the list names of it may not be wanted yet.
+                    if monitored
+                        && let (Some(artist), Some(album)) = (links.get(primary), NamedAlbum::of(&links))
+                        && let Some(title_id) =
+                            self.inner.library.find_by_link(&media_type, primary, artist).await?
+                        && let Err(error) = self
+                            .want_album(
+                                &media_type,
+                                title_id,
+                                &album,
+                                list.row.search_on_add,
+                                &excluded[&media_type],
+                                &mut artists,
+                            )
+                            .await
+                    {
+                        tracing::warn!(artist = %row.title, list = %list.row.name, %error, "an album of an import list could not be monitored");
+                    }
+                    continue;
+                }
+                if !seen.insert(key_of(&links, &row.title, row.year)) {
                     continue;
                 }
                 let request = AddFromSource {
@@ -790,17 +810,27 @@ impl ImportLists {
                     search: monitored && list.row.search_on_add,
                     options: {
                         let mut options = add_options(&list.row.monitor, row.parts.as_ref());
-                        if let Some(named) = links.get(primary).and_then(|a| albums.get(a))
+                        if only_named
+                            && let Some(named) = links.get(primary).and_then(|a| albums.get(a))
                             && let Some(map) = options.as_object_mut()
                         {
+                            let named: Vec<_> = named.iter().map(NamedAlbum::json).collect();
                             map.insert("albumsToMonitor".into(), json!(named));
                         }
                         options
                     },
                 };
                 match self.inner.library.add_from_source(request).await {
-                    Ok(_) => {
+                    Ok(added) => {
                         report.added += 1;
+                        // The choice has said what is monitored of the new artist; naming
+                        // the same albums again must not add to it.
+                        let named = links.get(primary).and_then(|a| albums.get(a)).filter(|_| !only_named);
+                        for album in named.into_iter().flatten() {
+                            if let Some(found) = album.find(&added.items) {
+                                self.store().set_album_asked(found.id).await?;
+                            }
+                        }
                         if let Some(known) = in_library.get_mut(&media_type) {
                             for (scheme, id) in &links {
                                 known.entry(scheme.clone()).or_default().insert(id.clone());
