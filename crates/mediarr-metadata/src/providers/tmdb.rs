@@ -124,8 +124,10 @@ fn people(value: &Value) -> Vec<Credit> {
     cast.chain(each(value, "crew").filter_map(|entry| person(entry, CreditKind::Crew))).collect()
 }
 
+/// The translations into every language. Of several into one language, that of the country it is
+/// named after comes first: Portuguese of Portugal (`pt`, `PT`) is what `pt` alone stands for.
 fn translations(value: &Value, title: &str) -> Vec<Translation> {
-    each(&value["translations"], "translations")
+    let mut found: Vec<Translation> = each(&value["translations"], "translations")
         .filter_map(|entry| {
             let (name, overview) = (text(&entry["data"], title), text(&entry["data"], "overview"));
             (name.is_some() || overview.is_some()).then(|| Translation {
@@ -135,7 +137,10 @@ fn translations(value: &Value, title: &str) -> Vec<Translation> {
                 overview,
             })
         })
-        .collect()
+        .collect();
+    let elsewhere = |t: &Translation| !t.region.as_ref().is_some_and(|r| r.eq_ignore_ascii_case(&t.language));
+    found.sort_by_key(elsewhere);
+    found
 }
 
 fn alternate_titles(value: &Value, list: &str) -> Vec<AlternateTitle> {

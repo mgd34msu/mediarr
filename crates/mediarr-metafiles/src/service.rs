@@ -26,7 +26,7 @@ use utoipa::ToSchema;
 use crate::MetadataKind;
 use crate::consumers::{Consumer, FileRole, ImagePlan, Rendered, is_image, named_after, role_of};
 use crate::entity::consumer as row;
-use crate::facts::{Contents, Facts, ItemFacts, Translation};
+use crate::facts::{Contents, Facts, ItemFacts, Translation, with_region};
 use crate::fields::{self, Field};
 
 /// Event resource of the writers.
@@ -667,10 +667,17 @@ impl MetadataFiles {
             }
         };
         for found in movie.translations.into_iter().filter(|t| t.overview.is_some()) {
-            match facts.translations.iter_mut().find(|t| t.language.eq_ignore_ascii_case(&found.language)) {
-                Some(translation) => translation.overview = found.overview,
+            let bare = found.language.clone();
+            let language = with_region(found.language, found.region);
+            let stored = |code: &str| {
+                let free = |t: &Translation| t.overview.is_none() && t.language.eq_ignore_ascii_case(code);
+                facts.translations.iter().position(free)
+            };
+            // The regions are missing in films that were stored without them.
+            match stored(&language).or_else(|| stored(&bare)) {
+                Some(at) => facts.translations[at].overview = found.overview,
                 None => facts.translations.push(Translation {
-                    language: found.language,
+                    language,
                     title: found.title,
                     overview: found.overview,
                 }),
