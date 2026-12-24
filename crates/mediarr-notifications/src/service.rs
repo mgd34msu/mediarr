@@ -615,6 +615,7 @@ impl Notifications {
 
     async fn deliver_to(&self, stored: &Stored, announcement: &Announcement) {
         let id = stored.row.id;
+        let mut complaint = None;
         let outcome = match self
             .kind_of(&stored.row.implementation)
             .and_then(|kind| (kind.build)(&stored.row.settings))
@@ -623,6 +624,7 @@ impl Notifications {
                 let send = target.send(&self.inner.ctx, announcement);
                 let outcome = if target.keeps_its_own_time() { send.await } else { self.limited(send).await };
                 self.keep_changes(id, target.as_ref()).await;
+                complaint = target.complaint();
                 // Web Push has no channel of its own: each browser is one user's.
                 let outcome = match outcome {
                     Err(error) if stored.row.implementation == crate::webpush::WEBPUSH.id => {
@@ -641,6 +643,16 @@ impl Notifications {
             }
             Err(error) => Err(error),
         };
+        if outcome.is_ok()
+            && let Some(said) = complaint
+        {
+            tracing::warn!(notification = %stored.row.name, error = %said, "a notification reported a problem");
+            match self.inner.store.record_complaint(id, &said).await {
+                Ok(()) => self.publish_update(id).await,
+                Err(error) => tracing::warn!(%error, notification = id, "a problem could not be recorded"),
+            }
+            return;
+        }
         match outcome {
             Ok(()) => match self.inner.store.record_success(id).await {
                 Ok(true) => self.publish_update(id).await,

@@ -132,6 +132,12 @@ pub trait Target: Send + Sync {
         false
     }
 
+    /// What went wrong with an event the target did take, to be shown with the notification
+    /// without counting against it.
+    fn complaint(&self) -> Option<String> {
+        None
+    }
+
     /// The sign-in the target renewed while it worked, to be stored.
     fn renewal(&self) -> Option<Renewal> {
         None

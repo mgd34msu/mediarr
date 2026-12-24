@@ -2,6 +2,7 @@
 //! variables), Webhook and Notifiarr (as JSON).
 
 use std::path::Path;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use mediarr_core::announce::{Announcement, Body, FileInfo, ItemInfo, ReleaseInfo, TitleInfo};
@@ -141,10 +142,16 @@ pub const CUSTOM_SCRIPT: Kind = Kind {
         }
         out
     },
-    build: |settings| Ok(Box::new(CustomScript(Cfg(settings.clone())))),
+    build: |settings| {
+        Ok(Box::new(CustomScript { settings: Cfg(settings.clone()), complaint: Mutex::default() }))
+    },
 };
 
-struct CustomScript(Cfg);
+struct CustomScript {
+    settings: Cfg,
+    /// How the script ended, when it did not end well on an event.
+    complaint: Mutex<Option<String>>,
+}
 
 /// The environment variables of a script.
 struct Env {
@@ -664,13 +671,14 @@ fn variables(ctx: &Ctx, announcement: &Announcement, usages: &[NotificationUse])
 }
 
 impl CustomScript {
-    async fn run(&self, ctx: &Ctx, env: Env) -> Result<()> {
-        let minutes = Some(self.0.int("timeout")).filter(|m| *m > 0).unwrap_or(SCRIPT_MINUTES);
+    /// Runs the script to its end. `Some` says how it ended when not with code 0.
+    async fn run(&self, ctx: &Ctx, env: Env) -> Result<Option<String>> {
+        let minutes = Some(self.settings.int("timeout")).filter(|m| *m > 0).unwrap_or(SCRIPT_MINUTES);
         let mut program = Program::new().timeout(Duration::from_secs(minutes.unsigned_abs() * 60));
         for (name, value) in env.list {
             program = program.env(name, value);
         }
-        let path = self.0.text("path");
+        let path = self.settings.text("path");
         let output = ctx.fs.run_program(Path::new(&path), program).await.map_err(|error| match &error {
             FsError::Io { source, .. } if source.kind() == std::io::ErrorKind::TimedOut => Error::service(
                 "the script",
@@ -679,21 +687,18 @@ impl CustomScript {
             _ => Error::from(error),
         })?;
         if output.status == Some(0) {
-            return Ok(());
+            return Ok(None);
         }
         let said =
             String::from_utf8_lossy(if output.stderr.is_empty() { &output.stdout } else { &output.stderr })
                 .trim()
                 .to_string();
         let said: String = said.chars().take(300).collect();
-        Err(Error::service(
-            "the script",
-            match output.status {
-                Some(code) if said.is_empty() => format!("exited with code {code}"),
-                Some(code) => format!("exited with code {code}: {said}"),
-                None => "was stopped by a signal".to_string(),
-            },
-        ))
+        Ok(Some(match output.status {
+            Some(code) if said.is_empty() => format!("exited with code {code}"),
+            Some(code) => format!("exited with code {code}: {said}"),
+            None => "was stopped by a signal".to_string(),
+        }))
     }
 }
 
@@ -701,7 +706,16 @@ impl CustomScript {
 impl Target for CustomScript {
     async fn send(&self, ctx: &Ctx, announcement: &Announcement) -> Result<()> {
         let detail = held(ctx, announcement).await;
-        self.run(ctx, environment(ctx, announcement, detail.as_ref())).await
+        // A script that ran was told. What it exits with is shown, and, as upstream, does not
+        // count against it: many scripts end with a test that is false for events they skip.
+        if let Some(said) = self.run(ctx, environment(ctx, announcement, detail.as_ref())).await? {
+            *self.complaint.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!("the script: {said}"));
+        }
+        Ok(())
+    }
+
+    fn complaint(&self) -> Option<String> {
+        self.complaint.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     fn keeps_its_own_time(&self) -> bool {
@@ -709,11 +723,14 @@ impl Target for CustomScript {
     }
 
     async fn test(&self, ctx: &Ctx) -> Result<()> {
-        let path = self.0.text("path");
+        let path = self.settings.text("path");
         if !Path::new(&path).is_file() {
             return Err(Error::invalid("the script does not exist: File does not exist"));
         }
-        self.run(ctx, Env::new(&ctx.usages(None), ctx, "Test")).await
+        match self.run(ctx, Env::new(&ctx.usages(None), ctx, "Test")).await? {
+            Some(said) => Err(Error::service("the script", said)),
+            None => Ok(()),
+        }
     }
 }
 

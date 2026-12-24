@@ -73,7 +73,8 @@ impl Stored {
     }
 
     pub fn view(&self, implementation_name: &str, settings: Value) -> View {
-        let status = self.status.as_ref().filter(|s| s.escalation_level > 0).map(|s| StatusView {
+        let failed = |s: &&status::Model| s.escalation_level > 0 || s.last_error.is_some();
+        let status = self.status.as_ref().filter(failed).map(|s| StatusView {
             failing_since: s.initial_failure,
             last_failure: s.most_recent_failure,
             disabled_till: s.disabled_till,
@@ -293,18 +294,42 @@ impl Store {
         let Some(row) = status::Entity::find_by_id(id).one(self.db.conn()).await? else {
             return Ok(false);
         };
-        if row.escalation_level == 0 {
+        if row.escalation_level == 0 && row.last_error.is_none() {
             return Ok(false);
         }
-        let level = row.escalation_level - 1;
+        let level = (row.escalation_level - 1).max(0);
         let mut active: status::ActiveModel = row.into();
         active.escalation_level = Set(level);
         active.disabled_till = Set(None);
         if level == 0 {
             active.last_error = Set(None);
+            active.initial_failure = Set(None);
         }
         active.update(self.db.conn()).await?;
         Ok(true)
+    }
+
+    /// Records that the notification took an event, which is a success, and what it said went
+    /// wrong with it: shown until the next one that goes well.
+    pub async fn record_complaint(&self, id: i64, said: &str) -> Result<()> {
+        self.record_success(id).await?;
+        let row = status::ActiveModel {
+            notification_id: Set(id),
+            initial_failure: Set(None),
+            most_recent_failure: Set(Some(mediarr_db::now())),
+            escalation_level: Set(0),
+            disabled_till: Set(None),
+            last_error: Set(Some(said.chars().take(2000).collect())),
+        };
+        status::Entity::insert(row)
+            .on_conflict(
+                OnConflict::column(status::Column::NotificationId)
+                    .update_columns([status::Column::MostRecentFailure, status::Column::LastError])
+                    .to_owned(),
+            )
+            .exec_without_returning(self.db.conn())
+            .await?;
+        Ok(())
     }
 
     /// Records that the notification failed, and how long it is to be left alone.
