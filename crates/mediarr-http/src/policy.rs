@@ -60,10 +60,11 @@
 //! Safe mode is on for a policy that was built so, and for every policy in the process from
 //! the moment the process is held to safe mode (`mediarr_fs::process_safe_mode`).
 //!
-//! A host name that pointed at one kind of destination and later points at another (a
-//! registered service, this machine, a private network, the internet) is refused from then on:
-//! a connection that is kept open still leads to the old place while a new check would judge
-//! the new one.
+//! While any destination is restricted, a host name that pointed at one kind of destination and
+//! later points at another (a registered service, this machine, a private network, the internet)
+//! is refused from then on: a connection that is kept open still leads to the old place while a
+//! new check would judge the new one. While nothing is restricted, the new address is simply
+//! used.
 //!
 //! # Web content
 //!
@@ -464,8 +465,8 @@ struct Resolved {
     at: Instant,
     ips: Vec<IpAddr>,
     class: Class,
-    /// The name has pointed at different kinds of destination. It is refused from then on: an
-    /// open connection may still lead to the old one.
+    /// The name has pointed at different kinds of destination while destinations were
+    /// restricted. It is refused from then on: an open connection may still lead to the old one.
     changed: bool,
 }
 
@@ -979,7 +980,6 @@ impl Policy {
         ips
     }
 
-    /// Every machine that hosts a registered address service.
     /// Labels of the protected services whose address cannot be looked up at the moment.
     /// While there is one, nothing but the listed services is contacted: a destination cannot
     /// be told apart from it. A name is looked up again as the cache of looked-up names says.
@@ -987,6 +987,7 @@ impl Policy {
         self.registered().await.unresolved_live
     }
 
+    /// Every machine that hosts a registered address service.
     async fn registered(&self) -> Registered {
         let mut out = Registered::default();
         for (index, entry) in self.entries.iter().enumerate() {
