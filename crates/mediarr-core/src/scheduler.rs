@@ -243,12 +243,12 @@ impl Scheduler {
         let (min_interval_secs, max_interval_secs) = definition.limits();
         // The clock was ahead when this was written; now is the latest it can have been.
         let counted_from = row.last_execution.map(|last| last.min(now));
-        // The next run may have been moved ([`Scheduler::set_next_run`]); what is shown as
-        // the last one is when the task really ran, if it ever did.
-        let ran = row.last_start.and_then(|start| {
-            start.checked_add_signed(TimeDelta::try_milliseconds(row.last_duration_ms.unwrap_or(0))?)
+        // The next run may have been moved ([`Scheduler::set_next_run`]), and a new task counts
+        // from when it was added; what is shown as the last run is when the task really ran.
+        let last_execution = row.last_start.and_then(|start| {
+            let took = TimeDelta::try_milliseconds(row.last_duration_ms.unwrap_or(0))?;
+            Some(start.checked_add_signed(took)?.min(now))
         });
-        let last_execution = ran.map(|ran| ran.min(now)).or(counted_from);
         Task {
             name: row.name.clone(),
             label: crate::commands::split_words(definition.command),
