@@ -64,6 +64,30 @@ pub fn spawn(pipeline: Arc<Pipeline>) {
     });
 }
 
+/// What the history keeps of a download link. It carries the key to the indexer, in its query or
+/// somewhere in its path, and a saved key is not shown again; so of a web address only the site is
+/// kept, and of a magnet link what names the torrent.
+fn kept_download_url(link: &str) -> String {
+    if let Some(query) = link.strip_prefix("magnet:?") {
+        let names: Vec<&str> = query.split('&').filter(|part| part.starts_with("xt=")).collect();
+        return format!("magnet:?{}", names.join("&"));
+    }
+    match mediarr_http::Url::parse(link) {
+        Ok(url) if url.has_host() => format!("{}/", url.origin().ascii_serialization()),
+        _ => String::new(),
+    }
+}
+
+/// A release's id as the history keeps it: usually the address of its page at the indexer, whose
+/// secret parts are left out.
+fn kept_guid(guid: &str) -> String {
+    match mediarr_http::Url::parse(guid) {
+        Ok(url) if matches!(url.scheme(), "http" | "https") => mediarr_http::audit::redact(&url),
+        Ok(url) if url.scheme() == "magnet" => kept_download_url(guid),
+        _ => guid.to_string(),
+    }
+}
+
 async fn grabbed(pipeline: &Pipeline, grab_id: i64) -> mediarr_core::Result<()> {
     let Some(grab) = pipeline.grab_by_id(grab_id).await else { return Ok(()) };
     let Some(title_id) = grab.title_id else {
@@ -85,9 +109,11 @@ async fn grabbed(pipeline: &Pipeline, grab_id: i64) -> mediarr_core::Result<()> 
         data.insert("downloadClientName".to_string(), client.clone());
     }
     if let Some(release) = &release {
-        data.insert("downloadUrl".to_string(), release.download_url.clone());
+        data.insert("downloadUrl".to_string(), kept_download_url(&release.download_url));
         if let Some(guid) = &release.guid {
-            data.insert("guid".to_string(), guid.clone());
+            // Feeds often use the download link as the id of a release.
+            let kept = if *guid == release.download_url { kept_download_url(guid) } else { kept_guid(guid) };
+            data.insert("guid".to_string(), kept);
         }
         if let Some(size) = release.size {
             data.insert("size".to_string(), size.to_string());
