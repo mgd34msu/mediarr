@@ -475,12 +475,13 @@ impl Transmission {
     }
 
     fn output_path(&self, torrent: &Torrent) -> Option<String> {
-        if torrent.download_dir.trim().is_empty() {
+        let name = torrent.name.replace(':', "_");
+        if torrent.download_dir.trim().is_empty() || !paths::is_name(&name) {
             return None;
         }
         let local = self.context.remap.to_local(&self.settings.host, &torrent.download_dir);
         match self.flavor {
-            Flavor::Transmission => Some(paths::join(&local, &torrent.name.replace(':', "_"))),
+            Flavor::Transmission => Some(paths::join(&local, &name)),
             // Vuze puts a torrent of several files in a folder of its own and names that
             // folder as the download folder; a single file lies in the download folder.
             Flavor::Vuze => {

@@ -866,6 +866,9 @@ impl DownloadStation {
 
     /// Where a finished task's files are, as a path on this machine.
     async fn output_path(&self, task: &Task) -> Result<Option<String>> {
+        if !paths::is_name(&task.title) {
+            return Ok(None);
+        }
         let full = self.full_path(&task.destination()).await?;
         let folder = self.context.remap.to_local(self.host(), &full);
         Ok(Some(paths::join(&folder, &task.title)))

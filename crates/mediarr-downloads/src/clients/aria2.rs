@@ -104,6 +104,8 @@ struct Status {
     uploaded: i64,
     speed: i64,
     files: Vec<String>,
+    /// The folder downloads are put in.
+    dir: String,
     error: Option<String>,
 }
 
@@ -136,11 +138,13 @@ impl Status {
                         .collect()
                 })
                 .unwrap_or_default(),
+            dir: text("dir"),
             error: Some(text("errorMessage")).filter(|m| !m.is_empty()),
         }
     }
 
-    /// The download's file, or the folder all its files are in.
+    /// The download's file, or the folder all its files are in. None when that folder is the
+    /// one all downloads are put in: others' files are in it too.
     fn output_path(&self) -> Option<String> {
         match self.files.as_slice() {
             [] => None,
@@ -150,7 +154,7 @@ impl Status {
                 while !many.iter().all(|f| paths::contains(&common, f)) {
                     common = paths::parent(&common)?;
                 }
-                Some(common)
+                (!paths::contains(&common, &self.dir)).then_some(common)
             }
         }
     }

@@ -120,6 +120,12 @@ fn below<'a>(parent: &str, child: &'a str) -> Option<Vec<&'a str>> {
     Some(parts(child).into_iter().skip(parts(parent).len()).collect())
 }
 
+/// Whether `name` names one thing inside a folder. Joined to a folder, anything else gives the
+/// folder itself or a place outside it, which must never be taken for a download.
+pub fn is_name(name: &str) -> bool {
+    !matches!(name.trim(), "" | "." | "..") && !name.contains(['/', '\\'])
+}
+
 /// The last part of a path.
 pub fn file_name(path: &str) -> &str {
     parts(path).last().copied().unwrap_or("")
