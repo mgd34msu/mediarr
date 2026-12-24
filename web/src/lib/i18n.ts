@@ -16,6 +16,9 @@ export type MessageKey = keyof typeof en;
 /** Values put into a message where it names them in braces: `{count}`. */
 export type MessageValues = Record<string, string | number | null | undefined>;
 
+/** By language tag, the share of the interface's texts there is a translation of (vite.config.ts). */
+declare const __TRANSLATED__: Readonly<Record<string, number>>;
+
 const KEY = "mediarr-locale";
 const english: Record<string, string> = en;
 let messages: Record<string, string> = english;
@@ -161,12 +164,21 @@ export function switchLocale(tag: string): void {
   window.location.reload();
 }
 
+/** A language in a menu: its name, and how much of it there is when that is not all. */
+function languageChoice(tag: string): string {
+  const share = tag === "en" ? 1 : (__TRANSLATED__[tag] ?? 0);
+  if (share >= 1) return languageName(tag);
+  const percent = new Intl.NumberFormat(active, { style: "percent" }).format(Math.floor(share * 100) / 100);
+  return t("{language} ({share} translated)", { language: languageName(tag), share: percent });
+}
+
 /**
  * The languages there are catalogues of, as `[tag, name]` in a menu's order; with `current` among
  * them when a stored value names a language there is no catalogue of, so that it is not lost.
+ * A language that is only partly translated says so: the rest of the interface stays English.
  */
 export function languageOptions(current = ""): [string, string][] {
-  const options: [string, string][] = LOCALES.map((spec) => [spec.tag, languageName(spec.tag)]);
+  const options: [string, string][] = LOCALES.map((spec) => [spec.tag, languageChoice(spec.tag)]);
   options.sort((a, b) => a[1].localeCompare(b[1], active));
   if (current !== "" && !LOCALES.some((spec) => spec.tag === current)) options.unshift([current, current]);
   return options;

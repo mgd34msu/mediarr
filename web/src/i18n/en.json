@@ -3506,6 +3506,7 @@
   "{label} was deleted": "{label} was deleted",
   "{label} was started": "{label} was started",
   "{label}: kept {how}": "{label}: kept {how}",
+  "{language} ({share} translated)": "{language} ({share} translated)",
   "{length} collections": "{length} collections",
   "{length} custom formats were imported": "{length} custom formats were imported",
   "{length} custom formats were removed": "{length} custom formats were removed",
