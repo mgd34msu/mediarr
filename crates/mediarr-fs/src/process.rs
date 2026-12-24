@@ -32,6 +32,17 @@ const READERS: &[&str] = &["ffprobe", "ffprobe.exe", "mediainfo", "mediainfo.exe
 /// itself has a use for them; a script of somebody else's is not given them.
 const PASSWORD_VARIABLES: [&str; 2] = ["MEDIARR_POSTGRES_URL", "PGPASSWORD"];
 
+/// Takes out of the environment of somebody else's program what is meant for Mediarr alone.
+fn leave_out_own_variables(command: &mut tokio::process::Command) {
+    for name in PASSWORD_VARIABLES {
+        command.env_remove(name);
+    }
+    // Whoever starts Mediarr may have set the number of arenas for what it starts as well.
+    if std::env::var_os(ARENAS_LIMITED).is_some() {
+        command.env_remove(ARENAS).env_remove(ARENAS_LIMITED);
+    }
+}
+
 /// How long the output of a program that has ended is still waited for. Something it left
 /// running may hold the output open for as long as it likes.
 const OUTPUT_GRACE: Duration = Duration::from_secs(2);
@@ -165,9 +176,7 @@ fn command(program: &Path, spec: &Program) -> tokio::process::Command {
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
     if own_program() != Some(program) {
-        for name in PASSWORD_VARIABLES {
-            command.env_remove(name);
-        }
+        leave_out_own_variables(&mut command);
     }
     for (name, value) in &spec.env {
         command.env(name, value);
@@ -327,9 +336,7 @@ impl Fs {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
-        for name in PASSWORD_VARIABLES {
-            command.env_remove(name);
-        }
+        leave_out_own_variables(&mut command);
         let fail =
             |source: std::io::Error| FsError::Io { op: "run", path: opener.to_path_buf(), to: None, source };
         let mut child = command.spawn().map_err(fail)?;
@@ -384,6 +391,39 @@ impl Fs {
 /// which the wrapper takes for an orderly stop.
 #[cfg(not(unix))]
 const RESTART_EXIT_CODE: i32 = 75;
+
+/// How many memory arenas glibc makes at most, which it reads once, when a program starts.
+const ARENAS: &str = "MALLOC_ARENA_MAX";
+
+/// Says that [`limit_memory_arenas`] has started this program again. glibc takes its own variable
+/// away from a program that was given capabilities (`setcap`), which by that one alone would be
+/// started again for ever.
+const ARENAS_LIMITED: &str = "MEDIARR_ARENAS_LIMITED";
+
+/// Makes this program keep less memory than it once used. By default glibc has up to eight
+/// arenas for each processor and keeps in each what was ever freed there. The pages of a library
+/// of tens of thousands of titles take hundreds of megabytes for a moment, on whichever thread is
+/// free, until the process holds ten gigabytes and more; with two arenas what one page has freed
+/// serves the next. The number can only be given from outside, so where nobody has set one the
+/// program starts again in its own place, with the same process id. To be called first of all,
+/// before anything is open. Does nothing with other C libraries, and when starting again fails.
+pub fn limit_memory_arenas() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        use std::os::unix::process::CommandExt;
+        if [ARENAS, ARENAS_LIMITED].iter().any(|name| std::env::var_os(name).is_some()) {
+            return;
+        }
+        let Ok(program) = std::env::current_exe() else { return };
+        let mut arguments = std::env::args_os();
+        let mut command = std::process::Command::new(program);
+        if let Some(name) = arguments.next() {
+            command.arg0(name);
+        }
+        // Returns only when it could not be started; this process then goes on as it is.
+        let _ = command.args(arguments).env(ARENAS, "2").env(ARENAS_LIMITED, "true").exec();
+    }
+}
 
 /// Starts this program again, with the arguments it was started with, in place of the running
 /// process: on Unix the process image is replaced, keeping its process id for the service
